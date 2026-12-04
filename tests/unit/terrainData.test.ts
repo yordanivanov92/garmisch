@@ -1,13 +1,6 @@
-import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
-import { Heightfield } from '../../src/geo/heightfield';
-import type { MapMeta } from '../../src/geo/projection';
+import { bytes, hf, meta, samples } from './terrain';
 
-// Reads the committed bake output in public/data/.
-const meta: MapMeta = JSON.parse(readFileSync(new URL('../../public/data/meta.json', import.meta.url), 'utf8'));
-const bytes = readFileSync(new URL('../../public/data/height.bin', import.meta.url));
-const samples = new Uint16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length));
-const hf = new Heightfield(meta, samples);
 const proj = hf.proj;
 
 /** Highest interpolated height over a 10 m grid within r metres of a lat/lon. */
