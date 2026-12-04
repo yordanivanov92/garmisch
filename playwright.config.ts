@@ -4,6 +4,7 @@ import { defineConfig } from '@playwright/test';
 // and render on demand through window.__garmisch.frame().
 export default defineConfig({
   testDir: 'tests/e2e',
+  globalSetup: './tests/e2e/globalSetup.ts',
   // Review screenshots are made on request only: REVIEW_DIR=<dir> npx playwright test review --trace off
   testIgnore: process.env.REVIEW_DIR ? [] : ['**/review.spec.ts'],
   workers: 1,
