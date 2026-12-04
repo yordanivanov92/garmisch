@@ -1,0 +1,55 @@
+import { expect, test } from '@playwright/test';
+import { consoleErrors, distinctCanvasColours, open } from './helpers';
+
+const DATA_ERROR = 'Map data could not be loaded.';
+
+test('missing data shows a message', async ({ page }) => {
+  await page.route('**/data/height.bin', (r) => r.abort());
+  await page.goto('/?still=1');
+  await expect(page.locator('#error')).toHaveText(DATA_ERROR);
+  await expect(page.locator('#loading')).toBeHidden();
+});
+
+test('truncated data shows a message', async ({ page }) => {
+  await page.route('**/data/height.bin', (r) => r.fulfill({ status: 200, contentType: 'application/octet-stream', body: Buffer.alloc(100) }));
+  await page.goto('/?still=1');
+  await expect(page.locator('#error')).toHaveText(DATA_ERROR);
+  await expect(page.locator('#loading')).toBeHidden();
+});
+
+test('no WebGL 2 shows a message', async ({ page }) => {
+  await page.addInitScript(() => {
+    const g = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, t: string, ...a: unknown[]) {
+      return t === 'webgl2' ? null : (g as (...args: unknown[]) => unknown).call(this, t, ...a);
+    } as typeof g;
+  });
+  await page.goto('/?still=1');
+  await expect(page.locator('#error')).toHaveText('This phone cannot show the 3D map (WebGL 2 is missing).');
+  await expect(page.locator('#loading')).toBeHidden();
+});
+
+test('recovers from a lost graphics context', async ({ page }) => {
+  await open(page, { still: '1' });
+  // The extension is fetched while the context is alive; it cannot be fetched from a lost one.
+  const ext = await page.evaluateHandle(() => document.querySelector('canvas')!.getContext('webgl2')!.getExtension('WEBGL_lose_context')!);
+  await ext.evaluate(async (e) => {
+    const canvas = document.querySelector('canvas')!;
+    const lost = new Promise((r) => canvas.addEventListener('webglcontextlost', r, { once: true }));
+    e.loseContext();
+    await lost;
+  });
+  await expect(page.locator('#loading')).toBeVisible();
+  await ext.evaluate(async (e) => {
+    const canvas = document.querySelector('canvas')!;
+    const restored = new Promise((r) => canvas.addEventListener('webglcontextrestored', r, { once: true }));
+    e.restoreContext();
+    await restored;
+    await window.__garmisch.frame();
+  });
+  await expect(page.locator('#loading')).toBeHidden();
+  const s = await page.evaluate(() => window.__garmisch.stats());
+  expect(s.triangles).toBeGreaterThan(10_000);
+  expect(await distinctCanvasColours(page)).toBeGreaterThanOrEqual(4);
+  expect(consoleErrors(page)).toEqual([]);
+});

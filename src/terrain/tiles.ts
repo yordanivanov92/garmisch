@@ -36,13 +36,13 @@ const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi 
  * World x of sample column i (pixel centre). Column W lies past the last sample: tiles on the
  * east edge reach it with a clamped index, and it is placed on the map's east edge instead.
  */
-function sampleX(hf: Heightfield, i: number): number {
+export function sampleX(hf: Heightfield, i: number): number {
   const half = hf.proj.sizeX / 2;
   return i >= hf.meta.W ? half : (i + 0.5) * hf.meta.mPerPx - half;
 }
 
 /** World z of sample row j; row H is placed on the map's south edge, as for sampleX. */
-function sampleZ(hf: Heightfield, j: number): number {
+export function sampleZ(hf: Heightfield, j: number): number {
   const half = hf.proj.sizeZ / 2;
   return j >= hf.meta.H ? half : (j + 0.5) * hf.meta.mPerPx - half;
 }

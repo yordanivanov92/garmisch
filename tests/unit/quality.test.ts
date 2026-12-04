@@ -21,7 +21,7 @@ test('budgets are 70% of the spec', () => {
 test('pixel caps, shadow maps and starting values', () => {
   expect([QUALITY.low.maxPixels, QUALITY.medium.maxPixels, QUALITY.high.maxPixels]).toEqual([1_200_000, 2_500_000, 4_000_000]);
   expect([QUALITY.low.shadowMap, QUALITY.medium.shadowMap, QUALITY.high.shadowMap]).toEqual([1024, 2048, 4096]);
-  expect([QUALITY.low.lodD0, QUALITY.medium.lodD0, QUALITY.high.lodD0]).toEqual([1500, 2500, 4000]);
+  expect([QUALITY.low.lodD0, QUALITY.medium.lodD0, QUALITY.high.lodD0]).toEqual([1000, 1800, 2400]);
   expect([QUALITY.low.treeCap, QUALITY.medium.treeCap, QUALITY.high.treeCap]).toEqual([20_000, 60_000, 140_000]);
   expect([QUALITY.low.treeDistance, QUALITY.medium.treeDistance, QUALITY.high.treeDistance]).toEqual([2500, 4000, 7000]);
   expect([QUALITY.low.post, QUALITY.medium.post, QUALITY.high.post]).toEqual([false, true, true]);

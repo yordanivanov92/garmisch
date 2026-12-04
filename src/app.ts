@@ -1,0 +1,254 @@
+/**
+ * The app: owns the renderer, scene, camera, frame loop, resizing and graphics-context loss.
+ */
+import {
+  NeutralToneMapping, PCFShadowMap, PerspectiveCamera, Scene, Vector2, Vector3, WebGLRenderer,
+} from 'three';
+import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, type CameraState } from './camera/mapCamera';
+import { Heightfield } from './geo/heightfield';
+import type { MapMeta } from './geo/projection';
+import { pixelRatioFor, QUALITY, type Quality } from './quality';
+import { SkyRig } from './sky/skyRig';
+import { GARMISCH, lightingFor, sunPosition } from './sky/sun';
+import { BASE_DEPTH, TerrainView } from './terrain/terrainView';
+
+/** The map data is missing, unreadable or does not match its description. */
+export class DataError extends Error {}
+/** The browser cannot create a WebGL 2 context. */
+export class NoWebGL2Error extends Error {}
+
+/** Near plane as a share of the camera distance, and of the camera's height above the ground. */
+const NEAR_PER_DISTANCE = 0.04;
+const NEAR_PER_CLEARANCE = 0.25;
+
+async function loadHeightfield(): Promise<Heightfield> {
+  try {
+    const [metaRes, heightRes] = await Promise.all([fetch('data/meta.json'), fetch('data/height.bin')]);
+    if (!metaRes.ok || !heightRes.ok) throw new Error(`HTTP ${metaRes.status} / ${heightRes.status}`);
+    const meta = (await metaRes.json()) as MapMeta;
+    const bytes = await heightRes.arrayBuffer();
+    if (bytes.byteLength % 2 !== 0) throw new Error(`height.bin has an odd length of ${bytes.byteLength} bytes`);
+    return new Heightfield(meta, new Uint16Array(bytes));
+  } catch (e) {
+    throw new DataError(`Map data could not be loaded: ${(e as Error).message}`);
+  }
+}
+
+/** Direction towards the sun, world axes (x east, y up, z south). */
+function sunDirection(azimuthRad: number, elevationRad: number): { x: number; y: number; z: number } {
+  const c = Math.cos(elevationRad);
+  return { x: c * Math.sin(azimuthRad), y: Math.sin(elevationRad), z: -c * Math.cos(azimuthRad) };
+}
+
+export class App {
+  readonly hf: Heightfield;
+  readonly scene = new Scene();
+  private readonly host: HTMLElement;
+  private readonly renderer: WebGLRenderer;
+  private readonly view = new PerspectiveCamera(FOV_DEG, 1, 1, 1000);
+  private readonly sky: SkyRig;
+  private readonly terrain: TerrainView;
+  private readonly still: boolean;
+  private readonly gpu: string;
+  private quality: Quality;
+  private time: Date | null;
+  private state: CameraState;
+  private rafId = 0;
+  private lastFrameMs = 0;
+  private readonly frameTimes: number[] = [];
+  private readonly waiters: (() => void)[] = [];
+  private readonly frameCallbacks: ((dt: number) => void)[] = [];
+  private readonly contextCallbacks: ((lost: boolean) => void)[] = [];
+  private contextLost = false;
+
+  /**
+   * Creates the app inside host: checks for WebGL 2, loads the map data and builds the scene.
+   * Throws NoWebGL2Error or DataError. Nothing is drawn until the first frame.
+   */
+  static async create(host: HTMLElement, opts: { quality: Quality; still: boolean; time: Date | null }): Promise<App> {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance' });
+    if (!gl) throw new NoWebGL2Error('WebGL 2 is not available');
+    const hf = await loadHeightfield();
+    return new App(host, canvas, gl, hf, opts);
+  }
+
+  private constructor(host: HTMLElement, canvas: HTMLCanvasElement, gl: WebGL2RenderingContext, hf: Heightfield,
+    opts: { quality: Quality; still: boolean; time: Date | null }) {
+    this.host = host;
+    this.hf = hf;
+    this.quality = opts.quality;
+    this.still = opts.still;
+    this.time = opts.time;
+    this.state = clampState(presetState('overview', hf), hf);
+
+    this.renderer = new WebGLRenderer({ canvas, context: gl, antialias: true });
+    this.renderer.info.autoReset = false;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = PCFShadowMap;
+    this.renderer.toneMapping = NeutralToneMapping;
+    this.gpu = gpuName(gl);
+
+    this.sky = new SkyRig(this.scene, QUALITY[this.quality].shadowMap);
+    this.terrain = new TerrainView(hf, this.quality);
+    this.scene.add(this.terrain.object);
+
+    host.appendChild(canvas);
+    this.resize();
+    new ResizeObserver(() => this.resize()).observe(host);
+
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.contextLost = true;
+      for (const cb of this.contextCallbacks) cb(true);
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+      // three.js re-creates its GL state and re-uploads geometry, textures and programs on the
+      // next render. The shadow map is released so it is rebuilt at its size, and the drawing
+      // buffer size and viewport are set again.
+      this.sky.resetShadowMap();
+      this.resize(true);
+      this.contextLost = false;
+      this.frame().then(() => { for (const cb of this.contextCallbacks) cb(false); });
+    });
+
+    if (!this.still) this.schedule();
+  }
+
+  get camera(): CameraState {
+    return { ...this.state };
+  }
+
+  /** Moves the camera; the state is clamped into its valid range. */
+  setCamera(s: CameraState): void {
+    this.state = clampState(s, this.hf);
+    this.invalidate();
+  }
+
+  setQuality(q: Quality): void {
+    if (q === this.quality) return;
+    this.quality = q;
+    this.terrain.setQuality(q);
+    this.sky.setShadowMapSize(QUALITY[q].shadowMap);
+    this.resize();
+    this.invalidate();
+  }
+
+  /** Fixes the time of day for lighting; null follows the clock. */
+  setTime(d: Date | null): void {
+    this.time = d;
+    this.invalidate();
+  }
+
+  /** Renders exactly one frame and resolves after it. */
+  frame(): Promise<void> {
+    return new Promise((resolve) => {
+      this.waiters.push(resolve);
+      this.schedule();
+    });
+  }
+
+  /** Whole-frame figures for the last frame, shadow pass included. */
+  stats(): { triangles: number; calls: number; pixels: number; fps: number; gpu: string } {
+    const { render } = this.renderer.info;
+    const c = this.renderer.domElement;
+    return { triangles: render.triangles, calls: render.calls, pixels: c.width * c.height, fps: this.frameTimes.length, gpu: this.gpu };
+  }
+
+  /** Calls cb before every frame with the seconds since the previous frame (0 on the first). */
+  onFrame(cb: (dtSeconds: number) => void): void {
+    this.frameCallbacks.push(cb);
+  }
+
+  /** Calls cb with true when the graphics context is lost, and with false once a frame is drawn after it is restored. */
+  onContextChange(cb: (lost: boolean) => void): void {
+    this.contextCallbacks.push(cb);
+  }
+
+  private resize(force = false): void {
+    const w = Math.max(this.host.clientWidth, 1);
+    const h = Math.max(this.host.clientHeight, 1);
+    const ratio = pixelRatioFor(w, h, window.devicePixelRatio || 1, QUALITY[this.quality].maxPixels);
+    const size = this.renderer.getSize(new Vector2());
+    if (!force && size.x === w && size.y === h && this.renderer.getPixelRatio() === ratio) return;
+    this.renderer.setPixelRatio(ratio);
+    this.renderer.setSize(w, h);
+    this.view.aspect = w / h;
+    this.invalidate();
+  }
+
+  /** In still mode, something changed: draw one frame. The continuous loop draws anyway. */
+  private invalidate(): void {
+    if (this.still) this.schedule();
+  }
+
+  private schedule(): void {
+    if (this.rafId === 0) this.rafId = requestAnimationFrame((t) => this.tick(t));
+  }
+
+  private tick(nowMs: number): void {
+    this.rafId = 0;
+    const dt = this.lastFrameMs === 0 ? 0 : (nowMs - this.lastFrameMs) / 1000;
+    this.lastFrameMs = nowMs;
+    this.frameTimes.push(nowMs);
+    while (this.frameTimes[0] <= nowMs - 1000) this.frameTimes.shift();
+    for (const cb of this.frameCallbacks) cb(dt);
+    this.render();
+    for (const resolve of this.waiters.splice(0)) resolve();
+    if (!this.still) this.schedule();
+  }
+
+  private render(): void {
+    if (this.contextLost) return;
+    const hf = this.hf;
+    const { target, domeRadius } = placeCamera(this.view, this.state, hf);
+    const date = this.time ?? new Date();
+    const sun = sunPosition(date, GARMISCH.lat, GARMISCH.lon);
+    this.sky.update(lightingFor(sun.azimuthRad, sun.elevationRad), sunDirection(sun.azimuthRad, sun.elevationRad), {
+      target, distance: this.state.distance, cameraPosition: this.view.position, domeRadius,
+      minY: hf.meta.minElev, maxY: hf.meta.maxElev,
+    });
+    this.terrain.update(this.view, this.sky.shadowCamera);
+
+    this.renderer.info.reset();
+    this.renderer.render(this.scene, this.view);
+  }
+}
+
+/**
+ * Points the camera for a camera state and sets its depth range: near scales with the camera
+ * distance but stays well short of the ground under the camera; far reaches past the farthest
+ * corner of the map block and the sky dome around it. Returns the target and the dome radius.
+ */
+export function placeCamera(cam: PerspectiveCamera, s: CameraState, hf: Heightfield):
+  { target: { x: number; y: number; z: number }; domeRadius: number } {
+  const eye = cameraPosition(s, hf);
+  const target = targetPosition(s, hf);
+  cam.fov = FOV_DEG;
+  cam.position.set(eye.x, eye.y, eye.z);
+  cam.lookAt(target.x, target.y, target.z);
+  const clearance = eye.y - hf.heightAt(eye.x, eye.z);
+  const reach = farthestCorner(hf, cam.position);
+  cam.near = Math.max(1, Math.min(s.distance * NEAR_PER_DISTANCE, clearance * NEAR_PER_CLEARANCE));
+  cam.far = reach * 1.2 + 1000;
+  cam.updateProjectionMatrix();
+  cam.updateMatrixWorld();
+  return { target, domeRadius: reach * 1.1 + 500 };
+}
+
+/** Distance from p to the farthest corner of the map block, base included. */
+function farthestCorner(hf: Heightfield, p: Vector3): number {
+  const hx = hf.proj.sizeX / 2;
+  const hz = hf.proj.sizeZ / 2;
+  let d = 0;
+  for (const x of [-hx, hx]) for (const z of [-hz, hz]) for (const y of [hf.meta.minElev - BASE_DEPTH, hf.meta.maxElev]) {
+    d = Math.max(d, Math.hypot(x - p.x, y - p.y, z - p.z));
+  }
+  return d;
+}
+
+function gpuName(gl: WebGL2RenderingContext): string {
+  const ext = gl.getExtension('WEBGL_debug_renderer_info');
+  const name = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  return typeof name === 'string' && name.length > 0 ? name : 'unknown';
+}
