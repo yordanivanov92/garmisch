@@ -111,9 +111,7 @@ test('base block walls and floor face outwards', () => {
     a.fromBufferAttribute(pos, t);
     b.fromBufferAttribute(pos, t + 1).sub(a);
     c.fromBufferAttribute(pos, t + 2).sub(a);
-    const face = b.cross(c);
-    if (face.lengthSq() === 0) continue; // a wall step where the terrain edge meets the bottom
-    expect(face.dot(n.fromBufferAttribute(nrm, t))).toBeGreaterThan(0);
+    expect(b.cross(c).dot(n.fromBufferAttribute(nrm, t))).toBeGreaterThan(0);
   }
   // The floor lies below the lowest terrain; the walls reach up to the terrain edge.
   let lo = Infinity;

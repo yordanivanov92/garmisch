@@ -9,7 +9,7 @@ import { Heightfield } from './geo/heightfield';
 import type { MapMeta } from './geo/projection';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { SkyRig } from './sky/skyRig';
-import { GARMISCH, lightingFor, sunPosition } from './sky/sun';
+import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
 import { BASE_DEPTH, TerrainView } from './terrain/terrainView';
 
 /** The map data is missing, unreadable or does not match its description. */
@@ -34,12 +34,6 @@ async function loadHeightfield(): Promise<Heightfield> {
   }
 }
 
-/** Direction towards the sun, world axes (x east, y up, z south). */
-function sunDirection(azimuthRad: number, elevationRad: number): { x: number; y: number; z: number } {
-  const c = Math.cos(elevationRad);
-  return { x: c * Math.sin(azimuthRad), y: Math.sin(elevationRad), z: -c * Math.cos(azimuthRad) };
-}
-
 export class App {
   readonly hf: Heightfield;
   readonly scene = new Scene();
@@ -56,7 +50,7 @@ export class App {
   private rafId = 0;
   private lastFrameMs = 0;
   private readonly frameTimes: number[] = [];
-  private readonly waiters: (() => void)[] = [];
+  private readonly waiters: { resolve: () => void; reject: (e: unknown) => void }[] = [];
   private readonly frameCallbacks: ((dt: number) => void)[] = [];
   private readonly contextCallbacks: ((lost: boolean) => void)[] = [];
   private contextLost = false;
@@ -140,10 +134,10 @@ export class App {
     this.invalidate();
   }
 
-  /** Renders exactly one frame and resolves after it. */
+  /** Renders exactly one frame and resolves after it; rejects if the frame throws. */
   frame(): Promise<void> {
-    return new Promise((resolve) => {
-      this.waiters.push(resolve);
+    return new Promise((resolve, reject) => {
+      this.waiters.push({ resolve, reject });
       this.schedule();
     });
   }
@@ -192,10 +186,25 @@ export class App {
     this.lastFrameMs = nowMs;
     this.frameTimes.push(nowMs);
     while (this.frameTimes[0] <= nowMs - 1000) this.frameTimes.shift();
-    for (const cb of this.frameCallbacks) cb(dt);
-    this.render();
-    for (const resolve of this.waiters.splice(0)) resolve();
-    if (!this.still) this.schedule();
+    let failed = false;
+    let failure: unknown;
+    try {
+      for (const cb of this.frameCallbacks) cb(dt);
+      this.render();
+    } catch (e) {
+      failed = true;
+      failure = e;
+    } finally {
+      if (!this.still) this.schedule();
+    }
+    // Whoever waits for this frame learns how it went; with nobody waiting, a failure is rethrown
+    // so it still reaches the console.
+    const waiters = this.waiters.splice(0);
+    for (const w of waiters) {
+      if (failed) w.reject(failure);
+      else w.resolve();
+    }
+    if (failed && waiters.length === 0) throw failure;
   }
 
   private render(): void {
@@ -204,7 +213,7 @@ export class App {
     const { target, domeRadius } = placeCamera(this.view, this.state, hf);
     const date = this.time ?? new Date();
     const sun = sunPosition(date, GARMISCH.lat, GARMISCH.lon);
-    this.sky.update(lightingFor(sun.azimuthRad, sun.elevationRad), sunDirection(sun.azimuthRad, sun.elevationRad), {
+    this.sky.update(lightingFor(sun.azimuthRad, sun.elevationRad), direction(sun.azimuthRad, sun.elevationRad), {
       target, distance: this.state.distance, cameraPosition: this.view.position, domeRadius,
       minY: hf.meta.minElev, maxY: hf.meta.maxElev,
     });

@@ -47,10 +47,11 @@ void main() {
     : mix(uHorizon, uBelow, smoothstep(0.0, 0.3, -d.y));
   float s = max(dot(d, uSunDir), 0.0);
   colour += uGlowColour * uGlow * (0.35 * pow(s, 6.0) + 0.6 * pow(s, 60.0) + 1.5 * pow(s, 1200.0));
-  // Dither by a fraction of an 8-bit step so the gradient does not band.
-  colour += (domeHash(gl_FragCoord.xy) - 0.5) / 255.0;
   gl_FragColor = vec4(colour, 1.0);
   #include <colorspace_fragment>
+  // Dither by a fraction of an 8-bit step of the output, so the gradient does not band; done after
+  // the colour-space conversion so dark skies do not turn grainy.
+  gl_FragColor.rgb += (domeHash(gl_FragCoord.xy) - 0.5) / 255.0;
 }`;
 
 export interface SkyView {

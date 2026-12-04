@@ -99,7 +99,7 @@ function lookAt(elevDeg: number): Look {
 }
 
 /** Unit vector towards a point at azimuth (clockwise from north) and elevation, world axes x east, y up, z south. */
-function direction(azimuthRad: number, elevationRad: number): { x: number; y: number; z: number } {
+export function direction(azimuthRad: number, elevationRad: number): { x: number; y: number; z: number } {
   const c = Math.cos(elevationRad);
   return { x: c * Math.sin(azimuthRad), y: Math.sin(elevationRad), z: -c * Math.cos(azimuthRad) };
 }

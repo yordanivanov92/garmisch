@@ -53,3 +53,16 @@ test('recovers from a lost graphics context', async ({ page }) => {
   expect(await distinctCanvasColours(page)).toBeGreaterThanOrEqual(4);
   expect(consoleErrors(page)).toEqual([]);
 });
+
+test('a frame that throws shows a message instead of hanging', async ({ page }) => {
+  // The test handle cannot add a frame callback, so the frame is made to throw from inside the
+  // render instead: every draw fails. Callbacks and render share the same guarded path in the loop.
+  await page.addInitScript(() => {
+    WebGL2RenderingContext.prototype.drawElements = () => { throw new Error('draw failed'); };
+  });
+  await page.goto('/?still=1');
+  await expect(page.locator('#error')).toHaveText('The 3D map could not start.');
+  await expect(page.locator('#loading')).toBeHidden();
+  const outcome = await page.evaluate(() => window.__garmisch.ready.then(() => 'resolved', (e: Error) => e.message));
+  expect(outcome).toBe('draw failed');
+});
