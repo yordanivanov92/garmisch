@@ -1,7 +1,7 @@
 import { InstancedMesh, Matrix4, Vector3 } from 'three';
 import { expect, test, vi } from 'vitest';
 import { presetState } from '../../src/camera/mapCamera';
-import { buildTreeGeometry, FADE_SHARE, ForestView, TREE_TRIANGLES, TREES_FULL_MPP, TREES_NONE_MPP, treesWithin } from '../../src/forest/forestView';
+import { buildTreeGeometry, FADE_SHARE, ForestView, TREE_TRIANGLES, TREES_FULL_MPP, TREES_NONE_MPP, TREES_RAMP_S, treesWithin } from '../../src/forest/forestView';
 import { buildDensityMap, placeTrees } from '../../src/forest/placement';
 import { QUALITY } from '../../src/quality';
 import { makeTiles, surfaceAt } from '../../src/terrain/tiles';
@@ -294,4 +294,85 @@ test('placed tiles far behind are released', () => {
   settle(f, centre, MPP, () => 1);
   // Coming back, the tiles around the start are placed afresh: they had been let go.
   expect(placed).toHaveBeenCalled();
+});
+
+/** Live frames at 60 per second. */
+const DT = 1 / 60;
+/** Most the shown share may change in one live frame: the full range over no less than 0.3 s. */
+const MAX_STEP = DT / 0.3 + 1e-9;
+
+test('a jump in live mode: the tint covers until the trees there are ready, then they grow in over a short time', () => {
+  expect(TREES_RAMP_S).toBeGreaterThanOrEqual(0.3);
+  expect(TREES_RAMP_S).toBeLessThanOrEqual(0.5);
+  const farchant = presetState('farchant', hf);
+  const there = { x: farchant.tx, z: farchant.tz };
+  // The settled look there, as in still mode.
+  const still = new ForestView(hf, density, 'high');
+  settle(still, there, MPP, () => 1);
+  const final = still.share.value;
+  expect(final).toBeGreaterThan(0.5);
+
+  const f = new ForestView(hf, density, 'high');
+  settle(f, centre, MPP, () => 1);
+  expect(f.share.value).toBeGreaterThan(0.5);
+  let frame;
+  let pending = 0;
+  do {
+    frame = f.update(there, MPP, () => 1, Infinity, DT);
+    // The trees chosen at the old view do not reach here: the canopy tint shows the forest, not bare floor.
+    if (frame.pending) { expect(f.share.value).toBe(0); pending++; }
+  } while (frame.pending && pending < 200);
+  expect(pending).toBeGreaterThan(1);
+  // Ready: the trees grow in, no faster than over 0.3 s, and are all there within 0.5 s.
+  const shares = [f.share.value];
+  for (let i = 0; i < 40; i++) {
+    f.update(there, MPP, () => 1, Infinity, DT);
+    shares.push(f.share.value);
+  }
+  expect(shares[0]).toBeLessThan(0.1);
+  for (let i = 1; i < shares.length; i++) expect(Math.abs(shares[i] - shares[i - 1])).toBeLessThanOrEqual(MAX_STEP);
+  expect(shares[30]).toBeCloseTo(final, 6);
+  expect(f.update(there, MPP, () => 1, Infinity, DT)).toEqual(still.update(there, MPP, () => 1));
+  // And back: on the update that chooses the trees there, they start growing in from none.
+  while (f.update(centre, MPP, () => 1, Infinity, DT).pending) expect(f.share.value).toBe(0);
+  expect(f.share.value).toBeLessThanOrEqual(MAX_STEP);
+  for (let i = 0; i < 40; i++) {
+    const before = f.share.value;
+    f.update(centre, MPP, () => 1, Infinity, DT);
+    expect(Math.abs(f.share.value - before)).toBeLessThanOrEqual(MAX_STEP);
+  }
+  expect(f.share.value).toBeGreaterThan(0.5);
+});
+
+test('in live mode, zooming out past the last trees fades them out rather than cutting them', () => {
+  const f = new ForestView(hf, density, 'medium');
+  settle(f, centre, MPP, () => 1);
+  let last = f.share.value;
+  expect(last).toBeGreaterThan(0.5);
+  placed.mockClear();
+  let steps = 0;
+  while (meshesOf(f).length > 0 && steps < 200) {
+    f.update(centre, TREES_NONE_MPP, () => 1, Infinity, DT);
+    expect(last - f.share.value).toBeLessThanOrEqual(MAX_STEP);
+    expect(f.share.value).toBeLessThanOrEqual(last);
+    last = f.share.value;
+    steps++;
+  }
+  expect(steps).toBeGreaterThan(10);
+  expect(f.share.value).toBe(0);
+  expect(placed).not.toHaveBeenCalled();
+  // Zoomed out, the terrain may leave less room: trees still fading keep within it on every frame.
+  settle(f, centre, MPP, () => 1);
+  for (let i = 0; i < 30; i++) expect(f.update(centre, TREES_NONE_MPP, () => 1, 3000, DT).trees).toBeLessThanOrEqual(3000);
+});
+
+test('in live mode a pan stays smooth: the share drawn changes a little at a time', () => {
+  const f = new ForestView(hf, density, 'low');
+  settle(f, centre, MPP, () => 1);
+  let last = f.share.value;
+  for (let step = 0; step <= 300; step++) {
+    f.update({ x: centre.x + 10 * step, z: centre.z - 4 * step }, MPP, () => 1, Infinity, DT);
+    expect(Math.abs(f.share.value - last)).toBeLessThan(0.025);
+    last = f.share.value;
+  }
 });

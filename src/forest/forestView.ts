@@ -61,6 +61,11 @@ const CAP_REACH_M = 2 * CAP_GRID_M * Math.SQRT2;
 const AHEAD_M = 1000;
 /** Placed tiles this far beyond what is placed ahead are let go. */
 const RELEASE_M = 4000;
+/**
+ * In live frames, the trees drawn grow in and thin out over no less than this many seconds for the
+ * full range, so a forest that becomes ready, or is no longer covered, never appears or goes at once.
+ */
+export const TREES_RAMP_S = 0.4;
 
 /** Tree tiers, bottom to top, for a tree 1 m tall: base and tip height, base radius, colour. */
 const TIERS = [
@@ -154,7 +159,10 @@ export class ForestView {
   readonly fade = { value: new Vector4() };
   /** Share of the forest drawn as trees inside the fade; shared with the terrain's tint. */
   readonly share = { value: 0 };
+  /** The rank threshold drawn; see RANK_BAND. */
   private readonly threshold = { value: 0 };
+  /** The threshold the trees chosen allow here, which the one drawn moves towards. */
+  private goal = 0;
   private readonly hf: Heightfield;
   private readonly density: DensityMap;
   private readonly tiles: Tile[];
@@ -221,21 +229,34 @@ export class ForestView {
    *
    * Placing a tile's trees or grounding them on a level of detail takes several milliseconds, so
    * each update does at most one such tile job: first what the trees here need, otherwise a tile
-   * ahead. The frame says whether needed work remains (pending).
+   * ahead. The frame says whether needed work remains (pending). While the trees chosen before do
+   * not reach the target, none are drawn there and the terrain's canopy tint shows the forest.
+   *
+   * dtSeconds: time since the previous live frame; the trees drawn then change at most at the
+   * TREES_RAMP_S rate. Infinity, the default and still mode's, shows the final state at once.
    */
-  update(target: { x: number; z: number }, metresPerPixel: number, lodOf: (k: number) => number, maxTrees = Infinity): ForestFrame {
+  update(target: { x: number; z: number }, metresPerPixel: number, lodOf: (k: number) => number, maxTrees = Infinity,
+    dtSeconds = Infinity): ForestFrame {
     const inner = this.distance * (1 - FADE_SHARE);
     this.fade.value.set(target.x, target.z, inner, this.distance);
     const wanted = (1 - smoothstep(TREES_FULL_MPP, TREES_NONE_MPP, metresPerPixel)) * (1 + RANK_BAND);
+    const room = Math.max(0, Math.floor(maxTrees));
+    // How far the target is from where the trees drawn were chosen. Past treeDistance it has jumped:
+    // the trees left behind are out of sight, and the tint takes over at once.
+    const from = this.chosen;
+    const off = from === null ? Infinity : Math.hypot(target.x - from.x, target.z - from.z);
     if (wanted === 0) {
-      // Too small on screen to draw: the tint carries the forest, and no tile is placed.
-      for (const f of this.forests.values()) this.dropMesh(f);
-      this.chosen = null;
-      this.threshold.value = 0;
-      this.share.value = 0;
+      // Too small on screen to draw: the tint carries the forest, and no tile is placed. Trees
+      // still drawn fade out first, within the frame's room.
+      if (this.chosen !== null && this.chosen.trees > room) this.trimTo(room);
+      this.goal = 0;
+      this.show(dtSeconds, off > this.distance);
+      if (this.threshold.value === 0) {
+        for (const f of this.forests.values()) this.dropMesh(f);
+        this.chosen = null;
+      }
       return this.frame(false);
     }
-    const room = Math.max(0, Math.floor(maxTrees));
     const reach = this.distance + MARGIN_M;
     let worked = false;
     let pending = false;
@@ -274,11 +295,27 @@ export class ForestView {
     if (this.chosen !== null && this.chosen.trees > room) this.trimTo(room);
     if (!worked) this.workAhead(target, reach, lodOf);
 
-    // The threshold drawn: as far as screen size and the cap allow here, never past the trees chosen.
-    const allowed = cap === null ? this.threshold.value : cap.here;
-    this.threshold.value = this.chosen === null ? 0 : Math.min(wanted, allowed, this.chosen.limit);
-    this.share.value = Math.min(Math.max(this.threshold.value - RANK_BAND / 2, 0), 1);
+    // The threshold drawn: as far as screen size and the cap allow here, never past the trees
+    // chosen, and nothing where the trees chosen do not reach.
+    const c = this.chosen;
+    const reaches = c !== null && Math.hypot(target.x - c.x, target.z - c.z) <= MARGIN_M;
+    this.goal = reaches ? Math.min(wanted, cap === null ? this.goal : cap.here, c.limit) : 0;
+    this.show(dtSeconds, off > this.distance);
     return this.frame(pending);
+  }
+
+  /**
+   * Moves the threshold drawn towards the goal: at once for still frames (dt Infinity), else at
+   * most at the TREES_RAMP_S rate, after a jump starting again from none. Never past the trees
+   * chosen. Sets the tint's share to match.
+   */
+  private show(dtSeconds: number, jump: boolean): void {
+    const step = ((1 + RANK_BAND) / TREES_RAMP_S) * dtSeconds;
+    const t = jump ? 0 : this.threshold.value;
+    let next = t + Math.min(Math.max(this.goal - t, -step), step);
+    if (this.chosen !== null) next = Math.min(next, this.chosen.limit);
+    this.threshold.value = Math.max(next, 0);
+    this.share.value = Math.min(Math.max(this.threshold.value - RANK_BAND / 2, 0), 1);
   }
 
   /** Counts what is drawn. */

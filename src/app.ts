@@ -203,7 +203,7 @@ export class App {
     let settled = true;
     try {
       for (const cb of this.frameCallbacks) cb(dt);
-      settled = this.render();
+      settled = this.render(dt);
     } catch (e) {
       // The loop stops here: a frame that failed would most likely fail again, every frame.
       // Whoever waits for this frame learns how it went; with nobody waiting, the failure is
@@ -220,10 +220,11 @@ export class App {
   }
 
   /**
-   * Draws a frame; returns false while the scene still has tile work pending (see ForestView). In
-   * still mode such a frame is not drawn, only stepped: the picture is drawn once it is complete.
+   * Draws a frame dt seconds after the previous one; returns false while the scene still has tile
+   * work pending (see ForestView). In still mode such a frame is not drawn, only stepped: the
+   * picture is drawn once it is complete, and shows its final state (no fade in progress).
    */
-  private render(): boolean {
+  private render(dt: number): boolean {
     if (this.contextLost) return true;
     const hf = this.hf;
     const { target, domeRadius } = placeCamera(this.view, this.state, hf);
@@ -238,7 +239,8 @@ export class App {
     const budget = QUALITY[this.quality].budget.triangles;
     const metresPerPixel = (2 * Math.tan((FOV_DEG * Math.PI) / 360) * this.state.distance) / this.renderer.domElement.height;
     const trees = this.forest.update(target, metresPerPixel, (k) => this.terrain.lodOf(k),
-      treesWithin(budget * (1 - OTHER_TRIANGLES_SHARE), ground.triangles + ground.shadowTriangles));
+      treesWithin(budget * (1 - OTHER_TRIANGLES_SHARE), ground.triangles + ground.shadowTriangles),
+      this.still ? Infinity : dt);
     if (this.still && trees.pending) return false;
 
     this.renderer.info.reset();
