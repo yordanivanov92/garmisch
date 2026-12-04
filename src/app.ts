@@ -5,6 +5,8 @@ import {
   NeutralToneMapping, PCFShadowMap, PerspectiveCamera, Scene, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, type CameraState } from './camera/mapCamera';
+import { ForestView, treesWithin } from './forest/forestView';
+import { buildDensityMap } from './forest/placement';
 import { Heightfield } from './geo/heightfield';
 import type { MapMeta } from './geo/projection';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
@@ -16,6 +18,9 @@ import { BASE_DEPTH, TerrainView } from './terrain/terrainView';
 export class DataError extends Error {}
 /** The browser cannot create a WebGL 2 context. */
 export class NoWebGL2Error extends Error {}
+
+/** Share of the triangle budget kept for everything but terrain and trees (sky dome, base block). */
+const OTHER_TRIANGLES_SHARE = 0.03;
 
 /** Near plane as a share of the camera distance, and of the camera's height above the ground. */
 const NEAR_PER_DISTANCE = 0.04;
@@ -42,6 +47,7 @@ export class App {
   private readonly view = new PerspectiveCamera(FOV_DEG, 1, 1, 1000);
   private readonly sky: SkyRig;
   private readonly terrain: TerrainView;
+  private readonly forest: ForestView;
   private readonly still: boolean;
   private readonly gpu: string;
   private quality: Quality;
@@ -84,8 +90,12 @@ export class App {
     this.gpu = gpuName(gl);
 
     this.sky = new SkyRig(this.scene, QUALITY[this.quality].shadowMap);
-    this.terrain = new TerrainView(hf, this.quality);
-    this.scene.add(this.terrain.object);
+    // The forest's density map is a stand-in derived from the terrain until real forest outlines
+    // arrive; the forest view places trees from it and the terrain tints the ground from it.
+    const density = buildDensityMap(hf);
+    this.forest = new ForestView(hf, density, this.quality);
+    this.terrain = new TerrainView(hf, this.quality, { density, fade: this.forest.fade, share: this.forest.share });
+    this.scene.add(this.terrain.object, this.forest.object);
 
     host.appendChild(canvas);
     this.resize();
@@ -123,6 +133,7 @@ export class App {
     if (q === this.quality) return;
     this.quality = q;
     this.terrain.setQuality(q);
+    this.forest.setQuality(q);
     this.sky.setShadowMapSize(QUALITY[q].shadowMap);
     this.resize();
     this.invalidate();
@@ -217,7 +228,12 @@ export class App {
       target, distance: this.state.distance, cameraPosition: this.view.position, domeRadius,
       minY: hf.meta.minElev, maxY: hf.meta.maxElev,
     });
-    this.terrain.update(this.view, this.sky.shadowCamera);
+    const ground = this.terrain.update(this.view, this.sky.shadowCamera);
+    // Trees get what the frame budget leaves after the terrain, up to the quality's tree cap.
+    const budget = QUALITY[this.quality].budget.triangles;
+    const metresPerPixel = (2 * Math.tan((FOV_DEG * Math.PI) / 360) * this.state.distance) / this.renderer.domElement.height;
+    this.forest.update(target, metresPerPixel, (k) => this.terrain.lodOf(k),
+      treesWithin(budget * (1 - OTHER_TRIANGLES_SHARE), ground.triangles + ground.shadowTriangles));
 
     this.renderer.info.reset();
     this.renderer.render(this.scene, this.view);

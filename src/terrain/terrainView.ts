@@ -8,7 +8,7 @@ import {
 import type { Heightfield } from '../geo/heightfield';
 import { QUALITY, type Quality } from '../quality';
 import { buildTileGeometry, lodFor, makeTiles, MAX_LOD, sampleX, sampleZ, TILE_CELLS, type Tile } from './tiles';
-import { createTerrainDepthMaterial, createTerrainMaterial } from './terrainMaterial';
+import { createTerrainDepthMaterial, createTerrainMaterial, type ForestTint } from './terrainMaterial';
 
 /** Triangles in one tile drawn at a level of detail, skirts included. */
 export function tileTriangles(lod: number): number {
@@ -55,6 +55,8 @@ export class TerrainView {
   private readonly tiles: Tile[];
   private readonly spheres: Sphere[];
   private readonly meshes: Mesh[];
+  /** Level of detail each tile was given in the last update, drawn or not. */
+  private readonly lods: number[];
   /** Built tile geometries, keyed by tile index * (MAX_LOD + 1) + lod. */
   private readonly cache = new Map<number, BufferGeometry>();
   private readonly base: Mesh<BufferGeometry, MeshStandardMaterial>;
@@ -63,11 +65,13 @@ export class TerrainView {
   private readonly shadowFrustum = new Frustum();
   private readonly m = new Matrix4();
 
-  constructor(hf: Heightfield, quality: Quality) {
+  /** forest, when given, tints the ground where the forest grows (see createTerrainMaterial). */
+  constructor(hf: Heightfield, quality: Quality, forest: ForestTint | null = null) {
     this.hf = hf;
     this.lodD0 = QUALITY[quality].lodD0;
-    this.material = createTerrainMaterial(hf);
+    this.material = createTerrainMaterial(hf, forest);
     this.tiles = makeTiles(hf);
+    this.lods = this.tiles.map(() => MAX_LOD);
     this.spheres = this.tiles.map((t) => new Sphere(new Vector3(t.cx, (t.minY + t.maxY) / 2, t.cz), t.radius));
     this.meshes = this.tiles.map((t) => {
       const mesh = new Mesh(new BufferGeometry(), this.material);
@@ -106,6 +110,7 @@ export class TerrainView {
     this.spheres.forEach((sphere, k) => {
       const mesh = this.meshes[k];
       const lod = lodFor(eye.distanceTo(sphere.center), this.lodD0);
+      this.lods[k] = lod;
       const inView = this.frustum.intersectsSphere(sphere);
       const casts = shadowCamera !== null && lod <= MAX_SHADOW_LOD && this.shadowFrustum.intersectsSphere(sphere);
       mesh.visible = inView || casts;
@@ -116,6 +121,11 @@ export class TerrainView {
       if (casts) { out.shadowTiles++; out.shadowTriangles += tileTriangles(lod); }
     });
     return out;
+  }
+
+  /** Level of detail of tile k (in makeTiles order) as of the last update, whether or not it is drawn. */
+  lodOf(k: number): number {
+    return this.lods[k];
   }
 
   dispose(): void {

@@ -88,6 +88,46 @@ export function lodFor(distance: number, d0: number): number {
   return lod;
 }
 
+/**
+ * The surface of a tile as drawn at a level of detail, at world (x, z): the height of the triangle
+ * of buildTileGeometry's grid that holds the point, and the steepness of that triangle (rise over
+ * run). Points outside the tile are clamped onto its edge.
+ */
+export function surfaceAt(hf: Heightfield, tile: Tile, lod: number, x: number, z: number): { y: number; gradient: number } {
+  const n = TILE_CELLS >> lod;
+  const step = 1 << lod;
+  const pitch = step * hf.meta.mPerPx;
+  const c = clamp(Math.floor((x - sampleX(hf, tile.i0)) / pitch), 0, n - 1);
+  const r = clamp(Math.floor((z - sampleZ(hf, tile.j0)) / pitch), 0, n - 1);
+  const ia = tile.i0 + c * step;
+  const ja = tile.j0 + r * step;
+  const xa = sampleX(hf, ia);
+  const xe = sampleX(hf, ia + step);
+  const za = sampleZ(hf, ja);
+  const zb = sampleZ(hf, ja + step);
+  const u = clamp((x - xa) / (xe - xa), 0, 1);
+  const v = clamp((z - za) / (zb - za), 0, 1);
+  // The quad's corners as buildTileGeometry names them: a north-west, e north-east, b south-west,
+  // d south-east. Its two triangles (a, b, e) and (e, b, d) meet along the diagonal from e to b.
+  const ha = hf.cell(ia, ja);
+  const he = hf.cell(ia + step, ja);
+  const hb = hf.cell(ia, ja + step);
+  const hd = hf.cell(ia + step, ja + step);
+  let y: number;
+  let dhdu: number;
+  let dhdv: number;
+  if (u + v <= 1) {
+    dhdu = he - ha;
+    dhdv = hb - ha;
+    y = ha + dhdu * u + dhdv * v;
+  } else {
+    dhdu = hd - hb;
+    dhdv = hd - he;
+    y = hd - dhdu * (1 - u) - dhdv * (1 - v);
+  }
+  return { y, gradient: Math.hypot(dhdu / (xe - xa), dhdv / (zb - za)) };
+}
+
 /** Writes the unit surface normal at sample (i, j), from central differences on the full-resolution field. */
 function writeNormal(hf: Heightfield, i: number, j: number, out: Float32Array, o: number): void {
   const { W, H, mPerPx } = hf.meta;

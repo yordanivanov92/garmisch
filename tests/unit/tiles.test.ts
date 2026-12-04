@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { buildTileGeometry, lodFor, makeTiles, MAX_LOD, TILE_CELLS, type Tile } from '../../src/terrain/tiles';
+import { buildTileGeometry, lodFor, makeTiles, MAX_LOD, sampleX, sampleZ, surfaceAt, TILE_CELLS, type Tile } from '../../src/terrain/tiles';
 import { hf, meta } from './terrain';
 
 const tiles = makeTiles(hf);
@@ -194,4 +194,35 @@ test('skirt triangles face out of the tile', () => {
       expect(nx * ox + nz * oz).toBeGreaterThan(0);
     }
   });
+});
+
+test('surfaceAt follows the triangles of the tile geometry at each level of detail', () => {
+  for (const tile of [tiles[9], last]) {
+    for (let lod = 0; lod <= MAX_LOD; lod++) {
+      const g = buildTileGeometry(hf, tile, lod);
+      const pos = g.getAttribute('position');
+      const index = g.index!;
+      const n = TILE_CELLS >> lod;
+      // Every 37th surface triangle: its corners and its centroid lie on surfaceAt, and the slope matches its plane.
+      for (let t = 0; t < 2 * n * n; t += 37) {
+        const v = [0, 1, 2].map((k) => index.getX(3 * t + k));
+        const p = v.map((i) => ({ x: pos.getX(i), y: pos.getY(i), z: pos.getZ(i) }));
+        const c = { x: (p[0].x + p[1].x + p[2].x) / 3, y: (p[0].y + p[1].y + p[2].y) / 3, z: (p[0].z + p[1].z + p[2].z) / 3 };
+        for (const q of [...p, c]) expect(surfaceAt(hf, tile, lod, q.x, q.z).y).toBeCloseTo(q.y, 2);
+        const ux = p[1].x - p[0].x; const uy = p[1].y - p[0].y; const uz = p[1].z - p[0].z;
+        const wx = p[2].x - p[0].x; const wy = p[2].y - p[0].y; const wz = p[2].z - p[0].z;
+        const nx = uy * wz - uz * wy; const ny = uz * wx - ux * wz; const nz = ux * wy - uy * wx;
+        expect(surfaceAt(hf, tile, lod, c.x, c.z).gradient).toBeCloseTo(Math.hypot(nx, nz) / Math.abs(ny), 3);
+      }
+    }
+  }
+});
+
+test('surfaceAt matches the full-resolution heightfield at lod 0 sample centres', () => {
+  const tile = tiles[20];
+  for (const [di, dj] of [[0, 0], [17, 200], [255, 3], [128, 128]]) {
+    const x = sampleX(hf, tile.i0 + di);
+    const z = sampleZ(hf, tile.j0 + dj);
+    expect(surfaceAt(hf, tile, 0, x, z).y).toBeCloseTo(hf.heightAt(x, z), 3);
+  }
 });

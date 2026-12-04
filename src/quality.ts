@@ -11,9 +11,12 @@ export interface QualityPreset {
    * terrain, shadow pass included, stays within about 40% of the triangle budget in every preset.
    */
   lodD0: number;
-  /** Most trees drawn at once. */
+  /**
+   * Most trees drawn at once; past it the forest thins out evenly. Tuned so that trees, each also
+   * drawn into the shadow map, take at most half the triangle budget.
+   */
   treeCap: number;
-  /** Trees further than this many metres from the camera are not drawn. */
+  /** Trees further than this many metres from the camera target are not drawn; they shrink away over the last 45%, each tree at its own distance. */
   treeDistance: number;
   /** Post-processing on or off. */
   post: boolean;
@@ -22,11 +25,11 @@ export interface QualityPreset {
 }
 
 export const QUALITY: Record<Quality, QualityPreset> = {
-  low: { maxPixels: 1_200_000, shadowMap: 1024, lodD0: 1000, treeCap: 20_000, treeDistance: 2500, post: false,
+  low: { maxPixels: 1_200_000, shadowMap: 1024, lodD0: 1000, treeCap: 5800, treeDistance: 1600, post: false,
     budget: { triangles: 420_000, calls: 70 } },
-  medium: { maxPixels: 2_500_000, shadowMap: 2048, lodD0: 1800, treeCap: 60_000, treeDistance: 4000, post: true,
+  medium: { maxPixels: 2_500_000, shadowMap: 2048, lodD0: 1800, treeCap: 14_500, treeDistance: 2000, post: true,
     budget: { triangles: 1_050_000, calls: 105 } },
-  high: { maxPixels: 4_000_000, shadowMap: 4096, lodD0: 2400, treeCap: 140_000, treeDistance: 7000, post: true,
+  high: { maxPixels: 4_000_000, shadowMap: 4096, lodD0: 2400, treeCap: 29_000, treeDistance: 3000, post: true,
     budget: { triangles: 2_100_000, calls: 150 } },
 };
 

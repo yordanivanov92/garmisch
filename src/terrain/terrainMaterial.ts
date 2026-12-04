@@ -3,9 +3,36 @@
  * per pixel in world space. Normals and sky openness come from a texture of the full-resolution
  * heightfield, so lighting and the snow-rock split keep their detail on coarse levels of detail.
  * Snow covers everything below the rock onset; steep faces show rock with soft, irregular strata.
+ * Forest ground is tinted from the forest density map: lightly where trees are drawn (the shaded
+ * floor between them), strongly further out where the tint stands in for the trees themselves.
  */
-import { Color, DataTexture, LinearFilter, LinearMipmapLinearFilter, MeshDepthMaterial, MeshStandardMaterial, RGBAFormat, UnsignedByteType, Vector4 } from 'three';
+import {
+  Color, DataTexture, LinearFilter, LinearMipmapLinearFilter, MeshDepthMaterial, MeshStandardMaterial, RedFormat, RGBAFormat,
+  UnsignedByteType, Vector4,
+} from 'three';
+import type { DensityMap } from '../forest/placement';
 import type { Heightfield } from '../geo/heightfield';
+
+/** What the terrain needs to tint forest ground; the fade and share are driven by the forest view each frame. */
+export interface ForestTint {
+  density: DensityMap;
+  /** Centre x and z of the trees drawn, and the inner and outer radius in metres over which they fade out. */
+  fade: { value: Vector4 };
+  /** Share of the forest drawn as trees inside the fade: 1 all of it, 0 none. */
+  share: { value: number };
+}
+
+/**
+ * How much of the ground colour full forest replaces: where trees stand in front of it, only
+ * the floor shows between them; where they are not drawn, the tint is the forest canopy seen from afar.
+ */
+const FOREST_FLOOR_STRENGTH = 0.55;
+const FOREST_CANOPY_STRENGTH = 0.88;
+/** The floor between drawn trees shows as such out to the near distance and as canopy beyond the far one, in metres from the eye. */
+const FOREST_FLOOR_NEAR_M = 700;
+const FOREST_FLOOR_FAR_M = 3000;
+/** Share of the sunlight full forest cover keeps off the ground. */
+const FOREST_SHADE = 0.45;
 
 /** Least share of the sky light that reaches the deepest gullies. */
 const MIN_OPENNESS = 0.55;
@@ -17,6 +44,12 @@ uniform vec3 uSnowA;
 uniform vec3 uSnowB;
 uniform vec3 uRockA;
 uniform vec3 uRockB;
+uniform sampler2D uForestDensity;
+uniform vec4 uForestFade; // centre x, centre z, inner radius, outer radius
+uniform float uForestShare;
+uniform vec3 uForestFloor;
+uniform vec3 uForestCanopy;
+uniform vec3 uForestCanopySnow;
 varying vec3 vTerrainPos;
 
 float terrainHash(vec2 p) {
@@ -70,6 +103,39 @@ vec3 terrainColour(vec3 n) {
   vec3 rockColour = mix(uRockA, uRockB, smoothstep(0.15, 0.85, shade));
 
   return mix(snow, rockColour, rock);
+}
+
+// Forest cover of the ground here, in [0, 1]: the density map, kept off cliffs (its 52 m cells
+// would otherwise spill onto steep pixels), firmed up so forest edges read as edges, and frayed
+// a little so they do not run as smooth curves.
+float forestCover(vec3 n) {
+  float slopeDeg = degrees(acos(clamp(n.y, 0.0, 1.0)));
+  float density = texture2D(uForestDensity, (vTerrainPos.xz - uMapRect.xy) * uMapRect.zw).r;
+  density += 0.12 * (terrainNoise(vTerrainPos.xz / 35.0) - 0.5);
+  return smoothstep(0.05, 0.45, density) * (1.0 - smoothstep(36.0, 40.0, slopeDeg));
+}
+
+// The forest canopy seen from afar: dark crowns with some snow on them, mottled gently so large
+// woods are not flat paint. The mottling evens out where a pixel spans tens of metres.
+vec3 forestCanopy() {
+  float mottle = terrainFbm(vTerrainPos.xz / 60.0);
+  mottle = mix(mottle, 0.5, smoothstep(10.0, 30.0, length(fwidth(vTerrainPos.xz))));
+  return mix(uForestCanopy, uForestCanopySnow, 0.03 + 0.12 * mottle);
+}
+
+// Ground colour with forest cover on it. Inside the fade the trees are drawn and the ground shows
+// their floor: shaded snow close up, turning to canopy further out where the trees shrink on
+// screen and stop covering it. Outside the fade, the canopy alone. The two blend over the same
+// ring the trees shrink away in.
+vec3 forestTint(vec3 ground, float cover) {
+  float far = smoothstep(uForestFade.z, uForestFade.w, distance(vTerrainPos.xz, uForestFade.xy));
+  float trees = (1.0 - far) * uForestShare;
+  float close = 1.0 - smoothstep(${FOREST_FLOOR_NEAR_M.toFixed(1)}, ${FOREST_FLOOR_FAR_M.toFixed(1)}, distance(vTerrainPos, cameraPosition));
+  vec3 canopy = forestCanopy();
+  vec3 floorColour = mix(canopy, uForestFloor, close);
+  float floorAmount = mix(${FOREST_CANOPY_STRENGTH.toFixed(3)}, ${FOREST_FLOOR_STRENGTH.toFixed(3)}, close);
+  float amount = cover * mix(${FOREST_CANOPY_STRENGTH.toFixed(3)}, floorAmount, trees);
+  return mix(ground, mix(canopy, floorColour, trees), amount);
 }
 `;
 
@@ -138,12 +204,31 @@ function buildSurfaceTexture(hf: Heightfield): DataTexture {
 }
 
 /**
- * Creates the terrain material for this heightfield. Geometry is read as world space through
- * modelMatrix and needs a float attribute `skirt`: metres below the surface, 0 on the surface.
+ * Forest density as a texture over the map, one texel per density cell, sampled with the same
+ * map rectangle as the surface texture. Without a forest, a single empty texel.
  */
-export function createTerrainMaterial(hf: Heightfield): MeshStandardMaterial {
+function buildDensityTexture(density: DensityMap | null): DataTexture {
+  const tex = density
+    ? new DataTexture(density.data, density.width, density.height, RedFormat, UnsignedByteType)
+    : new DataTexture(new Uint8Array(1), 1, 1, RedFormat, UnsignedByteType);
+  tex.unpackAlignment = 1;
+  tex.magFilter = LinearFilter;
+  tex.minFilter = LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Creates the terrain material for this heightfield, with forest ground tinted when a forest is
+ * given. Geometry is read as world space through modelMatrix and needs a float attribute `skirt`:
+ * metres below the surface, 0 on the surface.
+ */
+export function createTerrainMaterial(hf: Heightfield, forest: ForestTint | null = null): MeshStandardMaterial {
   const material = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0, dithering: true });
   const surface = buildSurfaceTexture(hf);
+  const density = buildDensityTexture(forest?.density ?? null);
   const { sizeX, sizeZ } = hf.proj;
   const uniforms = {
     uSurface: { value: surface },
@@ -152,6 +237,12 @@ export function createTerrainMaterial(hf: Heightfield): MeshStandardMaterial {
     uSnowB: { value: new Color('#e2eefc') },
     uRockA: { value: new Color('#767074') },
     uRockB: { value: new Color('#968a80') },
+    uForestDensity: { value: density },
+    uForestFade: forest?.fade ?? { value: new Vector4(0, 0, 0, 0) },
+    uForestShare: forest?.share ?? { value: 0 },
+    uForestFloor: { value: new Color('#7d8f8c') },
+    uForestCanopy: { value: new Color('#1a3b22') },
+    uForestCanopySnow: { value: new Color('#c9d4dc') },
   };
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
@@ -163,12 +254,13 @@ export function createTerrainMaterial(hf: Heightfield): MeshStandardMaterial {
       .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n#ifdef USE_SHADOWMAP\nworldPosition.y += skirt;\n#endif');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${PARS}`)
-      .replace('#include <color_fragment>', '#include <color_fragment>\nvec4 terrainS = terrainSurface();\nvec3 terrainN = terrainS.xyz;\ndiffuseColor.rgb *= terrainColour(terrainN);')
+      .replace('#include <color_fragment>', '#include <color_fragment>\nvec4 terrainS = terrainSurface();\nvec3 terrainN = terrainS.xyz;\nfloat terrainCover = forestCover(terrainN);\ndiffuseColor.rgb *= forestTint(terrainColour(terrainN), terrainCover);')
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize((viewMatrix * vec4(terrainN, 0.0)).xyz);')
-      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= terrainS.w;');
+      // Forest shades its floor from the sun; open ground and the canopy tint far away alike.
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= terrainS.w;\nreflectedLight.directDiffuse *= 1.0 - ${FOREST_SHADE.toFixed(3)} * terrainCover;`);
   };
   material.customProgramCacheKey = () => 'garmisch-terrain';
-  material.addEventListener('dispose', () => surface.dispose());
+  material.addEventListener('dispose', () => { surface.dispose(); density.dispose(); });
   return material;
 }
 
