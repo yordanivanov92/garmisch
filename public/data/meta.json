@@ -1,0 +1,12 @@
+{
+  "W": 1536,
+  "H": 1792,
+  "lonW": 10.9423828125,
+  "lonE": 11.2060546875,
+  "latN": 47.576525713746214,
+  "latS": 47.36859434521338,
+  "mPerPx": 12.916173131535267,
+  "minElev": 640.4,
+  "maxElev": 2954.1,
+  "source": "Mapzen Terrain Tiles (AWS Open Data), zoom 13"
+}
