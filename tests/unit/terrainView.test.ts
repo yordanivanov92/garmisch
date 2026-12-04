@@ -72,12 +72,16 @@ test('terrain and forest together stay within the whole-frame budget in every pr
           // As the app does it: ground metres per pixel at the target, and the room the terrain leaves.
           const mpp = (2 * Math.tan((32 * Math.PI) / 360) * f.distance) / HEIGHT_PX.get(aspect)!;
           const room = treesWithin(QUALITY[q].budget.triangles * 0.97, f.triangles + f.shadowTriangles);
-          const trees = forest.update(f.target, mpp, (k) => view.lodOf(k), room);
           const label = `${q} ${name} ${aspect} ${date.toISOString()}`;
-          expect(f.triangles + f.shadowTriangles + trees.triangles + trees.shadowTriangles, label)
-            .toBeLessThanOrEqual(QUALITY[q].budget.triangles);
-          // Terrain tiles and tree meshes in both passes, the base block and the sky dome.
-          expect(f.tiles + f.shadowTiles + 2 + trees.meshes + trees.casters, label).toBeLessThanOrEqual(QUALITY[q].budget.calls);
+          // Every frame counts, those drawn while tile work is pending too.
+          for (let step = 0; step < 200; step++) {
+            const trees = forest.update(f.target, mpp, (k) => view.lodOf(k), room);
+            expect(f.triangles + f.shadowTriangles + trees.triangles + trees.shadowTriangles, label)
+              .toBeLessThanOrEqual(QUALITY[q].budget.triangles);
+            // Terrain tiles and tree meshes in both passes, the base block and the sky dome.
+            expect(f.tiles + f.shadowTiles + 2 + trees.meshes + trees.casters, label).toBeLessThanOrEqual(QUALITY[q].budget.calls);
+            if (!trees.pending) break;
+          }
         }
       }
     }
@@ -94,9 +98,12 @@ test('the forest alone, wherever the camera is, takes at most half the triangle 
     let most = 0;
     for (let x = -hf.proj.sizeX / 2; x <= hf.proj.sizeX / 2; x += 800) {
       for (let z = -hf.proj.sizeZ / 2; z <= hf.proj.sizeZ / 2; z += 800) {
-        const trees = forest.update({ x, z }, 1, () => 2);
-        expect(trees.trees).toBeLessThanOrEqual(QUALITY[q].treeCap);
-        most = Math.max(most, trees.meshes + trees.casters);
+        for (let step = 0; step < 200; step++) {
+          const trees = forest.update({ x, z }, 1, () => 2);
+          expect(trees.trees).toBeLessThanOrEqual(QUALITY[q].treeCap);
+          most = Math.max(most, trees.meshes + trees.casters);
+          if (!trees.pending) break;
+        }
       }
     }
     expect(most).toBeLessThanOrEqual(0.3 * QUALITY[q].budget.calls);

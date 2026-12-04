@@ -4,7 +4,9 @@
  * when more than treeCap trees would be drawn, or trees grow too small on screen, the forest thins
  * out evenly everywhere, each thinned tree shrinking away rather than vanishing. How far it thins
  * changes smoothly as the camera moves, so panning never makes trees pop. Trees stand on the
- * terrain as drawn at its current level of detail, sunk on slopes so no edge floats.
+ * terrain as drawn at its current level of detail, sunk on slopes so no edge floats. Tiles are
+ * placed and grounded one per update, ahead of the camera where it can; nothing is placed while
+ * trees are too small on screen to draw.
  */
 import {
   BufferAttribute, BufferGeometry, Color, DoubleSide, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedMesh,
@@ -50,6 +52,15 @@ const RANK_BINS = 512;
 const CAP_GRID_M = 100;
 /** Trees ranked up to this far above the current threshold are chosen ahead, at zero size, so zooming in grows them smoothly. */
 const RANK_AHEAD = 0.03;
+/**
+ * How much further than the trees' own reach the cap looks: a corner of the target's grid cell lies
+ * up to a cell diagonal away, and counts trees a further diagonal out.
+ */
+const CAP_REACH_M = 2 * CAP_GRID_M * Math.SQRT2;
+/** When an update has no other tile work, it places or grounds a tile this far beyond what is needed, ahead of a moving camera. */
+const AHEAD_M = 1000;
+/** Placed tiles this far beyond what is placed ahead are let go. */
+const RELEASE_M = 4000;
 
 /** Tree tiers, bottom to top, for a tree 1 m tall: base and tip height, base radius, colour. */
 const TIERS = [
@@ -67,6 +78,12 @@ export interface ForestFrame {
   meshes: number; trees: number; triangles: number;
   /** Tile meshes and triangles drawn into the shadow map (an upper bound, as for the view). */
   casters: number; shadowTriangles: number;
+  /**
+   * Tile work is still needed before the forest is complete here: tiles to place or to ground on a
+   * changed level of detail, done one tile per update. Until then the trees chosen before are kept
+   * (none at first, the terrain's tint showing the forest), thinned if the frame's room requires.
+   */
+  pending: boolean;
 }
 
 /** Most trees, each drawn in the view and into the shadow map, that fit in a triangle budget of which others are already taken. */
@@ -201,30 +218,72 @@ export class ForestView {
    * screen pixel spans at the target. lodOf: the level of detail each terrain tile (makeTiles
    * order) is drawn at, so trees stand on the drawn surface. maxTrees: most trees the frame has
    * room for, if fewer than the quality's tree cap.
+   *
+   * Placing a tile's trees or grounding them on a level of detail takes several milliseconds, so
+   * each update does at most one such tile job: first what the trees here need, otherwise a tile
+   * ahead. The frame says whether needed work remains (pending).
    */
   update(target: { x: number; z: number }, metresPerPixel: number, lodOf: (k: number) => number, maxTrees = Infinity): ForestFrame {
     const inner = this.distance * (1 - FADE_SHARE);
     this.fade.value.set(target.x, target.z, inner, this.distance);
     const wanted = (1 - smoothstep(TREES_FULL_MPP, TREES_NONE_MPP, metresPerPixel)) * (1 + RANK_BAND);
+    if (wanted === 0) {
+      // Too small on screen to draw: the tint carries the forest, and no tile is placed.
+      for (const f of this.forests.values()) this.dropMesh(f);
+      this.chosen = null;
+      this.threshold.value = 0;
+      this.share.value = 0;
+      return this.frame(false);
+    }
     const room = Math.max(0, Math.floor(maxTrees));
-    const cap = this.capAt(target);
+    const reach = this.distance + MARGIN_M;
+    let worked = false;
+    let pending = false;
+    let cap: { cell: number; here: number; most: number } | null = null;
+
+    // The cap here counts every tree within reach of the corners of the target's cell.
+    const unplaced = this.tilesWithin(target, reach + CAP_REACH_M).filter((k) => !this.forests.has(k));
+    if (unplaced.length > 0) {
+      this.forestOf(this.nearest(unplaced, target));
+      worked = true;
+      pending = unplaced.length > 1;
+    }
+    if (!pending) {
+      cap = this.capAt(target);
+      const c = this.chosen;
+      let stale = c === null || c.cell !== cap.cell
+        || Math.hypot(target.x - c.x, target.z - c.z) > MARGIN_M / 2
+        || (Math.min(wanted, cap.here) > c.limit + 1e-9 && !c.roomBound) || wanted < c.wanted - 2 * RANK_AHEAD
+        // Over the room this frame leaves, or held back by a room that has since grown well.
+        || c.trees > room || (c.room < this.cap && room > c.room * 1.1);
+      // A tile whose terrain changed level of detail needs its trees put back on the ground.
+      for (const [k, f] of this.forests) if (f.mesh !== null && f.lod !== lodOf(k)) stale = true;
+      if (stale) {
+        const ungrounded = this.tilesWithin(target, reach).filter((k) => !this.grounded(k, lodOf(k)));
+        if (ungrounded.length > 0 && !worked) {
+          const k = this.nearest(ungrounded, target);
+          this.basesOf(k, lodOf(k));
+          worked = true;
+          ungrounded.splice(ungrounded.indexOf(k), 1);
+        }
+        if (ungrounded.length === 0) this.choose(target, wanted, cap, room, lodOf);
+        else pending = true;
+      }
+    }
+    // Meanwhile the trees chosen before stay, within the room this frame leaves.
+    if (this.chosen !== null && this.chosen.trees > room) this.trimTo(room);
+    if (!worked) this.workAhead(target, reach, lodOf);
+
     // The threshold drawn: as far as screen size and the cap allow here, never past the trees chosen.
-    const desired = Math.min(wanted, cap.here);
-
-    const c = this.chosen;
-    let stale = c === null || c.cell !== cap.cell
-      || Math.hypot(target.x - c.x, target.z - c.z) > MARGIN_M / 2
-      || (desired > c.limit + 1e-9 && !c.roomBound) || wanted < c.wanted - 2 * RANK_AHEAD
-      // Over the room this frame leaves, or held back by a room that has since grown well.
-      || c.trees > room || (c.room < this.cap && room > c.room * 1.1);
-    // A tile whose terrain changed level of detail needs its trees put back on the ground.
-    for (const [k, f] of this.forests) if (f.mesh !== null && f.lod !== lodOf(k)) stale = true;
-    if (stale) this.choose(target, wanted, cap, room, lodOf);
-
-    this.threshold.value = Math.min(desired, this.chosen!.limit);
+    const allowed = cap === null ? this.threshold.value : cap.here;
+    this.threshold.value = this.chosen === null ? 0 : Math.min(wanted, allowed, this.chosen.limit);
     this.share.value = Math.min(Math.max(this.threshold.value - RANK_BAND / 2, 0), 1);
+    return this.frame(pending);
+  }
 
-    const out: ForestFrame = { meshes: 0, trees: 0, triangles: 0, casters: 0, shadowTriangles: 0 };
+  /** Counts what is drawn. */
+  private frame(pending: boolean): ForestFrame {
+    const out: ForestFrame = { meshes: 0, trees: 0, triangles: 0, casters: 0, shadowTriangles: 0, pending };
     for (const f of this.forests.values()) {
       if (f.mesh === null) continue;
       out.meshes++;
@@ -234,6 +293,69 @@ export class ForestView {
     out.triangles = out.trees * TREE_TRIANGLES;
     out.shadowTriangles = out.triangles;
     return out;
+  }
+
+  /**
+   * One tile job ahead of a moving camera, if any is left: place the nearest unplaced tile within
+   * AHEAD_M of what is needed, or else ground the nearest placed one in reach of that on its tile's
+   * level of detail.
+   */
+  private workAhead(target: { x: number; z: number }, reach: number, lodOf: (k: number) => number): void {
+    const near = this.tilesWithin(target, reach + CAP_REACH_M + AHEAD_M);
+    const unplaced = near.filter((k) => !this.forests.has(k));
+    if (unplaced.length > 0) {
+      this.forestOf(this.nearest(unplaced, target));
+      return;
+    }
+    const ungrounded = this.tilesWithin(target, reach + AHEAD_M).filter((k) => !this.grounded(k, lodOf(k)));
+    if (ungrounded.length > 0) {
+      const k = this.nearest(ungrounded, target);
+      this.basesOf(k, lodOf(k));
+    }
+  }
+
+  /** Whether tile k is placed and its trees grounded on level of detail lod (a tile without trees needs neither). */
+  private grounded(k: number, lod: number): boolean {
+    const f = this.forests.get(k);
+    return f !== undefined && (f.count === 0 || f.bases.has(lod));
+  }
+
+  /** Of these tiles, the one whose ground is nearest p. */
+  private nearest(tiles: number[], p: { x: number; z: number }): number {
+    let best = tiles[0];
+    let bestD = Infinity;
+    for (const k of tiles) {
+      const d = this.footprintDistance(this.tiles[k], p);
+      if (d < bestD) { bestD = d; best = k; }
+    }
+    return best;
+  }
+
+  /**
+   * Thins the trees chosen to at most most, without choosing again: each mesh holds its trees in
+   * rank order, so the trees ranked below one threshold are a prefix of every mesh.
+   */
+  private trimTo(most: number): void {
+    const meshes = [...this.forests.values()].flatMap((f) => (f.mesh === null ? [] : [f.mesh]));
+    const bins = new Uint32Array(RANK_BINS);
+    for (const m of meshes) {
+      const col = m.instanceColor!.array;
+      for (let i = 0; i < m.count; i++) bins[Math.min(Math.floor(col[i * 3] * RANK_BINS), RANK_BINS - 1)]++;
+    }
+    let t = 1 + RANK_BAND;
+    for (let b = 0, total = 0; b < RANK_BINS; b++) {
+      total += bins[b];
+      if (total > most) { t = b / RANK_BINS; break; }
+    }
+    let trees = 0;
+    for (const m of meshes) {
+      const col = m.instanceColor!.array;
+      let n = 0;
+      while (n < m.count && col[n * 3] < t) n++;
+      m.count = n;
+      trees += n;
+    }
+    this.chosen = { ...this.chosen!, limit: Math.min(this.chosen!.limit, t), roomBound: true, room: most, trees };
   }
 
   dispose(): void {
@@ -264,6 +386,10 @@ export class ForestView {
 
     const keep = new Set(near);
     for (const [k, f] of this.forests) if (!keep.has(k)) this.dropMesh(f);
+    // Placed tiles well behind a moving camera are let go.
+    for (const k of [...this.forests.keys()]) {
+      if (this.footprintDistance(this.tiles[k], target) > reach + CAP_REACH_M + AHEAD_M + RELEASE_M) this.forests.delete(k);
+    }
     let trees = 0;
     for (const k of near) trees += this.write(k, target, reach, limit, lodOf(k));
     this.chosen = { x: target.x, z: target.z, cell: cap.cell, limit, wanted, room, roomBound, trees };
