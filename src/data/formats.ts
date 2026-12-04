@@ -1,0 +1,103 @@
+// The contract between the data bake (Plan 2A) and the app (Plan 2B). Types and constants only.
+// World: metres; x east, y up, z south; x = E − originE, z = originN − N (ETRS89 / UTM 32N). Binaries are little-endian.
+// ".zl" files are zlib streams (RFC 1950): Node zlib.inflateSync, browser DecompressionStream('deflate').
+export interface MapMeta {               // public/data/map.json
+  format: 'garmisch-map-2';
+  W: number; H: number; mPerPx: number;  // logic grid; real map 2048 x 2560 cells of 10 m
+  originE: number; originN: number;      // UTM of world (0, 0), the map centre; real map 656240, 5259800
+  utmZone: 32;
+  minElev: number; maxElev: number;      // metres, over the core samples of all level-2 and level-3 tiles
+  source: string;                        // one line naming the elevation sources
+}
+// terrain/logic.bin: W*H u16 decimetres, row-major from the north-west. Cell (i, j) covers
+// x ∈ [i*mPerPx − W*mPerPx/2, +mPerPx), z likewise; value = mean height over the cell.
+export const TILE_CELLS = 256;
+export const TILE_SAMPLES = 259;          // 257 corner-inclusive samples + one apron sample each side
+export const TERRAIN_LEVELS = 4;          // levels 0..3
+export const ROOT_SPACING = 20;           // metres between samples at level 0
+export const MASK_LEVELS = 3;             // masks exist for levels 0..2
+export const MASK_SAMPLES = 258;          // 256 pixels + one apron pixel each side
+export const SDF_UNIT = 0.25;             // metres per mask distance step
+export const SDF_ZERO = 128;
+export const CHUNK_SIZE = 1280;           // buildings and trees are chunked on the level-2 tile grid
+export const levelSpacing = (level: number): number => ROOT_SPACING / 2 ** level;    // 20, 10, 5, 2.5
+export const tileSize = (level: number): number => TILE_CELLS * levelSpacing(level);  // 5120, 2560, 1280, 640
+export const tileKey = (tx: number, tz: number): string => `${tx}_${tz}`;
+export interface TerrainIndex {          // public/data/terrain/index.json
+  format: 'garmisch-terrain-1';
+  grid: { level: number; cols: number; rows: number }[];   // tile grid covering the map, per level
+  tiles: TerrainTileEntry[];                                // one entry per tile file, sorted by level, tz, tx
+  detailAreas: DetailArea[];
+}
+/** [level, tx, tz, minDm, maxDm, hasMask]; min/max over the 257 x 257 core; hasMask is always 0 at level 3. */
+export type TerrainTileEntry = [number, number, number, number, number, 0 | 1];
+export type DetailAreaName = 'classic' | 'zugspitze' | 'farchant';
+/** Level-3 tiles exist exactly as the children of these inclusive level-2 ranges [tx0, tz0, tx1, tz1]. */
+export interface DetailArea { name: DetailAreaName; l2: [number, number, number, number] }
+// terrain/{level}/{tx}_{tz}.bin: TILE_SAMPLES² u16 decimetres (rounded half up). Sample (c, r), c, r ∈ [−1, 257], is at
+//   index (r+1)*TILE_SAMPLES + (c+1) and lies at x = −W*mPerPx/2 + tx*tileSize(level) + c*levelSpacing(level), z likewise.
+//   Column 256 of tile tx is column 0 of tile tx+1 (rows likewise); apron column 257 equals the neighbour's column 1,
+//   apron column −1 the neighbour's column 255; outside the map an apron repeats the nearest edge sample.
+// terrain/{level}/{tx}_{tz}.mask.zl (levels 0..2, iff hasMask = 1): zlib of MASK_SAMPLES² x 4 bytes. Pixel (c, r),
+//   c, r ∈ [−1, 256], at index (r+1)*MASK_SAMPLES + (c+1), is the square of side s = levelSpacing(level) centred at
+//   x = x0 + (c + 0.5)*s, z likewise (x0, z0 = the tile's north-west corner). Bytes [paintId & 255, paintId >> 8, sdfSnow, sdfInfra];
+//   sdf = clamp(round(d / SDF_UNIT) + SDF_ZERO, 0, 255), d = signed distance in metres from the pixel centre to the edge of the
+//   union of snow paint (kinds piste, nordic) resp. infrastructure paint (all other kinds), positive inside. paintId = the entry
+//   on top at the pixel, 0 = none; it is also set on pixels up to 0.75*s outside an edge, so edge fragments find an id.
+// landcover.zl: zlib of W*H*2 bytes on the logic grid: [forest 0..255, builtUp 0..255] per cell.
+export type Difficulty = 'novice' | 'easy' | 'intermediate' | 'advanced' | 'expert' | 'freeride' | 'unknown';
+export type LiftType = 'cable_car' | 'gondola' | 'mixed_lift' | 'chair_lift' | 'drag_lift' | 't-bar' | 'j-bar' | 'platter'
+  | 'rope_tow' | 'magic_carpet' | 'funicular';
+export type PaintKind = 'none' | 'piste' | 'nordic' | 'road_major' | 'road_minor' | 'railway' | 'lake' | 'river' | 'parking';
+/** Mid-span cable sag as a share of the span. The bake checks clearance with it; the app draws with it. */
+export const CABLE_SAG: Record<LiftType, number> = { cable_car: 0.03, gondola: 0.02, mixed_lift: 0.02, chair_lift: 0.02,
+  drag_lift: 0.01, 't-bar': 0.01, 'j-bar': 0.01, platter: 0.01, rope_tow: 0, magic_carpet: 0, funicular: 0 };
+export type Line3 = number[];            // flat [x, y, z, x, y, z, ...], 0.1 m precision
+export interface MapFeatures {           // public/data/features.json
+  format: 'garmisch-features-1';
+  osmTimestamp: string;                  // timestamp_osm_base of the frozen extract
+  pistes: Piste[]; segments: PisteSegment[]; nordic: NordicTrack[]; lifts: Lift[]; stations: Station[];
+  pois: Poi[]; peaks: Peak[]; places: Place[]; carParks: CarPark[]; waters: WaterLabel[];
+  paint: PaintEntry[];                   // index = paint id; paint[0] = { kind: 'none', ref: null }
+}
+export interface Piste { id: string; name: string; ref: string | null; difficulty: Difficulty; segments: number[];
+  lengthM: number; dropM: number; topY: number; bottomY: number; label: [number, number, number];
+  groomed: boolean; snowmaking: boolean }
+export interface PisteSegment { pisteId: string; osmId: string; difficulty: Difficulty; area: boolean; widthM: number;
+  line: Line3;                           // downhill order; areas: highest outline point, centroid, lowest outline point
+  outline: number[] | null;              // areas only: closed ring [x, z, ...], counter-clockwise seen from above
+  paintId: number; grooming: string | null; snowmaking: boolean }
+export interface NordicTrack { id: string; name: string | null; style: 'classic' | 'skating' | 'both' | 'unknown';
+  lengthM: number; line: Line3; paintId: number }
+export interface Lift { id: string; name: string; ref: string | null; type: LiftType; occupancy: number | null;
+  capacityPerHour: number | null; durationMin: number | null;
+  path: Line3;                           // ground under the OSM line, bottom to top
+  supports: Support[];                   // bottom station, pylons, top station, in order
+  lengthM: number; riseM: number; stationIds: [string, string] }   // [bottom, top]
+export interface Support { x: number; z: number; groundY: number; topY: number; kind: 'station' | 'pylon';
+  osmId: string | null }                 // null: stand-in pylon placed by the bake
+export interface Station { id: string; name: string; x: number; y: number; z: number; liftIds: string[] }
+export interface Poi { id: string; name: string; x: number; y: number; z: number; ele: number | null;
+  kind: 'alpine_hut' | 'wilderness_hut' | 'restaurant' | 'cafe' | 'bar' | 'biergarten' | 'fast_food' }
+export interface Peak { id: string; name: string; x: number; y: number; z: number; ele: number | null; rank: number }  // rank 1 = highest
+export interface Place { id: string; name: string; kind: 'town' | 'village' | 'hamlet'; x: number; y: number; z: number }
+export interface CarPark { id: string; name: string | null; x: number; y: number; z: number; capacity: number | null; nearLiftIds: string[] }
+export interface WaterLabel { id: string; name: string; kind: 'lake' | 'river'; x: number; y: number; z: number; level: number | null }
+export interface PaintEntry { kind: PaintKind; ref: string | null }   // "seg:{index}", a NordicTrack id, or an OSM id "w123" / "r123"
+export interface BuildingIndex {         // public/data/buildings/index.json
+  format: 'garmisch-buildings-1'; count: number;
+  chunks: { key: string; tx: number; tz: number; buildings: number; nearTriangles: number; farTriangles: number; minY: number; maxY: number }[];
+  matches: Record<string, { chunk: string; index: number }>;   // Station.id or Poi.id -> its building
+}
+// buildings/{tx}_{tz}.bin: header 36 bytes: 'GBLD', u16 version = 1, u16 buildingCount, f32 x0, f32 z0, f32 y0,
+//   u32 nearVertices, u32 nearIndices, u32 farVertices, u32 farIndices; then near vertices, near indices (u32), far vertices,
+//   far indices (u32), then buildingCount x 8 bytes: u16 flags (bit 0 highlighted, bit 1 flat roof), u16 0, u32 CRC-32 of gml:id.
+//   Vertex, 12 bytes: u16 qx, qy, qz (x = x0 − 384 + qx/32, y = y0 + qy/32, z = z0 − 384 + qz/32), i8 nx, ny, nz (unit normal
+//   x 127), u8 part (0 wall, 1 roof), u16 building. x0, z0: chunk north-west corner; y0: lowest vertex y in the chunk.
+//   Triangles are counter-clockwise seen from outside; vertices are not shared between faces of different normal.
+export interface TreeIndex { format: 'garmisch-trees-1'; total: number; chunks: [number, number, number][] }   // [tx, tz, count]
+// trees/{tx}_{tz}.bin: header 24 bytes: 'GTRE', u16 version = 1, u16 0, u32 count, f32 x0, f32 z0, f32 y0; then count x 8 bytes:
+//   u16 qx, qz (x = x0 + qx/50, z = z0 + qz/50), u16 qy (trunk base y = y0 + qy/20), u8 h (height = 10 + h/10 m),
+//   u8 yaw (yaw/256 of a turn). Seeded random order: every prefix is an even thinning of the chunk.
+export interface Attribution { format: 'garmisch-attribution-1';
+  lines: { id: 'bvv' | 'osm' | 'copernicus'; text: string; url: string }[] }

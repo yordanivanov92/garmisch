@@ -9,16 +9,21 @@
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
     "e2e": "playwright test --trace off",
-    "bake:terrain": "tsx tools/bake/terrain.ts"
+    "bake:terrain": "tsx tools/bake/terrain.ts",
+    "test:data": "vitest run -c vitest.data.config.ts"
   },
   "dependencies": {
     "three": "^0.187.0"
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",
+    "@types/earcut": "^3.0.0",
     "@types/node": "^26.6.11",
     "@types/pngjs": "^6.0.5",
     "@types/three": "^0.187.0",
+    "earcut": "^3.2.4",
+    "fast-xml-parser": "^5.12.1",
+    "geotiff": "^3.0.5",
     "pngjs": "^7.0.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
