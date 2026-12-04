@@ -1,0 +1,8 @@
+node_modules
+dist
+.cache
+.superpowers
+test-results
+playwright-report
+android/app/build
+android/.gradle
