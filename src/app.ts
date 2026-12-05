@@ -6,7 +6,8 @@ import {
 } from 'three';
 import { isMoving } from './camera/flyTo';
 import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, type CameraState } from './camera/mapCamera';
-import { DataError, loadCore, type CoreData } from './data/load';
+import type { MapFeatures } from './data/formats';
+import { DataError, loadCore, loadFeatures, type CoreData } from './data/load';
 import { ForestView, treesWithin } from './forest/forestView';
 import { buildDensityMap } from './forest/placement';
 import { halfResolution } from './forest/tiles';
@@ -20,6 +21,7 @@ import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
 import { createSnowClient, type SnowClient } from './snow/client';
+import { paintInfo } from './terrain/paint';
 import { BASE_DEPTH, TerrainRenderer } from './terrain/terrainRenderer';
 
 export { DataError };
@@ -55,6 +57,28 @@ async function loadCoreData(): Promise<CoreData> {
     return await loadCore();
   } catch (e) {
     throw new DataError(`Map data could not be loaded: ${(e as Error).message}`);
+  }
+}
+
+/**
+ * features.json: the features for the overlays, and the same for the ground's paint if its paint table can be read.
+ * The map can be drawn without it: then a warning says so and the ground is not painted; if only the paint table
+ * cannot be read, a warning says so, the ground is not painted, and the overlays keep the features.
+ */
+async function loadFeaturesOrNull(): Promise<{ features: MapFeatures | null; paint: MapFeatures | null }> {
+  let features: MapFeatures;
+  try {
+    features = await loadFeatures();
+  } catch (e) {
+    console.warn(`The map's features (features.json) could not be loaded, so the ground is not painted: ${(e as Error).message}`);
+    return { features: null, paint: null };
+  }
+  try {
+    paintInfo(features);
+    return { features, paint: features };
+  } catch (e) {
+    console.warn(`The map's paint table (features.json) could not be read, so the ground is not painted: ${(e as Error).message}`);
+    return { features, paint: null };
   }
 }
 
@@ -119,8 +143,8 @@ export class App {
     const canvas = document.createElement('canvas');
     const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance' });
     if (!gl) throw new NoWebGL2Error('WebGL 2 is not available');
-    const core = await loadCoreData();
-    const app = new App(host, canvas, gl, core, opts);
+    const [core, { features, paint }] = await Promise.all([loadCoreData(), loadFeaturesOrNull()]);
+    const app = new App(host, canvas, gl, core, features, paint, opts);
     // The level-0 terrain tiles are needed before anything can be drawn: no frame runs before they are in, so a frame
     // that fails always has its caller waiting (none asked for while loading, such as the first resize's).
     await app.terrain.ready();
@@ -130,13 +154,13 @@ export class App {
   }
 
   private constructor(host: HTMLElement, canvas: HTMLCanvasElement, gl: WebGL2RenderingContext, core: CoreData,
-    opts: AppOptions) {
+    features: MapFeatures | null, paint: MapFeatures | null, opts: AppOptions) {
     const hf = new Heightfield(core.meta, core.logic);
     this.host = host;
     this.hf = hf;
-    // Features are not loaded yet: the busyness and car-park layers accept every id until they are.
+    // Without features the busyness and car-park layers accept every id.
     // Creating the layers schedules nothing; once a layer is drawn, its set must call this.invalidate() (none is yet).
-    this.overlays = createOverlays(core.meta);
+    this.overlays = createOverlays(core.meta, features);
     const live: LiveContext = { overlays: this.overlays, meta: core.meta, heightAt: (x, z) => hf.heightAt(x, z) };
     this.live = opts.live ? opts.live(live) : lateLive('off', live);
     this.live.onHooksChanged(() => this.liveHooksChanged());
@@ -164,7 +188,7 @@ export class App {
     const density = buildDensityMap(hf);
     this.forest = new ForestView(halfResolution(hf), density, this.level, { heightAt: (x, z) => hf.heightAt(x, z) });
     this.terrain = new TerrainRenderer(core, this.level, this.still,
-      { forest: { density, fade: this.forest.fade, share: this.forest.share } });
+      { forest: { density, fade: this.forest.fade, share: this.forest.share }, paint });
     this.scene.add(this.terrain.object, this.forest.object);
     if (this.debug === 'cracks') {
       // Wherever the terrain leaves a gap, the clear colour shows: nothing else is drawn behind it.
@@ -267,17 +291,19 @@ export class App {
   /**
    * Whole-frame figures for the last frame, shadow pass and post-processing included; parts: the triangles each part of
    * the scene asked for, both passes (buildings and lifts are not drawn yet). renders: frames drawn so far; loop: whether
-   * every animation frame is drawn (diagnostics shown) or only those something asks for.
+   * every animation frame is drawn (diagnostics shown) or only those something asks for; textures: those held on the
+   * graphics chip.
    */
   stats(): { triangles: number; calls: number; pixels: number; fps: number; gpu: string; quality: Quality; post: PostPath | null;
     parts: { terrain: number; trees: number; buildings: number; lifts: number };
-    trees: number; renders: number; loop: 'continuous' | 'on demand' } {
+    trees: number; renders: number; loop: 'continuous' | 'on demand'; textures: number } {
     const { render } = this.renderer.info;
     const c = this.renderer.domElement;
     return { triangles: render.triangles, calls: render.calls, pixels: c.width * c.height, fps: this.frameTimes.length,
       gpu: this.gpu, quality: this.level, post: this.post?.path ?? null,
       parts: { terrain: this.parts.terrain, trees: this.parts.trees, buildings: 0, lifts: 0 },
-      trees: this.lastTrees, renders: this.renders, loop: this.continuous ? 'continuous' : 'on demand' };
+      trees: this.lastTrees, renders: this.renders, loop: this.continuous ? 'continuous' : 'on demand',
+      textures: this.renderer.info.memory.textures };
   }
 
   /**
@@ -437,8 +463,9 @@ export class App {
 
 /**
  * Whether the frame loop draws another frame after this one: always while continuous (diagnostics
- * shown); otherwise while tile work is pending (not settled), the trees are fading (busy) or a
- * flight or glide moves the camera. Anything else that changes the picture asks for a frame itself.
+ * shown); otherwise while tile work is pending (not settled), the trees or the terrain are fading
+ * or a terrain tile is loading (busy; see TerrainRenderer.isSettled), or a flight or glide moves
+ * the camera. Anything else that changes the picture asks for a frame itself.
  */
 export function wantsNextFrame(s: { continuous: boolean; settled: boolean; busy: boolean; moving: boolean }): boolean {
   return s.continuous || !s.settled || s.busy || s.moving;

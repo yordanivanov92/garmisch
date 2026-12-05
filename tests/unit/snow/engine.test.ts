@@ -2,12 +2,13 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { DataError, fetchMaskTile, loadCore, loadFeatures, loadLandcover } from '../../../src/data/load';
 import { ForcingRangeError, SnowEngine, type Saved, type SavedParts, type SnowEngineOptions, type SnowFields, type SnowStatus } from '../../../src/snow/engine';
-import { SECTORS, buildSnowGrid, cellAt, flatPoint, pisteShares, type SnowGrid } from '../../../src/snow/grid';
+import { SECTORS, buildSnowGrid, cellAt, flatPoint, type SnowGrid } from '../../../src/snow/grid';
 import { advance, newState } from '../../../src/snow/model';
 import { STATIONS, type Reading } from '../../../src/snow/observations';
 import { P } from '../../../src/snow/params';
 import { buildForcing, trimRows, type BrightSkyRow, type Forcing } from '../../../src/snow/weather';
 import { FIXTURE_BASE, readFileFetcher } from '../../fixtures/serve';
+import { groomedShares } from '../../../tools/bake/snow';
 import { recordedSeason } from '../../../tools/snow/validate';
 
 const HOUR = 3_600_000;
@@ -25,11 +26,17 @@ for (const [level, tx, tz, , , hasMask] of core.terrain.tiles) {
   if (level === 2 && hasMask) masks.set(`${tx}_${tz}`, await fetchMaskTile(2, tx, tz, FIXTURE_BASE, readFileFetcher));
 }
 const level2Mask = (tx: number, tz: number) => masks.get(`${tx}_${tz}`) ?? null;
+/** The fixture map's snow grid with these features: shares by the snow bake's reader. */
+function gridOf(f: typeof features): SnowGrid {
+  const { pisteShare, snowmakingShare } = groomedShares(core.meta, f, level2Mask);
+  return buildSnowGrid({ meta: core.meta, logic: core.logic, landcover, pisteShare, snowmakingShare });
+}
 /** The fixture map's snow grid (128 × 128 cells, 1048–1826 m); its pistes have no snowmaking. */
-const fixtureGrid = buildSnowGrid({ meta: core.meta, logic: core.logic, landcover, ...pisteShares(core.meta, features, level2Mask) });
-/** The same with snow guns on the first piste. */
-const gunsGrid = buildSnowGrid({ meta: core.meta, logic: core.logic, landcover,
-  ...pisteShares(core.meta, { ...features, pistes: features.pistes.map((p, k) => (k === 0 ? { ...p, snowmaking: true } : p)) }, level2Mask) });
+const fixtureGrid = gridOf(features);
+/** The same with snow guns on the first piste (and its segments). */
+const first = features.pistes[0].id;
+const gunsGrid = gridOf({ ...features, pistes: features.pistes.map((p, k) => (k === 0 ? { ...p, snowmaking: true } : p)),
+  segments: features.segments.map((s) => (s.pisteId === first ? { ...s, snowmaking: true } : s)) });
 
 /** Open, flat cells at the given heights, row by row from the north-west corner. */
 function flat(w: number, h: number, elevs: number[]): SnowGrid {

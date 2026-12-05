@@ -4,9 +4,13 @@ import { join, relative, resolve } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { expect, test } from 'vitest';
 import {
-  CABLE_SAG, MASK_SAMPLES, TILE_SAMPLES, levelSpacing, tileKey, tileSize, type MapFeatures, type MapMeta, type TerrainIndex,
+  CABLE_SAG, INFRA_KINDS, MASK_LEVELS, MASK_SAMPLES, SDF_UNIT, SDF_ZERO, TILE_CELLS, TILE_SAMPLES, levelSpacing, maskInfraKind,
+  maskSnowId, paintThresholdM, tileKey, tileSize, type MapFeatures, type MapMeta, type PaintKind, type TerrainIndex,
 } from '../../src/data/formats';
-import { FIXTURE, ROOT, fixtureHeight, levelNoise, makeFixtureMap } from '../fixtures/makeFixtures';
+import { PAINT_ORDER, idReachM } from '../../tools/bake/lib/sdf';
+import {
+  FIXTURE, FIXTURE_INFRASTRUCTURE, FIXTURE_NORDIC_WIDTH_M, ROOT, fixtureHeight, levelNoise, makeFixtureMap,
+} from '../fixtures/makeFixtures';
 import { FIXTURE_BASE } from '../fixtures/serve';
 
 const HALF = (FIXTURE.W * FIXTURE.mPerPx) / 2;
@@ -113,9 +117,10 @@ test('fixture obeys the contract', () => {
       expect(m.length).toBe(MASK_SAMPLES ** 2 * 4);
       let nonZero = 0;
       for (let p = 0; p < m.length; p += 4) {
-        const id = m[p] | (m[p + 1] << 8);
+        const id = maskSnowId(m[p], m[p + 1]);
         expect(id).toBeLessThan(features.paint.length);
-        if (id) nonZero++;
+        expect(maskInfraKind(m[p + 1])).toBeLessThan(INFRA_KINDS.length);
+        if (id || maskInfraKind(m[p + 1])) nonZero++;
       }
       expect(nonZero).toBeGreaterThan(0);
     }
@@ -160,7 +165,7 @@ test('fixture obeys the contract', () => {
     expect(px(m1, 256, r)).toEqual(px(m2, 0, r));
     expect(px(m2, -1, r)).toEqual(px(m1, 255, r));
   }
-});
+}, 60_000);
 
 test('terrain samples are the analytic terrain plus the level noise', () => {
   let seed = 7;
@@ -196,8 +201,8 @@ test('features sit on the finest terrain and paint refers back', () => {
   expect(features.paint[0]).toEqual({ kind: 'none', ref: null });
   features.segments.forEach((s, i) => expect(features.paint[s.paintId]).toEqual({ kind: 'piste', ref: `seg:${i}` }));
   for (const n of features.nordic) expect(features.paint[n.paintId]).toEqual({ kind: 'nordic', ref: n.id });
-  expect(features.paint.slice(1 + features.segments.length + features.nordic.length).map((p) => p.kind))
-    .toEqual(['road_major', 'railway', 'lake', 'parking']);
+  // Entry 0, then snow entries only: infrastructure has none (a mask stores its kind).
+  expect(features.paint.length).toBe(1 + features.segments.length + features.nordic.length);
   for (const p of features.pistes) for (const i of p.segments) expect(features.segments[i].pisteId).toBe(p.id);
   const [gondola, chair] = features.lifts;
   expect(gondola.supports.filter((s) => s.osmId !== null).map((s) => s.osmId)).toEqual(['n311', 'n312', 'n313']);
@@ -223,3 +228,117 @@ test('lift cables clear the ground', () => {
     }
   }
 });
+
+// ---------------------------------------------------------------------------------------------- paint masks
+
+type P2 = [number, number];
+const pairs = (flat: number[], step: number): P2[] => {
+  const out: P2[] = [];
+  for (let i = 0; i < flat.length; i += step) out.push([flat[i], flat[i + step - 1]]);
+  return out;
+};
+function segDistance(px: number, pz: number, [ax, az]: P2, [bx, bz]: P2): number {
+  const [dx, dz] = [bx - ax, bz - az];
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / (dx * dx + dz * dz || 1)));
+  return Math.hypot(px - ax - t * dx, pz - az - t * dz);
+}
+const lineDistance = (px: number, pz: number, line: P2[]) =>
+  line.slice(1).reduce((d, b, i) => Math.min(d, segDistance(px, pz, line[i], b)), Infinity);
+function ringDistance(px: number, pz: number, ring: P2[]): number {
+  let inside = false;
+  for (let i = 0, j = ring.length - 2; i < ring.length - 1; j = i++) {
+    const [[xi, zi], [xj, zj]] = [ring[i], ring[j]];
+    if ((zi > pz) !== (zj > pz) && px < ((xj - xi) * (pz - zi)) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside ? lineDistance(px, pz, ring) : -lineDistance(px, pz, ring);
+}
+
+/** A painted shape of the fixture: its channel's code (snow: paint id; infrastructure: INFRA_KINDS code). */
+interface Painted { kind: PaintKind; snow: boolean; code: number; box: [number, number, number, number]; sd: (x: number, z: number) => number }
+function lineShape(kind: PaintKind, code: number, line: P2[], width: number): Painted {
+  const hw = width / 2;
+  const xs = line.map((p) => p[0]);
+  const zs = line.map((p) => p[1]);
+  return { kind, code, snow: kind === 'piste' || kind === 'nordic', sd: (x, z) => hw - lineDistance(x, z, line),
+    box: [Math.min(...xs) - hw, Math.min(...zs) - hw, Math.max(...xs) + hw, Math.max(...zs) + hw] };
+}
+function ringShape(kind: PaintKind, code: number, ring: P2[]): Painted {
+  const xs = ring.map((p) => p[0]);
+  const zs = ring.map((p) => p[1]);
+  return { kind, code, snow: kind === 'piste' || kind === 'nordic', sd: (x, z) => ringDistance(x, z, ring),
+    box: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)] };
+}
+
+test('paint masks hold two codes as formats.ts says, matching the fixture\'s own shapes', () => {
+  // The shapes: pistes and the cross-country track from features.json, infrastructure from the generator.
+  const shapes: Painted[] = [
+    ...features.segments.map((sg) => (sg.outline ? ringShape('piste', sg.paintId, pairs(sg.outline, 2))
+      : lineShape('piste', sg.paintId, pairs(sg.line, 3), sg.widthM))),
+    ...features.nordic.map((n) => lineShape('nordic', n.paintId, pairs(n.line, 3), FIXTURE_NORDIC_WIDTH_M)),
+    ...FIXTURE_INFRASTRUCTURE.map((f) => (f.ring ? ringShape(f.kind, INFRA_KINDS.indexOf(f.kind), f.ring)
+      : lineShape(f.kind, INFRA_KINDS.indexOf(f.kind), f.line!, f.width!))),
+  ];
+  expect(new Set(FIXTURE_INFRASTRUCTURE.map((f) => f.kind))).toEqual(new Set(INFRA_KINDS.slice(1)));
+  const TOL = 0.15;            // metres: coordinates in features.json are rounded to 0.1 m
+  const drawnKinds = new Set<PaintKind>();
+  let crossings = 0;           // level 2 pixels where a piste is drawn over a road
+  let meetings = 0;            // level 2 pixels where pistes of two difficulties are drawn side by side
+  const difficultyOf = (id: number) => features.segments[Number(features.paint[id].ref!.slice(4))].difficulty;
+
+  for (let level = 0; level < MASK_LEVELS; level++) {
+    const s = levelSpacing(level);
+    for (const [l, tx, tz, , , hasMask] of index.tiles) {
+      if (l !== level) continue;
+      const m = hasMask ? mask(level, tx, tz) : new Uint8Array(MASK_SAMPLES ** 2 * 4);
+      const [x0, z0] = [-HALF + tx * tileSize(level), -HALF + tz * tileSize(level)];
+      const snowIdAt = (c: number, r: number) => maskSnowId(m[((r + 1) * MASK_SAMPLES + c + 1) * 4], m[((r + 1) * MASK_SAMPLES + c + 1) * 4 + 1]);
+      for (let r = -1; r <= TILE_CELLS; r++) {
+        const z = z0 + (r + 0.5) * s;
+        for (let c = -1; c <= TILE_CELLS; c++) {
+          const x = x0 + (c + 0.5) * s;
+          const k = ((r + 1) * MASK_SAMPLES + c + 1) * 4;
+          const near = shapes.filter(({ box: [a, b, e, f] }) => x > a - 40 && x < e + 40 && z > b - 40 && z < f + 40)
+            .map((sh) => ({ ...sh, d: sh.sd(x, z), reach: idReachM(sh.kind, s), thr: paintThresholdM(sh.kind, s), rank: PAINT_ORDER.indexOf(sh.kind) }));
+          const where = `level ${level} tile ${tx}_${tz} pixel (${c}, ${r}) at (${x}, ${z})`;
+          for (const snow of [true, false]) {
+            const mine = near.filter((sh) => sh.snow === snow);
+            const code = snow ? maskSnowId(m[k], m[k + 1]) : maskInfraKind(m[k + 1]);
+            // The channel's distance field: the union of its shapes, positive inside.
+            const d = Math.max(-Infinity, ...mine.map((sh) => sh.d));
+            const byte = m[k + (snow ? 2 : 3)];
+            const want = d === -Infinity ? 0 : Math.max(0, Math.min(255, Math.round(d / SDF_UNIT) + SDF_ZERO));
+            if (Math.abs(byte - want) > 1) expect(byte, `${where}: ${snow ? 'sdfSnow' : 'sdfInfra'}`).toBe(want);
+            // The code: set where a shape of the channel reaches, to one that reaches; a shape drawn at the pixel
+            // centre goes first, then the kind on top (PAINT_ORDER).
+            const reaches = mine.filter((sh) => sh.d > -sh.reach + TOL);
+            const mayReach = mine.filter((sh) => sh.d > -sh.reach - TOL);
+            if (reaches.length > 0 && code === 0) expect(code, `${where}: ${snow ? 'snow' : 'infrastructure'} code`).not.toBe(0);
+            if (mayReach.length === 0 && code !== 0) expect(code, `${where}: ${snow ? 'snow' : 'infrastructure'} code`).toBe(0);
+            if (code === 0) continue;
+            const drawn = mayReach.filter((sh) => sh.d > sh.thr + TOL);
+            const mayDraw = mayReach.filter((sh) => sh.d > sh.thr - TOL);
+            const best = Math.min(...drawn.map((sh) => sh.rank));
+            const allowed = drawn.length > 0 ? mayDraw.filter((sh) => sh.rank <= best) : mayReach;
+            if (!allowed.some((sh) => sh.code === code)) {
+              expect(code, `${where}: ${snow ? 'snow' : 'infrastructure'} code among ${allowed.map((sh) => `${sh.kind} ${sh.code}`)}`)
+                .toBe(allowed[0]?.code);
+            }
+            if (level !== 2 || c < 0 || r < 0 || c > 255 || r > 255) continue;
+            for (const sh of drawn) if (sh.code === code) drawnKinds.add(sh.kind);
+            if (snow && features.paint[code].kind === 'piste' && drawn.some((sh) => sh.code === code)) {
+              const infra = near.filter((sh) => !sh.snow && sh.d > sh.thr + TOL);
+              if (infra.some((sh) => sh.kind === 'road_minor' || sh.kind === 'road_major') && maskInfraKind(m[k + 1]) !== 0) crossings++;
+              if (c < 255) {
+                const east = snowIdAt(c + 1, r);
+                if (east && features.paint[east].kind === 'piste' && difficultyOf(east) !== difficultyOf(code)) meetings++;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  expect([...drawnKinds].sort()).toEqual(['lake', 'nordic', 'parking', 'piste', 'railway', 'river', 'road_major', 'road_minor']);
+  expect(crossings).toBeGreaterThan(0);
+  expect(meetings).toBeGreaterThan(0);
+}, 120_000);
