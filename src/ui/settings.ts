@@ -1,0 +1,200 @@
+/**
+ * The settings sheet: quality, time of day, diagnostics, attribution. Also the map's local time:
+ * Europe/Berlin, whatever zone the phone is set to.
+ */
+
+import type { App } from '../app';
+import type { Quality } from '../quality';
+
+const ZONE = 'Europe/Berlin';
+const MINUTES_PER_DAY = 1440;
+
+const berlinParts = new Intl.DateTimeFormat('en-GB', {
+  timeZone: ZONE, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', hourCycle: 'h23',
+});
+
+/** Calendar date and time of an instant on the clocks in Berlin. */
+function inBerlin(d: Date): { y: number; mo: number; day: number; h: number; mi: number } {
+  const p: Record<string, number> = {};
+  for (const part of berlinParts.formatToParts(d)) if (part.type !== 'literal') p[part.type] = Number(part.value);
+  return { y: p.year, mo: p.month, day: p.day, h: p.hour, mi: p.minute };
+}
+
+/** Minutes since midnight on the clocks in Berlin at an instant, 0-1439. */
+export function berlinMinutes(d: Date): number {
+  const b = inBerlin(d);
+  return b.h * 60 + b.mi;
+}
+
+/** Berlin's offset from UTC at an instant, in minutes. */
+function berlinOffset(d: Date): number {
+  const b = inBerlin(d);
+  const asUtc = Date.UTC(b.y, b.mo - 1, b.day, b.h, b.mi);
+  return Math.round((asUtc - Math.floor(d.getTime() / 60_000) * 60_000) / 60_000);
+}
+
+/** The instant at which the clocks in Berlin show the given minutes of the day, on the Berlin date of day. */
+export function berlinTimeAt(minutes: number, day: Date): Date {
+  const b = inBerlin(day);
+  const wall = Date.UTC(b.y, b.mo - 1, b.day, 0, minutes);
+  // Guess with the offset at the wall time read as UTC, then correct with the offset at the guess.
+  let t = wall - berlinOffset(new Date(wall)) * 60_000;
+  t = wall - berlinOffset(new Date(t)) * 60_000;
+  return new Date(t);
+}
+
+/** Minutes of the day as HH:MM. */
+export function formatMinutes(minutes: number): string {
+  const m = ((Math.round(minutes) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+}
+
+const QUALITY_KEY = 'garmisch.quality';
+const LEVELS: { q: Quality; label: string }[] = [
+  { q: 'low', label: 'Low' },
+  { q: 'medium', label: 'Medium' },
+  { q: 'high', label: 'High' },
+];
+const ATTRIBUTION = 'Terrain: Mapzen Terrain Tiles on AWS (includes EU-DEM © European Union, Copernicus, and SRTM, NASA/USGS).';
+/** With "Now" on, the clock is read this often (ms); the sun moves on each new minute. */
+const CLOCK_MS = 10_000;
+
+const CLOSE = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+  <path d="M6 6 L18 18 M18 6 L6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+</svg>`;
+
+const toggle = (id: string, label: string) => `
+  <label class="row" for="${id}">
+    <span>${label}</span>
+    <span class="switch"><input id="${id}" type="checkbox" role="switch"><span class="track" aria-hidden="true"></span></span>
+  </label>`;
+
+/**
+ * Builds the settings sheet. time is the fixed time of day the app started with (null follows the
+ * clock: "Now" on); diag whether diagnostics start shown; onDiag is told when they are switched.
+ */
+export function createSettings(app: App, opts: { time: Date | null; diag: boolean; onDiag: (on: boolean) => void }): { open(): void; close(): void } {
+  const scrim = document.createElement('div');
+  scrim.id = 'settings-scrim';
+  scrim.className = 'scrim';
+  const sheet = document.createElement('section');
+  sheet.id = 'settings';
+  sheet.className = 'sheet';
+  sheet.setAttribute('role', 'dialog');
+  sheet.setAttribute('aria-modal', 'true');
+  sheet.setAttribute('aria-labelledby', 'settings-title');
+  sheet.inert = true;
+  sheet.innerHTML = `
+    <header class="sheet-head">
+      <h2 id="settings-title">Settings</h2>
+      <button id="close-settings" class="icon-button" type="button" aria-label="Close">${CLOSE}</button>
+    </header>
+    <div class="group">
+      <h3 class="group-title" id="quality-title">Quality</h3>
+      <div class="segmented" role="group" aria-labelledby="quality-title">
+        ${LEVELS.map((l) => `<button id="q-${l.q}" type="button" aria-pressed="false"><span>${l.label}</span></button>`).join('')}
+      </div>
+    </div>
+    <div class="group">
+      <h3 class="group-title">Time of day</h3>
+      ${toggle('time-now', 'Now')}
+      <div class="row slider-row">
+        <input id="time-slider" type="range" min="0" max="1439" step="1" aria-label="Time of day">
+        <output id="time-label" for="time-slider"></output>
+      </div>
+    </div>
+    <div class="group">
+      ${toggle('diag-toggle', 'Diagnostics')}
+    </div>
+    <p class="attribution">${ATTRIBUTION.replace('EU-DEM', '<span class="keep">EU-DEM</span>')}</p>`;
+  document.body.append(scrim, sheet);
+
+  const $ = <T extends HTMLElement>(sel: string) => sheet.querySelector<T>(sel)!;
+  const now = $<HTMLInputElement>('#time-now');
+  const slider = $<HTMLInputElement>('#time-slider');
+  const label = $<HTMLOutputElement>('#time-label');
+  const diag = $<HTMLInputElement>('#diag-toggle');
+
+  // Quality.
+  const showQuality = () => {
+    for (const l of LEVELS) $(`#q-${l.q}`).setAttribute('aria-pressed', String(l.q === app.quality));
+  };
+  for (const l of LEVELS) {
+    $(`#q-${l.q}`).addEventListener('click', () => {
+      app.setQuality(l.q);
+      try { localStorage.setItem(QUALITY_KEY, l.q); } catch { /* storage unavailable: the choice lasts this session */ }
+      showQuality();
+    });
+  }
+  showQuality();
+
+  // Time of day: "Now" follows the clock; the slider fixes a time of day on the day shown.
+  let day = opts.time ?? new Date();
+  let clock = 0;
+  const showMinutes = (m: number) => {
+    slider.value = String(m);
+    showSlider();
+  };
+  const showSlider = () => {
+    const m = Number(slider.value);
+    label.textContent = formatMinutes(m);
+    // The filled track ends under the middle of the 28 px thumb.
+    slider.style.setProperty('--fill', `calc(14px + (100% - 28px) * ${m / (MINUTES_PER_DAY - 1)})`);
+  };
+  const followClock = () => {
+    const m = berlinMinutes(new Date());
+    if (Number(slider.value) === m) return;
+    showMinutes(m);
+    app.setTime(null); // a new minute: the sun moves on
+  };
+  const startClock = () => {
+    showMinutes(berlinMinutes(new Date()));
+    clock = window.setInterval(followClock, CLOCK_MS);
+  };
+  const fixTime = () => {
+    window.clearInterval(clock);
+    app.setTime(berlinTimeAt(Number(slider.value), day));
+  };
+  slider.addEventListener('input', () => {
+    if (now.checked) { now.checked = false; day = new Date(); }
+    showSlider();
+    fixTime();
+  });
+  now.addEventListener('change', () => {
+    if (now.checked) {
+      app.setTime(null);
+      startClock();
+    } else {
+      day = new Date();
+      fixTime();
+    }
+  });
+  now.checked = opts.time === null;
+  if (opts.time) showMinutes(berlinMinutes(opts.time));
+  else startClock();
+
+  // Diagnostics.
+  diag.checked = opts.diag;
+  diag.addEventListener('change', () => opts.onDiag(diag.checked));
+
+  // Opening and closing.
+  const opener = () => document.getElementById('open-settings');
+  const open = () => {
+    sheet.inert = false;
+    document.body.classList.add('settings-open');
+    sheet.classList.add('open');
+    scrim.classList.add('open');
+    $('#close-settings').focus({ preventScroll: true });
+  };
+  const close = () => {
+    sheet.inert = true;
+    document.body.classList.remove('settings-open');
+    sheet.classList.remove('open');
+    scrim.classList.remove('open');
+    opener()?.focus({ preventScroll: true });
+  };
+  $('#close-settings').addEventListener('click', close);
+  scrim.addEventListener('click', close);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheet.classList.contains('open')) close(); });
+  return { open, close };
+}

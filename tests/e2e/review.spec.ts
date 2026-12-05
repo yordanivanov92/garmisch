@@ -38,3 +38,37 @@ for (const [name, v] of Object.entries(CLOSE)) {
     await page.screenshot({ path: `${dir}/${name}-${info.project.name}.png` });
   });
 }
+
+// The controls at twice the pixel density, as on a phone: the HUD over a sunny valley, over snow
+// and at night; the settings sheet open; diagnostics on.
+test.describe('controls', () => {
+  test.use({ deviceScaleFactor: 2 });
+  const settle = (page: import('@playwright/test').Page) =>
+    page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished)));
+
+  const HUD: Record<string, Record<string, string>> = {
+    'hud': { view: 'classic', time: TIME },
+    'hud-snow': { view: 'zugspitze', time: TIME },
+    'hud-night': { view: 'classic', time: '2026-12-21T21:00:00Z' },
+  };
+  for (const [name, params] of Object.entries(HUD)) {
+    test(`review screenshot ${name}`, async ({ page }, info) => {
+      await open(page, { still: '1', quality: 'medium', ...params });
+      await page.screenshot({ path: `${dir}/${name}-${info.project.name}.png` });
+    });
+  }
+
+  test('review screenshot settings', async ({ page }, info) => {
+    await open(page, { still: '1', quality: 'medium', time: TIME, view: 'classic' });
+    await page.locator('#open-settings').click();
+    await settle(page);
+    await page.screenshot({ path: `${dir}/settings-${info.project.name}.png` });
+  });
+
+  test('review screenshot diagnostics', async ({ page }, info) => {
+    await open(page, { still: '1', quality: 'medium', time: TIME, view: 'classic', diag: '1' });
+    await page.evaluate(() => window.__garmisch.frame());
+    await page.waitForTimeout(600); // the overlay refreshes twice a second
+    await page.screenshot({ path: `${dir}/diagnostics-${info.project.name}.png` });
+  });
+});

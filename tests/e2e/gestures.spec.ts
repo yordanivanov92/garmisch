@@ -1,0 +1,174 @@
+import { expect, test, type Page } from '@playwright/test';
+import { LIMITS, pan, presetState } from '../../src/camera/mapCamera';
+import { hf } from '../unit/terrain';
+import { cameraAfterFrame, centre, consoleErrors, open, touchscreen } from './helpers';
+
+// Touch input through the DevTools protocol, in still mode: there is no glide after a gesture, so
+// the camera state after it is exact. Small viewports keep the software-rendered frames quick.
+const DEG = Math.PI / 180;
+const TWO_PI = 2 * Math.PI;
+const angleDiff = (x: number, y: number) => {
+  const d = (((y - x) % TWO_PI) + TWO_PI) % TWO_PI;
+  return d > Math.PI ? d - TWO_PI : d;
+};
+
+test.beforeEach(async ({ page }, info) => {
+  await page.setViewportSize(info.project.name === 'landscape' ? { width: 480, height: 360 } : { width: 360, height: 480 });
+  await open(page, { still: info.title.startsWith('live mode') ? '0' : '1', time: '2026-12-21T12:30:00Z' });
+});
+
+test.afterEach(async ({ page }) => { expect(consoleErrors(page)).toEqual([]); });
+
+const camera = (page: Page) => page.evaluate(() => window.__garmisch.getCamera());
+
+test('one-finger drag pans', async ({ page }) => {
+  await page.evaluate(() => window.__garmisch.setCamera({ azimuth: 0 }));
+  const before = await camera(page);
+  const c = centre(page);
+  const touch = await touchscreen(page);
+  await touch.gesture([(t) => ({ x: c.x, y: c.y - 100 + 200 * t })]);
+  const after = await cameraAfterFrame(page);
+  expect(after.tz).toBeLessThan(before.tz - 100); // the target moves north
+  expect(after.tx).toBeCloseTo(before.tx, 6);
+  expect(after.distance).toBe(before.distance);
+  expect(after.azimuth).toBe(before.azimuth);
+  expect(after.tilt).toBe(before.tilt);
+});
+
+test('pinch out zooms in', async ({ page }) => {
+  const before = await camera(page);
+  const c = centre(page);
+  const touch = await touchscreen(page);
+  const half = (t: number) => 50 + 100 * t; // 100 px apart -> 300 px apart
+  await touch.gesture([(t) => ({ x: c.x - half(t), y: c.y }), (t) => ({ x: c.x + half(t), y: c.y })]);
+  const after = await cameraAfterFrame(page);
+  expect(after.distance / (before.distance / 3)).toBeGreaterThan(0.9);
+  expect(after.distance / (before.distance / 3)).toBeLessThan(1.1);
+});
+
+test('twist rotates', async ({ page }) => {
+  const before = await camera(page);
+  const c = centre(page);
+  const touch = await touchscreen(page);
+  const finger = (start: number) => (t: number) => ({
+    x: c.x + 100 * Math.cos(start + t * Math.PI / 2), y: c.y + 100 * Math.sin(start + t * Math.PI / 2) });
+  await touch.gesture([finger(0), finger(Math.PI)], 12);
+  const after = await cameraAfterFrame(page);
+  expect(Math.abs(Math.abs(angleDiff(before.azimuth, after.azimuth)) - 90 * DEG)).toBeLessThan(8 * DEG);
+  expect(after.distance).toBeCloseTo(before.distance, 6);
+});
+
+test('two-finger vertical drag tilts', async ({ page }) => {
+  const before = await camera(page);
+  const c = centre(page);
+  const touch = await touchscreen(page);
+  const finger = (dx: number) => (t: number) => ({ x: c.x + dx, y: c.y + 75 - 150 * t });
+  await touch.gesture([finger(-80), finger(80)]);
+  const after = await cameraAfterFrame(page);
+  expect(after.tilt).toBeLessThan(before.tilt - 5 * DEG); // fingers up lower the camera
+  expect(Math.abs(after.tx - before.tx)).toBeLessThan(1);
+  expect(Math.abs(after.tz - before.tz)).toBeLessThan(1);
+  expect(after.distance).toBeCloseTo(before.distance, 6);
+});
+
+test('pinching to nothing is safe', async ({ page }) => {
+  const c = centre(page);
+  const touch = await touchscreen(page);
+  const half = (t: number) => 120 * (1 - t);
+  await touch.gesture([(t) => ({ x: c.x - half(t), y: c.y - half(t) }), (t) => ({ x: c.x + half(t), y: c.y + half(t) })]);
+  const after = await cameraAfterFrame(page);
+  for (const v of Object.values(after)) expect(Number.isFinite(v)).toBe(true);
+  expect(after.distance).toBeGreaterThanOrEqual(LIMITS.minDistance);
+  expect(after.distance).toBeLessThanOrEqual(LIMITS.maxDistance);
+  expect(after.tilt).toBeGreaterThanOrEqual(LIMITS.minTilt);
+  expect(after.tilt).toBeLessThanOrEqual(LIMITS.maxTilt);
+  expect(hf.contains(after.tx, after.tz)).toBe(true);
+  await page.evaluate(() => window.__garmisch.frame());
+});
+
+test('a finger landing or lifting mid-gesture does not make the map jump', async ({ page }) => {
+  const c = centre(page);
+  const touch = await touchscreen(page);
+  const a = (dy: number) => ({ x: c.x - 60, y: c.y - 100 + dy });
+  for (let dy = 0; dy <= 100; dy += 20) await touch.send({ 0: a(dy) });
+  const panned = await cameraAfterFrame(page);
+  await touch.send({ 0: a(100), 1: { x: c.x + 60, y: c.y } }); // second finger lands
+  expect(await cameraAfterFrame(page)).toEqual(panned);
+  for (let k = 1; k <= 3; k++) await touch.send({ 0: a(100 - 20 * k), 1: { x: c.x + 60, y: c.y - 20 * k } });
+  const tilted = await cameraAfterFrame(page);
+  expect(tilted.tilt).toBeLessThan(panned.tilt);
+  await touch.send({ 0: a(40) }); // second finger lifts
+  expect(await cameraAfterFrame(page)).toEqual(tilted);
+  for (let dy = 60; dy <= 140; dy += 20) await touch.send({ 0: a(dy) }); // and the first pans on
+  const after = await cameraAfterFrame(page);
+  expect(after.tilt).toBe(tilted.tilt);
+  expect(after.tz).not.toBe(tilted.tz);
+  await touch.send({});
+});
+
+test('a cancelled touch ends the gesture cleanly', async ({ page }) => {
+  await page.evaluate(() => window.__garmisch.setCamera({ azimuth: 0 }));
+  const c = centre(page);
+  const touch = await touchscreen(page);
+  await touch.send({ 0: { x: c.x - 60, y: c.y }, 1: { x: c.x + 60, y: c.y } });
+  await touch.send({ 0: { x: c.x - 70, y: c.y }, 1: { x: c.x + 70, y: c.y } });
+  await touch.cancel();
+  // A new one-finger drag pans like any other: no finger is left over from the cancelled gesture.
+  const before = await cameraAfterFrame(page);
+  await touch.gesture([(t) => ({ x: c.x, y: c.y - 50 + 100 * t })]);
+  const after = await cameraAfterFrame(page);
+  expect(after.tz).toBeLessThan(before.tz);
+  expect(after.distance).toBe(before.distance);
+  expect(after.tilt).toBe(before.tilt);
+  expect(after.azimuth).toBe(before.azimuth);
+});
+
+test('mouse: drag pans, wheel zooms, right-drag turns and tilts', async ({ page }) => {
+  await page.evaluate(() => window.__garmisch.setCamera({ azimuth: 0 }));
+  const c = centre(page);
+  let before = await camera(page);
+  await page.mouse.move(c.x, c.y - 60);
+  await page.mouse.down();
+  await page.mouse.move(c.x, c.y + 60, { steps: 5 });
+  await page.mouse.up();
+  let after = await cameraAfterFrame(page);
+  expect(after.tz).toBeLessThan(before.tz);
+  before = after;
+  await page.mouse.wheel(0, -300);
+  after = await cameraAfterFrame(page);
+  expect(after.distance).toBeLessThan(before.distance);
+  before = after;
+  await page.mouse.move(c.x - 50, c.y);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(c.x + 50, c.y - 60, { steps: 5 });
+  await page.mouse.up({ button: 'right' });
+  after = await cameraAfterFrame(page);
+  expect(after.azimuth).not.toBe(before.azimuth);
+  expect(after.tilt).toBeLessThan(before.tilt);
+});
+
+test('live mode: a quick flick glides on briefly, and a new touch stops a flight at once', async ({ page }) => {
+  await page.evaluate(() => window.__garmisch.setCamera({ azimuth: 0 }));
+  const start = await camera(page);
+  const c = centre(page);
+  const touch = await touchscreen(page);
+  await touch.gesture([(t) => ({ x: c.x, y: c.y - 60 + 120 * t })], 4, 16); // a flick: 30 px every 16 ms
+  await expect.poll(() => page.evaluate(() => window.__garmisch.moving())).toBe(false);
+  const settled = await camera(page);
+  // Without the glide the drag would have ended here; it went on north after the finger lifted.
+  const dragOnly = pan(start, 0, 120, page.viewportSize()!.height, hf);
+  expect(settled.tz).toBeLessThan(dragOnly.tz - 10);
+  expect(settled.distance).toBe(start.distance);
+
+  const goal = presetState('farchant', hf);
+  const flight = page.evaluate(() => window.__garmisch.flyTo('farchant'));
+  expect(await page.evaluate(() => window.__garmisch.moving())).toBe(true);
+  await touch.send({ 0: c });
+  await expect.poll(() => page.evaluate(() => window.__garmisch.moving())).toBe(false);
+  await touch.send({});
+  await flight;
+  const stopped = await camera(page);
+  await page.evaluate(() => window.__garmisch.frame());
+  expect(await camera(page)).toEqual(stopped);
+  expect(Math.hypot(stopped.tx - goal.tx, stopped.tz - goal.tz)).toBeGreaterThan(100);
+});

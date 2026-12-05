@@ -139,3 +139,38 @@ export function tiltBy(s: CameraState, dyPx: number, viewportH: number, hf: Heig
   const dTilt = (dyPx / viewportH) * (LIMITS.maxTilt - LIMITS.minTilt);
   return clampState({ ...c, tilt: clamp(c.tilt + dTilt, LIMITS.minTilt, LIMITS.maxTilt) }, hf);
 }
+
+/**
+ * Zooms by scale about a point on the screen, (ox, oy) pixels from the view centre (y down) in a
+ * view viewportH pixels high: the ground seen at that point stays at that point. Zooming moves the
+ * camera along its line of sight, which scales the view about the target; the target then moves
+ * by the same share of the way from the target to the ground point under (ox, oy), found where the
+ * line of sight through the point meets the level plane through the target. A point that shows
+ * sky zooms about the centre.
+ */
+export function zoomAt(s: CameraState, scale: number, ox: number, oy: number, viewportH: number, hf: Heightfield): CameraState {
+  const c = clampState(s, hf);
+  const z = zoom(c, scale, hf);
+  if (!Number.isFinite(ox) || !Number.isFinite(oy) || !Number.isFinite(viewportH) || viewportH <= 0) return z;
+  if ((ox === 0 && oy === 0) || z.distance === c.distance) return z;
+  // The ray through the point in camera axes: right u, up v, along the line of sight 1.
+  const u = (2 * ox / viewportH) * TAN_HALF_FOV;
+  const v = (-2 * oy / viewportH) * TAN_HALF_FOV;
+  const st = Math.sin(c.tilt);
+  const ct = Math.cos(c.tilt);
+  // The ray falls by (st - v ct) per unit along it; the camera is distance * st above the plane.
+  const fall = st - v * ct;
+  if (fall <= 1e-6) return z;
+  const along = (c.distance * st) / fall;
+  // Ground point relative to the target, along the look direction on the ground and to its right.
+  const forward = -c.distance * ct + along * (v * st + ct);
+  const right = along * u;
+  // Zooming by k moves the ground point's offset from the target to offset / k: move the target
+  // by offset * (1 - 1 / k) to bring it back. k is the zoom actually made, after the limits.
+  const share = 1 - z.distance / c.distance;
+  const sa = Math.sin(c.azimuth);
+  const ca = Math.cos(c.azimuth);
+  const dx = (forward * sa + right * ca) * share;
+  const dz = (-forward * ca + right * sa) * share;
+  return clampState({ ...z, tx: z.tx + dx, tz: z.tz + dz }, hf);
+}

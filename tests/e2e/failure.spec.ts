@@ -86,3 +86,28 @@ test('in the live loop, a frame that throws stops the loop: the error is reporte
   expect(await draws()).toBe(first);
   expect(errors).toHaveLength(1);
 });
+
+test('a frame that throws after start-up says the map stopped, instead of freezing silently', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.addInitScript(() => {
+    const w = window as unknown as { failDraws: boolean };
+    w.failDraws = false;
+    const draw = WebGL2RenderingContext.prototype.drawElements;
+    WebGL2RenderingContext.prototype.drawElements = function (this: WebGL2RenderingContext, ...a: Parameters<typeof draw>) {
+      if (w.failDraws) throw new Error('draw failed');
+      return draw.apply(this, a);
+    };
+  });
+  await page.setViewportSize({ width: 360, height: 480 });
+  await page.goto('/');
+  await page.evaluate(() => window.__garmisch.ready);
+  await expect(page.locator('#error')).toBeHidden();
+  await page.evaluate(() => { (window as unknown as { failDraws: boolean }).failDraws = true; });
+  await expect(page.locator('#error')).toHaveText('The 3D map stopped. Close and reopen the app.');
+  await expect(page.locator('#error')).toBeVisible();
+  await expect(page.locator('#loading')).toBeHidden();
+  await page.waitForTimeout(1000);
+  expect(errors).toEqual(['draw failed']);
+});

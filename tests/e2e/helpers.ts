@@ -36,3 +36,78 @@ export async function distinctCanvasColours(page: Page): Promise<number> {
   }
   return colours.size;
 }
+
+export interface Point { x: number; y: number }
+
+/**
+ * Sends touch input through the DevTools protocol. Each call to send() gives every finger that is
+ * down after it, by id: a new id is a finger landing, a missing one a finger lifting.
+ */
+export async function touchscreen(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  let down: Record<number, Point> = {};
+  type Kind = 'touchStart' | 'touchMove' | 'touchEnd';
+  const dispatch = (type: Kind, fingers: Record<number, Point>, timestamp?: number) => cdp.send('Input.dispatchTouchEvent', {
+    type,
+    touchPoints: Object.entries(fingers).map(([id, p]) => ({ id: Number(id), x: p.x, y: p.y })),
+    ...(timestamp === undefined ? {} : { timestamp }),
+  });
+  const pick = (from: Record<number, Point>, keep: (id: number) => boolean) =>
+    Object.fromEntries(Object.entries(from).filter(([id]) => keep(Number(id))));
+  return {
+    /**
+     * Fingers that stay down move, then fingers missing from this call lift, then new ones land.
+     * timestamp, if given, is the event time in seconds since the epoch.
+     */
+    async send(fingers: Record<number, Point>, timestamp?: number): Promise<void> {
+      const staying = pick(fingers, (id) => id in down);
+      const lifting = pick(down, (id) => !(id in fingers));
+      const landing = pick(fingers, (id) => !(id in down));
+      if (Object.keys(staying).length > 0) await dispatch('touchMove', staying, timestamp);
+      if (Object.keys(lifting).length > 0) await dispatch('touchEnd', lifting, timestamp);
+      if (Object.keys(landing).length > 0) await dispatch('touchStart', landing, timestamp);
+      down = { ...fingers };
+    },
+    async cancel(): Promise<void> {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+      down = {};
+    },
+    /**
+     * Fingers follow paths(t) for t from 0 to 1 in the given number of moves, then lift. With
+     * intervalMs the events are stamped that far apart, however long they take to deliver.
+     */
+    async gesture(paths: ((t: number) => Point)[], steps = 10, intervalMs?: number): Promise<void> {
+      const at = (t: number) => Object.fromEntries(paths.map((p, i) => [i, p(t)]));
+      const start = Date.now() / 1000;
+      const stamp = (k: number) => (intervalMs === undefined ? undefined : start + (k * intervalMs) / 1000);
+      for (let k = 0; k <= steps; k++) await this.send(at(k / steps), stamp(k));
+      await this.send({}, stamp(steps + 1));
+    },
+    detach: () => cdp.detach(),
+  };
+}
+
+/** The centre of the viewport. */
+export function centre(page: Page): Point {
+  const v = page.viewportSize()!;
+  return { x: v.width / 2, y: v.height / 2 };
+}
+
+/**
+ * Waits two animation frames and returns the camera. Touch input is acknowledged before the page
+ * handles it, and moves are handed to the page at the start of a frame: by the second frame the
+ * page has seen all input sent so far and applied it.
+ */
+export function cameraAfterFrame(page: Page) {
+  return page.evaluate(() => new Promise<ReturnType<typeof window.__garmisch.getCamera>>((r) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => r(window.__garmisch.getCamera())));
+  }));
+}
+
+/** Mean brightness (0-255) of a screenshot of the map canvas. */
+export async function meanBrightness(page: Page): Promise<number> {
+  const png = PNG.sync.read(await page.locator('canvas').screenshot());
+  let sum = 0;
+  for (let o = 0; o < png.data.length; o += 4) sum += (png.data[o] + png.data[o + 1] + png.data[o + 2]) / 3;
+  return sum / (png.data.length / 4);
+}

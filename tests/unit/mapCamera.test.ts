@@ -1,6 +1,7 @@
+import { PerspectiveCamera, Plane, Raycaster, Vector2, Vector3 } from 'three';
 import { expect, test } from 'vitest';
 import {
-  FOV_DEG, LIMITS, PRESETS, cameraPosition, clampState, pan, presetState, rotate, targetPosition, tiltBy, zoom,
+  FOV_DEG, LIMITS, PRESETS, cameraPosition, clampState, pan, presetState, rotate, targetPosition, tiltBy, zoom, zoomAt,
   type CameraState,
 } from '../../src/camera/mapCamera';
 import { Heightfield } from '../../src/geo/heightfield';
@@ -257,5 +258,90 @@ test('clampState is idempotent', () => {
   for (const field of [hf, wall]) for (const p of states) {
     const once = clampState(p, field);
     expect(clampState(once, field)).toEqual(once);
+  }
+});
+
+// --- zoomAt: zoom about a point on the screen ---
+
+// A flat field at 0 m, 256 x 256 samples at 50 m: the ground is exactly the plane y = 0.
+const flatMeta: MapMeta = { W: 256, H: 256, lonW: 10.9, lonE: 11.07, latN: 47.55, latS: 47.435,
+  mPerPx: 50, minElev: 0, maxElev: 0, source: 'synthetic' };
+const flat = new Heightfield(flatMeta, new Uint16Array(256 * 256));
+
+const VIEW_W = 412;
+const VIEW_H = 915;
+
+/** A three.js camera placed as the app places it, for a view of VIEW_W x VIEW_H pixels. */
+function viewCamera(c: CameraState, field: Heightfield): PerspectiveCamera {
+  const cam = new PerspectiveCamera(FOV_DEG, VIEW_W / VIEW_H, 1, 1e6);
+  const e = cameraPosition(c, field);
+  const t = targetPosition(c, field);
+  cam.position.set(e.x, e.y, e.z);
+  cam.lookAt(t.x, t.y, t.z);
+  cam.updateMatrixWorld();
+  return cam;
+}
+
+/** The point on the ground plane y = 0 seen at (ox, oy) pixels from the view centre (y down). */
+function groundUnder(c: CameraState, ox: number, oy: number): Vector3 {
+  const ray = new Raycaster();
+  ray.setFromCamera(new Vector2(ox / (VIEW_W / 2), -oy / (VIEW_H / 2)), viewCamera(c, flat));
+  const hit = ray.ray.intersectPlane(new Plane(new Vector3(0, 1, 0), 0), new Vector3());
+  if (!hit) throw new Error('that pixel shows sky');
+  return hit;
+}
+
+/** Where a world point appears, in pixels from the view centre (y down). */
+function screenOf(c: CameraState, p: Vector3): { x: number; y: number } {
+  const n = p.clone().project(viewCamera(c, flat));
+  return { x: n.x * VIEW_W / 2, y: -n.y * VIEW_H / 2 };
+}
+
+const flatState = clampState({ tx: 300, tz: -500, distance: 3000, azimuth: rad(30), tilt: rad(30) }, flat);
+
+test('zoomAt keeps the ground under the point where it is', () => {
+  for (const [ox, oy] of [[120, 200], [-150, -100], [0, 300], [180, 0]]) {
+    for (const scale of [2, 0.5, 1.07]) {
+      const p = groundUnder(flatState, ox, oy);
+      const r = zoomAt(flatState, scale, ox, oy, VIEW_H, flat);
+      expect(r.distance).toBeCloseTo(flatState.distance / scale, 6);
+      const seen = screenOf(r, p);
+      expect(seen.x).toBeCloseTo(ox, 4);
+      expect(seen.y).toBeCloseTo(oy, 4);
+    }
+  }
+});
+
+test('zoomAt about the view centre is a plain zoom', () => {
+  expect(zoomAt(s, 2, 0, 0, 900, hf)).toEqual(zoom(s, 2, hf));
+  expect(zoomAt(s, 0.7, 0, 0, 900, hf)).toEqual(zoom(s, 0.7, hf));
+});
+
+test('zoomAt at a distance limit leaves the target alone', () => {
+  const near = clampState({ ...flatState, distance: LIMITS.minDistance }, flat);
+  expect(zoomAt(near, 2, 150, 200, VIEW_H, flat)).toEqual(near);
+  const far = clampState({ ...flatState, distance: LIMITS.maxDistance, tilt: rad(80) }, flat);
+  expect(zoomAt(far, 0.5, 150, 200, VIEW_H, flat)).toEqual(far);
+});
+
+test('zoomAt on a point in the sky zooms about the centre', () => {
+  // Low tilt: the top of the view is above the horizon.
+  const low = clampState({ ...flatState, tilt: LIMITS.minTilt }, flat);
+  expect(zoomAt(low, 2, 0, -VIEW_H / 2, VIEW_H, flat)).toEqual(zoom(low, 2, flat));
+});
+
+test('zoomAt with bad arguments is safe', () => {
+  for (const bad of [NaN, Infinity, -Infinity]) {
+    expect(zoomAt(s, bad, 10, 10, 900, hf)).toEqual(s);
+    expect(zoomAt(s, 2, bad, 10, 900, hf)).toEqual(zoom(s, 2, hf));
+    expect(zoomAt(s, 2, 10, bad, 900, hf)).toEqual(zoom(s, 2, hf));
+    expect(zoomAt(s, 2, 10, 10, bad, hf)).toEqual(zoom(s, 2, hf));
+  }
+  expect(zoomAt(s, 0, 10, 10, 900, hf)).toEqual(s);
+  expect(zoomAt(s, 2, 10, 10, 0, hf)).toEqual(zoom(s, 2, hf));
+  const rand = rng(7);
+  for (let k = 0; k < 2000; k++) {
+    const r = zoomAt(s, Math.exp((rand() * 2 - 1) * 4), (rand() * 2 - 1) * 2000, (rand() * 2 - 1) * 2000, 900, hf);
+    expectValid(r);
   }
 });
