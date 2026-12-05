@@ -8,14 +8,15 @@
  * snowmaking on the piste snowpack, then the recent-snowfall bookkeeping (`fresh`).
  *
  * What depends only on the hour and on height is computed once an hour: the sun, and tables every P.bandStepM metres
- * of the air temperature, the wet-bulb (at each height's pressure) and the all-sky light factor, which cells interpolate
- * in (the precipitation factor likewise, once). The tables' nodes sit at fixed heights, so a cell's result does not
- * depend on which other cells share its grid. A cell with no snow, no snowfall and no snow guns running costs only
- * the decay of its recent snowfall: no sun, settling or melt work. The hourly loop allocates nothing.
+ * of the air temperature, the new-snow density, the wet-bulb (at each height's pressure) and the all-sky light factor,
+ * which cells interpolate in (the precipitation factor likewise, once per grid). The tables' nodes sit at fixed heights,
+ * so a cell's result does not depend on which other cells share its grid. A cell with no snow, no snowfall and no snow
+ * guns running costs only the decay of its recent snowfall: no sun, settling or melt work. The hourly loop allocates
+ * nothing. Snow guns spread their snow over the cell's piste: a cell gets snowmaking / piste (at most 1) of the rate.
  */
 import type { SnowGrid } from './grid';
 import { P, VALLEY } from './params';
-import { addSnow, snowShare, stepCell, wetBulbAt, type Cell, type HourAt, type Site } from './point';
+import { addSnow, newSnowDensity, snowShare, stepCell, wetBulbAt, type Cell, type HourAt, type Site } from './point';
 import { lightOnCell, skyFactor, sunAt } from './solar';
 import { lapse, type Forcing } from './weather';
 
@@ -111,22 +112,32 @@ export function advance(g: SnowGrid, f: Forcing, s: SnowState, untilMs: number, 
 
 /**
  * Values that depend on height only, at nodes every P.bandStepM metres (absolute heights band·P.bandStepM, from band0 to
- * just above the grid's top): the precipitation factor, and per hour the air temperature, the wet-bulb at the node's
- * pressure and the all-sky light factor. Each cell interpolates linearly between node `band[i]` and the next, at
- * fraction `frac[i]`.
+ * just above the grid's top): the precipitation factor, and per hour the air temperature, the new-snow density, the
+ * wet-bulb at the node's pressure and the all-sky light factor. Each cell interpolates linearly between node `band[i]`
+ * and the next, at fraction `frac[i]`.
  */
 interface HeightTables {
   band0: number; band: Int32Array; frac: Float64Array;
-  precip: Float64Array; t: Float64Array; tw: Float64Array; sky: Float64Array;
+  precip: Float64Array; t: Float64Array; rhoNew: Float64Array; tw: Float64Array; sky: Float64Array;
 }
 
+/** Height tables by grid: built on a grid's first advance and kept, so the grid must not change after it. */
+const tablesByGrid = new WeakMap<SnowGrid, HeightTables>();
+
+/** The height tables of `g` (cached); throws RangeError naming the first cell whose height is not a finite number. */
 function heightTables(g: SnowGrid): HeightTables {
+  const cached = tablesByGrid.get(g);
+  if (cached) return cached;
   const n = g.w * g.h;
   let lo = Infinity;
   let hi = -Infinity;
   for (let i = 0; i < n; i++) {
-    lo = Math.min(lo, g.elev[i]);
-    hi = Math.max(hi, g.elev[i]);
+    const e = g.elev[i];
+    if (!Number.isFinite(e)) {
+      throw new RangeError(`snow grid: cell ${i} (column ${i % g.w}, row ${Math.floor(i / g.w)}) has height ${e}`);
+    }
+    lo = Math.min(lo, e);
+    hi = Math.max(hi, e);
   }
   if (!(lo <= hi)) { lo = 0; hi = 0; }
   const band0 = Math.floor(lo / BAND);
@@ -141,12 +152,15 @@ function heightTables(g: SnowGrid): HeightTables {
   }
   const precip = new Float64Array(bands);
   for (let b = 0; b < bands; b++) precip[b] = precipFactor((band0 + b) * BAND);
-  return { band0, band, frac, precip, t: new Float64Array(bands), tw: new Float64Array(bands), sky: new Float64Array(bands) };
+  const f = () => new Float64Array(bands);
+  const tables = { band0, band, frac, precip, t: f(), rhoNew: f(), tw: f(), sky: f() };
+  tablesByGrid.set(g, tables);
+  return tables;
 }
 
 // Scratch objects of stepHour; it is not re-entrant.
 const CELL: Cell = { swe: 0, rho: P.rhoEmpty, albedo: P.albedoFresh };
-const AT: HourAt = { t: 0, tw: 0, precip: 0, light: 0 };
+const AT: HourAt = { t: 0, tw: 0, precip: 0, light: 0, rhoNew: P.newSnowRhoMin };
 const OPEN: Site = { forest: 0, slope: 0, groomed: false };
 const GROOMED: Site = { forest: 0, slope: 0, groomed: true };
 const BAND = P.bandStepM;
@@ -165,10 +179,11 @@ function stepHour(g: SnowGrid, f: Forcing, k: number, h: number, s: SnowState, t
   const sun = sunAt(h);
   const sunUp = sun.elevation > 0;
   const making = snowmakingSeason(h);
-  const { band0, band, frac, precip: pfTab, t: tTab, tw: twTab, sky: skyTab } = tab;
+  const { band0, band, frac, precip: pfTab, t: tTab, rhoNew: rhoTab, tw: twTab, sky: skyTab } = tab;
   for (let b = 0; b < twTab.length; b++) {
     const e = (band0 + b) * BAND;
     tTab[b] = lapse(tV, tS, e);
+    rhoTab[b] = newSnowDensity(tTab[b]);
     twTab[b] = wetBulbAt(tTab[b], lapse(f.rhV[k], f.rhS[k], e), e);
     skyTab[b] = sunUp ? skyFactor(f.solarS[k], f.cloudS[k], f.cloudV[k], sun, e) : 0;
   }
@@ -197,6 +212,7 @@ function stepHour(g: SnowGrid, f: Forcing, k: number, h: number, s: SnowState, t
     AT.t = t;
     AT.tw = tw;
     AT.precip = precip;
+    AT.rhoNew = snowing ? rhoTab[b] + (rhoTab[b + 1] - rhoTab[b]) * fr : P.newSnowRhoMin;
     AT.light = t > 0 && sunUp ? lightOnCell(g, i, sun, skyTab[b] + (skyTab[b + 1] - skyTab[b]) * fr) : 0;
 
     // The natural snowpack.
@@ -231,7 +247,9 @@ function stepHour(g: SnowGrid, f: Forcing, k: number, h: number, s: SnowState, t
         ledger.meltP[i] += r.melt;
       }
       if (guns && tw <= MAKE_TW && CELL.swe < MAKE_MAX_SWE) {
-        const mm = MAKE_MIN + MAKE_GAIN * Math.min(1, (MAKE_TW - tw) / MAKE_SPAN);
+        // Spread over the cell's piste: only its share with snowmaking gets machine snow.
+        const share = Math.min(1, snowmaking[i] / piste[i]);
+        const mm = share * (MAKE_MIN + MAKE_GAIN * Math.min(1, (MAKE_TW - tw) / MAKE_SPAN));
         addSnow(CELL, mm, P.snowmakingRho);
         if (ledger) ledger.machine[i] += mm;
       }

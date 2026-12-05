@@ -2,7 +2,7 @@
  * Sunlight for the snow model: where the sun stands, clear-sky light, the cloud factor, the light that reaches a cell's
  * slope in the open (its horizon and sky view included; forest shading is the model's), and the all-sky share of
  * clear-sky light by height from the two stations. lightOnCell and skyFactor run for every cell every hour: they
- * allocate nothing.
+ * allocate nothing, and do no pow or sin per cell (see clearSkyAt).
  */
 import { GARMISCH, direction, sunPosition } from '../sky/sun';
 import { SECTORS, type SnowGrid } from './grid';
@@ -21,13 +21,32 @@ export function sunAt(hourStartMs: number): Sun {
   return { azimuth: azimuthRad, elevation: elevationRad, x: d.x, y: d.y, z: d.z };
 }
 
+// Clear-sky direct light on a horizontal surface, 1361·((1 − a·h)·τ + a·h)·sin(elevation) with τ = b^(m^c), is linear
+// in the height h: base + perM·h. Base, perM and sin(elevation) depend on the sun's elevation only; they are kept for
+// the last elevation asked (every cell of an hour shares one sun), so a cell costs no pow or sin. This is a cache of a
+// pure function: results do not depend on the order of calls.
+let cachedElevation = NaN;
+let cachedSin = 0;
+let cachedBase = 0;
+let cachedPerM = 0;
+
+/** Fills the cache above for `elevationRad` (> 0). */
+function clearSkyAt(elevationRad: number): void {
+  if (elevationRad === cachedElevation) return;
+  const sin = Math.sin(elevationRad);
+  const airMass = 1 / Math.sin(Math.max(elevationRad, P.airMassMinElevation));
+  const tau = P.clearSkyTransmittance ** (airMass ** P.clearSkyAirMassExp);
+  cachedSin = sin;
+  cachedBase = P.solarConstant * tau * sin;
+  cachedPerM = P.solarConstant * (1 - tau) * (P.clearSkyHeightGain / 1000) * sin;
+  cachedElevation = elevationRad;
+}
+
 /** Clear-sky direct light on a horizontal surface (W/m²); 0 with the sun at or below the true horizon. */
 function directHorizontal(elevationRad: number, heightM: number): number {
   if (!(elevationRad > 0)) return 0;
-  const airMass = 1 / Math.sin(Math.max(elevationRad, P.airMassMinElevation));
-  const a = P.clearSkyHeightGain * (heightM / 1000);
-  const normal = P.solarConstant * ((1 - a) * P.clearSkyTransmittance ** (airMass ** P.clearSkyAirMassExp) + a);
-  return normal * Math.sin(elevationRad);
+  clearSkyAt(elevationRad);
+  return cachedBase + cachedPerM * heightM;
 }
 
 /** Clear-sky light on a horizontal surface at `heightM` (W/m²): direct, and diffuse = 12% of it. Nothing with the sun down. */
@@ -51,8 +70,9 @@ export function cloudFactor(cloud: number): number {
  */
 export function lightOnCell(g: SnowGrid, i: number, sun: Sun, k: number): number {
   if (!(sun.elevation > 0)) return 0;
+  clearSkyAt(sun.elevation);
   const kk = k > 0 ? Math.min(k, P.skyFactorMax) : 0;
-  const global = kk * directHorizontal(sun.elevation, g.elev[i]) * (1 + P.clearSkyDiffuseShare);
+  const global = kk * (cachedBase + cachedPerM * g.elev[i]) * (1 + P.clearSkyDiffuseShare);
   const d = Math.min(1, Math.max(P.diffuseShareMin, P.diffuseShareA - P.diffuseShareB * kk));
   let light = d * global * g.skyView[i];
 
@@ -64,7 +84,7 @@ export function lightOnCell(g: SnowGrid, i: number, sun: Sun, k: number): number
   const horizon = g.horizon[i * SECTORS + k0] * (1 - f) + g.horizon[i * SECTORS + k1] * f;
   if (sun.elevation > horizon) {
     const facing = g.nx[i] * sun.x + g.ny[i] * sun.y + g.nz[i] * sun.z;
-    if (facing > 0) light += (1 - d) * global * Math.min(facing / Math.sin(sun.elevation), P.slopeGainMax);
+    if (facing > 0) light += (1 - d) * global * Math.min(facing / cachedSin, P.slopeGainMax);
   }
   return light;
 }

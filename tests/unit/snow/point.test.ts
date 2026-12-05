@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { P } from '../../../src/snow/params';
-import { depthM, pressureHpa, snowShare, stepCell, wetBulbAt, type Cell, type HourAt, type Site } from '../../../src/snow/point';
+import { SWE_TRACE_MM, depthM, pressureHpa, snowShare, stepCell, wetBulbAt, type Cell, type HourAt, type Site } from '../../../src/snow/point';
 import { wetBulb } from '../../../src/snow/weather';
 
 const OPEN: Site = { forest: 0, slope: 0, groomed: false };
@@ -222,4 +222,22 @@ test('the step writes only `out` and keeps the ledger', () => {
   const same = { ...c };
   stepCell(same, hour(0.8, 3, 300), OPEN, same);
   expect(same).toEqual(out);
+});
+
+test('a trace left over is not snow', () => {
+  // 0.045 mm melting 0.04 mm in the hour (+1 °C, dark) would leave 0.005 mm: the cell is bare instead.
+  // On a piste 0.04 mm melts 0.036 mm and would leave 0.004 mm.
+  for (const [swe, s] of [[0.045, OPEN], [0.04, { forest: 0, slope: 0, groomed: true }]] as const) {
+    const out: Cell = { swe: NaN, rho: NaN, albedo: NaN };
+    const r = stepCell({ swe, rho: 300, albedo: 0.7 }, hour(1), s, out);
+    expect(out).toEqual(EMPTY);
+    expect(Math.abs(r.melt - swe)).toBeLessThan(1e-15);
+  }
+  // A trace of snowfall on bare ground in frost: gone the same way.
+  const dust = run(EMPTY, hour(-5, 0.005), 1);
+  expect(dust.cell).toEqual(EMPTY);
+  expect(dust.melt).toBeCloseTo(dust.snowfall, 15);
+  // SWE_TRACE_MM itself stays.
+  const kept = run({ swe: SWE_TRACE_MM, rho: 300, albedo: 0.7 }, hour(-5), 1).cell;
+  expect(kept.swe).toBe(SWE_TRACE_MM);
 });

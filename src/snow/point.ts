@@ -8,7 +8,7 @@
  *   3. settling: the density moves towards its target (higher in an hour with melt, higher still when groomed);
  *   4. albedo ageing (slow in the cold, towards the old-snow albedo in the warm);
  *   5. melt from the air temperature and the light the snow absorbs (none with the air at or below 0 °C);
- *   6. off piste, steep ground sheds what is above its depth cap.
+ *   6. off piste, steep ground sheds what is above its depth cap; a trace under SWE_TRACE_MM left over is removed.
  * Snowmaking and the recent-snowfall bookkeeping follow in the grid runner (model.ts). New snow is settled, aged and
  * melted in the hour it falls, so a warm, bright hour can melt it at once; settling before melt means the melt sees the
  * depth the snow has at the end of the hour's compaction, which is what decides the thin-snow albedo.
@@ -20,9 +20,10 @@ export interface Cell { swe: number; rho: number; albedo: number }
 /**
  * The hour's weather at the cell: air temperature and wet-bulb (°C, the wet-bulb at the cell's own pressure, see
  * wetBulbAt), precipitation in the hour (mm, already scaled to the cell's height) and the light reaching the cell in the
- * open (W/m², before any forest; only read with the air above 0 °C).
+ * open (W/m², before any forest; only read with the air above 0 °C). `rhoNew`, if given, is newSnowDensity(t) taken
+ * from a table (the grid runner's), sparing an exp per cell.
  */
-export interface HourAt { t: number; tw: number; precip: number; light: number }
+export interface HourAt { t: number; tw: number; precip: number; light: number; rhoNew?: number }
 /** Where the cell is: forest share (0..1), slope (radians), and whether it is a groomed piste. */
 export interface Site { forest: number; slope: number; groomed: boolean }
 /** What crossed the cell's boundary in the hour (mm SWE): swe after = swe before + snowfall − melt − shed. */
@@ -30,6 +31,12 @@ export interface Flux { snowfall: number; melt: number; shed: number }
 
 /** Snow depth (m); 0 when swe = 0. */
 export const depthM = (c: Cell): number => c.swe / c.rho;
+
+/**
+ * SWE (mm) below which what is left of a snowpack after an hour is removed (booked as melt): a trace that would
+ * otherwise lie as "snow" on bare ground. Not a tuning parameter.
+ */
+export const SWE_TRACE_MM = 0.01;
 
 const DEG = Math.PI / 180;
 const SETTLE = 1 - Math.exp(-1 / P.settleTauH);
@@ -123,7 +130,7 @@ export function stepCell(c: Cell, w: HourAt, s: Site, out: Cell): Flux {
   if (w.precip > 0) {
     snowfall = w.precip * snowShare(w.tw);
     if (!s.groomed) snowfall *= 1 - P.forestSnowHeld * s.forest;
-    addSnow(out, snowfall, newSnowDensity(t));
+    addSnow(out, snowfall, w.rhoNew ?? newSnowDensity(t));
   }
 
   let swe = out.swe;
@@ -161,6 +168,12 @@ export function stepCell(c: Cell, w: HourAt, s: Site, out: Cell): Flux {
         shed = swe - keep;
         swe = keep;
       }
+    }
+
+    // A trace below SWE_TRACE_MM is not snow: it goes as melt (or sublimation), so the cell is bare and the ledger exact.
+    if (swe > 0 && swe < SWE_TRACE_MM) {
+      melt += swe;
+      swe = 0;
     }
   }
 

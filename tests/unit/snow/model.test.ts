@@ -2,8 +2,9 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { fetchMaskTile, loadCore, loadFeatures, loadLandcover } from '../../../src/data/load';
 import { SECTORS, buildSnowGrid, pisteShares, type SnowGrid } from '../../../src/snow/grid';
-import { advance, cloneState, newLedger, newState, type SnowState } from '../../../src/snow/model';
+import { advance, cloneState, newLedger, newState, precipFactor, type SnowState } from '../../../src/snow/model';
 import { P, SEASON_START, VALLEY } from '../../../src/snow/params';
+import { SWE_TRACE_MM } from '../../../src/snow/point';
 import { buildForcing, trimRows, type BrightSkyRow, type Forcing } from '../../../src/snow/weather';
 import { FIXTURE_BASE, readFileFetcher } from '../../fixtures/serve';
 
@@ -243,6 +244,29 @@ test('no snowmaking in October, in March or when it is warm', () => {
   expect(run('2026-12-01T00:00:00Z', dryCold, 5).swe[0]).toBe(0);
 });
 
+test('machine snow covers only the piste share that has snow guns', () => {
+  // Where a piste without guns meets one with them: 0.8 of the cell is piste, 0.2 of it with snowmaking.
+  const g = grid([{ elev: 1500, piste: 1, snowmaking: 1 }, { elev: 1500, piste: 0.8, snowmaking: 0.2 },
+    { elev: 1500, piste: 0.5, snowmaking: 0.6 }]);
+  const t0 = at('2026-12-01T00:00:00Z');
+  const s = newState(g, t0);
+  const ledger = newLedger(g);
+  advance(g, forcing(t0, 1, () => ({ ...flat(-15), rhV: 0.5, rhS: 0.5 })), s, t0 + HOUR, ledger);
+  expect(s.sweP[0]).toBeCloseTo(P.snowmakingMaxMm, 5);
+  expect(s.sweP[1]).toBeCloseTo(0.25 * P.snowmakingMaxMm, 5);
+  expect(ledger.machine[1]).toBeCloseTo(0.25 * P.snowmakingMaxMm, 12);
+  expect(s.sweP[2]).toBeCloseTo(P.snowmakingMaxMm, 5);           // a share above the piste's (rounding) counts as all
+});
+
+test('a height that is not a number is refused', () => {
+  const g = grid([{ elev: 1500 }, { elev: 1600 }, { elev: 1700 }]);
+  g.elev[2] = NaN;
+  const s = newState(g, at('2026-11-15T00:00:00Z'));
+  expect(() => advance(g, forcing(s.hour, 2, () => ({})), s, s.hour + HOUR)).toThrow(/cell 2 .*NaN/);
+  expect(() => advance(g, forcing(s.hour, 2, () => ({})), s, s.hour + HOUR)).toThrow(RangeError);
+  expect(s.hour).toBe(at('2026-11-15T00:00:00Z'));
+});
+
 test('deterministic and resumable', () => {
   const T = seasonStart + 1400 * HOUR;
   const one = newState(fixtureGrid, seasonStart);
@@ -308,11 +332,16 @@ test('recorded season runs clean and keeps its mass', () => {
   let snowfall = 0;
   let melt = 0;
   let machine = 0;
+  let traces = 0;
+  let precipV = 0;                                       // the valley's precipitation over the hours run
+  const season1 = { snowfall: new Float64Array(n), snowfallP: new Float64Array(n), machine: new Float64Array(n) };
   for (;;) {
     const swe = s.swe.slice();
     const sweP = s.sweP.slice();
     for (const a of Object.values(ledger) as Float64Array[]) a.fill(0);
+    const k = (s.hour - season.t0) / HOUR;
     if (advance(g, season, s, s.hour + HOUR, ledger).hours === 0) break;
+    precipV += season.precipV[k];
     for (let i = 0; i < n; i++) {
       const off = s.swe[i] - (swe[i] + ledger.snowfall[i] - ledger.melt[i] - ledger.shed[i]);
       const on = s.sweP[i] - (sweP[i] + ledger.snowfallP[i] + ledger.machine[i] - ledger.meltP[i]);
@@ -322,8 +351,23 @@ test('recorded season runs clean and keeps its mass', () => {
       snowfall += ledger.snowfall[i];
       melt += ledger.melt[i];
       machine += ledger.machine[i];
+      season1.snowfall[i] += ledger.snowfall[i];
+      season1.snowfallP[i] += ledger.snowfallP[i];
+      season1.machine[i] += ledger.machine[i];
+      if ((s.swe[i] > 0 && s.swe[i] < SWE_TRACE_MM) || (s.sweP[i] > 0 && s.sweP[i] < SWE_TRACE_MM)) traces++;
     }
   }
+  expect(traces).toBe(0);
+  // No snow from nothing: per cell, the season's snowfall is at most the precipitation that reached its height, and
+  // machine snow falls only where there are snow guns.
+  let fromNothing = 0;
+  for (let i = 0; i < n; i++) {
+    const most = precipV * precipFactor(g.elev[i]) * (1 + 1e-9) + 1e-9;
+    if (season1.snowfall[i] > most || season1.snowfallP[i] > most) fromNothing++;
+    if (season1.machine[i] > 0 && !(g.snowmaking[i] > 0)) fromNothing++;
+  }
+  expect(fromNothing).toBe(0);
+  expect(precipV).toBeGreaterThan(100);
   expect(s.hour).toBe(season.t0 + season.n * HOUR);
   expect(bad, `worst relative ledger error ${worst}`).toBe(0);
   expect(snowfall).toBeGreaterThan(0);
