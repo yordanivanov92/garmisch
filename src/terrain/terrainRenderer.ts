@@ -443,7 +443,7 @@ export class TerrainRenderer {
       this.maskCache = this.makeMaskCache(QUALITY[quality].maskLayers);
     }
     this.paintUniforms = { uMasks: { value: this.masks }, uPaintInfo: { value: this.paintInfoTexture },
-      uPaintDetail: { value: paintDetail(quality) }, uFreeride: { value: this.freerideTexture },
+      uPaintDetail: { value: paintDetail(quality) }, uPaintNight: { value: 0 }, uFreeride: { value: this.freerideTexture },
       uFreerideCount: { value: freeride.count } };
 
     const hf = new Heightfield(core.meta, core.logic);
@@ -498,10 +498,12 @@ export class TerrainRenderer {
 
   /**
    * Selects and lays out the nodes for this frame: both passes, from the camera (and the shadow camera's frustum, if
-   * given). now: seconds, on a clock that only moves forward. Returns the triangles of both passes and the nodes drawn.
+   * given). now: seconds, on a clock that only moves forward; night: how far the paint has gone over to its night tones
+   * (paint.ts paintNightShare). Returns the triangles of both passes and the nodes drawn.
    */
-  update(camera: Camera, shadowCamera: OrthographicCamera | null, now: number): { triangles: number; nodes: number } {
+  update(camera: Camera, shadowCamera: OrthographicCamera | null, now: number, night = 0): { triangles: number; nodes: number } {
     camera.updateMatrixWorld();
+    this.paintUniforms.uPaintNight.value = night;
     if (shadowCamera) {
       // The shadow pass draws layer 1 (the caster) as well as layer 0.
       shadowCamera.layers.enable(1);

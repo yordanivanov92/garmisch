@@ -10,6 +10,14 @@ import {
   pisteAmount, thresholdLikeShader,
 } from '../../src/terrain/paint';
 import { BORN_MISSING, maskSlotsFor } from '../../src/terrain/terrainRenderer';
+import {
+  NIGHT_TONES, RAIL_YARD_FROM_M, RAIL_YARD_TO_M, TRACK_COLOUR, TRACK_FAR_FULL_PX, TRACK_LINE_HALF, TRACK_MIN_PX, knownInfraKind,
+  paintNightShare, railYard, trackAmount, trackHalfWidth,
+} from '../../src/terrain/paint';
+import { createTerrainMaterial, type CdlodUniforms, type PaintUniforms } from '../../src/terrain/terrainMaterial';
+import { Heightfield } from '../../src/geo/heightfield';
+import { DataArrayTexture, DataTexture, MeshStandardMaterial, ShaderLib, type WebGLProgramParametersWithUniforms } from 'three';
+import { colourDistance, litColour } from './litColour';
 import { BORN_SETTLED, FADE_SECONDS, type NodeSel, type TileRef } from '../../src/terrain/cdlod';
 import { isGroomed } from '../../tools/bake/features/pistes';
 import { FIXTURE_BASE } from '../fixtures/serve';
@@ -387,5 +395,164 @@ describe('mask tiles fade in, never pop', () => {
     expect(noFine.fine).toEqual({ ref: null, layer: -1, born: BORN_SETTLED });
     const neither = maskSlotsFor(node(null, null), lookup({}, []), 10);
     expect([neither.fine.layer, neither.coarse.layer]).toEqual([-1, -1]);
+  });
+});
+
+describe('cross-country tracks', () => {
+  // q: the metres across a track one screen pixel spans; from 5 cm (250 m away on a phone) to 40 m (the far valley).
+  const qs = [0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 15, 25, 40];
+
+  test('far away a track is a line of one colour, no thinner than TRACK_MIN_PX pixels, the same from every mask level', () => {
+    // The width drawn: the finest level's (4 m, drawn 6 m wide there), the same from every level: it takes no level.
+    expect(TRACK_LINE_HALF).toBeCloseTo(PAINT_MIN_WIDTH_M.nordic / 2 - paintThresholdM('nordic', levelSpacing(MASK_LEVELS - 1)), 9);
+    for (const q of qs) {
+      const half = trackHalfWidth(q);
+      expect(half).toBeGreaterThanOrEqual(TRACK_LINE_HALF);
+      expect((2 * half) / q, `${q} m a pixel`).toBeGreaterThanOrEqual(TRACK_MIN_PX - 1e-9);
+      // Under TRACK_FAR_FULL_PX pixels wide, the whole of it is the track's colour, evenly: no beads, no band.
+      if ((2 * half) / q <= TRACK_FAR_FULL_PX) {
+        for (let e = 0; e <= half; e += half / 16) expect(trackAmount(e, half, q), `${q} m a pixel, ${e} m in`).toBe(1);
+        // Drawn from the distances of any level (any band limit), the same.
+        for (const bandMax of [0, 0.3, 2]) expect(trackAmount(half / 2, half, q, bandMax)).toBe(1);
+        // Where a coarser level draws it wider than the line (at a bend, where no straight line fits its four pixels),
+        // it is still the far line's even colour, never a pale middle between two bands: no light beads at its bends.
+        for (const wider of [2, 4]) {
+          for (let e = 0; e <= wider * half; e += half / 4) {
+            expect(trackAmount(e, wider * half, q, Infinity, (2 * half) / q), `${q} m a pixel, ${wider} x wider, ${e} m in`).toBe(1);
+          }
+        }
+      }
+    }
+    // The shader: the line's half width from the finest level's (no level in it) and the screen pixel, and where the
+    // track is drawn from a coarser level's distances, paler by as much as that level draws it wider than the line.
+    expect(PAINT_FRAGMENT).toContain(`const float PAINT_TRACK_LINE_HALF = ${TRACK_LINE_HALF.toFixed(1)};`);
+    expect(PAINT_FRAGMENT).toContain('float paintTrackHalf(float q) { return max(PAINT_TRACK_LINE_HALF, 0.8 * q); }');
+    expect(PAINT_FRAGMENT).toMatch(/float hw = paintTrackHalf\(q\);\s+return vec3\(hw - L\.trackDist, hw, q\);/);
+    expect(PAINT_FRAGMENT).toContain('float ink = pow(min(lineT / max(drawn, 1e-3), 1.0), 0.4);');
+    expect(PAINT_FRAGMENT).toContain('vec4 look = vec4(drawn, qT, hN - 0.5 * s - 0.5 * pxm - thr, 2.0 * lineT / pxm);');
+    // One edge, moved from the distances' to the line's by how well the line fits (each level's own), never two.
+    expect(PAINT_FRAGMENT).toContain('vec3 line = (wF * paintTrackLine(F, dpx, dpy) + wC * paintTrackLine(C, dpx, dpy)) / fit;');
+    expect(PAINT_FRAGMENT).toContain('trackAmount = track * ink * paintTrackAmount(e, look.x, look.y, look.z, look.w);');
+    expect(PAINT_FRAGMENT).toContain('paintSnowCover = smoothstep(-aa, aa, e) * strengthSnow;');
+    // Tracks merged side by side into one surface (a pixel deeper inside than one track's half width) are drawn from
+    // their distances as one wider groomed area, never as a line fitted cell by cell (a checkerboard of two looks).
+    expect(PAINT_FRAGMENT).toContain('L.trackFit *= 1.0 - smoothstep(hN + 0.25, hN + 0.75, deepest);');
+  });
+
+  test('close up a groomed surface with a quiet, soft edge: no line, nothing in its middle', () => {
+    for (const q of [0.05, 0.1, 0.2]) {
+      const half = trackHalfWidth(q);
+      let peak = 0;
+      for (let e = 0; e <= half; e += 0.01) peak = Math.max(peak, trackAmount(e, half, q));
+      expect(peak, `${q} m a pixel`).toBeGreaterThan(0.3);
+      expect(peak).toBeLessThanOrEqual(0.45 + 1e-9);
+      // Soft: nothing at the drawn edge, rising over a few pixels; nothing in the middle.
+      expect(trackAmount(0, half, q)).toBe(0);
+      expect(trackAmount(half, half, q)).toBe(0);
+    }
+    // Where the band cannot be drawn (drawn from the distances at a bend, the band's room cut to bandMax), the track is
+    // its band's average colour all over, not a pale hole in the line: as much colour across it as the band gives.
+    for (const q of [0.05, 0.1, 0.2, 0.5, 1]) {
+      const half = trackHalfWidth(q);
+      let sum = 0;
+      const n = 400;
+      for (let i = 0; i < n; i++) sum += trackAmount(((i + 0.5) / n) * half, half, q);
+      const mean = sum / n;
+      for (const e of [0.25 * half, 0.5 * half, 0.75 * half]) {
+        expect(trackAmount(e, half, q, 0), `${q} m a pixel, ${e} m in`).toBeCloseTo(mean, 2);
+      }
+    }
+  });
+
+  test('its colour, as the map draws it, is no piste\'s, no road\'s, railway\'s, river\'s or car park\'s, by day and at a low sun', () => {
+    const others = { ...PAINT_COLOURS.edge, road: PAINT_COLOURS.road, railway: PAINT_COLOURS.railway, river: PAINT_COLOURS.river,
+      parking: PAINT_COLOURS.parking };
+    for (const elevation of [19, 3]) {
+      const track = litColour(TRACK_COLOUR, elevation);
+      for (const [name, hex] of Object.entries(others)) {
+        expect(colourDistance(track, litColour(hex, elevation)), `${name} at ${elevation}°`).toBeGreaterThan(0.15);
+      }
+      expect(colourDistance(track, litColour(PAINT_COLOURS.groomed, elevation))).toBeGreaterThan(0.3);
+    }
+    // At night it still stands out from the snow, and is no brighter than the snow: unlit ground does not glow.
+    const night = litColour(TRACK_COLOUR, -10);
+    const snow = litColour(PAINT_COLOURS.groomed, -10);
+    expect(colourDistance(night, snow)).toBeGreaterThan(0.15);
+    expect(Math.max(...night)).toBeLessThanOrEqual(Math.max(...snow));
+  });
+});
+
+describe('roads, the railway and car parks after sunset', () => {
+  const NIGHT = -10;   // degrees: the moonlit night look (complete from -6°)
+  const kinds = { road: PAINT_COLOURS.road, railway: PAINT_COLOURS.railway, parking: PAINT_COLOURS.parking } as const;
+  // How far each stands from night snow, as the map draws them (OKLab): at least this, where the day tones manage 0.17
+  // (roads), 0.29 (railway) and 0.13 (car parks), and the car parks' night tone as far as the roads' day tone does.
+  const AT_LEAST = { road: 0.22, railway: 0.29, parking: 0.18 };
+
+  test('keep a stated contrast against night snow, in their order, and are never lighter than by day', () => {
+    const snow = litColour(PAINT_COLOURS.groomed, NIGHT);
+    const far = (hex: string) => colourDistance(litColour(hex, NIGHT), snow);
+    for (const kind of Object.keys(kinds) as (keyof typeof kinds)[]) {
+      expect(far(NIGHT_TONES[kind]), kind).toBeGreaterThanOrEqual(AT_LEAST[kind]);
+      expect(far(NIGHT_TONES[kind]), `${kind}: more than its day tone at night`).toBeGreaterThan(far(kinds[kind]) + 0.01);
+      // Unlit ground: darker than by day, never lighter, so nothing glows.
+      const [day, night] = [litColour(kinds[kind], NIGHT), litColour(NIGHT_TONES[kind], NIGHT)];
+      for (let i = 0; i < 3; i++) expect(night[i]).toBeLessThanOrEqual(day[i]);
+    }
+    expect(far(NIGHT_TONES.railway)).toBeGreaterThan(far(NIGHT_TONES.road));
+    expect(far(NIGHT_TONES.road)).toBeGreaterThan(far(NIGHT_TONES.parking));
+  });
+
+  test('take over as the sun sets: none by day and at sunset, all of it 6° below the horizon', () => {
+    const at = (deg: number) => paintNightShare((deg * Math.PI) / 180);
+    expect([at(30), at(3), at(0), at(-3), at(-6), at(-20)]).toEqual([0, 0, 0, 0.5, 1, 1]);
+    expect(PAINT_FRAGMENT).toContain('PAINT_INFRA[i] = mix(PAINT_INFRA_DAY[i], PAINT_INFRA_NIGHT[i], uPaintNight);');
+  });
+});
+
+describe('a railway wider than a couple of tracks is a snowed-in yard', () => {
+  test('a wide surface takes the yard look inside a dark rim; a single line or two side by side never do', () => {
+    // A single 4 m line: d at most 2 m; two lines side by side (4.5 m apart): at most about 4.3 m; anywhere outside.
+    for (let d = -10; d <= 4.5; d += 0.05) expect(railYard(d), `${d} m`).toBe(0);
+    // A station yard: from RAIL_YARD_TO_M in from its edge all yard, in between a soft change.
+    for (const d of [RAIL_YARD_TO_M, 12, 20, 32]) expect(railYard(d)).toBe(1);
+    expect(railYard((RAIL_YARD_FROM_M + RAIL_YARD_TO_M) / 2)).toBeCloseTo(0.5, 9);
+    expect(PAINT_FRAGMENT).toContain(`float yard = smoothstep(${RAIL_YARD_FROM_M.toFixed(1)}, ${RAIL_YARD_TO_M.toFixed(1)}, d);`);
+  });
+});
+
+describe('an infrastructure kind this build does not know', () => {
+  test('draws nothing: its code reads as none, never past the shader\'s tables', () => {
+    for (let code = 0; code < 16; code++) expect(knownInfraKind(code)).toBe(code < INFRA_KINDS.length ? code : 0);
+    // Every kind the shader reads goes through paintKnownKind, besides the decoding itself.
+    const body = PAINT_FRAGMENT.replace(MASK_CODE_GLSL, '');
+    const reads = body.match(/paintInfraKind\(/g) ?? [];
+    const guarded = body.match(/paintKnownKind\((raw\.[xyzw]|paintInfraKind\()/g) ?? [];
+    expect(reads.length).toBe(5);
+    expect(guarded.length).toBe(5);
+    // Where it shares a cell with a known kind, the known one fades out towards it as towards none.
+    expect(PAINT_FRAGMENT).toContain('paintInfraCover = cover * strength * (1.0 - mix(F.infraUnknown, C.infraUnknown, k));');
+  });
+});
+
+describe('the paint reads three\'s vViewPosition', () => {
+  test('the terrain is a MeshStandardMaterial, whose program declares the varying the paint stage reads', () => {
+    const meta = { format: 'garmisch-map-2', W: 4, H: 4, mPerPx: 10, originE: 0, originN: 0, utmZone: 32, minElev: 0, maxElev: 10,
+      source: 'test' } as const;
+    const hf = new Heightfield(meta, new Uint16Array(16));
+    const tex = new DataArrayTexture(new Uint8Array(4), 1, 1, 1);
+    const cdlod: CdlodUniforms = { uHeights: { value: tex }, uNormals: { value: tex }, uEye: { value: { x: 0, y: 0, z: 0 } },
+      uEyeLift: { value: 0 }, uNow: { value: 0 }, uGrid: { value: 0 }, uFloorY: { value: 0 } };
+    const one = new DataTexture(new Uint8Array(4), 1, 1);
+    const paint: PaintUniforms = { uMasks: { value: tex }, uPaintInfo: { value: one }, uPaintDetail: { value: 1 }, uPaintNight: { value: 0 },
+      uFreeride: { value: one }, uFreerideCount: { value: 0 } };
+    const material = createTerrainMaterial(hf, cdlod, { normal: one, cover: one }, null, paint);
+    expect(material).toBeInstanceOf(MeshStandardMaterial);
+    const shader = { uniforms: {}, vertexShader: ShaderLib.standard.vertexShader, fragmentShader: ShaderLib.standard.fragmentShader };
+    material.onBeforeCompile(shader as unknown as WebGLProgramParametersWithUniforms, undefined as never);
+    for (const program of [shader.vertexShader, shader.fragmentShader]) expect(program).toMatch(/varying vec3 vViewPosition;/);
+    expect(shader.fragmentShader).toContain('length(vViewPosition)');
+    // The paint stage declares none of its own: it is three's.
+    expect(PAINT_FRAGMENT).not.toMatch(/varying\s+vec3\s+vViewPosition/);
   });
 });

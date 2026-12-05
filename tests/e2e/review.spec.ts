@@ -582,3 +582,51 @@ test.describe('paint at phone density, round 4', () => {
     });
   }
 });
+
+/**
+ * Task 5b (5b-), at phone density: the Farchant preset at noon, with a low sun and at night, upright and on its side;
+ * the Farchant cross-country tracks from 2 km, 1 km, 500 m and 250 m, three junctions, a track beside a road and one
+ * along the Loisach north of Oberau; Garmisch from 1500 m and 600 m and the valley from 5 km at night (with noon twins);
+ * and the Garmisch station yard from 300 m, 600 m and 1500 m. REVIEW_PREFIX names the set (5b by default; "before-5b"
+ * for the pictures of the code before the change).
+ */
+const P5B = process.env.REVIEW_PREFIX ?? '5b';
+const T5B = { noon: PAINT_TIMES.noon, 'low-sun': PAINT_TIMES['low-sun'], night: '2026-12-21T21:00:00Z' };
+type View5b = { tx: number; tz: number; distance: number; azimuthDeg: number; tiltDeg: number };
+const TRACKS_5B: View5b = { tx: 3690, tz: -6870, distance: 0, azimuthDeg: 200, tiltDeg: 40 };
+const GARMISCH_5B: View5b = { tx: 800, tz: -2100, distance: 1500, azimuthDeg: 200, tiltDeg: 35 };
+const YARD_5B: View5b = { tx: 1747, tz: -2012, distance: 0, azimuthDeg: 170, tiltDeg: 45 };
+const VIEWS_5B: Record<string, [View5b, (keyof typeof T5B)[]]> = {
+  ...Object.fromEntries([2000, 1000, 500, 250].map((d) => [`tracks-${d}m`,
+    [{ ...TRACKS_5B, distance: d }, d === 1000 ? ['noon', 'low-sun', 'night'] : ['noon']]])),
+  'junction-a-600m': [{ ...NORDIC['junction-a'], distance: 600, azimuthDeg: 200, tiltDeg: 45 }, ['noon']],
+  'junction-b-600m': [{ ...NORDIC['junction-b'], distance: 600, azimuthDeg: 200, tiltDeg: 45 }, ['noon']],
+  'junction-c-600m': [{ ...NORDIC['junction-c'], distance: 600, azimuthDeg: 200, tiltDeg: 45 }, ['noon']],
+  'parallel-1500m': [{ ...NORDIC.parallel, distance: 1500, azimuthDeg: 200, tiltDeg: 45 }, ['noon']],
+  'track-road-400m': [{ tx: 2837, tz: -6987, distance: 400, azimuthDeg: 200, tiltDeg: 45 }, ['noon']],
+  'track-loisach-600m': [{ tx: 6750, tz: -11800, distance: 600, azimuthDeg: 200, tiltDeg: 45 }, ['noon']],
+  'garmisch-1500m': [GARMISCH_5B, ['night', 'noon']],
+  'garmisch-600m': [{ ...GARMISCH_5B, tx: 1500, tz: -1900, distance: 600 }, ['night', 'noon']],
+  'valley-5km': [{ tx: 2000, tz: -4500, distance: 5000, azimuthDeg: 200, tiltDeg: 30 }, ['night', 'noon']],
+  ...Object.fromEntries([300, 600, 1500].map((d) => [`yard-${d}m`, [{ ...YARD_5B, distance: d }, ['noon']]])),
+};
+test.describe('task 5b at phone density', () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  for (const when of Object.keys(T5B) as (keyof typeof T5B)[]) {
+    test(`review screenshot 5b farchant ${when}`, async ({ page }, info) => {
+      await open(page, { still: '1', quality: 'medium', time: T5B[when], view: 'farchant' });
+      await page.screenshot({ path: `${dir}/${P5B}-farchant-${when}-${info.project.name}.png` });
+    });
+  }
+  for (const [name, [v, times]] of Object.entries(VIEWS_5B)) {
+    for (const when of times) {
+      test(`review screenshot 5b ${name} ${when}`, async ({ page }, info) => {
+        test.skip(info.project.name !== 'portrait', 'the phone held upright');
+        await open(page, { still: '1', quality: 'medium', time: T5B[when] });
+        const s = { tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG };
+        await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, s);
+        await page.screenshot({ path: `${dir}/${P5B}-${name}-${when}-${info.project.name}.png` });
+      });
+    }
+  }
+});

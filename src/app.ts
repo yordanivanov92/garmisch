@@ -22,7 +22,7 @@ import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
 import { createSnowClient, type SnowClient } from './snow/client';
-import { paintInfo } from './terrain/paint';
+import { paintInfo, paintNightShare } from './terrain/paint';
 import { BASE_DEPTH, TerrainRenderer } from './terrain/terrainRenderer';
 
 export { DataError };
@@ -446,7 +446,7 @@ export class App {
       target, distance: this.state.distance, cameraPosition: this.view.position, domeRadius,
       minY: hf.meta.minElev, maxY: hf.meta.maxElev,
     });
-    const ground = this.terrain.update(this.view, this.sky.shadowCamera, performance.now() / 1000);
+    const ground = this.terrain.update(this.view, this.sky.shadowCamera, performance.now() / 1000, paintNightShare(sun.elevationRad));
     const houses = this.buildings.update(this.view, this.sky.shadowCamera, windowLight(sun.elevationRad), dt, this.state.distance);
     // Trees get what the frame budget leaves after the terrain and the buildings, up to the quality's tree cap. The
     // logic grid they stand on never changes: one ground version.

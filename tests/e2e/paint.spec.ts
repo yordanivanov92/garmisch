@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { deflateSync, inflateSync } from 'node:zlib';
 import { expect, test, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import { FIXTURE_VIEWS } from '../fixtures/makeFixtures';
@@ -195,4 +196,32 @@ test('a paint table that cannot be read leaves the ground bare and the overlays 
   // 11.7 m from its line at a quarter of the way (as in 'pistes are painted'): inside the band when painted.
   const [edge] = await coloursAt(page, [[590.0, -293.6]], 1);
   expect(luma(edge)).toBeGreaterThan(150);
+});
+
+test('a mask pixel of an infrastructure kind this build does not know draws nothing and breaks nothing', async ({ page }) => {
+  // The fixture's masks with the major road (x = -2300) recoded to kinds past the shader's table, pixel by pixel in turn:
+  // 7 (the next kind a newer bake may add) and 15 (the largest code a pixel can hold).
+  await serveFixture(page);
+  let recoded = 0;
+  await page.route('**/data/terrain/*/*.mask.zl', async (route) => {
+    const { pathname } = new URL(route.request().url());
+    const bytes = inflateSync(readFileSync(`${FIXTURE_BASE}${pathname.slice(pathname.indexOf('/data/') + 6)}`));
+    for (let o = 0; o < bytes.length; o += 4) {
+      if (bytes[o + 1] >> 4 !== 1) continue;   // INFRA_KINDS[1]: road_major
+      bytes[o + 1] = ((o / 4) % 2 === 0 ? 7 << 4 : 15 << 4) | (bytes[o + 1] & 0x0f);
+      recoded++;
+    }
+    await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: deflateSync(bytes) });
+  });
+  await open(page, { still: '1', quality: 'medium', time: NOON });
+  expect(recoded).toBeGreaterThan(0);
+  // Where the road is painted grey ("ice, road and railway": luma 110 to 180, |R - B| < 25, from this camera), snow.
+  await look(page, { tx: -2300, tz: 0, distance: 300, azimuth: 200 * DEG, tilt: 45 * DEG });
+  const [road] = await coloursAt(page, [[-2300, 0]], 1);
+  expect(luma(road)).toBeGreaterThan(180);
+  expect(road[2] - road[0]).toBeGreaterThan(25);
+  // The railway, a kind it knows, is still drawn.
+  await look(page, { tx: 2300, tz: 0, distance: 300, azimuth: 200 * DEG, tilt: 45 * DEG });
+  const rail = await coloursAt(page, [-1.5, -1, -0.5, 0, 0.5, 1, 1.5].map((dx) => [2300 + dx, 0] as [number, number]));
+  expect(Math.min(...rail.map(luma))).toBeLessThan(150);
 });

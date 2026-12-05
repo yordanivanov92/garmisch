@@ -34,6 +34,15 @@
  *   than it (pixelPull), so a railway beside a road at the coarse levels is not lost.
  *   Elsewhere paint drawn from a coarser mask is drawn wider by its lower threshold, and roads and railways paler by as
  *   much.
+ * - Cross-country tracks are drawn as a trail map draws them: far away a calm line of one colour (TRACK_COLOUR), no
+ *   thinner than TRACK_MIN_PX pixels, the same from every mask level (as a straight line through its four pixels where
+ *   one fits, as roads; from the distances elsewhere, paler where a coarser level draws it wider); close up a groomed
+ *   surface with a quiet, soft edge in that colour (trackAmount).
+ * - A railway's surface wider than a couple of tracks is a snowed-in yard: a light, snow-dusted bed inside a dark rim
+ *   (railYard); single lines are drawn as before.
+ * - After sunset roads, the railway and car parks take darker night tones (NIGHT_TONES, uPaintNight), so they keep
+ *   their contrast against night snow and are not lost among the moon's shadows.
+ * - An infrastructure kind code past the shader's table (a newer bake's) draws nothing (paintKnownKind).
  * - Paint fades out on steep ground by the logic grid's slope (smooth), not by the drawn normals' detail: infrastructure
  *   from 50° to 65°; snow paint (no piste or track is that steep) is gone at 68° (softened over a few pixels, never from
  *   below 65°) of the steepest slope within 10 m, smoothed (terrainMaterial.ts snowPaintSlope), so a piste mapped over a
@@ -47,7 +56,8 @@
  * one paint-info fetch per distinct snow id among them (usually one); where two infrastructure kinds meet, twelve more
  * integer fetches for the kind's share (paintKindShare: the 4 x 4 nearest, of which the four nearest are read already);
  * on a freeride piste close enough for dashes, one fetch per
- * freeride segment (at most FREERIDE_MAX_SEGMENTS) and one more for the nearest.
+ * freeride segment (at most FREERIDE_MAX_SEGMENTS) and one more for the nearest. Tracks drawn as lines, the yard and
+ * the night tones read nothing more: the line comes from the four pixels already read.
  */
 import { Color } from 'three';
 import {
@@ -61,6 +71,11 @@ export const PAINT_COLOURS = {
   // unknown: '#8a96a8' darkened by 3 per channel, so that it stands out from groomed snow (WCAG contrast 3.0, was 2.9).
   edge: { novice: '#2b6fd6', easy: '#2b6fd6', intermediate: '#d63a34', advanced: '#1d1f24', expert: '#1d1f24', freeride: '#e8891c', unknown: '#8793a5' },
 } as const;
+/**
+ * A cross-country track's colour, as a trail map draws its tracks: a calm line far away, a quiet edge close up
+ * (trackAmount). Violet: no piste difficulty's colour, no road's grey, not the river's dark teal, not the forest's green.
+ */
+export const TRACK_COLOUR = '#ab3fc8';
 /** Difficulty-coloured band inside a piste's outer edge, in metres. */
 export const EDGE_BAND_M = 1.6;
 
@@ -140,6 +155,14 @@ int paintSnowId(ivec4 b) { return b.x | ((b.y & ${MASK_CODE.snowHighMask}) << ${
 int paintInfraKind(ivec4 b) { return b.y >> ${MASK_CODE.infraShift}; }
 `;
 
+/**
+ * An infrastructure kind code as the shader draws it (paintKnownKind): a code beyond INFRA_KINDS, from a bake newer than
+ * this build, is none, so it draws nothing (and never indexes past the shader's tables).
+ */
+export function knownInfraKind(code: number): number {
+  return code < INFRA_KINDS.length ? code : 0;
+}
+
 /** A distance byte in metres, as the shader reads it. */
 export function decodeSdf(byte: number): number {
   return (byte - SDF_ZERO) * SDF_UNIT;
@@ -214,6 +237,68 @@ export function pisteAmount(halfW: number, d: number, fw: number, pxm: number, s
   const band = hard + (soft - hard) * smooth(BAND_SOFT_FROM_PX, BAND_SOFT_TO_PX, softPx);
   const fill = 1 - smooth(FILL_FULL_PX, FILL_NONE_PX, (2 * (halfW - thr)) / pxm);
   return Math.max(band, strengthAt(pxm) * fill);
+}
+
+/**
+ * A cross-country track's half width as drawn, from every mask level alike: its width at the finest level (4 m drawn
+ * 6 m wide there), but no thinner on screen than TRACK_MIN_PX pixels. q: how many metres of the distance across the
+ * track one screen pixel spans (in the shader: the screen gradient of the distance from its centreline).
+ */
+export function trackHalfWidth(q: number): number {
+  return Math.max(TRACK_LINE_HALF, 0.5 * TRACK_MIN_PX * q);
+}
+
+/**
+ * How strongly a cross-country track's colour lies at e metres inside its drawn edge, as the shader draws it
+ * (paintTrackAmount): half its half width as drawn, q as for trackHalfWidth, bandMax how far in from the edge a band can
+ * be trusted (Infinity where the track is drawn as a straight line; where it is drawn from the distances, up to half a
+ * pixel short of where they dip on its middle), linePx the line's width on screen in pixels (2 trackHalfWidth / q; a
+ * coarser level's distances draw it wider at a bend, and it stays far or close as the line is; the shader measures it
+ * by the pixel's size, which runs on smoothly where the distances' direction turns or, on merged tracks' middle, has
+ * none). Far away (the line under
+ * TRACK_FAR_FULL_PX pixels wide) one even colour over all of it: a calm line, no pale bead at a bend. Close up (over
+ * TRACK_FAR_NONE_PX) a quiet, soft band along its edges, TRACK_EDGE_M wide (at least TRACK_EDGE_MIN_PX pixels), rising
+ * over a third of it and fading inwards over the rest, at most TRACK_EDGE_PEAK: the groomed surface keeps its shape.
+ * Where bandMax leaves the band less room, the rest of it is spread over the track as its average: no pale holes.
+ */
+export function trackAmount(e: number, half: number, q: number, bandMax = Infinity, linePx = (2 * half) / q): number {
+  const smooth = (e0: number, e1: number, x: number) => {
+    const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+  const far = 1 - smooth(TRACK_FAR_FULL_PX, TRACK_FAR_NONE_PX, linePx);
+  const room = Math.min(Math.max(TRACK_EDGE_M, TRACK_EDGE_MIN_PX * q), half);
+  const bw = Math.min(room, bandMax);
+  const f = Math.max(bw / 3, 1e-3);
+  const band = bw > 0 ? TRACK_EDGE_PEAK * smooth(0, f, e) * (1 - smooth(f, bw, e)) : 0;
+  // As much of the band as bandMax cuts away, its average colour over all of it (a band of peak p, w wide, rising over
+  // a third of it and fading over the rest, holds p * w / 2).
+  const fill = room > 0 ? (1 - Math.max(bw, 0) / room) * TRACK_EDGE_PEAK * 0.5 * (room / half) : 0;
+  return far + (1 - far) * (band + fill);
+}
+
+/**
+ * The ground paint's tones after sunset, by infrastructure kind: unlit ground under moonlight, so darker than by day,
+ * never lighter. Night snow is a mid blue, and the moon's shadows on it a darker blue very near the day's road grey as
+ * moonlight draws it: roads, the railway and car parks drawn in their day tones read as shadows and are lost. Darker,
+ * they keep their contrast against night snow (tests/unit/paint.test.ts measures it as the lighting and tone mapping
+ * draw it) and their order: the railway darkest, then roads, then car parks.
+ */
+export const NIGHT_TONES = { road: '#5e6670', railway: '#4f4a48', parking: '#7a828c' } as const;
+
+/** How far the paint has gone over to its night tones, by the sun's elevation: none at sunset, all of it 6° below. */
+export function paintNightShare(sunElevationRad: number): number {
+  return Math.min(1, Math.max(0, -sunElevationRad / (6 * Math.PI / 180)));
+}
+
+/**
+ * How much of a railway's surface is drawn as a snowed-in yard at distance d (m) inside its true edge: none within
+ * RAIL_YARD_FROM_M of the edge, all of it beyond RAIL_YARD_TO_M. A single line (4 m, d never over 2 m) or two lines
+ * side by side (d up to about 4 m) never; a station yard tens of metres wide, inside a dark rim.
+ */
+export function railYard(d: number): number {
+  const t = Math.min(1, Math.max(0, (d - RAIL_YARD_FROM_M) / (RAIL_YARD_TO_M - RAIL_YARD_FROM_M)));
+  return t * t * (3 - 2 * t);
 }
 
 /** Share of a mask pixel a road's or railway's half width must reach for its code to count as one pixel (pixelPull). */
@@ -342,8 +427,31 @@ const INK_GAMMA = 0.4;
  */
 const RAIL_MIN_PX = 1.6;
 const RAIL_INK_FLOOR = 1.0;
+/** Where a railway's surface is a yard (railYard): from this far inside its edge (m) to this far, its bed's colour. */
+export const RAIL_YARD_FROM_M = 5;
+export const RAIL_YARD_TO_M = 8;
+const RAIL_YARD_BED = '#c4c9d0';
+/**
+ * Cross-country tracks (trackHalfWidth, trackAmount): no thinner than TRACK_MIN_PX pixels on screen, as the railway;
+ * one even colour under TRACK_FAR_FULL_PX pixels wide, a quiet edge band only over TRACK_FAR_NONE_PX; the band
+ * TRACK_EDGE_M wide (at least TRACK_EDGE_MIN_PX pixels) and at most TRACK_EDGE_PEAK strong.
+ */
+export const TRACK_MIN_PX = 1.6;
+export const TRACK_FAR_FULL_PX = 10;
+export const TRACK_FAR_NONE_PX = 24;
+const TRACK_EDGE_M = 1.2;
+const TRACK_EDGE_PEAK = 0.4;
+const TRACK_EDGE_MIN_PX = 2.5;
 /** The finest mask pixel, in metres: paint drawn from a coarser mask is no darker in all than this level would draw it. */
 const FINEST_MASK_PIXEL_M = tileSize(MASK_LEVELS - 1) / (MASK_SAMPLES - 2);
+/**
+ * How much more loosely a track's four pixels are taken as a straight line than a road's (paintLineFit): a track is one
+ * calm colour with a soft edge, so a line off by a little more draws better than its edge from the distances does.
+ */
+const TRACK_FIT_SLACK = 2;
+
+/** Half a cross-country track's width as the finest mask level draws it (its 4 m, wider by that level's threshold). */
+export const TRACK_LINE_HALF = HALF_MIN_WIDTH[KIND_CODE.nordic] - thresholdLikeShader(KIND_CODE.nordic, FINEST_MASK_PIXEL_M);
 /** The freeride band's dashes: DASH_ON_M on, the rest of DASH_PERIOD_M off, along the edge (freerideDashLines). */
 const DASH_ON_M = 6;
 const DASH_PERIOD_M = 10;
@@ -389,6 +497,10 @@ const INFRA_COLOUR: Record<string, string> = {
   none: PAINT_COLOURS.road, road_major: PAINT_COLOURS.road, road_minor: PAINT_COLOURS.road, railway: PAINT_COLOURS.railway,
   river: PAINT_COLOURS.river, lake: PAINT_COLOURS.ice, parking: PAINT_COLOURS.parking,
 };
+const INFRA_NIGHT_COLOUR: Record<string, string> = {
+  ...INFRA_COLOUR, none: NIGHT_TONES.road, road_major: NIGHT_TONES.road, road_minor: NIGHT_TONES.road, railway: NIGHT_TONES.railway,
+  parking: NIGHT_TONES.parking,
+};
 
 /** Vertex declarations: the node's masks (terrainRenderer.ts maskSlotsFor) and their fade. */
 export const PAINT_VERTEX_PARS = /* glsl */ `
@@ -421,6 +533,8 @@ uniform highp sampler2D uFreeride;
 uniform int uFreerideCount;
 // 1: fine detail (corduroy, cracks, grain); 0 at quality low.
 uniform float uPaintDetail;
+// How far the paint has gone over to its night tones (paintNightShare): 0 by day, 1 at night.
+uniform float uPaintNight;
 // A node's fine and coarse mask: texture layer (-1: no paint), the tile's west x and north z, its pixel size (m).
 flat varying vec4 vMaskF;
 flat varying vec4 vMaskC;
@@ -458,9 +572,16 @@ const int PAINT_FREERIDE_MAX = ${FREERIDE_MAX_SEGMENTS};
 const float PAINT_HALF_MIN_WIDTH[${HALF_MIN_WIDTH.length}] = float[](${HALF_MIN_WIDTH.map(glslFloat).join(', ')});
 const float PAINT_FIXED_HALF_WIDTH[${FIXED_HALF_WIDTH.length}] = float[](${FIXED_HALF_WIDTH.map(glslFloat).join(', ')});
 const vec3 PAINT_EDGE[${Object.keys(DIFFICULTY_CODE).length}] = vec3[](${byCode(DIFFICULTY_CODE, (k) => linear(PAINT_COLOURS.edge[k])).join(', ')});
-const vec3 PAINT_INFRA[${INFRA_KINDS.length}] = vec3[](${INFRA_KINDS.map((k) => linear(INFRA_COLOUR[k])).join(', ')});
+const vec3 PAINT_INFRA_DAY[${INFRA_KINDS.length}] = vec3[](${INFRA_KINDS.map((k) => linear(INFRA_COLOUR[k])).join(', ')});
+const vec3 PAINT_INFRA_NIGHT[${INFRA_KINDS.length}] = vec3[](${INFRA_KINDS.map((k) => linear(INFRA_NIGHT_COLOUR[k])).join(', ')});
+// The kinds' colours now: by day, after sunset their night tones (set by terrainPaint from uPaintNight).
+vec3 PAINT_INFRA[${INFRA_KINDS.length}];
+const vec3 PAINT_YARD_BED = ${linear(RAIL_YARD_BED)};
 const vec3 PAINT_GROOMED = ${linear(PAINT_COLOURS.groomed)};
 const vec3 PAINT_NORDIC = ${linear(PAINT_COLOURS.nordic)};
+const vec3 PAINT_TRACK = ${linear(TRACK_COLOUR)};
+const float PAINT_TRACK_LINE_HALF = ${glslFloat(TRACK_LINE_HALF)};
+const float PAINT_TRACK_FIT_SLACK = ${glslFloat(TRACK_FIT_SLACK)};
 const vec3 PAINT_SNOW_BANK = ${linear('#dfe6ee')};
 const vec3 PAINT_RAIL = ${linear('#2a2a2c')};
 const vec3 PAINT_FROST = ${linear('#b8cad6')};
@@ -514,7 +635,66 @@ struct PaintLevel {
   vec2 lineGrad;
   float lineHalf;
   float lineFit;
+  float infraUnknown;  // the bilinear share of pixels whose infrastructure kind this build does not know (drawn as none)
+  float track;         // the share of cross-country tracks among the four snow ids
+  // Cross-country tracks alone in the cell, as a straight line (paintLineFit): as lineDist, lineGrad and lineFit.
+  float trackDist;
+  vec2 trackGrad;
+  float trackFit;
 };
+
+// A line of fixed half width h alone in a cell, from its four pixels' distance bytes z (b00, b10, b01, b11) at t between
+// them, s the pixel size: the distances are h less the distance from its centreline; where the line runs straight across
+// the cell, the four of them with the right signs (the sides of the line) are a plane, and interpolated, its size is the
+// distance from the centreline, exact between the pixels. Returns how well a straight line fits (a plane within the
+// distances' 0.25 m steps and a curve's bend, and a slope of one; slack widens both, for a line whose edge need not
+// be exact); dist and grad: the distance from the centreline and its gradient (per metre).
+float paintLineFit(vec4 z, float h, vec2 t, float s, float slack, out float dist, out vec2 grad) {
+  vec4 dd = max(vec4(h) - (z - ${glslFloat(SDF_ZERO)}) * ${glslFloat(SDF_UNIT)}, vec4(0.0));
+  float twist = 1e9;
+  vec4 f = dd;
+  for (int c = 0; c < 8; c++) {
+    vec4 sg = vec4(1.0, (c & 1) != 0 ? -1.0 : 1.0, (c & 2) != 0 ? -1.0 : 1.0, (c & 4) != 0 ? -1.0 : 1.0);
+    float tw = abs(dot(dd * sg, vec4(1.0, -1.0, -1.0, 1.0)));
+    if (tw < twist) { twist = tw; f = dd * sg; }
+  }
+  grad = vec2(f.y - f.x + f.w - f.z, f.z - f.x + f.w - f.y) * 0.5 / s;
+  dist = abs(mix(mix(f.x, f.y, t.x), mix(f.z, f.w, t.x), t.y));
+  return (1.0 - smoothstep((0.5 + 0.05 * s) * slack, (1.0 + 0.1 * s) * slack, twist))
+    * (1.0 - smoothstep(0.12 * slack, 0.25 * slack, abs(length(grad) - 1.0)));
+}
+
+// An infrastructure kind code as this build draws it: a kind beyond its table (a newer bake's) is none, so it draws nothing.
+int paintKnownKind(int k) { return k < PAINT_INFRA_KINDS ? k : 0; }
+
+// How strongly a cross-country track's colour lies at e metres inside its drawn edge (trackAmount in paint.ts: the same
+// in JavaScript): hw its half width as drawn, q the metres of distance across it a screen pixel spans, bandMax how far
+// in a band can be trusted, linePx the line's width on screen in pixels. One even colour where the line is narrow on
+// screen (also where a coarser level draws it wider, at a bend); close up a quiet soft band along its edges.
+float paintTrackAmount(float e, float hw, float q, float bandMax, float linePx) {
+  float far = 1.0 - smoothstep(${glslFloat(TRACK_FAR_FULL_PX)}, ${glslFloat(TRACK_FAR_NONE_PX)}, linePx);
+  float room = min(max(${glslFloat(TRACK_EDGE_M)}, ${glslFloat(TRACK_EDGE_MIN_PX)} * q), hw);
+  float bw = min(room, bandMax);
+  float f = max(bw / 3.0, 1e-3);
+  float band = bw > 0.0 ? ${glslFloat(TRACK_EDGE_PEAK)} * smoothstep(0.0, f, e) * (1.0 - smoothstep(f, bw, e)) : 0.0;
+  // Where bandMax cuts the band away (a bend drawn from the distances), its average colour over all of it instead.
+  float fill = room > 0.0 ? (1.0 - max(bw, 0.0) / room) * ${glslFloat(TRACK_EDGE_PEAK / 2)} * room / hw : 0.0;
+  return far + (1.0 - far) * (band + fill);
+}
+
+// A track's half width as drawn (trackHalfWidth in paint.ts): its width at the finest mask level, no thinner than
+// TRACK_MIN_PX pixels on screen; q as for paintTrackAmount.
+float paintTrackHalf(float q) { return max(PAINT_TRACK_LINE_HALF, ${glslFloat(0.5 * TRACK_MIN_PX)} * q); }
+
+// A level's track as a straight line (PaintLevel.track*): x the metres inside its drawn edge, y its half width as drawn,
+// z the metres across it a screen pixel spans (along the line's normal: at a bend, where the fitted plane is less steep,
+// it is no nearer, so no paler).
+vec3 paintTrackLine(PaintLevel L, vec2 dpx, vec2 dpy) {
+  vec2 n = L.trackGrad / max(length(L.trackGrad), 1e-3);
+  float q = max(length(vec2(dot(n, dpx), dot(n, dpy))), 1e-4);
+  float hw = paintTrackHalf(q);
+  return vec3(hw - L.trackDist, hw, q);
+}
 
 // The paint's difficulty colour at distance d from a piste's true edge (pisteAmount in paint.ts: the same in JavaScript):
 // halfW its own half width, fw how much d changes over a pixel, pxm the metres a screen pixel spans, s the mask pixel.
@@ -562,6 +742,8 @@ void paintAddEntry(inout PaintLevel L, ivec4 e, float w, float s, float d, float
     float end = min(halfW - 0.5 * s, 28.0);
     L.cordEnd += w * (1.0 - smoothstep(end - 2.0, end, d));
     L.area += w * ((e.z & PAINT_FLAG_AREA) != 0 ? 1.0 : 0.0);
+  } else if (e.x == PAINT_KIND_NORDIC) {
+    L.track += w;
   }
 }
 
@@ -617,7 +799,7 @@ vec2 paintKindShare(ivec3 b, ivec4 k, vec2 t, int kt, int ks, float s, vec2 dpx,
       // The four nearest (k) are read already: twelve more fetches, not sixteen.
       bool inner = (i == 1 || i == 2) && (j == 1 || j == 2);
       int kind = inner ? k[(j - 1) * 2 + (i - 1)]
-        : paintInfraKind(paintTexel(ivec3(clamp(b.xy + ivec2(i - 1, j - 1), ivec2(0), ivec2(${MASK_SAMPLES - 1})), b.z)));
+        : paintKnownKind(paintInfraKind(paintTexel(ivec3(clamp(b.xy + ivec2(i - 1, j - 1), ivec2(0), ivec2(${MASK_SAMPLES - 1})), b.z))));
       float w = wx[i] * wy[j];
       vec2 g = vec2(gx[i] * wy[j], wx[i] * gy[j]);
       if (kind == kt) { wT += pT * w; gT += pT * g; }
@@ -631,7 +813,7 @@ vec2 paintKindShare(ivec3 b, ivec4 k, vec2 t, int kt, int ks, float s, vec2 dpx,
 
 PaintLevel paintLevel(vec4 m, float d, float fw, float pxm, vec2 dpx, vec2 dpy) {
   PaintLevel L = PaintLevel(0.0, 0.0, vec4(0.0), 0.0, 0.0, 0.0, vec4(0.0), vec4(0.0), vec2(0.0), 0.0, 0, 0.0, vec3(0.0), 0.0, 1.0,
-    vec2(0.0), 1e6, vec2(0.0), 0.0, 0.0);
+    vec2(0.0), 1e6, vec2(0.0), 0.0, 0.0, 0.0, 0.0, 1e6, vec2(0.0), 0.0);
   if (m.x < 0.0) return L;
   // Pixel (c, r) is centred at (c + 0.5) * s from the tile's corner and stored at c + 1.
   vec2 u = (vTerrainPos.xz - m.yz) / m.w + 0.5;
@@ -668,18 +850,33 @@ PaintLevel paintLevel(vec4 m, float d, float fw, float pxm, vec2 dpx, vec2 dpy) 
     L.area *= pistes;
     L.base *= inv;
     L.style *= inv;
+    L.track *= inv;
     L.snow = 1.0;
     L.snowThr *= inv;
     vec4 z = vec4(p00.z, p10.z, p01.z, p11.z);
     L.snowGrad = vec2(mix(z.y - z.x, z.w - z.z, t.y), mix(z.z - z.x, z.w - z.y, t.x)) * ${glslFloat(SDF_UNIT)} / m.w;
+    // Cross-country tracks alone among the four: drawn as a straight line where one fits (a 4 m track's own distances
+    // never reach its middle at any mask level, and its drawn edge would step with the pixel grid). Not where a pixel
+    // lies deeper inside than a single track's half width: tracks merged side by side into one surface (the bake closes
+    // narrow gaps), which no one line draws; its pixels would fit one at random, cell by cell.
+    if (L.track > 0.999) {
+      float hN = PAINT_HALF_MIN_WIDTH[PAINT_KIND_NORDIC];
+      L.trackFit = paintLineFit(z, hN, t, m.w, PAINT_TRACK_FIT_SLACK, L.trackDist, L.trackGrad);
+      float deepest = (max(max(z.x, z.y), max(z.z, z.w)) - ${glslFloat(SDF_ZERO)}) * ${glslFloat(SDF_UNIT)};
+      L.trackFit *= 1.0 - smoothstep(hN + 0.25, hN + 0.75, deepest);
+    }
   }
 
   // Infrastructure: which kind shows is decided from the four pixels' kinds with the bilinear weights, as the distance
   // is interpolated (infraKindAt in paint.ts: the same in JavaScript): each kind's share of the weight; the heaviest
   // wins, and where it meets the next heaviest (equal shares) the two colours blend over about a screen pixel. So the
   // line where two kinds meet runs smoothly between pixels, not along the pixel grid; codes are never blended.
-  ivec4 k = ivec4(paintInfraKind(p00), paintInfraKind(p10), paintInfraKind(p01), paintInfraKind(p11));
+  ivec4 raw = ivec4(paintInfraKind(p00), paintInfraKind(p10), paintInfraKind(p01), paintInfraKind(p11));
+  ivec4 k = ivec4(paintKnownKind(raw.x), paintKnownKind(raw.y), paintKnownKind(raw.z), paintKnownKind(raw.w));
   if (k != ivec4(0)) {
+    // A kind this build does not know draws nothing: the known kinds fade out towards its pixels as they would towards
+    // none, and the distances it shares with them (one union) are not drawn in their colour.
+    L.infraUnknown = dot(wq, vec4(notEqual(raw, k)));
     vec4 nz = vec4(notEqual(k, ivec4(0)));
     vec4 wk = wq * nz;
     float sum = wk.x + wk.y + wk.z + wk.w;
@@ -726,20 +923,8 @@ PaintLevel paintLevel(vec4 m, float d, float fw, float pxm, vec2 dpx, vec2 dpy) 
     // drawn at the finest mask's width from every mask level: a coarser one's lower threshold would draw it wider.
     float h = PAINT_FIXED_HALF_WIDTH[kt];
     if (h < 50.0 && dot(isT, vec4(1.0)) == dot(nz, vec4(1.0))) {
-      vec4 dist = max(vec4(h) - (vec4(p00.w, p10.w, p01.w, p11.w) - ${glslFloat(SDF_ZERO)}) * ${glslFloat(SDF_UNIT)}, vec4(0.0));
-      float twist = 1e9;
-      vec4 f = dist;
-      for (int c = 0; c < 8; c++) {
-        vec4 sg = vec4(1.0, (c & 1) != 0 ? -1.0 : 1.0, (c & 2) != 0 ? -1.0 : 1.0, (c & 4) != 0 ? -1.0 : 1.0);
-        float tw = abs(dot(dist * sg, vec4(1.0, -1.0, -1.0, 1.0)));
-        if (tw < twist) { twist = tw; f = dist * sg; }
-      }
-      L.lineGrad = vec2(f.y - f.x + f.w - f.z, f.z - f.x + f.w - f.y) * 0.5 / m.w;
-      L.lineDist = abs(mix(mix(f.x, f.y, t.x), mix(f.z, f.w, t.x), t.y));
+      L.lineFit = paintLineFit(vec4(p00.w, p10.w, p01.w, p11.w), h, t, m.w, 1.0, L.lineDist, L.lineGrad);
       L.lineHalf = h - paintThresholdAt(h, PAINT_FINEST_PIXEL);
-      // A plane within the distances' 0.25 m steps and a curve's bend, and a slope of one: a straight line.
-      L.lineFit = (1.0 - smoothstep(0.5 + 0.05 * m.w, 1.0 + 0.1 * m.w, twist))
-        * (1.0 - smoothstep(0.12, 0.25, abs(length(L.lineGrad) - 1.0)));
     }
     vec4 z = vec4(p00.w, p10.w, p01.w, p11.w);
     L.infraGrad = vec2(mix(z.y - z.x, z.w - z.z, t.y), mix(z.z - z.x, z.w - z.y, t.x)) * ${glslFloat(SDF_UNIT)} / m.w;
@@ -798,7 +983,7 @@ float paintFreerideDash(float pxm) {
 // the metres a screen pixel spans; edge: the pistes' colour and share, amount: how strongly it lies here
 // (paintPisteAmount), cordEnd: where the corduroy runs, area: the share of area pistes.
 vec3 paintSnowLook(vec3 albedo, float d, float thr, float fw, float pxm, vec4 edge, float amount, float cordEnd, float area,
-    vec4 base, vec4 style, vec2 grad) {
+    vec4 base, vec4 style, vec2 grad, float track) {
   vec3 c = mix(albedo, base.rgb, base.a);
   if (uPaintDetail > 0.5 && fw < 0.2) {
     // Corduroy: the groomer's ridges run with the piste (lines of equal d), 0.45 m apart across it, gone once a pixel
@@ -814,6 +999,8 @@ vec3 paintSnowLook(vec3 albedo, float d, float thr, float fw, float pxm, vec4 ed
     float grain = (style.z + style.w > 0.0 ? 1.0 : 0.0) * (1.0 - smoothstep(0.05, 0.12, fw));
     if (grain > 0.0) c *= 1.0 - 0.035 * grain * terrainNoise(vTerrainPos.xz / 0.35);
   }
+  // A cross-country track's colour (paintTrackAmount): its line far away, its quiet edge close up.
+  c = mix(c, PAINT_TRACK, track);
   if (style.y > 0.0) amount *= mix(1.0, paintFreerideDash(pxm), style.y);
   return mix(c, edge.rgb, edge.a * amount);
 }
@@ -837,6 +1024,16 @@ vec3 paintInfraLook(int kind, vec3 base, float d, float fw, float s, vec2 grad, 
     // Ballast: dark, coarse grain. A 4 m track is narrower than a mask pixel at every level, so its rails cannot be
     // placed by d: lines laid along its contours wander with the pixel grid.
     if (fine) c = mix(c, PAINT_RAIL, 0.35 * terrainNoise(xz / 0.3) * (1.0 - smoothstep(0.04, 0.1, fw)));
+    // A yard (many tracks side by side; railYard in paint.ts) is snowed in: a light, grey, snow-dusted bed inside a dark
+    // rim, the ballast showing through in patches close up, evenly further out. A single line or two never.
+    float yard = smoothstep(${glslFloat(RAIL_YARD_FROM_M)}, ${glslFloat(RAIL_YARD_TO_M)}, d);
+    if (yard > 0.0) {
+      // Patches of value noise turned off the axes (its lattice would show as squares) and gently graded.
+      vec2 pq = mat2(0.8, -0.6, 0.6, 0.8) * xz / 7.0;
+      float patches = fine ? mix(0.6 * terrainNoise(pq) + 0.4 * terrainNoise(pq * 2.3 + 11.3), 0.5, smoothstep(0.5, 2.0, spread)) : 0.5;
+      vec3 bed = mix(PAINT_YARD_BED, base, 0.12 + 0.36 * smoothstep(0.2, 0.8, patches));
+      c = mix(c, bed, yard);
+    }
   } else if (kind == PAINT_KIND_RIVER) {
     // Frost and shelf ice along the banks, ragged, where the river is wide enough to hold it.
     float frost = 1.0 + 0.8 * (terrainNoise(xz / 3.0) - 0.5) * (1.0 - smoothstep(0.5, 2.0, fw));
@@ -888,6 +1085,9 @@ float paintEdgeWidth(float fw, vec2 grad, vec2 dpx, vec2 dpy) {
 vec3 terrainPaint(vec3 albedo, vec3 slopeN, float snowSlopeDeg) {
   vec2 dpx = dFdx(vTerrainPos.xz);
   vec2 dpy = dFdy(vTerrainPos.xz);
+  for (int i = 0; i < PAINT_INFRA_KINDS; i++) PAINT_INFRA[i] = mix(PAINT_INFRA_DAY[i], PAINT_INFRA_NIGHT[i], uPaintNight);
+  // vViewPosition: three's varying of MeshStandardMaterial (the eye-space position, negated), which the terrain
+  // material is; the paint stage declares none of its own (tests/unit/paint.test.ts pins that it is there).
   vec3 viewDir = normalize(vViewPosition);
   paintViewPixel = length(vViewPosition) * 0.5 * (length(dFdx(viewDir)) + length(dFdy(viewDir)));
   // The node's two masks (maskBlend in paint.ts).
@@ -912,7 +1112,9 @@ vec3 terrainPaint(vec3 albedo, vec3 slopeN, float snowSlopeDeg) {
     ${glslFloat(SNOW_CUT_DEG - SNOW_STEEP_FROM_DEG)});
   float strengthSnow = presence
     * (1.0 - smoothstep(${glslFloat(SNOW_CUT_DEG)} - cutSoft, ${glslFloat(SNOW_CUT_DEG)}, snowSlopeDeg));
-  float reachS = min(paintReachSnow(vMaskF.w), paintReachSnow(vMaskC.w)) - w.x;
+  // A cross-country track is drawn no thinner than a few pixels: as far out as the widest a pixel can make it.
+  float reachS = min(min(paintReachSnow(vMaskF.w), paintReachSnow(vMaskC.w)),
+    PAINT_HALF_MIN_WIDTH[PAINT_KIND_NORDIC] - paintTrackHalf(length(vec2(length(dpx), length(dpy))))) - w.x;
   float reachI = min(paintReachInfra(vMaskF.w), paintReachInfra(vMaskC.w)) - w.y;
   float strength = presence * steep;
   if (max(strength, strengthSnow) <= 0.0 || (d.x <= reachS && d.y <= reachI)) return albedo;
@@ -940,7 +1142,7 @@ vec3 terrainPaint(vec3 albedo, vec3 slopeN, float snowSlopeDeg) {
       float line = mix(paintLineCover(F, pxm, dpx, dpy), paintLineCover(C, pxm, dpx, dpy), k);
       cover = cover * (1.0 - fit) + line;
     }
-    paintInfraCover = cover * strength;
+    paintInfraCover = cover * strength * (1.0 - mix(F.infraUnknown, C.infraUnknown, k));
     vec3 base = mix(F.infraBase, C.infraBase, k);
     // The look of the kind that weighs most, fading out towards where another kind takes over.
     bool fine = k < 0.5;
@@ -955,15 +1157,51 @@ vec3 terrainPaint(vec3 albedo, vec3 slopeN, float snowSlopeDeg) {
     float k = sC / (sF + sC);
     vec2 grad = mix(F.snowGrad, C.snowGrad, k);
     float thr = mix(F.snowThr, C.snowThr, k);
+    // Cross-country tracks: no thinner than TRACK_MIN_PX pixels on screen (q: the metres across the track a pixel spans,
+    // from the distances' direction; on a track's middle, where they have none, the pixel's footprint), so a far track is
+    // a line, not beads. Drawn from the distances, only ever wider than the level draws it, and paler by as much as the
+    // level draws it wider than the line (as roads, paintInk), so a coarser level adds no colour.
+    float track = mix(F.track, C.track, k);
+    vec2 across = grad / max(length(grad), 1e-3);
+    float qT = length(grad) > 0.3 ? length(vec2(dot(across, dpx), dot(across, dpy))) : pxm;
+    float lineT = paintTrackHalf(qT);
+    float hN = PAINT_HALF_MIN_WIDTH[PAINT_KIND_NORDIC];
+    thr = mix(thr, min(thr, hN - lineT), track);
     float aa = paintEdgeWidth(w.x, grad, dpx, dpy);
-    paintSnowCover = smoothstep(-aa, aa, d.x - thr) * strengthSnow;
+    // e: the metres inside the drawn edge.
+    float e = d.x - thr;
+    float trackAmount = 0.0;
+    if (track > 0.0) {
+      // Drawn from the distances: a band only up to half a pixel short of where they dip on its middle.
+      float s = mix(vMaskF.w, vMaskC.w, toCoarse);
+      float drawn = hN - thr;
+      float ink = pow(min(lineT / max(drawn, 1e-3), 1.0), ${glslFloat(INK_GAMMA)});
+      // The line's width on screen by the pixel's size, which runs on smoothly from cell to cell (the distances'
+      // direction does not: it turns at a bend, and on merged tracks' middle it has none).
+      vec4 look = vec4(drawn, qT, hN - 0.5 * s - 0.5 * pxm - thr, 2.0 * lineT / pxm);
+      // As a straight line where one fits, each level's by how well it fits there: at the finest level's width from
+      // every level, the band from its true edge. One edge, moved from the distances' to the line's as the fit grows (the
+      // edge, its band and the cover together: never two edges, so no hooks where the fit changes).
+      float wF = (1.0 - k) * F.trackFit;
+      float wC = k * C.trackFit;
+      float fit = wF + wC;
+      if (fit > 0.0) {
+        vec3 line = (wF * paintTrackLine(F, dpx, dpy) + wC * paintTrackLine(C, dpx, dpy)) / fit;
+        e = mix(e, line.x, fit);
+        aa = mix(aa, 0.5 * line.z, fit);
+        look = mix(look, vec4(line.y, line.z, line.y, 2.0 * line.y / pxm), fit);
+        ink = mix(ink, 1.0, fit);
+      }
+      trackAmount = track * ink * paintTrackAmount(e, look.x, look.y, look.z, look.w);
+    }
+    paintSnowCover = smoothstep(-aa, aa, e) * strengthSnow;
     // The pistes' colour and amounts, weighted by their share at each level.
     float pF = (1.0 - k) * F.edge.a;
     float pC = k * C.edge.a;
     float kp = pC / max(pF + pC, 1e-6);
     vec4 edge = vec4(mix(F.edge.rgb, C.edge.rgb, kp), pF + pC);
     vec3 snow = paintSnowLook(albedo, d.x, thr, w.x, pxm, edge, mix(F.amount, C.amount, kp), mix(F.cordEnd, C.cordEnd, kp),
-      mix(F.area, C.area, kp), mix(F.base, C.base, k), mix(F.style, C.style, k), grad);
+      mix(F.area, C.area, kp), mix(F.base, C.base, k), mix(F.style, C.style, k), grad, trackAmount);
     colour = mix(colour, snow, paintSnowCover);
   }
   return colour;
