@@ -1,0 +1,685 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { deflateSync } from 'node:zlib';
+import { describe, expect, test } from 'vitest';
+import {
+  LIVE, SOURCES, SOURCE_ORDER, accept, busyInputs, busyness, createSampler, driftAtHeight, due, emptyLive, holdLevel,
+  isNight, reject, restoreLive, saveLive, snapshot, type LevelHold, type LiveSnapshot, type LiveState, type SourceId,
+} from '../../../src/live/engine';
+import { lonLatToWorld, radarToLonLat } from '../../../src/live/geo';
+import { RADAR_BOX, type RadarSeries } from '../../../src/live/radar';
+import { STATUS_CREDIT } from '../../../src/live/resort';
+import { CLOUD_BASE_CREDIT, SATELLITE_CREDIT, WEATHER_CREDIT, driftAt, skyAt, type SkyRow } from '../../../src/live/sky';
+import { SUMMIT, VALLEY } from '../../../src/snow/params';
+import { makeResortHtml, type GroupSpec } from './makeResortHtml';
+
+const MIN = 60_000;
+const HOUR = 3_600_000;
+const STEP = 5 * MIN;
+const { rows: ROWS, cols: COLS } = RADAR_BOX;
+const N = ROWS * COLS;
+const FIXTURES = join(__dirname, '../../fixtures/live');
+const ALL = { foreground: true, statusEnabled: true, satelliteEnabled: true };
+/** Saturday 5 December 2026, 10:01 in Germany (CET, UTC+1). */
+const DAY = Date.UTC(2026, 11, 5, 9, 1);
+
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const iso = (ms: number): string => new Date(ms).toISOString().replace('.000Z', '+00:00');
+
+// ---------------------------------------------------------------- answers as the sources send them
+
+function encode(values: ArrayLike<number>): string {
+  const bytes = new Uint8Array(values.length * 2);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < values.length; i++) view.setUint16(i * 2, values[i], true);
+  return deflateSync(bytes).toString('base64');
+}
+
+/** A radar answer: frames 5 minutes apart ending `after` frames past the analysis at `analysisMs`. */
+function radarBody(frames: ArrayLike<number>[], analysisMs: number, analysisIndex = Math.min(12, frames.length - 1)): unknown {
+  const t0 = analysisMs - analysisIndex * STEP;
+  return {
+    radar: frames.map((f, i) => ({
+      timestamp: iso(t0 + i * STEP),
+      source: `RADARCOMP::RV::${iso(t0 + Math.min(i, analysisIndex) * STEP)}`,
+      precipitation_5: encode(f),
+    })),
+  };
+}
+const dryFrames = (n = 25): Uint16Array[] => Array.from({ length: n }, () => new Uint16Array(N));
+
+function blob(col: number, row: number, peak: number, sigma = 3): Uint16Array {
+  const f = new Uint16Array(N);
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) f[r * COLS + c] = Math.round(peak * Math.exp(-((c - col) ** 2 + (r - row) ** 2) / (2 * sigma * sigma)));
+  }
+  return f;
+}
+function cellWorld(col: number, row: number): { x: number; z: number } {
+  const ll = radarToLonLat(RADAR_BOX.left + col, RADAR_BOX.top + row);
+  return lonLatToWorld(ll.lonDeg, ll.latDeg);
+}
+
+/** A Bright Sky /weather answer: rows before `forecastFromMs` observed, the rest forecast. */
+function weatherBody(rows: SkyRow[], forecastFromMs: number): unknown {
+  return {
+    weather: rows.map((r) => ({ ...r, source_id: Date.parse(r.timestamp) < forecastFromMs ? 1 : 2 })),
+    sources: [{ id: 1, observation_type: 'historical' }, { id: 2, observation_type: 'forecast' }],
+  };
+}
+
+interface WeatherFixture { recordedMs: number; observedUntilMs: number; valley: SkyRow[]; summit: SkyRow[] }
+const WEATHER = JSON.parse(readFileSync(join(FIXTURES, 'weather-20261205T0140.json'), 'utf8')) as WeatherFixture;
+const CLOUD_BASE = readFileSync(join(FIXTURES, 'cloudbase-20261205T0140.csv'), 'latin1');
+const SAT_DAY = JSON.parse(readFileSync(join(FIXTURES, 'satellite-20261204T1100.json'), 'utf8')) as { timeMs: number; cols: number; rows: number; rgba: string };
+const RADAR_REAL: unknown = JSON.parse(readFileSync(join(FIXTURES, 'radar-20261205T0120.json'), 'utf8'));
+const NOW = WEATHER.recordedMs;
+
+/** A quiet row with the given changes. */
+function row(tMs: number, o: Partial<SkyRow> = {}): SkyRow {
+  return {
+    timestamp: iso(tMs), temperature: 0, dew_point: -10, relative_humidity: null, precipitation: 0, cloud_cover: 0,
+    solar: null, sunshine: 0, wind_speed: 0, visibility: 50_000, wind_direction: 0, condition: 'dry', ...o,
+  };
+}
+
+const LIFTS: GroupSpec[] = [
+  {
+    area: 'garmisch-classic', group: 'lifts', rows: [
+      { name: 'Kreuzeckbahn', type: 'Kabinenbahn', state: 'open', time: '08:30 – 16:30 Uhr' },
+      { name: 'Hausbergbahn', type: 'Kabinenbahn', state: 'open', time: '08:30 – 16:30 Uhr' },
+      { name: 'Alpspitzbahn', type: 'Pendelbahn', state: 'closed' },
+    ],
+  },
+  { area: 'garmisch-classic', group: 'slopes', rows: [{ name: 'Kandahar (1)', type: 'Piste', state: 'open', time: '08:30 – 16:00 Uhr' }, { name: 'Horn (2)', type: 'Piste', state: 'closed' }] },
+  { area: 'zugspitze', group: 'lifts', rows: [{ name: 'Seilbahn Zugspitze', type: 'Pendelbahn', state: 'open', time: '08:30 – 16:45 Uhr' }] },
+];
+const NIGHT_LIFTS: GroupSpec[] = LIFTS.map((g) => ({ ...g, rows: g.rows.map((r) => ({ name: r.name, type: r.type, state: 'closed' })) }));
+const PARKING: GroupSpec[] = [
+  { area: 'garmisch-classic', group: 'parking', rows: [{ name: 'Parkplatz Kreuzeck', state: 'closed' }, { name: 'Parkplatz Hausberg', state: 'open' }] },
+  { area: 'zugspitze', group: 'parking', rows: [{ name: 'Parkplatz Kreuzeck', state: 'closed' }, { name: 'Parkplatz Eibsee', state: 'open' }] },
+];
+
+async function must(state: LiveState, id: SourceId, body: unknown, nowMs: number): Promise<LiveState> {
+  const next = await accept(state, id, body, nowMs);
+  expect(next.sources[id].lastError, `${id} refused`).toBe('');
+  expect(next.sources[id].lastOkMs).toBe(nowMs);
+  return next;
+}
+
+/** Both stations from the recorded fixture, accepted at its recording time. */
+async function withWeather(state: LiveState, nowMs = NOW, w: WeatherFixture = WEATHER): Promise<LiveState> {
+  let s = await must(state, 'weather-valley', weatherBody(w.valley, w.observedUntilMs), nowMs);
+  s = await must(s, 'weather-summit', weatherBody(w.summit, w.observedUntilMs), nowMs);
+  return s;
+}
+
+/** Both stations quiet, observed up to `t` and forecast after it, accepted at `t`. */
+async function withFreshWeather(state: LiveState, t: number): Promise<LiveState> {
+  const hours = Array.from({ length: 40 }, (_, i) => floorHour(t) + (i - 20) * HOUR);
+  const rows = hours.map((h) => row(h, { cloud_cover: 50, wind_speed: 10, wind_direction: 240 }));
+  let s = await must(state, 'weather-valley', weatherBody(rows, floorHour(t) + HOUR), t);
+  s = await must(s, 'weather-summit', weatherBody(rows, floorHour(t) + HOUR), t);
+  return s;
+}
+const floorHour = (t: number): number => Math.floor(t / HOUR) * HOUR;
+
+/** Every number in a snapshot's ages and sky, for NaN checks. */
+function numbersOf(s: LiveSnapshot): number[] {
+  const out = [s.nowMs, s.radarWeight, ...Object.values(s.ages).map((a) => a.ageMs)];
+  if (s.sky) out.push(s.sky.valleyCover, s.sky.summitCover, ...s.sky.layers.flatMap((l) => [l.baseM, l.topM, l.cover]));
+  return out;
+}
+
+describe('live engine', () => {
+  test('everything is due at first start, in a sensible order', () => {
+    const first = due(emptyLive(), DAY, ALL);
+    expect(first).toEqual(['radar', 'weather-valley', 'weather-summit', 'facilities', 'parking', 'cloud-base', 'satellite']);
+    expect(first).toEqual([...SOURCE_ORDER]);
+    // at night the satellite (a daylight hint) is never due
+    expect(due(emptyLive(), Date.UTC(2026, 11, 5, 23, 0), ALL)).toEqual(SOURCE_ORDER.filter((id) => id !== 'satellite'));
+    // the plan's sources and hosts
+    expect(SOURCES.radar.url(DAY)).toBe('https://api.brightsky.dev/radar?bbox=996,614,1035,647&format=compressed'
+      + '&date=2026-12-05T08:00:00Z&last_date=2026-12-05T11:00:00Z');
+    expect(SOURCES['weather-valley'].url(DAY)).toBe(`https://api.brightsky.dev/weather?dwd_station_id=${VALLEY.dwd}`
+      + '&date=2026-12-04T09:00:00Z&last_date=2026-12-07T09:00:00Z');
+    expect(SOURCES['weather-summit'].url(DAY)).toContain(`dwd_station_id=${SUMMIT.dwd}`);
+    expect(SOURCES['cloud-base'].url(DAY)).toMatch(/^https:\/\/opendata\.dwd\.de\//);
+    expect(SOURCES.satellite.url(DAY)).toMatch(/^https:\/\/view\.eumetsat\.int\//);
+    expect(SOURCES.facilities.url(DAY)).toMatch(/^https:\/\/zugspitze\.de\//);
+    const native = SOURCE_ORDER.filter((id) => SOURCES[id].needsNative);
+    expect(native).toEqual(['facilities', 'parking', 'cloud-base']);
+  });
+
+  test('nothing is due in the background or when switched off', async () => {
+    expect(due(emptyLive(), DAY, { ...ALL, foreground: false })).toEqual([]);
+    const off = due(emptyLive(), DAY, { foreground: true, statusEnabled: false, satelliteEnabled: false });
+    expect(off).toEqual(['radar', 'weather-valley', 'weather-summit', 'cloud-base']);
+    // once everything has arrived, nothing is due until its interval has passed
+    let s = await must(emptyLive(), 'radar', radarBody(dryFrames(), DAY), DAY);
+    s = await withWeather(s, DAY);
+    s = await must(s, 'cloud-base', CLOUD_BASE, DAY);
+    s = await must(s, 'facilities', makeResortHtml(LIFTS), DAY);
+    s = await must(s, 'parking', makeResortHtml(PARKING), DAY);
+    s = await must(s, 'satellite', { ...SAT_DAY, timeMs: DAY - 10 * MIN }, DAY);
+    expect(due(s, DAY + MIN, ALL)).toEqual([]);
+    expect(due(s, DAY + 5 * MIN, ALL)).toEqual(['radar', 'facilities', 'parking']);
+    expect(due(s, DAY + 20 * MIN, { ...ALL, statusEnabled: false })).toEqual(['radar', 'weather-valley', 'weather-summit', 'satellite']);
+  });
+
+  test('radar is aligned to the analysis time', async () => {
+    const at = (h: number, m: number, sec = 0): number => Date.UTC(2026, 11, 5, h, m, sec);
+    let s = await must(emptyLive(), 'radar', radarBody(dryFrames(), at(9, 0)), at(9, 1));
+    expect(due(s, at(9, 3, 59), ALL)).not.toContain('radar');
+    expect(due(s, at(9, 4), ALL)).toContain('radar');
+    s = await must(s, 'radar', radarBody(dryFrames(), at(9, 0)), at(9, 4, 10));
+    expect(due(s, at(9, 8, 59), ALL)).not.toContain('radar');
+    expect(due(s, at(9, 9), ALL)).toContain('radar');
+    // at night every third slot: success at 22:04 Berlin, next at 22:19
+    s = await must(s, 'radar', radarBody(dryFrames(), at(21, 0)), at(21, 4, 20));
+    expect(due(s, at(21, 18, 59), ALL)).not.toContain('radar');
+    expect(due(s, at(21, 19), ALL)).toContain('radar');
+  });
+
+  test('back-off after failures, reset after success', async () => {
+    const id: SourceId = 'weather-valley';
+    const isDue = (s: LiveState, t: number): boolean => due(s, t, ALL).includes(id);
+    let s = emptyLive();
+    let t = DAY;
+    for (const wait of [1, 2, 5, 15, 15]) {
+      s = reject(s, id, 'HTTP 503', t);
+      expect(isDue(s, t + wait * MIN - 1), `after ${s.sources[id].failures} failures`).toBe(false);
+      expect(isDue(s, t + wait * MIN)).toBe(true);
+      t += wait * MIN;
+    }
+    expect(s.sources[id].failures).toBe(5);
+    expect(s.sources[id].lastError).toBe('HTTP 503');
+    s = await must(s, id, weatherBody(WEATHER.valley, WEATHER.observedUntilMs), t);
+    expect(s.sources[id].failures).toBe(0);
+    expect(isDue(s, t + 20 * MIN - 1)).toBe(false);
+    expect(isDue(s, t + 20 * MIN)).toBe(true);
+    s = reject(s, id, 'timeout', t + 20 * MIN);
+    expect(isDue(s, t + 21 * MIN - 1)).toBe(false);
+    expect(isDue(s, t + 21 * MIN)).toBe(true);
+  });
+
+  test('a failing source ages out', async () => {
+    const t = DAY;
+    let base = await withFreshWeather(emptyLive(), t);
+    base = await must(base, 'facilities', makeResortHtml(LIFTS), t);
+    let s = await must(base, 'radar', radarBody(dryFrames(), t), t);
+    const snaps: LiveSnapshot[] = [];
+    for (let m = 1; m <= 50; m++) {
+      if (due(s, t + m * MIN, { ...ALL, statusEnabled: false }).includes('radar')) s = reject(s, 'radar', 'HTTP 500', t + m * MIN);
+      // the other parts are kept up to date
+      if (m % 20 === 0) s = await withFreshWeather(s, t + m * MIN), base = await withFreshWeather(base, t + m * MIN);
+      if (m % 5 === 0) {
+        s = await must(s, 'facilities', makeResortHtml(LIFTS), t + m * MIN);
+        base = await must(base, 'facilities', makeResortHtml(LIFTS), t + m * MIN);
+      }
+      const snap = snapshot(s, t + m * MIN);
+      snaps.push(snap);
+      const without = snapshot(base, t + m * MIN);
+      expect(snap.sky).toEqual(without.sky);
+      expect(snap.status).toEqual(without.status);
+      for (const id of SOURCE_ORDER) if (id !== 'radar') expect(snap.ages[id]).toEqual(without.ages[id]);
+    }
+    const at = (m: number): LiveSnapshot => snaps[m - 1];
+    expect(at(20).ages.radar.state).toBe('fresh');
+    expect(at(20).radar).not.toBeNull();
+    expect(at(20).notices).toEqual([]);
+    expect(at(21).ages.radar.state).toBe('stale');
+    expect(at(21).radar).not.toBeNull();
+    expect(at(21).notices).toEqual(['Rain radar is 21 minutes old']);
+    expect(at(45).radar).not.toBeNull();
+    expect(at(46).ages.radar.state).toBe('gone');
+    expect(at(46).radar).toBeNull();
+    expect(at(46).notices).toEqual(['Rain radar unavailable']);
+    expect(at(46).credits).toEqual([WEATHER_CREDIT, STATUS_CREDIT]);
+
+    // rubbish of every kind, in 1000 seeded sequences: snapshot never throws and never gives NaN
+    const html = makeResortHtml(LIFTS);
+    const rubbish: unknown[] = [
+      null, undefined, '', '{', 'Internal Server Error', '<html><body>Wartung</body></html>', 42, [], {}, { radar: [] },
+      { radar: [{ timestamp: 'x' }] }, { weather: [{}] }, { weather: [{ timestamp: iso(t), temperature: 'warm' }] },
+      { rgba: 'AAAA', cols: 18, rows: 14 }, { rgba: [1, 2, 3], cols: 1, rows: 1 }, html.slice(0, html.length / 2),
+      html.replace('1 von 2', '2 von 2'), radarBody([new Uint16Array(N)], t), CLOUD_BASE.slice(0, 100),
+      weatherBody([row(t)], t + HOUR), radarBody(dryFrames(3), t), CLOUD_BASE, html, makeResortHtml(PARKING),
+      { ...SAT_DAY, timeMs: t },
+    ];
+    const rand = rng(99);
+    for (let q = 0; q < 1000; q++) {
+      let st = q % 2 ? emptyLive() : base;
+      let now = t + Math.floor(rand() * 10 * HOUR);
+      for (let k = 0; k < 6; k++) {
+        const id = SOURCE_ORDER[Math.floor(rand() * SOURCE_ORDER.length)];
+        st = rand() < 0.3 ? reject(st, id, 'HTTP 502', now) : await accept(st, id, rubbish[Math.floor(rand() * rubbish.length)], now);
+        now += Math.floor(rand() * 3 * HOUR) - 30 * MIN;
+        const snap = snapshot(st, now, { statusEnabled: rand() < 0.5, satelliteEnabled: rand() < 0.5 });
+        expect(numbersOf(snap).some(Number.isNaN)).toBe(false);
+        expect(snap.notices.length).toBeLessThanOrEqual(3);
+        due(st, now, ALL);
+      }
+    }
+  });
+
+  test('a refused page keeps the last good status', async () => {
+    const t = DAY;
+    let s = await must(emptyLive(), 'facilities', makeResortHtml(LIFTS), t);
+    const good = snapshot(s, t).status;
+    expect(good?.filter((it) => it.state === 'open').length).toBe(4);
+    // the layout changed: the counter disagrees with the rows
+    const changed = makeResortHtml([{ ...LIFTS[0], counter: '3 von 3 geöffnet' }, LIFTS[1], LIFTS[2]]);
+    s = await accept(s, 'facilities', changed, t + 5 * MIN);
+    expect(s.sources.facilities.failures).toBe(1);
+    expect(s.sources.facilities.lastError).toMatch(/counter/);
+    expect(snapshot(s, t + 5 * MIN).status).toEqual(good);
+    expect(snapshot(s, t + 30 * MIN).status).toEqual(good);
+    // older than its stale limit: every state unknown, never the last known "open"
+    const old = snapshot(s, t + 31 * MIN);
+    expect(old.status?.map((it) => it.name)).toEqual(good?.map((it) => it.name));
+    expect(old.status?.every((it) => it.state === 'unknown')).toBe(true);
+    expect(old.notices).toEqual(['Lift status as of 10:01']);
+    expect(snapshot(s, t + 6 * HOUR + 1).status).toBeNull();
+    expect(snapshot(s, t + 6 * HOUR + 1).notices).toEqual(['Lift status unavailable']);
+    // a page that was never understood shows nothing
+    const never = await accept(emptyLive(), 'facilities', changed, t);
+    expect(snapshot(never, t).status).toBeNull();
+    expect(snapshot(never, t).notices).toEqual(['Lift status unavailable']);
+  });
+
+  test('night schedule uses Berlin time', async () => {
+    // winter (UTC+1): 19:30 UTC is 20:30 in Germany; summer (UTC+2): 18:30 UTC is 20:30
+    expect(isNight(Date.UTC(2026, 11, 5, 18, 59))).toBe(false);
+    expect(isNight(Date.UTC(2026, 11, 5, 19, 0))).toBe(true);
+    expect(isNight(Date.UTC(2026, 11, 6, 4, 59))).toBe(true);
+    expect(isNight(Date.UTC(2026, 11, 6, 5, 0))).toBe(false);
+    expect(isNight(Date.UTC(2026, 6, 1, 17, 59))).toBe(false);
+    expect(isNight(Date.UTC(2026, 6, 1, 18, 0))).toBe(true);
+    expect(isNight(Date.UTC(2026, 6, 2, 3, 59))).toBe(true);
+    expect(isNight(Date.UTC(2026, 6, 2, 4, 0))).toBe(false);
+    for (const [okAt, label] of [[Date.UTC(2026, 11, 5, 19, 10), 'winter'], [Date.UTC(2026, 6, 1, 18, 10), 'summer']] as const) {
+      const s = await must(emptyLive(), 'facilities', makeResortHtml(LIFTS), okAt);
+      expect(due(s, okAt + 5 * MIN, ALL), label).not.toContain('facilities');
+      expect(due(s, okAt + 60 * MIN, ALL), label).toContain('facilities');
+      expect(due(s, okAt, ALL), label).not.toContain('satellite');
+    }
+    // by day every 5 minutes
+    const s = await must(emptyLive(), 'facilities', makeResortHtml(LIFTS), Date.UTC(2026, 11, 5, 17, 0));
+    expect(due(s, Date.UTC(2026, 11, 5, 17, 5), ALL)).toContain('facilities');
+  });
+
+  test('notices: at most three, most important first, none for switched-off parts', async () => {
+    const t = DAY;
+    let s = await must(emptyLive(), 'radar', radarBody(dryFrames(), t), t);
+    s = await withWeather(s, t, { ...WEATHER, valley: WEATHER.valley, summit: WEATHER.summit });
+    s = await must(s, 'facilities', makeResortHtml(LIFTS), t);
+    s = await must(s, 'parking', makeResortHtml(PARKING), t);
+    // 40 minutes later: radar, lifts and parking stale; the weather's observations (to 01:00 UTC) 8 hours old
+    const later = snapshot(s, t + 40 * MIN);
+    expect(later.notices).toEqual(['Rain radar is 40 minutes old', 'Weather report is 8 hours old', 'Lift status as of 10:01']);
+    expect(snapshot(s, t + 40 * MIN, { statusEnabled: false, satelliteEnabled: true }).notices)
+      .toEqual(['Rain radar is 40 minutes old', 'Weather report is 8 hours old']);
+    // a part that is unavailable comes before old ones
+    const gone = snapshot(s, t + 50 * MIN);
+    expect(gone.notices).toEqual(['Rain radar unavailable', 'Weather report is 8 hours old', 'Lift status as of 10:01']);
+    expect(snapshot(s, t + 50 * MIN, { statusEnabled: false, satelliteEnabled: false }).notices)
+      .toEqual(['Rain radar unavailable', 'Weather report is 8 hours old']);
+    // fresh: nothing to say; never tried: nothing either
+    expect(snapshot(s, t).notices).toEqual(['Weather report is 8 hours old']);
+    expect(snapshot(emptyLive(), t).notices).toEqual([]);
+  });
+
+  test('credits list exactly the shown parts', async () => {
+    const t = DAY;
+    expect(snapshot(emptyLive(), t).credits).toEqual([]);
+    let s = await must(emptyLive(), 'radar', radarBody(dryFrames(), t), t);
+    expect(snapshot(s, t).credits).toEqual([WEATHER_CREDIT]);
+    s = await must(s, 'cloud-base', CLOUD_BASE, t);
+    expect(snapshot(s, t).credits).toEqual([WEATHER_CREDIT]);           // no sky without the stations
+    s = await withWeather(s, t);
+    expect(snapshot(s, t).credits).toEqual([WEATHER_CREDIT, CLOUD_BASE_CREDIT]);
+    s = await must(s, 'satellite', { ...SAT_DAY, timeMs: t - 10 * MIN }, t);
+    expect(snapshot(s, t).satellite).not.toBeNull();
+    expect(snapshot(s, t).credits).toEqual([WEATHER_CREDIT, CLOUD_BASE_CREDIT, SATELLITE_CREDIT]);
+    expect(snapshot(s, t, { statusEnabled: true, satelliteEnabled: false }).credits).toEqual([WEATHER_CREDIT, CLOUD_BASE_CREDIT]);
+    s = await must(s, 'parking', makeResortHtml(PARKING), t);
+    expect(snapshot(s, t).credits).toEqual([WEATHER_CREDIT, CLOUD_BASE_CREDIT, SATELLITE_CREDIT, STATUS_CREDIT]);
+    expect(snapshot(s, t, { statusEnabled: false, satelliteEnabled: true }).credits).not.toContain(STATUS_CREDIT);
+    // 46 minutes on: the radar and the picture are gone, the cloud base still shown with the sky
+    const later = snapshot(s, t + 46 * MIN);
+    expect(later.radar).toBeNull();
+    expect(later.satellite).toBeNull();
+    expect(later.credits).toEqual([WEATHER_CREDIT, CLOUD_BASE_CREDIT, STATUS_CREDIT]);
+  });
+
+  test('satellite: only a recent picture, only by day', async () => {
+    let s = await must(emptyLive(), 'satellite', { ...SAT_DAY }, SAT_DAY.timeMs + 5 * MIN);
+    expect(snapshot(s, SAT_DAY.timeMs + 44 * MIN).satellite).not.toBeNull();
+    expect(snapshot(s, SAT_DAY.timeMs + 46 * MIN).satellite).toBeNull();
+    // a day picture that is still recent after dark is not used
+    s = await must(emptyLive(), 'satellite', { ...SAT_DAY, timeMs: Date.UTC(2026, 11, 4, 13, 30) }, Date.UTC(2026, 11, 4, 13, 35));
+    expect(snapshot(s, Date.UTC(2026, 11, 4, 14, 0)).satellite).not.toBeNull();
+    expect(snapshot(s, Date.UTC(2026, 11, 4, 14, 15)).satellite).toBeNull();     // 45 min old, but the sun is under 10°
+    // a night picture is refused
+    const night = JSON.parse(readFileSync(join(FIXTURES, 'satellite-20261205T0115.json'), 'utf8')) as typeof SAT_DAY;
+    const n = await accept(emptyLive(), 'satellite', night, night.timeMs + MIN);
+    expect(n.sources.satellite.failures).toBe(1);
+  });
+
+  test('save and restore', async () => {
+    const t = DAY;
+    const rand = rng(5);
+    // full data: a whole 2-hour nowcast of wet frames, both stations, cloud base, picture, both pages
+    const wet = Array.from({ length: 35 }, () => Uint16Array.from({ length: N }, () => 1 + Math.floor(rand() * 4000)));
+    let s = await must(emptyLive(), 'radar', radarBody(wet, t, 11), t);
+    s = await withWeather(s, t);
+    s = await must(s, 'cloud-base', CLOUD_BASE, t);
+    s = await must(s, 'satellite', { ...SAT_DAY, timeMs: t - 5 * MIN }, t);
+    const many: GroupSpec[] = ['zugspitze', 'garmisch-classic', 'wank'].flatMap((area) => (['lifts', 'slopes', 'infrastructure'] as const).map((group) => ({
+      area, group, rows: Array.from({ length: 12 }, (_, i) => ({ name: `${area} ${group} Nummer ${i}`, type: 'Sesselbahn', state: i % 3 ? 'open' : 'closed', time: '08:30 – 16:30 Uhr' })),
+    })));
+    s = await must(s, 'facilities', makeResortHtml(many), t);
+    s = await must(s, 'parking', makeResortHtml(PARKING), t);
+    s = reject(s, 'radar', 'HTTP 500', t + 6 * MIN);
+    const text = saveLive(s);
+    expect(text.length).toBeLessThan(200_000);
+    expect(text).not.toMatch(/<html|status-list/);
+    const back = restoreLive(text);
+    for (const at of [t, t + 7 * MIN, t + 25 * MIN, t + 4 * HOUR]) expect(snapshot(back, at)).toEqual(snapshot(s, at));
+    expect(due(back, t + 7 * MIN, ALL)).toEqual(due(s, t + 7 * MIN, ALL));
+    expect(saveLive(back)).toBe(text);
+    // the drift offset survives
+    const sampler = createSampler();
+    const d1 = { ...sampler.cloudsAt(snapshot(s, t), t).driftValley };
+    expect(sampler.cloudsAt(snapshot(back, t), t).driftValley).toEqual(d1);
+
+    const empty = saveLive(emptyLive());
+    expect(restoreLive(empty)).toEqual(emptyLive());
+    for (const bad of ['', 'null', '{', '[]', '{"version":1}', empty.replace('"version":1', '"version":2'),
+      text.replace('"failures":0', '"failures":"none"'), text.replace(/"frames":\["[A-Za-z0-9+/]{8}/, '"frames":["!!!!!!!!'),
+      text.slice(0, text.length / 2)]) {
+      expect(restoreLive(bad), bad.slice(0, 40)).toEqual(emptyLive());
+    }
+  });
+
+  test('forecast fills in for old observations', async () => {
+    const t0 = Date.UTC(2026, 11, 5, 6, 0);
+    // observed to 06:00 clear; the forecast from 07:00 says overcast
+    const hours = Array.from({ length: 30 }, (_, i) => t0 + (i - 20) * HOUR);
+    const rows = hours.map((t) => row(t, { cloud_cover: t <= t0 ? 0 : 100 }));
+    let s = await must(emptyLive(), 'weather-valley', weatherBody(rows, t0 + HOUR), t0 + 20 * MIN);
+    s = await must(s, 'weather-summit', weatherBody(rows, t0 + HOUR), t0 + 20 * MIN);
+    const fresh = snapshot(s, t0 + 30 * MIN);
+    expect(fresh.sky?.amountSource).toBe('observed');
+    const later = snapshot(s, t0 + 4 * HOUR);
+    expect(later.sky).not.toBeNull();
+    expect(later.sky?.amountSource).toBe('forecast');
+    expect(later.sky?.valleyCover).toBe(1);
+    expect(later.notices).toEqual(['Weather report is 4 hours old']);
+    expect(createSampler().cloudsAt(later, t0 + 4 * HOUR).amountSource).toBe('forecast');
+    expect(snapshot(s, t0 + 12 * HOUR + 1).sky).toBeNull();
+    // one station gone or missing: no sky at all, rather than one built on a station's fallbacks
+    const one = await must(emptyLive(), 'weather-valley', weatherBody(rows, t0 + HOUR), t0);
+    expect(snapshot(one, t0).sky).toBeNull();
+    // a response without a single observation is refused
+    const none = await accept(emptyLive(), 'weather-valley', weatherBody(rows, -Infinity), t0);
+    expect(none.sources['weather-valley'].lastError).toMatch(/observed/);
+  });
+
+  test('precipitation: moved and cross-faded between frames, not available past the frames', async () => {
+    const t = DAY;
+    const frames = Array.from({ length: 25 }, (_, k) => blob(5 + k, 20, 300));
+    const s = await must(emptyLive(), 'radar', radarBody(frames, t), t);
+    const snap = snapshot(s, t);
+    const radar = snap.radar as RadarSeries;
+    const last = radar.timesMs[radar.timesMs.length - 1];
+    const sampler = createSampler();
+    const p = cellWorld(17, 20);
+    const at = sampler.precipAt(snap, p.x, p.z, t);
+    expect(at.available).toBe(true);
+    expect(at.rateMmH).toBeGreaterThan(30);
+    expect(at.forecast).toBe(false);
+    expect(sampler.precipAt(snap, p.x, p.z, t + MIN).forecast).toBe(true);
+    const end = cellWorld(29, 20);
+    expect(sampler.precipAt(snap, end.x, end.z, last).available).toBe(true);
+    const past = sampler.precipAt(snap, end.x, end.z, last + 1);
+    expect(past.available).toBe(false);
+    expect(past.rateMmH).toBe(0);
+    expect(sampler.precipAt(snap, end.x, end.z, radar.timesMs[0] - 1).available).toBe(false);
+    const far = cellWorld(-5, 20);
+    expect(sampler.precipAt(snap, far.x, far.z, t).available).toBe(false);
+    const out = new Float32Array(N).fill(7);
+    expect(sampler.precipFrame(snap, last + 1, out)).toBe(false);
+    expect(out.every((v) => v === 0)).toBe(true);
+    expect(sampler.precipFrame(snap, t + 150_000, out)).toBe(true);
+    // no step on a 5-minute beat: the rate is continuous across frame times
+    for (let k = 1; k < 24; k++) {
+      const ft = radar.timesMs[k];
+      const a = sampler.precipAt(snap, p.x, p.z, ft - 1).rateMmH, b = sampler.precipAt(snap, p.x, p.z, ft + 1).rateMmH;
+      expect(Math.abs(a - b)).toBeLessThan(1e-3);
+    }
+    // never NaN, never negative
+    const rand = rng(4);
+    for (let q = 0; q < 2000; q++) {
+      const w = cellWorld(-3 + rand() * (COLS + 6), -3 + rand() * (ROWS + 6));
+      const r = sampler.precipAt(snap, w.x, w.z, radar.timesMs[0] - HOUR + rand() * 4 * HOUR);
+      expect(Number.isFinite(r.rateMmH) && r.rateMmH >= 0).toBe(true);
+    }
+  });
+
+  test('a new radar series is cross-faded in, not switched', async () => {
+    const t = DAY;
+    // the first series has a shower where the second, five minutes later, has none
+    const first = Array.from({ length: 25 }, () => blob(17, 20, 400));
+    const second = dryFrames();
+    let s = await must(emptyLive(), 'radar', radarBody(first, t), t);
+    const sampler = createSampler();
+    const p = cellWorld(17, 20);
+    const before = sampler.precipAt(snapshot(s, t + 5 * MIN - 1), p.x, p.z, t + 5 * MIN - 1).rateMmH;
+    s = await must(s, 'radar', radarBody(second, t + 5 * MIN), t + 5 * MIN);
+    let prev = before;
+    let maxStep = 0;
+    for (let sec = 0; sec <= 120; sec++) {
+      const now = t + 5 * MIN + sec * 1000;
+      const r = sampler.precipAt(snapshot(s, now), p.x, p.z, now).rateMmH;
+      maxStep = Math.max(maxStep, Math.abs(r - prev));
+      prev = r;
+    }
+    expect(before).toBeGreaterThan(40);
+    expect(maxStep).toBeLessThan(before / 60);          // over 90 s, about 1/90 of the rate a second
+    expect(prev).toBe(0);
+    expect(snapshot(s, t + 5 * MIN + LIVE.radarFadeMs).radarPrevious).toBeNull();
+    const out = new Float32Array(N), mid = new Float32Array(N);
+    sampler.precipFrame(snapshot(s, t + 5 * MIN + LIVE.radarFadeMs / 2), t + 5 * MIN + LIVE.radarFadeMs / 2, mid);
+    sampler.precipFrame(snapshot(s, t + 5 * MIN), t + 5 * MIN, out);
+    expect(mid[20 * COLS + 17]).toBeCloseTo(out[20 * COLS + 17] / 2, 3);
+  });
+
+  test('clouds per frame: as skyAt, kinds blended, drift continuous across refetches', async () => {
+    let s = await withWeather(emptyLive());
+    s = await must(s, 'cloud-base', CLOUD_BASE, NOW);
+    const sampler = createSampler();
+    const snap = snapshot(s, NOW);
+    const inp = snap.skyInputs!;
+    const first = Date.parse(WEATHER.valley[0].timestamp), last = Date.parse(WEATHER.valley[WEATHER.valley.length - 1].timestamp);
+    for (let t = first - 2 * HOUR; t <= last + 2 * HOUR; t += 7 * MIN) {
+      const c = sampler.cloudsAt(snap, t);
+      const want = skyAt(inp, t);
+      expect(c.count, new Date(t).toISOString()).toBe(want.layers.length);
+      for (let k = 0; k < c.count; k++) {
+        const l = c.layers[k], w = want.layers[k];
+        expect(l.baseM).toBeCloseTo(w.baseM, 6);
+        expect(l.topM).toBeCloseTo(w.topM, 6);
+        expect(l.cover).toBeCloseTo(w.cover, 9);
+        expect(l.fog + l.low + l.mid + l.high).toBeCloseTo(1, 12);
+        expect(l[w.kind]).toBeGreaterThanOrEqual(0.5);
+      }
+      expect(c.valleyCover).toBeCloseTo(want.valleyCover, 12);
+      expect(c.windSummit.x).toBeCloseTo(want.windSummit.x, 12);
+      const dv = driftAt(inp, VALLEY.elev, t), ds = driftAt(inp, SUMMIT.elev, t);
+      expect(c.driftValley.x).toBeCloseTo(dv.x + snap.driftOffset.valley.x, 3);
+      expect(c.driftSummit.z).toBeCloseTo(ds.z + snap.driftOffset.summit.z, 3);
+      const mid = driftAtHeight(c, 1800, { x: 0, z: 0 });
+      expect(mid.x).toBeCloseTo(driftAt(inp, 1800, t).x + snap.driftOffset.valley.x
+        + (snap.driftOffset.summit.x - snap.driftOffset.valley.x) * ((1800 - VALLEY.elev) / (SUMMIT.elev - VALLEY.elev)), 3);
+    }
+    // a fog deck lifting into stratus: the kind changes by weight, not at the half hour
+    const t0 = Date.UTC(2026, 11, 5, 6, 0);
+    const fogRows = Array.from({ length: 20 }, (_, i) => {
+      const t = t0 + (i - 14) * HOUR;
+      return row(t, t <= t0 ? { cloud_cover: 100, visibility: 300, dew_point: -0.5 } : { cloud_cover: 100, visibility: 5000, dew_point: -0.5 });
+    });
+    const summitRows = fogRows.map((r) => ({ ...r, cloud_cover: 0, visibility: 50_000, dew_point: -20, sunshine: 60 }));
+    let f = await must(emptyLive(), 'weather-valley', weatherBody(fogRows, t0 + 6 * HOUR), t0);
+    f = await must(f, 'weather-summit', weatherBody(summitRows, t0 + 6 * HOUR), t0);
+    const fs = snapshot(f, t0);
+    const fogAt = (t: number): number => sampler.cloudsAt(fs, t).layers[0].fog;
+    expect(skyAt(fs.skyInputs!, t0).layers[0].kind).toBe('fog');
+    expect(skyAt(fs.skyInputs!, t0 + HOUR).layers[0].kind).toBe('low');
+    expect(fogAt(t0)).toBe(1);
+    expect(fogAt(t0 + HOUR / 4)).toBeCloseTo(0.75, 9);
+    expect(Math.abs(fogAt(t0 + HOUR / 2 - 1) - fogAt(t0 + HOUR / 2 + 1))).toBeLessThan(1e-6);
+    expect(fogAt(t0 + HOUR)).toBe(0);
+
+    // new rows arrive (from a later fetch, with other wind): the drift does not jump at that moment
+    const later: WeatherFixture = {
+      ...WEATHER,
+      valley: WEATHER.valley.slice(6).map((r) => ({ ...r, wind_speed: (r.wind_speed ?? 0) + 7, wind_direction: 270 })),
+      summit: WEATHER.summit.slice(6).map((r) => ({ ...r, wind_speed: (r.wind_speed ?? 0) + 20 })),
+    };
+    const at = NOW + 25 * MIN;
+    const before = { ...sampler.cloudsAt(snapshot(s, at), at).driftSummit };
+    const beforeV = { ...sampler.cloudsAt(snapshot(s, at), at).driftValley };
+    const s2 = await withWeather(s, at, later);
+    const after = sampler.cloudsAt(snapshot(s2, at), at);
+    expect(after.driftSummit.x).toBeCloseTo(before.x, 6);
+    expect(after.driftSummit.z).toBeCloseTo(before.z, 6);
+    expect(after.driftValley.x).toBeCloseTo(beforeV.x, 6);
+    expect(driftAt(snapshot(s2, at).skyInputs!, SUMMIT.elev, at)).not.toEqual(driftAt(inp, SUMMIT.elev, at));
+    // without a sky the sampler says so
+    expect(sampler.cloudsAt(snapshot(emptyLive(), at), at).available).toBe(false);
+    expect(sampler.cloudsAt(snapshot(emptyLive(), at), at).count).toBe(0);
+  });
+
+  test('radar and station gauge: a diagnostic of agreement', async () => {
+    // the valley gauge's hour to 09:00 against the radar cell over the station
+    const t = Date.UTC(2026, 11, 5, 9, 0);
+    const station = lonLatToWorld(VALLEY.lon, VALLEY.lat);
+    const cell = (() => {
+      let best = { c: 0, r: 0, d: Infinity };
+      for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+        const w = cellWorld(c, r), d = Math.hypot(w.x - station.x, w.z - station.z);
+        if (d < best.d) best = { c, r, d };
+      }
+      return best;
+    })();
+    const rows = (mm: number): SkyRow[] => Array.from({ length: 30 }, (_, i) => row(t + (i - 20) * HOUR, { precipitation: i === 20 ? mm : 0 }));
+    const radarWet = Array.from({ length: 25 }, () => blob(cell.c, cell.r, 100, 3));
+    const check = async (gaugeMm: number, frames: Uint16Array[]): Promise<LiveSnapshot['diagnostics']> => {
+      let s = await must(emptyLive(), 'weather-valley', weatherBody(rows(gaugeMm), t + HOUR), t + 10 * MIN);
+      s = await must(s, 'radar', radarBody(frames, t + 10 * MIN), t + 10 * MIN);
+      return snapshot(s, t + 10 * MIN).diagnostics;
+    };
+    expect((await check(2, dryFrames())).radarStationMismatch).toBe(true);
+    expect((await check(0, radarWet)).radarStationMismatch).toBe(true);
+    expect((await check(0, dryFrames())).radarStationMismatch).toBe(false);
+    const both = await check(12, radarWet);
+    expect(both.radarStationMismatch).toBe(false);
+    expect(both.radarStationNote).toMatch(/^hour to 2026-12-05T09:00:00Z: valley gauge 12\.0 mm, radar 1\d\.\d mm \(11 frames\)$/);
+    // the recorded real radar and weather: dry and dry
+    let real = await withWeather(emptyLive());
+    real = await must(real, 'radar', RADAR_REAL, NOW);
+    expect(snapshot(real, NOW).diagnostics.radarStationMismatch).toBe(false);
+    // nothing to compare
+    expect(snapshot(await must(emptyLive(), 'radar', radarBody(dryFrames(), t), t), t).diagnostics.radarStationMismatch).toBeNull();
+    // only a diagnostic: the picture does not change
+    let s = await must(emptyLive(), 'weather-valley', weatherBody(rows(2), t + HOUR), t + 10 * MIN);
+    s = await must(s, 'radar', radarBody(dryFrames(), t + 10 * MIN), t + 10 * MIN);
+    expect(snapshot(s, t + 10 * MIN).radar?.maxRate).toBe(0);
+  });
+
+  test('busyness inputs: lifts, pistes, car parks once and only while running', async () => {
+    const day = Date.UTC(2026, 11, 5, 10, 0);          // 11:00 in Germany
+    let s = await withWeather(emptyLive(), NOW);
+    s = await must(s, 'radar', radarBody(dryFrames(), day), day);
+    s = await must(s, 'facilities', makeResortHtml(LIFTS), day);
+    s = await must(s, 'parking', makeResortHtml(PARKING), day);
+    const snap = snapshot(s, day);
+    const gc = busyInputs(snap, { area: 'garmisch-classic', freshSnowCm: 0 });
+    expect([gc.liftsOpen, gc.liftsTotal]).toEqual([2, 3]);
+    expect([gc.pistesOpen, gc.pistesTotal]).toEqual([1, 2]);
+    // "Parkplatz Kreuzeck" is listed under both areas: it counts once, by default for the first area listing it
+    expect([gc.parkingFull, gc.parkingTotal]).toEqual([1, 2]);
+    const zs = busyInputs(snap, { area: 'zugspitze', freshSnowCm: 0 });
+    expect([zs.parkingFull, zs.parkingTotal]).toEqual([0, 1]);
+    expect(zs.pistesTotal).toBeUndefined();
+    const mapped = { [/* normalised */ 'parkplatzkreuzeck']: 'zugspitze' as const };
+    expect(busyInputs(snap, { area: 'zugspitze', freshSnowCm: 0, carParkAreas: mapped }).parkingFull).toBe(1);
+    expect(busyInputs(snap, { area: 'garmisch-classic', freshSnowCm: 0, carParkAreas: mapped }).parkingTotal).toBe(1);
+    for (const v of [gc.cloud, gc.tempC, gc.windSummitMs, gc.rainMmH, gc.snowMmH, gc.sunnyHoursAhead]) expect(Number.isFinite(v)).toBe(true);
+    expect(gc.rainMmH + gc.snowMmH).toBe(0);
+    // full car parks make a day busier, never quieter
+    const free = await must(s, 'parking', makeResortHtml(PARKING.map((g) => ({ ...g, rows: g.rows.map((r) => ({ ...r, state: 'open' })) }))), day);
+    expect(busyness(snap, { area: 'garmisch-classic', freshSnowCm: 0 }).load)
+      .toBeGreaterThanOrEqual(busyness(snapshot(free, day), { area: 'garmisch-classic', freshSnowCm: 0 }).load);
+
+    // at night every lift is closed and the car parks say "belegt": not evidence of a full day
+    const night = Date.UTC(2026, 11, 5, 22, 0);
+    let n = await withWeather(emptyLive(), NOW);
+    n = await must(n, 'facilities', makeResortHtml(NIGHT_LIFTS), night);
+    n = await must(n, 'parking', makeResortHtml(PARKING), night);
+    const ni = busyInputs(snapshot(n, night), { area: 'garmisch-classic', freshSnowCm: 0 });
+    expect(ni.parkingTotal).toBe(0);
+    expect(busyness(snapshot(n, night), { area: 'garmisch-classic', freshSnowCm: 0 }).label).toBe('closed');
+    // a lift open by its dot but outside its hours does not make the area run
+    const late = Date.UTC(2026, 11, 5, 16, 30);         // 17:30 in Germany
+    const l = await must(await must(emptyLive(), 'facilities', makeResortHtml(LIFTS), late), 'parking', makeResortHtml(PARKING), late);
+    expect(busyInputs(snapshot(l, late), { area: 'garmisch-classic', freshSnowCm: 0 }).parkingTotal).toBe(0);
+
+    // stale status: unknown, never the old counts; no radar or weather: unknown weather
+    const old = busyInputs(snapshot(s, day + 31 * MIN), { area: 'garmisch-classic', freshSnowCm: NaN });
+    expect(old.liftsTotal).toBe(0);
+    expect(old.parkingTotal).toBe(0);
+    expect(old.pistesTotal).toBeUndefined();
+    const bare = await must(emptyLive(), 'facilities', makeResortHtml(LIFTS), day);
+    const est = busyness(snapshot(bare, day), { area: 'garmisch-classic', freshSnowCm: NaN });
+    expect(est.missing).toEqual(expect.arrayContaining(['weather', 'car parks', 'fresh snow']));
+    expect(Number.isFinite(est.load)).toBe(true);
+  });
+
+  test('a shown busyness level is held against flicker', () => {
+    const t = DAY;
+    let h: LevelHold | null = null;
+    const shown: number[] = [];
+    // a load hovering at a threshold: the estimate's level flips between 2 and 3 every 3 minutes for an hour
+    for (let m = 0; m <= 60; m++) {
+      h = holdLevel(h, Math.floor(m / 3) % 2 ? 3 : 2, t + m * MIN);
+      shown.push(h.level);
+    }
+    expect(new Set(shown)).toEqual(new Set([2]));
+    // a level that lasts 10 minutes is taken then, not before
+    for (let m = 61; m <= 75; m++) {
+      h = holdLevel(h, 3, t + m * MIN);
+      expect(h.level, `minute ${m}`).toBe(m - 61 >= 10 ? 3 : 2);
+    }
+    // closed applies at once, and so does the first level after it
+    h = holdLevel(h, 0, t + 76 * MIN);
+    expect(h.level).toBe(0);
+    h = holdLevel(h, 4, t + 77 * MIN);
+    expect(h.level).toBe(4);
+    expect(holdLevel(null, 1, t).level).toBe(1);
+    // deterministic in nowMs
+    expect(holdLevel({ level: 2, pendingLevel: 3, pendingSinceMs: t }, 3, t + 10 * MIN)).toEqual(holdLevel({ level: 2, pendingLevel: 3, pendingSinceMs: t }, 3, t + 10 * MIN));
+  });
+});
