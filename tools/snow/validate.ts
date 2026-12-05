@@ -3,18 +3,20 @@
  * Run: npx tsx tools/snow/validate.ts
  *
  * Each station is a flat, open point at its height (flatPoint) driven by the recorded hourly weather from the season
- * start. Two runs: the free-running model, and the corrected one, which at every reading of a correcting station
- * (daily at 06:00 UTC, hourly where recorded) first notes each point's depth and then applies the correction to every
- * point (correcting and checking stations alike). The corrected column is therefore always the model's depth before
- * that hour's correction: for the daily stations, the morning after the previous correction. Prints, per station, the
- * daily depths side by side and a summary with bias and RMSE, over the season and over the snowy spell; then the
- * evidence the snowpack is calibrated on (each station's precipitation against Garmisch's, the measured density of new
- * snow, the depth kept over the dry days after the snowfall) and the correction by height at one hour when every
- * correcting station has a fresh reading. The season test (tests/unit/snow/season.test.ts) uses the same functions.
+ * start. Two runs: the free-running model, and the corrected one: the shipped SnowEngine on a row of flat, open cells
+ * at the station heights (heightRow), given the readings as they come in (its deadband, quiet anchors and re-runs
+ * included), its depth at each station's height read at every reading time before that hour's readings are given.
+ * The corrected column is therefore always the engine's depth before that hour's correction: for the daily stations,
+ * the morning after the previous correction. Prints, per station, the daily depths side by side and a summary with
+ * bias and RMSE, over the season and over the snowy spell; then the evidence the snowpack is calibrated on (each
+ * station's precipitation against Garmisch's, the measured density of new snow, the depth kept over the dry days after
+ * the snowfall) and the correction by height at one hour when every correcting station has a fresh reading. The season
+ * test (tests/unit/snow/season.test.ts) uses the same functions.
  */
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { applyCorrection, correctionAt, correctionFor } from '../../src/snow/calibrate';
+import { applyCorrection, correctionAt, correctionFor, newSnowRhoFrom } from '../../src/snow/calibrate';
+import { SnowEngine } from '../../src/snow/engine';
 import { SECTORS, flatPoint, type SnowGrid } from '../../src/snow/grid';
 import { advance, newState, precipFactor, type SnowState } from '../../src/snow/model';
 import { STATIONS, type DailyRow, type Reading } from '../../src/snow/observations';
@@ -89,31 +91,32 @@ function stationPoints(season: RecordedSeason): Map<string, StationPoint> {
 
 /**
  * Model depth (cm) at every reading of the season up to its observed end, per reading (same order as `readings`):
- * `free` from the free-running model, `corrected` with the correction at every correcting station's reading time.
+ * `free` from the free-running model, `corrected` from the SnowEngine on a row of the station heights, before the
+ * readings of that hour. Every reading time must be a whole hour, as DWD's are.
  */
 export function modelAtReadings(season: RecordedSeason): { readings: Reading[]; free: number[]; corrected: number[] } {
   const readings = season.readings.filter((r) => r.at <= season.observedUntil && r.at >= season.start);
   const times = [...new Set(readings.map((r) => r.at))].sort((a, b) => a - b);
   const free = stationPoints(season);
-  const corr = stationPoints(season);
   const freeAt = new Map<string, number>();
   const corrAt = new Map<string, number>();
-  const correctingTimes = new Set(readings.filter((r) => STATIONS[r.station].use === 'correct').map((r) => r.at));
+  const ids = Object.keys(STATIONS);
+  const row = heightRow(ids.map((id) => STATIONS[id].elev));
+  const engine = new SnowEngine(row, season.start);
+  /** World x of cell k of the row (z = 0 is its one row). */
+  const xOf = (k: number) => (k + 0.5 - row.w / 2) * row.cell;
+  let given = 0;
   for (const t of times) {
+    if (t % HOUR !== 0) throw new RangeError(`reading time ${new Date(t).toISOString()} is not a whole hour`);
     for (const [id, p] of free) {
       advance(p.g, season.forcing, p.s, t);
       freeAt.set(`${id}@${t}`, depthCm(p.s));
     }
-    for (const [id, p] of corr) {
-      advance(p.g, season.forcing, p.s, t);
-      corrAt.set(`${id}@${t}`, depthCm(p.s));
-    }
-    if (!correctingTimes.has(t)) continue;
-    const c = correctionFor(readings, (station) => {
-      const p = corr.get(station);
-      return p ? { swe: p.s.swe[0], rho: p.s.rho[0], albedo: p.s.albedo[0] } : null;
-    }, t);
-    if (c) for (const p of corr.values()) applyCorrection(p.g, p.s, c);
+    // The readings before this hour's, then the engine's depth at hour t, before its correction.
+    const before = given;
+    while (given < readings.length && readings[given].at < t) given++;
+    engine.update(season.forcing, readings.slice(before, given), t);
+    ids.forEach((id, k) => corrAt.set(`${id}@${t}`, engine.depthAt(xOf(k), 0, false) * 100));
   }
   return {
     readings,
@@ -305,7 +308,7 @@ export function correctionProfile(season: RecordedSeason, at: number, elevs: num
   const c = correctionFor(season.readings.filter((r) => r.at <= at), (id) => {
     const p = points.get(id);
     return p ? { swe: p.s.swe[0], rho: p.s.rho[0], albedo: p.s.albedo[0] } : null;
-  }, at);
+  }, at, newSnowRhoFrom(season.forcing, at));
   if (!c) return null;
   applyCorrection(g, s, c);
   return {

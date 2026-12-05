@@ -166,6 +166,10 @@ export const P = Object.freeze({
   snowmakingMaxSwe: 250,
   /** Density (kg/m³) of machine snow. Plan, Task 3. */
   snowmakingRho: 450,
+  /** Snow guns run only while the sun is below this elevation (degrees) at mid-hour, seen from the map centre. Stage 3B, Task 1. */
+  snowmakingMaxSunDeg: -3,
+  /** … and only in hours with less valley precipitation (mm) than this. Stage 3B, Task 1. */
+  snowmakingMaxPrecipMm: 0.1,
   /** Time constant (h) of the decay of `fresh`, the recent snowfall. Plan, Task 3. */
   freshTauH: 48,
   /**
@@ -206,8 +210,18 @@ export const P = Object.freeze({
   correctFactorFullSwe: 40,
   /** Largest correction factor. Plan, Task 4. */
   correctFactorMax: 4,
-  /** Density (kg/m³) of the snow the correction adds. Plan, Task 4. */
+  /** Density (kg/m³) of the snow the correction adds, but for its measured new snow (calibrate.ts newSnowRhoFrom). Plan, Task 4. */
   correctAddRho: 250,
+  /**
+   * Clear-sky direct light over a day on bare ground, over flat open ground's at its height, from which the ground takes
+   * none of the snow a correction adds beyond the station's measured new snow; from a ratio of 1 down it takes all of
+   * it, smoothly between (calibrate.ts exposureShare). Stage 3B, Task 1, fix round 1.
+   */
+  correctSunnyLimit: 1.12,
+  /** A daily station's previous reading counts for its rise in depth (its measured new snow) up to this age (h). Stage 3B, Task 1, fix round 1. */
+  correctRiseGapDailyH: 30,
+  /** An hourly station's rise is from its lowest reading up to this long (h) before the one applied. Stage 3B, Task 1, fix round 2. */
+  correctRiseGapHourlyH: 3,
   /**
    * Height (m) over which the correction fades to none beyond the lowest and the highest station that gives one (the
    * plan held it there; held, daily corrections multiply at heights no station anchors). Task 4.

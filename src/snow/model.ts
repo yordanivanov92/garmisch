@@ -13,7 +13,8 @@
  * which cells interpolate in (the precipitation factor likewise, once per grid). The tables' nodes sit at fixed heights,
  * so a cell's result does not depend on which other cells share its grid. A cell with no snow, no snowfall and no snow
  * guns running costs only the decay of its recent snowfall: no sun, settling or melt work. The hourly loop allocates
- * nothing. Snow guns spread their snow over the cell's piste: a cell gets snowmaking / piste (at most 1) of the rate.
+ * nothing. Snow guns run on cold, dry nights (the wet-bulb, the sun at mid-hour and the valley's precipitation decide)
+ * and spread their snow over the cell's piste: a cell gets snowmaking / piste (at most 1) of the rate.
  */
 import type { SnowGrid } from './grid';
 import { P, VALLEY } from './params';
@@ -173,6 +174,8 @@ const MAKE_SPAN = P.snowmakingTw - P.snowmakingFullTw;
 const MAKE_MIN = P.snowmakingMinMm;
 const MAKE_GAIN = P.snowmakingMaxMm - P.snowmakingMinMm;
 const MAKE_MAX_SWE = P.snowmakingMaxSwe;
+const MAKE_MAX_SUN = (P.snowmakingMaxSunDeg * Math.PI) / 180;
+const MAKE_MAX_PRECIP = P.snowmakingMaxPrecipMm;
 
 /** Hour k of the forcing (starting at h) for every cell of the grid. */
 function stepHour(g: SnowGrid, f: Forcing, k: number, h: number, s: SnowState, tab: HeightTables, ledger: Ledger | undefined):
@@ -182,7 +185,9 @@ function stepHour(g: SnowGrid, f: Forcing, k: number, h: number, s: SnowState, t
   const precipV = f.precipV[k];
   const sun = sunAt(h);
   const sunUp = sun.elevation > 0;
-  const making = snowmakingSeason(h);
+  // Snow guns run on cold, dry nights: in their season, with the sun below P.snowmakingMaxSunDeg and less than
+  // P.snowmakingMaxPrecipMm falling in the valley (the wet-bulb is the cell's, below).
+  const making = snowmakingSeason(h) && sun.elevation < MAKE_MAX_SUN && precipV < MAKE_MAX_PRECIP;
   const { band0, band, frac, precip: pfTab, t: tTab, rhoNew: rhoTab, tw: twTab, sky: skyTab } = tab;
   const { coldFresh: cfTab, coldLoad: clTab } = tab;
   for (let b = 0; b < twTab.length; b++) {

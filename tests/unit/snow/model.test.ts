@@ -5,6 +5,7 @@ import { SECTORS, buildSnowGrid, pisteShares, type SnowGrid } from '../../../src
 import { advance, cloneState, newLedger, newState, precipFactor, type SnowState } from '../../../src/snow/model';
 import { P, SEASON_START, VALLEY } from '../../../src/snow/params';
 import { SWE_TRACE_MM } from '../../../src/snow/point';
+import { sunAt } from '../../../src/snow/solar';
 import { buildForcing, trimRows, type BrightSkyRow, type Forcing } from '../../../src/snow/weather';
 import { FIXTURE_BASE, readFileFetcher } from '../../fixtures/serve';
 
@@ -246,6 +247,7 @@ test('a piste through forest stays white at least as long as the forest floor be
   }
   shares.forEach((_, i) => {
     expect(outN[i], `forest ${shares[i]}: the natural layer melts out`).toBeLessThan(n);
+    expect(outP[i], `forest ${shares[i]}: the piste melts out too`).toBeLessThan(n);
     expect(Math.floor(outP[i] / 24), `forest ${shares[i]}`).toBeGreaterThanOrEqual(Math.floor(outN[i] / 24));
     expect(outP[i], `forest ${shares[i]}`).toBeGreaterThanOrEqual(outN[i]);
   });
@@ -272,6 +274,34 @@ test('no snowmaking in October, in March or when it is warm', () => {
   expect(mild).toBeLessThan(3.5);
   // Machine snow stays on the piste layer.
   expect(run('2026-12-01T00:00:00Z', dryCold, 5).swe[0]).toBe(0);
+});
+
+test('snow guns stay off by day and while it snows', () => {
+  // A wet-bulb of −8 °C all day (saturated air: the wet-bulb is the air temperature); snow in some hours of the night
+  // and of the day, a trace in one. Machine snow only where the sun stood below P.snowmakingMaxSunDeg at mid-hour and
+  // less than P.snowmakingMaxPrecipMm fell.
+  const g = grid([{ elev: 1500, piste: 1, snowmaking: 1 }]);
+  const t0 = at('2026-12-10T00:00:00Z');
+  const most = P.snowmakingMaxPrecipMm;
+  const precip = (k: number) => (k === 2 || k === 3 || k === 11 ? 5 * most : k === 4 || k === 20 ? most / 2 : 0);
+  const f = forcing(t0, 24, (k) => ({ ...flat(-8), rhV: 1, rhS: 1, precipV: precip(k) }));
+  const s = newState(g, t0);
+  const seen = { night: 0, day: 0, twilight: 0, snowing: 0, trace: 0 };
+  for (let k = 0; k < 24; k++) {
+    const ledger = newLedger(g);
+    advance(g, f, s, t0 + (k + 1) * HOUR, ledger);
+    const sun = sunAt(t0 + k * HOUR).elevation / DEG;
+    const run = sun < P.snowmakingMaxSunDeg && precip(k) < P.snowmakingMaxPrecipMm;
+    if (run) expect(ledger.machine[0], `hour ${k}`).toBeCloseTo(P.snowmakingMaxMm, 5);
+    else expect(ledger.machine[0], `hour ${k}`).toBe(0);
+    if (run) seen.night++;
+    if (sun > 0) seen.day++;
+    if (sun >= P.snowmakingMaxSunDeg && sun <= 0) seen.twilight++;
+    if (precip(k) >= P.snowmakingMaxPrecipMm) seen.snowing++;
+    if (run && precip(k) > 0) seen.trace++;
+  }
+  // Every case came up: guns running at night (also in a trace of snow), off by day, in twilight and while it snows.
+  for (const [key, count] of Object.entries(seen)) expect(count, key).toBeGreaterThan(0);
 });
 
 test('machine snow covers only the piste share that has snow guns', () => {

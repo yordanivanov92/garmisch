@@ -644,6 +644,74 @@ test('forecast does not touch the state', () => {
   expect(() => engine.forecast(cut(season.forcing, CU + DAY, end), [CU + 2 * DAY])).toThrow(DataError);
 }, SEASON_TIMEOUT);
 
+test('a snowfall the model missed is added as new snow, at the model\'s snowfall density', () => {
+  // Garmisch reads 0 cm one morning and 12 cm the next, while the model rained through the night (+3 °C): the rise is
+  // all new snow, and its water is what 12 cm of new snow holds by the model's snowfall rule (about 12 mm), not 12 cm
+  // at the repair density P.correctAddRho (30 mm).
+  const t0 = at('2026-12-08T00:00:00Z');
+  const f = synthetic(t0, 36, (k) => (k >= 18 && k < 30 ? { tV: 3, tS: 3, rhV: 0.95, rhS: 0.95, precipV: 1.5 } : { tV: -1, tS: -1 }));
+  const g = row([719]);
+  const readings = [reading('01550', '2026-12-08T06:00:00Z', 0), reading('01550', '2026-12-09T06:00:00Z', 12)];
+  const e = new SnowEngine(g, t0);
+  e.update(f, readings.slice(0, 1), at('2026-12-09T05:00:00Z'));
+  const before = e.fieldsNow().sweMm[0];
+  expect(before).toBe(0);                                                            // the model has no snow
+  const status = e.update(f, readings, at('2026-12-09T06:00:00Z'));
+  expect(status.correctedAt).toBe(at('2026-12-09T06:00:00Z'));
+  const after = e.fieldsNow();
+  expect(after.depthMm[0]).toBeCloseTo(120, -1);
+  expect(Math.abs(after.sweMm[0] - before - 12)).toBeLessThanOrEqual(0.3 * 12);
+});
+
+test('forecastEach gives what forecast gives and allocates one fields object', () => {
+  const g = row([900, 1500, 2400]);
+  g.piste[1] = 1;
+  const e = new SnowEngine(g, START);
+  e.update(season.forcing, season.readings, NOW);
+  // A light snowfall in the first forecast hour, then dry and cold: at 900 m the new snow shows, then fades below a trace.
+  const f = appendForecast(season.forcing, 6, (k) => ({ ...STORM, precipV: k === 0 ? 0.6 : 0, tV: -2 }));
+  const end = f.t0 + f.n * HOUR;
+  const times = [CU - HOUR, CU, CU + 90 * 60_000, CU + DAY, CU + 2 * DAY, end, end + HOUR];
+  const want = e.forecast(f, times);
+  expect(want.map((x) => x.at)).toEqual([CU, CU + HOUR, CU + DAY, CU + 2 * DAY, end]);
+  const got: SnowFields[] = [];
+  const indices: number[] = [];
+  let first: SnowFields | null = null;
+  e.forecastEach(f, times, (fields, index) => {
+    first ??= fields;
+    // One object, one set of arrays, refilled for each time.
+    expect(fields).toBe(first);
+    for (const key of ['depthMm', 'pisteDepthMm', 'sweMm', 'pisteSweMm', 'freshMm'] as const) expect(fields[key]).toBe(first?.[key]);
+    indices.push(index);
+    got.push({ ...fields, depthMm: fields.depthMm.slice(), pisteDepthMm: fields.pisteDepthMm.slice(), sweMm: fields.sweMm.slice(),
+      pisteSweMm: fields.pisteSweMm.slice(), freshMm: fields.freshMm.slice() });
+  });
+  // Each call names the time it answers by its place in `times`; the dropped times are not called.
+  expect(indices).toEqual([1, 2, 3, 4, 5]);
+  expect(got.length).toBe(want.length);
+  got.forEach((x, k) => expectSameFields(x, want[k]));
+  // A refilled field forgets what the time before held.
+  expect(want[1].freshMm[0]).toBeGreaterThan(0);
+  expect(want[4].freshMm[0]).toBe(0);
+  // forecast hands out its own arrays: no two times share one.
+  expect(want[0].depthMm).not.toBe(want[1].depthMm);
+  // A caller that transfers the arrays it is handed (as a worker posting them does) gets full fields every time.
+  const sent: SnowFields[] = [];
+  e.forecastEach(f, times, (fields) => {
+    const keys = ['depthMm', 'pisteDepthMm', 'sweMm', 'pisteSweMm', 'freshMm'] as const;
+    const moved = structuredClone(fields, { transfer: keys.map((key) => fields[key].buffer) });
+    for (const key of keys) expect(fields[key].length, key).toBe(0);                  // detached here
+    sent.push(moved);
+  });
+  expect(sent.length).toBe(want.length);
+  sent.forEach((x, k) => expectSameFields(x, want[k]));
+  // The same checks as forecast, before any call.
+  let calls = 0;
+  expect(() => e.forecastEach(f, [CU + DAY, CU], () => calls++)).toThrow(RangeError);
+  expect(() => e.forecastEach(cut(f, CU + DAY, end), [CU + 2 * DAY], () => calls++)).toThrow(DataError);
+  expect(calls).toBe(0);
+});
+
 test('warm forecast melts, cold snowy forecast builds', () => {
   const g = row([900, 1500]);
   const e = new SnowEngine(g, START);

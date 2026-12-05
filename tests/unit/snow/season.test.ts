@@ -1,7 +1,8 @@
 /**
  * The recorded season against the measured snow depths: flat, open points at the station heights, driven by the
- * recorded weather from 1 October (tools/snow/validate.ts prints the same comparison in full). The bounds pin the
- * calibration of fix round 1 (Task 4 report) with some margin, so a change that breaks it fails here.
+ * recorded weather from 1 October, and the shipped SnowEngine on a row of those heights for the corrected run
+ * (tools/snow/validate.ts prints the same comparison in full). The bounds pin the calibration of fix round 1 (Task 4
+ * report) and the corrected figures of Stage 3B, Task 1, with some margin, so a change that breaks them fails here.
  */
 import { expect, test } from 'vitest';
 import {
@@ -91,12 +92,17 @@ test('the snowpack alone, on each station\'s own precipitation', () => {
 });
 
 test('corrected run matches the correcting stations', () => {
-  // Daily correction: each morning's depth before that morning's correction, against the reading; hourly likewise.
-  expect(row('01550').correctedStats.rmse).toBeLessThanOrEqual(3);
-  for (const id of ['10963', 'Z917_', 'Z914_']) expect(row(id).correctedStats.rmse, id).toBeLessThanOrEqual(6);
-  // The check stations, which the correction never sees, over the snowy spell.
+  // The engine's depth before each hour's correction, against the reading: for a daily station the morning after the
+  // previous correction. An hourly station within its deadband is left alone, so this is the engine's skill over the
+  // hour, not a one-hour persistence: Garmisch's hourly 5–6 cm of 4 December stay at the 4.5 cm the morning left.
+  expect(row('01550').correctedStats.rmse).toBeLessThanOrEqual(1);                   // 0.66 cm
+  expect(row('10963').correctedStats.rmse).toBeLessThanOrEqual(1.2);                 // 0.79
+  expect(row('Z917_').correctedStats.rmse).toBeLessThanOrEqual(3);                   // 2.37
+  expect(row('Z914_').correctedStats.rmse).toBeLessThanOrEqual(6.5);                 // 5.71
+  // The check stations, which the correction never sees, over the snowy spell: Krün 6.11, Mittenwald 4.87,
+  // Oberammergau 6.66 cm.
   const check = ['02759', '03307', '03677'].map((id) => row(id).correctedSpell.rmse);
-  expect(check.reduce((a, b) => a + b, 0) / check.length).toBeLessThanOrEqual(7);
+  expect(check.reduce((a, b) => a + b, 0) / check.length).toBeLessThanOrEqual(6.5);
 });
 
 test('the correction by height with every correcting station fresh', () => {
