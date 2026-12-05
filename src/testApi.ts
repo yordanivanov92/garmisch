@@ -48,6 +48,8 @@ export interface TestApi {
   readonly overlays: Overlays;
   /** The snow layer's client. */
   snow(): App['snow'];
+  /** The live client. */
+  live(): App['live'];
 }
 
 declare global {
@@ -111,5 +113,6 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     project: (x, y, z) => need().project(x, y, z),
     get overlays() { return need().overlays; },
     snow: () => need().snow,
+    live: () => need().live,
   };
 }

@@ -8,6 +8,10 @@
  * grid. Forest ground is tinted from the forest density map: lightly where trees are drawn (the shaded floor between
  * them), strongly further out where the tint stands in for the trees themselves. On the map's edge the node skirts are
  * the block's walls: a cut through earth and rock, darker towards the floor.
+ *
+ * The fragment program runs in stages: the terrain's albedo (snow, rock, forest), then the paint (paint.ts: snow paint
+ * over infrastructure, each with its own coverage), then three's lighting. Paint is cleared ground: the forest neither
+ * shades it nor takes its sheen.
  */
 import {
   Color, DataTexture, LinearFilter, LinearMipmapLinearFilter, MeshDepthMaterial, MeshStandardMaterial, RedFormat, RGBAFormat,
@@ -18,6 +22,7 @@ import type { Heightfield } from '../geo/heightfield';
 import {
   CDLOD_BEGIN_NORMAL_LIT, CDLOD_BEGIN_VERTEX, CDLOD_BEGIN_VERTEX_LIT, CDLOD_FRAGMENT_PARS, CDLOD_NORMAL_PARS, CDLOD_VERTEX_PARS,
 } from './cdlodShader';
+import { PAINT_FRAGMENT, PAINT_VERTEX, PAINT_VERTEX_PARS } from './paint';
 
 /** What the terrain needs to tint forest ground; the fade and share are driven by the forest view each frame. */
 export interface ForestTint {
@@ -112,6 +117,20 @@ vec2 terrainMapUv() { return (vTerrainPos.xz - uMapRect.xy) * uMapRect.zw; }
 // read): snow and rock are told apart by it, the same at every level of detail.
 vec3 terrainSlopeNormal() {
   return cdlodDecodeNormal(texture2D(uMapNormal, terrainMapUv()).rg);
+}
+
+// The least slope normal y (the steepest slope) of the logic grid one cell east, west, north and south of here, for the
+// paint stage (paint.ts). dpx, dpy: the screen derivatives of the map position, as this may run in non-uniform flow.
+float terrainSlopeYAround(vec2 dpx, vec2 dpy) {
+  vec2 uv = terrainMapUv();
+  vec2 t = 1.0 / vec2(textureSize(uMapNormal, 0));
+  vec2 gx = dpx * uMapRect.zw;
+  vec2 gy = dpy * uMapRect.zw;
+  float e = cdlodDecodeNormal(textureGrad(uMapNormal, uv + vec2(t.x, 0.0), gx, gy).rg).y;
+  float w = cdlodDecodeNormal(textureGrad(uMapNormal, uv - vec2(t.x, 0.0), gx, gy).rg).y;
+  float s = cdlodDecodeNormal(textureGrad(uMapNormal, uv + vec2(0.0, t.y), gx, gy).rg).y;
+  float n = cdlodDecodeNormal(textureGrad(uMapNormal, uv - vec2(0.0, t.y), gx, gy).rg).y;
+  return min(min(e, w), min(s, n));
 }
 
 // The normal the terrain is lit with: the drawn tiles' normals, blended across the morph as the heights are.
@@ -375,17 +394,32 @@ export interface CdlodUniforms {
   uFloorY: { value: number };
 }
 
+/** The paint stage's uniforms (paint.ts), owned and updated by the terrain renderer. */
+export interface PaintUniforms {
+  /** The mask tiles' texture array. */
+  uMasks: { value: DataArrayTexture };
+  /** The paint-info table (paint.ts paintInfo). */
+  uPaintInfo: { value: Texture };
+  /** 1: fine detail drawn; 0 (quality low): not. */
+  uPaintDetail: { value: number };
+  /** The freeride centrelines the dashes are measured along (paint.ts freerideDashLines), and how many segments. */
+  uFreeride: { value: Texture };
+  uFreerideCount: { value: number };
+}
+
 /**
  * Creates the terrain material for this heightfield, with forest ground tinted when a forest is given. cdlod: the vertex
- * program's uniforms; map: the whole-map textures (buildMapTextures), released with the material.
+ * program's uniforms; map: the whole-map textures (buildMapTextures), released with the material; paint: the paint
+ * stage's uniforms (a node without masks draws no paint).
  */
 export function createTerrainMaterial(hf: Heightfield, cdlod: CdlodUniforms, map: { normal: Texture; cover: Texture },
-  forest: ForestTint | null = null): MeshStandardMaterial {
+  forest: ForestTint | null, paint: PaintUniforms): MeshStandardMaterial {
   const material = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0, dithering: true });
   const density = buildDensityTexture(forest?.density ?? null);
   const { sizeX, sizeZ } = hf.proj;
   const uniforms = {
     ...cdlod,
+    ...paint,
     uMapNormal: { value: map.normal },
     uMapCover: { value: map.cover },
     uMapRect: { value: new Vector4(-sizeX / 2, -sizeZ / 2, 1 / sizeX, 1 / sizeZ) },
@@ -404,11 +438,11 @@ export function createTerrainMaterial(hf: Heightfield, cdlod: CdlodUniforms, map
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${CDLOD_NORMAL_PARS}\n${CDLOD_VERTEX_PARS}`)
+      .replace('#include <common>', `#include <common>\n${CDLOD_NORMAL_PARS}\n${CDLOD_VERTEX_PARS}\n${PAINT_VERTEX_PARS}`)
       .replace('#include <beginnormal_vertex>', CDLOD_BEGIN_NORMAL_LIT)
-      .replace('#include <begin_vertex>', CDLOD_BEGIN_VERTEX_LIT);
+      .replace('#include <begin_vertex>', `${CDLOD_BEGIN_VERTEX_LIT}\n${PAINT_VERTEX}`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${CDLOD_NORMAL_PARS}\n${CDLOD_FRAGMENT_PARS}\n${PARS}`)
+      .replace('#include <common>', `#include <common>\n${CDLOD_NORMAL_PARS}\n${CDLOD_FRAGMENT_PARS}\n${PARS}\n${PAINT_FRAGMENT}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
 vec3 terrainN = terrainLitNormal();
 float terrainCover = 0.0;
@@ -422,7 +456,13 @@ if (vWall > 0.5) {
   // gully darkening would run down the face as smears. There the drawn normals carry the relief: keep a third of it.
   float steep = smoothstep(35.0, 60.0, degrees(acos(clamp(terrainN.y, 0.0, 1.0))));
   terrainOpen = mix(1.0, texture2D(uMapCover, terrainMapUv()).r, 1.0 - ${(1 - STEEP_OPENNESS).toFixed(3)} * steep);
-  diffuseColor.rgb *= forestTint(terrainColour(slopeN, terrainN), terrainCover);
+  // Stages: the terrain's albedo, then the paint on it; the lighting follows.
+  vec3 terrainAlbedo = forestTint(terrainColour(slopeN, terrainN), terrainCover);
+  terrainAlbedo = terrainPaint(terrainAlbedo, slopeN);
+  float paintCover = max(paintSnowCover, paintInfraCover);
+  terrainForestShade *= 1.0 - paintCover;
+  terrainCover *= 1.0 - paintCover;
+  diffuseColor.rgb *= terrainAlbedo;
 }`)
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize((viewMatrix * vec4(terrainN, 0.0)).xyz);')
       // Forest shades its floor from the sun (see forestTint). A canopy has no sheen: the sun's glancing reflection would turn its dark green khaki.

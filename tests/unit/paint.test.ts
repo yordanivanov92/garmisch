@@ -1,0 +1,351 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, test } from 'vitest';
+import {
+  INFRA_KINDS, MASK_LEVELS, PAINT_MIN_WIDTH_M, SDF_UNIT, SDF_ZERO, levelSpacing, maskInfraKind, maskSnowId, paintThresholdM,
+  type Difficulty, type MapFeatures, type PaintKind,
+} from '../../src/data/formats';
+import {
+  DIFFICULTY_CODE, EDGE_BAND_M, KIND_CODE, MASK_CODE_GLSL, PAINT_COLOURS, PAINT_FLAG, PAINT_FRAGMENT, PAINT_G, decodeMaskCodes,
+  FILL_FULL_PX, FILL_NONE_PX, FREERIDE_MAX_SEGMENTS, decodeSdf, freerideDashLines, halfWidthCode, infraKindAt, maskBlend, paintInfo, pixelPull,
+  pisteAmount, thresholdLikeShader,
+} from '../../src/terrain/paint';
+import { BORN_MISSING, maskSlotsFor } from '../../src/terrain/terrainRenderer';
+import { BORN_SETTLED, FADE_SECONDS, type NodeSel, type TileRef } from '../../src/terrain/cdlod';
+import { isGroomed } from '../../tools/bake/features/pistes';
+import { FIXTURE_BASE } from '../fixtures/serve';
+
+const features = JSON.parse(readFileSync(`${FIXTURE_BASE}features.json`, 'utf8')) as MapFeatures;
+
+/** WCAG relative luminance of a #rrggbb colour. */
+function luminance(hex: string): number {
+  const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+const contrast = (a: string, b: string) => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((p, q) => q - p);
+  return (hi + 0.05) / (lo + 0.05);
+};
+
+/** A paint id's entry in the paint-info table: kind, difficulty, flags, highlight, and half the ribbon's width (m). */
+function entry(info: ReturnType<typeof paintInfo>, id: number): [number, number, number, number, number] {
+  const o = id * 4;
+  const g = info.data[o + 1];
+  return [info.data[o], g & PAINT_G.difficultyMask, info.data[o + 2], info.data[o + 3], g >> PAINT_G.halfWidthShift];
+}
+
+test('paint info encodes the fixture table', () => {
+  const info = paintInfo(features);
+  expect(info.width).toBe(1024);
+  expect(info.height).toBe(Math.ceil(features.paint.length / 1024));
+  expect(info.data.length).toBe(info.width * info.height * 4);
+  expect(entry(info, 0)).toEqual([KIND_CODE.none, 0, 0, 0, 0]);
+
+  const kandahar = features.pistes.find((p) => p.name === 'Fixture Kandahar')!;
+  expect(kandahar.segments.length).toBe(3);
+  for (const s of kandahar.segments) {
+    const seg = features.segments[s];
+    const [kind, difficulty, flags, highlight, half] = entry(info, seg.paintId);
+    expect(kind).toBe(KIND_CODE.piste);
+    expect(difficulty).toBe(DIFFICULTY_CODE.advanced);
+    expect(half).toBe(Math.round(seg.widthM / 2));
+    expect(flags & PAINT_FLAG.groomed).toBe(PAINT_FLAG.groomed);
+    expect(flags & PAINT_FLAG.area).toBe(0);
+    expect(highlight).toBe(0);
+  }
+  const red = features.pistes.find((p) => p.name === 'Fixture Red Area')!;
+  const [kind, difficulty, flags, , half] = entry(info, features.segments[red.segments[0]].paintId);
+  expect(kind).toBe(KIND_CODE.piste);
+  expect(difficulty).toBe(DIFFICULTY_CODE.intermediate);
+  expect(flags & PAINT_FLAG.area).toBe(PAINT_FLAG.area);
+  expect(half, 'an area: as wide as the field holds').toBe(PAINT_G.halfWidthMax);
+
+  const loipe = features.nordic[0];
+  const [nk, nd, nflags, , nhalf] = entry(info, loipe.paintId);
+  expect(nk).toBe(KIND_CODE.nordic);
+  expect(nd).toBe(0);
+  expect(nhalf).toBe(PAINT_MIN_WIDTH_M.nordic / 2);
+  expect(nflags & PAINT_FLAG.classic).toBe(PAINT_FLAG.classic);
+  expect(nflags & PAINT_FLAG.skating).toBe(0);
+});
+
+test('paint info marks groomed pistes as the snow bake does', () => {
+  // Every grooming value and difficulty the bake knows: groomed is isGroomed or snowmaking (tools/bake/snow.ts).
+  const difficulties = Object.keys(DIFFICULTY_CODE) as Difficulty[];
+  const f: MapFeatures = { ...features, paint: [{ kind: 'none', ref: null }], segments: [] };
+  for (const difficulty of difficulties) {
+    for (const grooming of [null, 'classic', 'backcountry', 'no', 'mogul']) {
+      for (const snowmaking of [false, true]) {
+        f.paint.push({ kind: 'piste', ref: `seg:${f.segments.length}` });
+        f.segments.push({ ...features.segments[0], difficulty, grooming, snowmaking, paintId: f.paint.length - 1 });
+      }
+    }
+  }
+  const info = paintInfo(f);
+  f.segments.forEach((s) => {
+    const flags = entry(info, s.paintId)[2];
+    expect(Boolean(flags & PAINT_FLAG.groomed), `${s.difficulty} ${s.grooming} ${s.snowmaking}`).toBe(isGroomed(s.difficulty, s.grooming) || s.snowmaking);
+    expect(Boolean(flags & PAINT_FLAG.snowmaking)).toBe(s.snowmaking);
+    expect(entry(info, s.paintId)[1]).toBe(DIFFICULTY_CODE[s.difficulty]);
+  });
+});
+
+test('paint info holds half a ribbon width in whole metres, up to the largest the field holds', () => {
+  expect(PAINT_G.difficultyMask).toBeGreaterThanOrEqual(Math.max(...Object.values(DIFFICULTY_CODE)));
+  expect((PAINT_G.halfWidthMax << PAINT_G.halfWidthShift) | PAINT_G.difficultyMask).toBeLessThanOrEqual(255);
+  expect([5, 15, 25, 30, 35, 61, 62, 63, 200].map(halfWidthCode)).toEqual([3, 8, 13, 15, 18, 31, 31, 31, 31]);
+  for (const widthM of [5, 15, 25, 30, 35]) {
+    const f: MapFeatures = { ...features, paint: [{ kind: 'none', ref: null }, { kind: 'piste', ref: 'seg:0' }],
+      segments: [{ ...features.segments[0], difficulty: 'freeride', area: false, widthM, paintId: 1 }] };
+    const [, difficulty, , , half] = entry(paintInfo(f), 1);
+    expect(difficulty).toBe(DIFFICULTY_CODE.freeride);
+    expect(half).toBe(halfWidthCode(widthM));
+  }
+});
+
+test('paint info refuses entries it cannot place', () => {
+  expect(() => paintInfo({ ...features, paint: [...features.paint, { kind: 'piste', ref: 'seg:9999' }] })).toThrow(/seg:9999/);
+  expect(() => paintInfo({ ...features, paint: [...features.paint, { kind: 'road_major', ref: null }] })).toThrow(/snow entries only/);
+});
+
+test('edges stand out from snow', () => {
+  for (const [difficulty, colour] of Object.entries(PAINT_COLOURS.edge)) {
+    expect(contrast(colour, PAINT_COLOURS.groomed), difficulty).toBeGreaterThanOrEqual(difficulty === 'freeride' ? 2 : 3);
+  }
+  expect(EDGE_BAND_M).toBe(1.6);
+});
+
+describe('a piste\'s difficulty colour', () => {
+  // Half widths of real pistes (15 to 35 m wide), every mask pixel size, screen pixels from 5 cm to 40 m.
+  const halves = [7, 10, 17];
+  const pixels = [0.05, 0.2, 0.6, 1.5, 3, 5, 8, 12, 20, 40];
+  const levels = Array.from({ length: MASK_LEVELS }, (_, level) => levelSpacing(level));   // mask pixels: 20, 10, 5 m
+
+  test('over the ribbon\'s middle, where d dips between mask pixels, it is one even value: no beads, no holes', () => {
+    for (const halfW of halves) for (const s of levels) for (const pxm of pixels) {
+      const fw = pxm;
+      // The middle: from half a pixel below the dips (halfW - s/2) to the ridge.
+      const lo = halfW - 0.5 * s - 0.5 * pxm + 0.5 * fw + 1e-6;
+      const values = [0, 0.25, 0.5, 0.75, 1].map((f) => pisteAmount(halfW, lo + f * (halfW - lo), fw, pxm, s));
+      for (const v of values) expect(v, `half ${halfW} m, pixel ${s} m, ${pxm} m a screen pixel`).toBeCloseTo(values[0], 6);
+    }
+  });
+
+  test('the fill is absent on a ribbon over FILL_NONE_PX pixels wide, and an even tint of the whole ribbon under FILL_FULL_PX', () => {
+    for (const halfW of halves) for (const s of levels) for (const pxm of pixels) {
+      const thr = thresholdLikeShader(KIND_CODE.piste, s);
+      const px = (2 * (halfW - thr)) / pxm;
+      const across = Array.from({ length: 21 }, (_, i) => thr + (i / 20) * (halfW - thr)).map((d) => pisteAmount(halfW, d, pxm, pxm, s));
+      const middle = pisteAmount(halfW, halfW, pxm, pxm, s);
+      if (px >= FILL_NONE_PX && halfW - 0.5 * s - 0.5 * pxm > thr + 2 * pxm) expect(middle, `${px} px`).toBe(0);
+      if (px <= FILL_FULL_PX) for (const v of across) expect(v, `${px} px`).toBeCloseTo(middle, 6);
+    }
+  });
+
+  test('each piste\'s amount comes from its own width, weighted; widths are never blended', () => {
+    expect(PAINT_FRAGMENT).toMatch(/float a = paintPisteAmount\(halfW, d, fw, pxm, s\);\s[^]*?L\.amount \+= w \* a;/);
+    expect(PAINT_FRAGMENT).not.toMatch(/L\.halfW/);
+  });
+
+  test('close up the band is soft and 1.6 m wide as drawn; far away a band of at least 1.25 pixels', () => {
+    const s = 5;
+    const thr = thresholdLikeShader(KIND_CODE.piste, s);
+    // Close up: 0 at the drawn edge, at most 0.8, gone 1.6 m inside it.
+    expect(pisteAmount(15, thr, 0.05, 0.05, s)).toBeCloseTo(0, 6);
+    expect(pisteAmount(15, thr + 0.8, 0.05, 0.05, s)).toBeCloseTo(0.8, 6);
+    expect(pisteAmount(15, thr + 1.6, 0.05, 0.05, s)).toBeCloseTo(0, 6);
+    // At 2 m a pixel: from the true edge, 2.5 m wide, solid.
+    expect(pisteAmount(15, 1, 2, 2, s)).toBeGreaterThan(0.6);
+    expect(pisteAmount(15, 4, 2, 2, s)).toBe(0);
+  });
+});
+
+describe('where two infrastructure kinds meet', () => {
+  const [A, B] = [KIND_CODE.railway, KIND_CODE.parking];
+  // A 4 x 4 block of pixels, row by row, from a function of the pixel's column and row (-1..2; the point lies in 0..1).
+  const block = (kind: (c: number, r: number) => number) =>
+    Array.from({ length: 16 }, (_, n) => kind((n % 4) - 1, Math.floor(n / 4) - 1));
+  test('the kind at a point between pixels follows the weights: a smooth line, not the pixel grid', () => {
+    // A straight boundary between two columns runs through the middle of the cell.
+    const columns = block((c) => (c <= 0 ? A : B));
+    for (const tz of [0, 0.3, 0.7, 1]) {
+      expect(infraKindAt(columns, [0.45, tz]).top).toBe(A);
+      expect(infraKindAt(columns, [0.55, tz]).top).toBe(B);
+      expect(infraKindAt(columns, [0.5, tz]).share).toBeCloseTo(0.5, 9);
+    }
+    // A staircase at 45 degrees (B where c > r): the line where the kinds meet is the straight line half a pixel off
+    // the diagonal, c - r = 1/2, between pixels as well as through them: it does not step along the pixel grid.
+    const stairs = block((c, r) => (c > r ? B : A));
+    for (const x of [0.3, 0.4, 0.5, 0.6, 0.7]) {
+      expect(infraKindAt(stairs, [x + 0.3, x - 0.3]).top).toBe(B);
+      expect(infraKindAt(stairs, [x + 0.2, x - 0.2]).top).toBe(A);
+      expect(infraKindAt(stairs, [x + 0.25, x - 0.25]).share).toBeCloseTo(0.5, 1);
+    }
+    // Pixels without a kind do not count; a kind alone has all of the share.
+    expect(infraKindAt(block(() => A).map((k, n) => (n === 10 ? 0 : k)), [0.9, 0.9])).toEqual({ top: A, second: A, share: 1 });
+  });
+  test('a railway much narrower than a coarse pixel keeps its line beside a road', () => {
+    const [rail, road] = [KIND_CODE.railway, KIND_CODE.road_minor];
+    // The railway on a diagonal of 20 m pixels, the road all round: the railway runs on unbroken along the diagonal.
+    const diagonal = block((c, r) => (c === r ? rail : road));
+    for (const x of [0, 0.25, 0.5, 0.75, 1]) expect(infraKindAt(diagonal, [x, x], 20).top).toBe(rail);
+    expect(pixelPull(rail, 20)).toBeGreaterThan(pixelPull(road, 20));
+    // At the finest level every kind counts as it is, so where kinds meet is where the weights say.
+    for (const k of [rail, road, KIND_CODE.road_major, KIND_CODE.parking]) expect(pixelPull(k, 5)).toBe(1);
+    expect(PAINT_FRAGMENT).toMatch(/if \(kind == kt\) \{ wT \+= pT \* w;/);
+  });
+  test('the shader decides the same way, blending only the two kinds\' colours where they meet', () => {
+    expect(PAINT_FRAGMENT).toMatch(/L\.infraBase = mix\(PAINT_INFRA\[ks\], PAINT_INFRA\[kt\], blend\)/);
+    expect(PAINT_FRAGMENT).toMatch(/vec2 sh = paintKindShare\(b, k, t, kt, ks, m\.w, dpx, dpy\)/);
+  });
+  test('the share reads twelve more pixels: the four nearest are not fetched again', () => {
+    const body = PAINT_FRAGMENT.slice(PAINT_FRAGMENT.indexOf('vec2 paintKindShare('), PAINT_FRAGMENT.indexOf('PaintLevel paintLevel('));
+    expect(body).toMatch(/int kind = inner \? k\[\(j - 1\) \* 2 \+ \(i - 1\)\]/);
+    expect(body.match(/paintTexel\(/g)).toHaveLength(1);
+  });
+});
+
+describe('freeride dashes are measured along the edge', () => {
+  test('the length along each edge runs on round a bend, mitred: shorter inside, longer outside', () => {
+    const seg = { ...features.segments[0], difficulty: 'freeride' as const, area: false, widthM: 20.0,
+      line: [0, 0, 0, 100, 0, 0, 100, 0, 100] };   // east 100 m, then south 100 m: a turn towards +z, the left side as defined
+    const { count, data } = freerideDashLines({ ...features, segments: [seg] });
+    expect(count).toBe(2);
+    expect(Array.from(data.slice(0, 4))).toEqual([0, 0, 100, 0]);
+    const h = 10 - EDGE_BAND_M / 2;
+    // The inner (left) edge is 2h shorter round the corner than the outer one is longer; on the second segment u starts
+    // where its projection would put the corner's perpendicular: the edge's length to the corner, less (inside) or plus h.
+    expect(data[12]).toBeCloseTo(100 - 2 * h, 4);
+    expect(data[13]).toBeCloseTo(100 + 2 * h, 4);
+    expect(FREERIDE_MAX_SEGMENTS).toBeGreaterThanOrEqual(64);
+  });
+  test('past the segment cap there are no dashes at all, and the band is an even 60 % everywhere', () => {
+    const piste = (n: number) => ({ ...features.segments[0], difficulty: 'freeride' as const, area: false, widthM: 20.0,
+      line: Array.from({ length: n + 1 }, (_, i) => [10 * i, 0, 0]).flat() });
+    const atCap = freerideDashLines({ ...features, segments: [piste(FREERIDE_MAX_SEGMENTS)] });
+    expect([atCap.count, atCap.overCap]).toEqual([FREERIDE_MAX_SEGMENTS, false]);
+    const over = freerideDashLines({ ...features, segments: [piste(FREERIDE_MAX_SEGMENTS - 10), piste(11)] });
+    expect([over.count, over.overCap]).toEqual([0, true]);
+    // The shader finds no segment then, and draws the even band.
+    expect(PAINT_FRAGMENT).toMatch(/if \(bi < 0 \|\| best > 60\.0\) return 0\.6;/);
+  });
+});
+
+describe('paint on steep ground', () => {
+  const cos = (deg: number) => Math.cos((deg * Math.PI) / 180);
+  const f5 = (v: number) => (+v.toFixed(5)).toString();
+  test('infrastructure fades from 50 to 65 degrees; snow paint ends inside 65 to 75, by the steepest slope one cell around', () => {
+    expect(PAINT_FRAGMENT).toContain(`float steep = smoothstep(${f5(cos(65))}, ${f5(cos(50))}, slopeN.y);`);
+    // An edge at the fade's middle, softened over a pixel and never past the fade's ends.
+    const mid = f5((+cos(65).toFixed(5) + +cos(75).toFixed(5)) / 2);
+    const half = f5((+cos(65).toFixed(5) - +cos(75).toFixed(5)) / 2);
+    expect(PAINT_FRAGMENT).toContain(`float halfFade = clamp(slopeAa, 1e-4, ${half});`);
+    expect(PAINT_FRAGMENT).toMatch(new RegExp(`strengthSnow = presence \\* smoothstep\\(${mid} - halfFade, ${mid} \\+ halfFade,\\s+`
+      + 'min\\(slopeN\\.y, terrainSlopeYAround\\(dpx, dpy\\)\\)\\);'));
+    expect(+mid - +half).toBeCloseTo(cos(75), 4);
+    expect(+mid + +half).toBeCloseTo(cos(65), 4);
+  });
+});
+
+describe('the shader reads masks as formats.ts says', () => {
+  test('codes: snow id and infrastructure kind, for every pair of bytes', () => {
+    for (let b0 = 0; b0 < 256; b0++) {
+      for (let b1 = 0; b1 < 256; b1++) {
+        const [snow, infra] = decodeMaskCodes(b0, b1);
+        if (snow !== maskSnowId(b0, b1) || infra !== maskInfraKind(b1)) throw new Error(`bytes ${b0}, ${b1}: ${snow}, ${infra}`);
+      }
+    }
+    // The shader's GLSL is generated from the same constants decodeMaskCodes uses.
+    expect(PAINT_FRAGMENT).toContain(MASK_CODE_GLSL);
+  });
+
+  test('distances: byte to metres', () => {
+    for (let b = 0; b < 256; b++) expect(decodeSdf(b)).toBeCloseTo((b - SDF_ZERO) * SDF_UNIT, 9);
+  });
+
+  test('drawing threshold: paintThresholdM of every kind at every mask level', () => {
+    for (const kind of Object.keys(PAINT_MIN_WIDTH_M) as PaintKind[]) {
+      for (let level = 0; level < MASK_LEVELS; level++) {
+        const s = levelSpacing(level);
+        expect(thresholdLikeShader(KIND_CODE[kind], s), `${kind} ${s}`).toBeCloseTo(paintThresholdM(kind, s), 6);
+      }
+    }
+  });
+
+  test('infrastructure is coloured by its mask code: kind codes are INFRA_KINDS indices', () => {
+    INFRA_KINDS.forEach((kind, i) => expect(KIND_CODE[kind]).toBe(i));
+    const codes = Object.values(KIND_CODE);
+    expect(new Set(codes).size).toBe(codes.length);
+    expect(Math.max(...codes)).toBeLessThan(16);
+  });
+});
+
+describe('mask tiles fade in, never pop', () => {
+  const ref = (level: number, tx: number, tz: number): TileRef => ({ level, tx, tz });
+  const node = (mask: TileRef | null, parentMask: TileRef | null) => ({ mask, parentMask }) as Pick<NodeSel, 'mask' | 'parentMask'>;
+  const key = (r: TileRef) => `${r.level}/${r.tx}/${r.tz}`;
+  function lookup(resident: Record<string, { slot: number; born: number }>, withMask: string[]) {
+    return {
+      slot: (r: TileRef) => resident[key(r)] ?? null,
+      hasMask: (r: TileRef) => withMask.includes(key(r)) || key(r) in resident,
+    };
+  }
+
+  test('blend: the parent mask where the morph says, fading tiles in over what is there', () => {
+    expect(maskBlend(1, 1, 0.3)).toEqual({ presence: 1, toCoarse: expect.closeTo(0.3, 9) });
+    expect(maskBlend(0, 1, 0.3)).toEqual({ presence: 1, toCoarse: 1 });
+    expect(maskBlend(1, 0, 0.3)).toEqual({ presence: 1, toCoarse: 0 });
+    expect(maskBlend(0, 0, 0.3).presence).toBe(0);
+    // Continuous in both fades.
+    for (const m of [0, 0.4, 1]) {
+      for (let p = 0; p <= 1; p += 0.125) {
+        const a = maskBlend(p, 1, m);
+        const b = maskBlend(p + 1e-6, 1, m);
+        expect(Math.abs(a.toCoarse - b.toCoarse)).toBeLessThan(1e-4);
+      }
+    }
+  });
+
+  test('a node whose fine and parent mask are one tile: settled, it samples it once; fading, it fades in over its ancestor', () => {
+    const t2 = ref(2, 5, 6);
+    const t1 = ref(1, 2, 3);
+    const settled = maskSlotsFor(node(t2, t2), lookup({ '2/5/6': { slot: 7, born: BORN_SETTLED } }, []), 10);
+    expect(settled.fine).toEqual({ ref: t2, layer: 7, born: BORN_SETTLED });
+    expect(settled.coarse).toEqual(settled.fine);
+    expect(settled.morph).toBe(false);
+
+    const both = lookup({ '2/5/6': { slot: 7, born: 9.8 }, '1/2/3': { slot: 3, born: BORN_SETTLED } }, []);
+    const fading = maskSlotsFor(node(t2, t2), both, 10);
+    expect(fading.fine.layer).toBe(7);
+    expect(fading.coarse).toEqual({ ref: t1, layer: 3, born: BORN_SETTLED });
+    expect(fading.morph).toBe(false);
+    // At the end of the fade the stand-in weighs nothing: switching to the tile itself changes nothing.
+    expect(maskBlend(1, 1, 0).toCoarse).toBe(0);
+    expect(maskSlotsFor(node(t2, t2), both, 9.8 + FADE_SECONDS).coarse.layer).toBe(7);
+
+    const missing = maskSlotsFor(node(t2, t2), lookup({ '1/2/3': { slot: 3, born: BORN_SETTLED } }, ['2/5/6']), 10);
+    expect(missing.fine).toEqual({ ref: t2, layer: -1, born: BORN_MISSING });
+    expect(missing.coarse.layer).toBe(3);
+  });
+
+  test('a stand-in skips levels without paint and stops at the first level with none', () => {
+    const t2 = ref(2, 5, 6);
+    // Level 1 holds no paint here: the stand-in is "no paint", settled (the tile at hand will fade in over nothing).
+    const none = maskSlotsFor(node(t2, t2), lookup({}, ['2/5/6', '0/0/0']), 10);
+    expect(none.coarse).toEqual({ ref: null, layer: -1, born: BORN_SETTLED });
+    // Level 1 has paint but is not loaded: level 0.
+    const deep = maskSlotsFor(node(t2, t2), lookup({ '0/1/1': { slot: 2, born: BORN_SETTLED } }, ['2/5/6', '1/2/3']), 10);
+    expect(deep.coarse.layer).toBe(2);
+  });
+
+  test('a node between two mask levels blends them with the morph; a level without paint is no paint, not missing', () => {
+    const f = ref(2, 5, 6);
+    const c = ref(1, 2, 3);
+    const s = maskSlotsFor(node(f, c), lookup({ '2/5/6': { slot: 1, born: BORN_SETTLED }, '1/2/3': { slot: 2, born: 4 } }, []), 10);
+    expect([s.fine.layer, s.coarse.layer, s.morph]).toEqual([1, 2, true]);
+    expect(s.coarse.born).toBe(4);
+    const noFine = maskSlotsFor(node(null, c), lookup({ '1/2/3': { slot: 2, born: BORN_SETTLED } }, []), 10);
+    expect(noFine.fine).toEqual({ ref: null, layer: -1, born: BORN_SETTLED });
+    const neither = maskSlotsFor(node(null, null), lookup({}, []), 10);
+    expect([neither.fine.layer, neither.coarse.layer]).toEqual([-1, -1]);
+  });
+});
