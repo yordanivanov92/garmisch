@@ -45,6 +45,9 @@ describe('the classification normal on the real map', () => {
     const { W, H, mPerPx } = real.meta;
     const data = buildMapTextures(real).normal.image.data as Uint8Array;
     const ONSET = 39.5;
+    // The reference is the plain central difference over ±1 cell (a 20 m span). The classifier differs on purpose:
+    // it uses ±SLOPE_SPAN cells (40 m), plus the crest rule. The bound below is on the rock share they give, not on
+    // the two estimators agreeing cell by cell.
     let central = 0;
     let classified = 0;
     let bias = 0;

@@ -1,0 +1,685 @@
+/**
+ * The live client: the main thread's side of the live data. It owns the LiveState (engine.ts), asks the worker
+ * (worker.ts) for what is due, applies the answers, saves the state (store.ts), and once a second takes a snapshot,
+ * the shown busyness and fills the map's overlay hooks.
+ *
+ * The core's call order, kept here and only here:
+ *   - Every 10 s while the page is visible: `due` (only the sources a switched-on layer needs, see neededSources),
+ *     then for each `started` and a request for `sourceUrl`. `due` is the one place that decides when a source is
+ *     asked again: its interval, the core's back-off after failures, and a request that counts as lost after
+ *     LIVE.requestTimeoutMs. There is no timer per source here.
+ *   - Each answer is applied when it arrives, to the state as it is then, with the device time then: `applyAnswer`, or
+ *     `reject` for a failure of the transport. Applying is synchronous, so answers are applied one at a time, in the
+ *     order they arrive. An answer to a request that was asked again since (it counted as lost) is dropped. A `wait`
+ *     (the host is in back-off, nothing was sent) is not a failure of the source: nothing is recorded, and `due` names
+ *     the source again once its request counts as lost; the Http answers `wait` again, without the network, until
+ *     the host's back-off is over.
+ *   - Once a second while visible: `snapshot` and `shownBusyness` with ShowOptions, then the hooks. Every time given to
+ *     the sampler and the hooks is in the engine's clock (snapshot.nowMs, or the time the user picked on it).
+ *   - Saved after an applied answer, at most once in 10 s; at once when the page is hidden, while it is hidden (no
+ *     timer then) and at dispose.
+ *   - Hidden: no timer at all, no `due`, no tick. A throw in a hook's `set` or an `onTick` listener is caught and
+ *     reported once (console.warn per distinct message): it stops neither the other hooks and listeners nor the
+ *     fetching.
+ */
+import { lapse, rhFromDewPoint } from '../snow/weather';
+import { wetBulbAt } from '../snow/point';
+import type { HttpDeps } from '../net/http';
+import { rowValueAt, shownBusyness, withinHours, type AreaContext, type BusyHold } from './busy';
+import { B, liftCapacityPerHour, queueMinutes, skiersPerPiste, type BusyEstimate } from './busyness';
+import { berlinParts } from './calendar';
+import {
+  applyAnswer, due, emptyLive, isValidTime, liveNow, reject, snapshot, sourceUrl, started, type LiveSnapshot, type LiveState,
+  type ShowOptions, type SourceId,
+} from './engine';
+import { utmToWorld } from './geo';
+import type { MapNames } from './names';
+import { restoreLive, saveLive } from './persist';
+import { precipKind } from './radar';
+import { AREAS, matchToMap, normaliseName, type Area, type MapName, type State, type StatusItem } from './resort';
+import { createSampler, type LiveSampler } from './sampler';
+import type { SkyInputs, SkyRow } from './sky';
+import type { LiveStore } from './store';
+import type { FromWorker, LiveResult, ToWorker } from './worker';
+
+// ==================================================================================================== overlay hooks
+// Copied verbatim from the overlay hooks' contract (src/overlays, not on this branch yet). When it is merged, these
+// copies are replaced by imports from there; the real Overlays is assignable to LiveHooks.
+
+export interface WeatherCell { eKm: number; nKm: number;   // the UTM kilometre square [eKm·1000, +1000) × [nKm·1000, +1000), EPSG:25832
+  precipMmH: number | null; snowFraction: number | null; cloudCover: number | null; cloudBaseM: number | null }   // fractions 0..1; null = unknown (never read as dry or clear); a square missing from `cells` is unknown in every part
+export interface CloudVolume { x: number; z: number; baseY: number; topY: number; radiusM: number; density: number }   // world metres; density 0..1
+export interface WeatherState { validAt: Date; cells: WeatherCell[]; clouds: CloudVolume[];
+  haze: number;          // 0..1, scales the fog density from 1× to 4×
+  sunScale: number;      // 0..1, multiplies the direct light
+  approximate: boolean } // true: the UI must say the picture is approximate
+export interface Busyness { at: Date; estimate: boolean;
+  pistes: Record<string, number>;   // Piste.id -> 0..1
+  lifts: Record<string, number>;    // Lift.id -> 0..1
+  queues: Record<string, number> }  // Lift.id -> people waiting, ≥ 0
+export type CarParkStatus = 'free' | 'occupied' | 'unknown';
+
+// ==================================================================================================== end of copies
+
+/** What the client calls of the map's overlays. A part of a weather square that is null is unknown, never dry or
+ *  clear; a square missing from `cells` is unknown in every part. */
+export interface LiveHooks {
+  weather: { set(state: WeatherState | null): void };
+  busyness: { set(b: Busyness | null): void };
+  carParks: { set(s: Record<string, CarParkStatus> | null): void };
+  weatherCells(): { eKm: number; nKm: number }[];
+}
+
+export interface LiveSettings { clouds: boolean; precipitation: boolean; status: boolean; busyness: boolean; carParks: boolean; webcams: boolean; keepAnimating: boolean }
+export const LIVE_DEFAULTS: LiveSettings = Object.freeze({
+  clouds: true, precipitation: true, status: true, busyness: true, carParks: true, webcams: true, keepAnimating: false,
+});
+
+/**
+ * The sources the switched-on layers need; the others are not asked for.
+ * - radar: precipitation, busyness (rain at each area).
+ * - weather-valley, weather-summit: clouds, precipitation (rain or snow by the wet-bulb temperature), busyness.
+ * - cloud-base: clouds.
+ * - facilities: status (lifts and pistes; also what the busyness counts).
+ * - parking: status, when car parks or busyness are on.
+ * - satellite: never (its hint is off in this version).
+ * Status off: neither resort page, whatever else is on (and `due` itself never names them then).
+ */
+export function neededSources(s: LiveSettings): Set<SourceId> {
+  const out = new Set<SourceId>();
+  if (s.precipitation || s.busyness) out.add('radar');
+  if (s.clouds || s.precipitation || s.busyness) { out.add('weather-valley'); out.add('weather-summit'); }
+  if (s.clouds) out.add('cloud-base');
+  if (s.status) out.add('facilities');
+  if (s.status && (s.carParks || s.busyness)) out.add('parking');
+  return out;
+}
+
+export interface LiveDeps {
+  /** Fetches `url` and reads the answer for `id` (the worker: workerFetchParsed). */
+  fetchParsed: (id: SourceId, url: string) => Promise<LiveResult>;
+  store: LiveStore;
+  /** The device clock (Date.now()). */
+  now: () => number;
+  names: MapNames;
+  overlays: LiveHooks;
+  settings: () => LiveSettings;
+  /** Whether the page is shown (document.visibilityState === 'visible'). */
+  visible: () => boolean;
+  /** Ground height (m) at world (x, z) of the live frame (geo.ts: UTM 32N moved to the map's origin): the weather
+   *  cells' mean heights, for rain or snow. */
+  heightAt: (x: number, z: number) => number;
+  /** New snow in the last 24 h at an area's middle height (cm), from the snow model; absent or NaN: unknown. */
+  freshSnowCm?: (area: Area) => number;
+  /** Timers; default setTimeout and clearTimeout. */
+  timers?: { set(cb: () => void, ms: number): unknown; clear(h: unknown): void };
+}
+
+export interface LiveMatches {
+  /** Map feature -> state: every section of a matched lift that the map draws; matched pistes; matched car parks. */
+  lifts: Map<string, State>; pistes: Map<string, State>; carParks: Map<string, State>;
+  /** Items that match no map feature, or the same one as another item: for the panel's list only. */
+  unmatched: StatusItem[];
+}
+
+export interface LiveClient {
+  /** The snapshot of the last tick (once a second); null before the first. */
+  snapshot(): LiveSnapshot | null;
+  /** The renderers' sampler (one, reused per frame); times in the engine's clock (time(), sampleTime). */
+  sampler(): LiveSampler;
+  /** The shown (held) estimates, uncertainty from the newest; null while busyness is switched off or before the first
+   *  tick. */
+  busyness(): Record<Area, BusyEstimate> | null;
+  matches(): LiveMatches;
+  /** The time the layers are shown for, in the engine's clock: null follows the clock. */
+  setTime(tMs: number | null): void;
+  time(): number;
+  onTick(cb: () => void): () => void;
+  /** Call on the page's visibilitychange: hiding saves at once and stops every timer; showing asks what is due and
+   *  ticks at once, and starts the timer again. (A tick that finds the page hidden stops as hiding does; only this
+   *  call starts it again.) */
+  visibilityChanged(): void;
+  start(): Promise<void>; dispose(): void;
+}
+
+const SECOND = 1000;
+const MIN = 60_000;
+const TICK_MS = SECOND;
+const DUE_EVERY_MS = 10 * SECOND;
+const SAVE_EVERY_MS = 10 * SECOND;
+/** Largest save (UTF-8 bytes). saveLive's text is about 175 KB with every source held. */
+export const SAVE_MAX_BYTES = 200_000;
+/**
+ * Figures per kilometre of piste that count as a full piste (1) in the busyness hook. Judgment: with the map's pistes
+ * (about 53 km in Garmisch-Classic, 25 km on the Zugspitze), a full day's skiers on the pistes give about 0.5 on an
+ * ordinary run, an easy run on a peak day about 0.9.
+ */
+const FULL_PISTE_PER_KM = 100;
+
+const clamp01 = (v: number): number => (v > 1 ? 1 : v > 0 ? v : 0);
+const isOpen = (s: State | undefined): boolean => s === 'open' || s === 'limited';
+
+/**
+ * saveLive's text, if it is at most SAVE_MAX_BYTES; else the state without its radar (the largest part and the
+ * quickest to fetch again), if that is; else null (not saved: the last save stays).
+ */
+export function saveText(state: LiveState): string | null {
+  const bytes = (s: string): number => new TextEncoder().encode(s).length;
+  const full = saveLive(state);
+  if (bytes(full) <= SAVE_MAX_BYTES) return full;
+  const lean = saveLive({ ...state, radar: null, radarPrevious: null });
+  return bytes(lean) <= SAVE_MAX_BYTES ? lean : null;
+}
+
+/** The squares of the weather hook, with their centres and mean heights. */
+interface Square { eKm: number; nKm: number; x: number; z: number; heightM: number }
+
+export function createLiveClient(deps: LiveDeps): LiveClient {
+  const timers = deps.timers ?? {
+    set: (cb: () => void, ms: number) => setTimeout(cb, ms), clear: (h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>),
+  };
+  const { names } = deps;
+  const nameById = new Map(names.names.map((n) => [n.id, n]));
+  /** A car park's area by its normalised name, from the map (one listed under two areas counts for its own). */
+  const carParkAreas: Record<string, Area> = {};
+  for (const n of names.names) if (n.kind === 'parking' && n.area) carParkAreas[normaliseName(n.name)] = n.area;
+
+  let state: LiveState = emptyLive();
+  let snap: LiveSnapshot | null = null;
+  let shownTime: number | null = null;
+  const renderSampler = createSampler();
+  const hookSampler = createSampler();
+  let running = false, disposed = false;
+  let starting: Promise<void> | null = null;
+  let tickTimer: unknown = null, saveTimer: unknown = null;
+  let lastDueAt = -Infinity, lastSaveAt = -Infinity;
+  let dirty = false;
+  let shown = true;
+  let seq = 0;
+  /** The request each source is waiting for. */
+  const waiting = new Map<SourceId, number>();
+  const holds: Record<Area, BusyHold | null> = { zugspitze: null, 'garmisch-classic': null, wank: null };
+  /** The state's revision when each hold was last worked out. */
+  const holdRevision: Record<Area, number> = { zugspitze: -1, 'garmisch-classic': -1, wank: -1 };
+  let estimates: Record<Area, BusyEstimate> | null = null;
+  const shownCache = new WeakMap<BusyHold, BusyEstimate>();
+  let matched: Matched = noMatches();
+  let matchedFrom: { status: StatusItem[] | null; parking: StatusItem[] | null } = { status: null, parking: null };
+  const liftsOf = Object.fromEntries(AREAS.map((a) => [a, names.lifts.filter((l) => l.area === a)])) as Record<Area, MapNames['lifts']>;
+  const pistesOf = Object.fromEntries(AREAS.map((a) => [a, names.pistes.filter((p) => p.area === a)])) as Record<Area, MapNames['pistes']>;
+  const listeners = new Set<() => void>();
+  let squares: Square[] | null = null;
+  /** What each hook was last set to ('never' before the first set). */
+  const last: { weather: WeatherState | null | 'never'; busyness: Busyness | null | 'never'; carParks: Record<string, CarParkStatus> | null | 'never' } =
+    { weather: 'never', busyness: 'never', carParks: 'never' };
+
+  // ---------------------------------------------------------------- requests and answers
+
+  const askDue = (): void => {
+    const now = deps.now();
+    lastDueAt = now;
+    const settings = deps.settings();
+    const need = neededSources(settings);
+    for (const id of due(state, now, { foreground: true, statusEnabled: settings.status, satelliteEnabled: false })) {
+      if (need.has(id)) request(id, now);
+    }
+  };
+
+  const request = (id: SourceId, now: number): void => {
+    state = started(state, id, now);
+    const mine = ++seq;
+    waiting.set(id, mine);
+    let p: Promise<LiveResult>;
+    try {
+      p = deps.fetchParsed(id, sourceUrl(state, id, now));
+    } catch (e) {
+      p = Promise.reject(e);
+    }
+    p.then((r) => arrived(id, mine, r), (e: unknown) => arrived(id, mine, {
+      error: `request failed (${String((e as Error)?.message ?? e).slice(0, 100)})`, kind: 'offline', retryAtMs: deps.now(),
+    }));
+  };
+
+  const arrived = (id: SourceId, mine: number, r: LiveResult): void => {
+    if (disposed || waiting.get(id) !== mine) return;     // after dispose, or asked again since
+    waiting.delete(id);
+    if (!('parsed' in r) && r.kind === 'wait') return;    // not sent: due asks again (see the module header)
+    const now = deps.now();
+    state = 'parsed' in r ? applyAnswer(state, r.parsed, now, r.serverMs) : reject(state, id, r.error, now);
+    requestSave();
+  };
+
+  // ---------------------------------------------------------------- saving
+
+  const saveNow = (): void => {
+    if (!dirty) return;
+    dirty = false;
+    lastSaveAt = deps.now();
+    const text = saveText(state);
+    if (text === null) return;
+    deps.store.write(text).catch(() => { if (!disposed) dirty = true; });   // tried again with the next save
+  };
+  const requestSave = (): void => {
+    dirty = true;
+    if (!shown) { saveNow(); return; }                     // hidden: no timers; saved at once
+    if (saveTimer !== null) return;
+    const now = deps.now();
+    const wait = lastSaveAt + SAVE_EVERY_MS - now;
+    if (!(wait > 0) || now < lastSaveAt) { saveNow(); return; }   // (a clock set back does not hold saves up)
+    saveTimer = timers.set(() => { saveTimer = null; saveNow(); }, wait);
+  };
+  const flushSave = (): void => {
+    if (saveTimer !== null) { timers.clear(saveTimer); saveTimer = null; }
+    saveNow();
+  };
+
+  // ---------------------------------------------------------------- the tick
+
+  const time = (): number => shownTime ?? snap?.nowMs ?? liveNow(state, deps.now());
+
+  const refresh = (): void => {
+    const now = deps.now();
+    const settings = deps.settings();
+    const show: ShowOptions = { statusEnabled: settings.status, satelliteEnabled: false };
+    snap = snapshot(state, now, show);
+    if (snap.status !== matchedFrom.status || snap.parking !== matchedFrom.parking) {
+      // matched again only when the items change (snapshot passes the items held on while they are fresh)
+      matched = matchAll(snap, names.names, carParkAreas);
+      matchedFrom = { status: snap.status, parking: snap.parking };
+    }
+    if (settings.busyness) {
+      for (const area of AREAS) {
+        const ctx: AreaContext = { area, freshSnowCm: deps.freshSnowCm?.(area) ?? NaN, carParkAreas };
+        // No level held (nothing known yet) and new data since: worked out again now rather than at the next minute.
+        // holdBusyness shows a change out of no level at once anyway; this only keeps it from waiting for the minute.
+        const prev = holds[area];
+        const stale = prev !== null && prev.level === null && holdRevision[area] !== state.revision;
+        holds[area] = shownBusyness(stale ? null : prev, state, now, ctx, show);
+        holdRevision[area] = state.revision;
+      }
+      estimates = shownEstimates(holds, shownCache);
+    } else {
+      for (const area of AREAS) holds[area] = null;
+      estimates = null;
+    }
+    fill(settings, snap);
+    for (const cb of [...listeners]) guard('an onTick listener', cb);
+  };
+
+  /** Runs `f`; a throw is reported (once per distinct message) and goes no further: one part that fails must not stop
+   *  the others, nor the fetching. */
+  const warned = new Set<string>();
+  const guard = (what: string, f: () => void): void => {
+    try {
+      f();
+    } catch (e) {
+      const msg = `live: ${what} failed: ${String((e as Error)?.message ?? e)}`;
+      if (warned.has(msg)) return;
+      warned.add(msg);
+      console.warn(msg);
+    }
+  };
+
+  /** Asks what is due (every 10 s) and ticks; the timer for the next second first, so nothing here can stop it. */
+  const tick = (): void => {
+    tickTimer = timers.set(timedTick, TICK_MS);
+    const now = deps.now();
+    if (!(now - lastDueAt < DUE_EVERY_MS) || now < lastDueAt) guard('asking what is due', askDue);
+    guard('the tick', refresh);
+  };
+  /** Page hidden: saved at once, and no timer runs until it is shown again (visibilityChanged). */
+  const goHidden = (): void => {
+    shown = false;
+    if (tickTimer !== null) { timers.clear(tickTimer); tickTimer = null; }
+    flushSave();
+  };
+  /** Page shown: what is due asked at once, a tick at once, and the timer again. */
+  const goShown = (): void => {
+    shown = true;
+    lastDueAt = -Infinity;
+    if (tickTimer !== null) timers.clear(tickTimer);
+    tick();
+  };
+  /** The once-a-second timer, when it finds the page hidden (the event missed): stops as goHidden does. */
+  const timedTick = (): void => {
+    tickTimer = null;
+    if (!deps.visible()) { goHidden(); return; }
+    tick();
+  };
+
+  // ---------------------------------------------------------------- the hooks
+
+  const fill = (settings: LiveSettings, s: LiveSnapshot): void => {
+    const w = settings.clouds || settings.precipitation ? weather(settings, s, time()) : null;
+    if (changed(last.weather, w, () => false)) guard('the weather hook', () => deps.overlays.weather.set(last.weather = w));
+    const b = settings.busyness ? busyHook(s) : null;
+    if (changed(last.busyness, b, sameBusyness)) guard('the busyness hook', () => deps.overlays.busyness.set(last.busyness = b));
+    const c = settings.carParks && settings.status ? carParkHook(s) : null;
+    if (changed(last.carParks, c, sameRecord)) guard('the car-park hook', () => deps.overlays.carParks.set(last.carParks = c));
+  };
+
+  const getSquares = (): Square[] => {
+    if (squares) return squares;
+    squares = deps.overlays.weatherCells().map(({ eKm, nKm }) => {
+      const c = utmToWorld(eKm * 1000 + 500, nKm * 1000 + 500);
+      let sum = 0, n = 0;
+      for (let i = 0; i < 4; i++) {
+        for (let j = 0; j < 4; j++) {
+          const p = utmToWorld(eKm * 1000 + (i + 0.5) * 250, nKm * 1000 + (j + 0.5) * 250);
+          const h = deps.heightAt(p.x, p.z);
+          if (Number.isFinite(h)) { sum += h; n++; }
+        }
+      }
+      return { eKm, nKm, x: c.x, z: c.z, heightM: n > 0 ? sum / n : NaN };
+    });
+    return squares;
+  };
+
+  /**
+   * The weather at `t` (engine's clock) in each square, part by part. A part is a number only where the data says
+   * something at `t`, else null (unknown: never dry, never clear); a switched-off part is null too ("off" is not
+   * "clear"). A square with every part null is left out.
+   *   - precipMmH: the radar's rate at the square's centre (0 where the radar covers it and saw nothing). Null outside
+   *     the radar's box or beyond its frames (never extrapolated).
+   *   - snowFraction: rain or snow by the wet-bulb temperature at the square's mean height (the stations' rows lapsed,
+   *     as the snow model does). Null where precipMmH is null, or with no mean height or no temperature at `t`.
+   *   - cloudCover, cloudBaseM: the cloud layers above the square's mean height (cover summed as the layers add in
+   *     density, base the lowest; no base where the cover is 0). Null beyond the stations' rows (the sampler would hold
+   *     the edge hour) and with no mean height (which layers are above it cannot be decided).
+   * Null while no part of any square is known and the stations' report is gone.
+   * Light and fog stay neutral (haze 0, sunScale 1), and there are no cloud volumes: the sky layer draws those from the
+   * sampler.
+   */
+  const weather = (settings: LiveSettings, s: LiveSnapshot, t: number): WeatherState | null => {
+    if (!isValidTime(t)) return null;
+    const inp = s.skyInputs;
+    const air = (rows: SkyRow[]): { tempC: number; rh: number } => {
+      const tempC = rowValueAt(rows, 'temperature', t);
+      const rh = rowValueAt(rows, 'relative_humidity', t);
+      return { tempC, rh: Number.isFinite(rh) ? clamp01(rh / 100) : rhFromDewPoint(tempC, rowValueAt(rows, 'dew_point', t)) };
+    };
+    const v = inp ? air(inp.valley) : { tempC: NaN, rh: NaN }, u = inp ? air(inp.summit) : { tempC: NaN, rh: NaN };
+    const span = inp ? rowsSpan(inp) : null;
+    const sky = settings.clouds && span && t >= span.fromMs && t <= span.toMs ? hookSampler.cloudsAt(s, t) : null;
+    const clouds = sky && sky.available ? sky : null;
+    const cells: WeatherCell[] = [];
+    for (const q of getSquares()) {
+      const h = q.heightM;
+      let precipMmH: number | null = null, snowFraction: number | null = null;
+      if (settings.precipitation) {
+        const p = hookSampler.precipAt(s, q.x, q.z, t);
+        if (p.available && Number.isFinite(p.rateMmH)) {
+          precipMmH = Math.max(0, p.rateMmH);
+          const wb = Number.isFinite(h) ? wetBulbAt(lapse(v.tempC, u.tempC, h), lapse(v.rh, u.rh, h), h) : NaN;
+          if (Number.isFinite(wb)) snowFraction = clamp01(precipKind(1, wb).snow);
+        }
+      }
+      let cloudCover: number | null = null, cloudBaseM: number | null = null;
+      if (clouds && Number.isFinite(h)) {
+        let cover = 0;
+        for (let k = 0; k < clouds.count; k++) {
+          const l = clouds.layers[k];
+          if (!(l.cover > 0) || !(l.topM > h)) continue;
+          cover += l.cover;
+          if (Number.isFinite(l.baseM)) cloudBaseM = cloudBaseM === null ? l.baseM : Math.min(cloudBaseM, l.baseM);
+        }
+        cloudCover = clamp01(cover);
+      }
+      if (precipMmH === null && snowFraction === null && cloudCover === null && cloudBaseM === null) continue;
+      cells.push({ eKm: q.eKm, nKm: q.nKm, precipMmH, snowFraction, cloudCover, cloudBaseM });
+    }
+    if (!inp && cells.length === 0) return null;
+    return { validAt: new Date(t), cells, clouds: [], haze: 0, sunScale: 1, approximate: true };
+  };
+
+  /**
+   * The busyness drawn: for each area with a level, figures on its open pistes (skiersPerPiste, as a share of a full
+   * piste), each lift's queue (queueMinutes, as a share of the longest queue shown, on every section the map draws)
+   * and the people waiting at its lower station (minutes × the lift's capacity). Only on pistes and lifts the status
+   * shows open now: null while no status is shown (switched off, or gone), and while no area has a level. For the
+   * time now (the estimate is held at the present), whatever time is shown.
+   */
+  const busyHook = (s: LiveSnapshot): Busyness | null => {
+    if (!s.status || !estimates) return null;
+    const pistes: Record<string, number> = {}, lifts: Record<string, number> = {}, queues: Record<string, number> = {};
+    let any = false;
+    for (const area of AREAS) {
+      const hold = holds[area];
+      if (!hold || hold.level === null) continue;
+      any = true;
+      const est = hold.estimate;
+      const infos = liftsOf[area].map((l) => ({ ...l, open: isOpen(matched.liftEntries.get(l.id)) }));
+      const minutes = queueMinutes(infos, est);
+      for (const l of infos) {
+        const sections = nameById.get(l.id)?.sections ?? [l.id];
+        if (sections.length === 0) continue;                 // a lift the map has no geometry for
+        const m = minutes.get(l.id) ?? 0;
+        for (const id of sections) lifts[id] = clamp01(m / B.queueMaxMin);
+        queues[sections[0]] = (m * liftCapacityPerHour(l.type)) / 60;
+      }
+      const ps = pistesOf[area]
+        .map((p) => ({ id: p.id, lengthM: p.lengthM, difficulty: p.difficulty, open: isOpen(matched.pistes.get(p.id)) }));
+      const figures = skiersPerPiste(ps, est);
+      for (const p of ps) {
+        const km = p.lengthM / 1000;
+        pistes[p.id] = km > 0 ? clamp01((figures.get(p.id) ?? 0) / (km * FULL_PISTE_PER_KM)) : 0;
+      }
+    }
+    return any ? { at: new Date(Math.floor(s.nowMs / MIN) * MIN), estimate: true, pistes, lifts, queues } : null;
+  };
+
+  /**
+   * Each matched car park: 'free' when the page says it has room; 'occupied' when it says full while a lift of its
+   * area runs (open, within its hours): outside them the page's "full" means "not available"; else 'unknown'. Null
+   * while no parking status is shown. For the time now, whatever time is shown.
+   */
+  const carParkHook = (s: LiveSnapshot): Record<string, CarParkStatus> | null => {
+    if (!s.parking) return null;
+    const minutes = berlinParts(s.nowMs).minutes;
+    const runs = (area: Area): boolean => (s.status ?? []).some((it) => it.area === area && it.group === 'lifts' && isOpen(it.state)
+      && withinHours(it.hours, minutes));
+    const out: Record<string, CarParkStatus> = {};
+    for (const [id, it] of matched.carParkItems) {
+      out[id] = isOpen(it.state) ? 'free' : it.state === 'closed' && runs(it.area) ? 'occupied' : 'unknown';
+    }
+    return out;
+  };
+
+  // ---------------------------------------------------------------- the client
+
+  return {
+    snapshot: () => snap,
+    sampler: () => renderSampler,
+    busyness: () => estimates,
+    matches: () => matched,
+    setTime(tMs) {
+      shownTime = tMs === null || !isValidTime(tMs) ? null : tMs;
+      if (running && shown) guard('the tick', refresh);
+    },
+    time,
+    onTick(cb) {
+      listeners.add(cb);
+      return () => { listeners.delete(cb); };
+    },
+    visibilityChanged() {
+      if (!running) return;
+      const vis = deps.visible();
+      if (vis && !shown) goShown();
+      else if (!vis && shown) goHidden();
+    },
+    start() {
+      starting ??= (async () => {
+        let text: string | null = null;
+        try {
+          text = await deps.store.read();
+        } catch {
+          // a store that cannot be read: start empty
+        }
+        if (disposed) return;
+        state = text === null ? emptyLive() : restoreLive(text);
+        running = true;
+        if (deps.visible()) goShown();
+        else { shown = false; guard('the tick', refresh); }
+      })();
+      return starting;
+    },
+    dispose() {
+      if (disposed) return;
+      if (running) flushSave();
+      // nothing would age what the hooks hold any more
+      if (last.weather !== null && last.weather !== 'never') guard('the weather hook', () => deps.overlays.weather.set(null));
+      if (last.busyness !== null && last.busyness !== 'never') guard('the busyness hook', () => deps.overlays.busyness.set(null));
+      if (last.carParks !== null && last.carParks !== 'never') guard('the car-park hook', () => deps.overlays.carParks.set(null));
+      last.weather = last.busyness = last.carParks = null;
+      disposed = true;
+      running = false;
+      if (tickTimer !== null) timers.clear(tickTimer);
+      if (saveTimer !== null) timers.clear(saveTimer);
+      tickTimer = saveTimer = null;
+      waiting.clear();
+      listeners.clear();
+    },
+  };
+}
+
+// ---------------------------------------------------------------- the stations' rows
+
+const HOUR = 3_600_000;
+const SPANS = new WeakMap<SkyInputs, { fromMs: number; toMs: number }>();
+/** The times both stations' rows cover: from the later first row to an hour after the earlier last row (each row is
+ *  an hour). Beyond it the sky is held, not known. */
+function rowsSpan(inp: SkyInputs): { fromMs: number; toMs: number } {
+  let span = SPANS.get(inp);
+  if (span) return span;
+  const ends = (rows: SkyRow[]): [number, number] => {
+    let lo = Infinity, hi = -Infinity;
+    for (const r of rows) {
+      const t = Date.parse(r.timestamp);
+      if (Number.isFinite(t)) { lo = Math.min(lo, t); hi = Math.max(hi, t); }
+    }
+    return [lo, hi + HOUR];
+  };
+  const [v0, v1] = ends(inp.valley), [s0, s1] = ends(inp.summit);
+  span = { fromMs: Math.max(v0, s0), toMs: Math.min(v1, s1) };
+  SPANS.set(inp, span);
+  return span;
+}
+
+// ---------------------------------------------------------------- matching
+
+interface Matched extends LiveMatches {
+  /** Lift name entry id (a lift's lowest section, or a lift the map has no geometry for) -> state. */
+  liftEntries: Map<string, State>;
+  /** Car park id -> its item. */
+  carParkItems: Map<string, StatusItem>;
+}
+
+const noMatches = (): Matched => ({
+  lifts: new Map(), pistes: new Map(), carParks: new Map(), unmatched: [], liftEntries: new Map(), carParkItems: new Map(),
+});
+
+/**
+ * The snapshot's status and parking items on the map's features (matchToMap). A car park the page lists under two
+ * areas is taken once, from the area the map puts it in (else from the first), as the busyness counts it.
+ */
+function matchAll(s: LiveSnapshot, map: MapName[], carParkAreas: Record<string, Area>): Matched {
+  const out = noMatches();
+  if (!s.status && !s.parking) return out;
+  const parking: StatusItem[] = [];
+  const seen = new Set<string>();
+  for (const it of s.parking ?? []) {
+    const key = normaliseName(it.name);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    parking.push(s.parking!.find((p) => normaliseName(p.name) === key && p.area === carParkAreas[key]) ?? it);
+  }
+  const items = [...(s.status ?? []), ...parking];
+  const byId = new Map(map.map((n) => [n.id, n]));
+  for (const m of matchToMap(items, map)) {
+    const it = items[m.item];
+    const n = m.id === null ? undefined : byId.get(m.id);
+    if (!n) { out.unmatched.push(it); continue; }
+    if (n.kind === 'lift') {
+      out.liftEntries.set(n.id, it.state);
+      for (const id of n.sections ?? [n.id]) out.lifts.set(id, it.state);
+    } else if (n.kind === 'piste') out.pistes.set(n.id, it.state);
+    else { out.carParks.set(n.id, it.state); out.carParkItems.set(n.id, it); }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- busyness
+
+/** The shown estimates from the holds: level, label and reasons of the level shown (BusyHold.estimate), the
+ *  uncertainty of the newest; one object per hold. */
+function shownEstimates(holds: Record<Area, BusyHold | null>, cache: WeakMap<BusyHold, BusyEstimate>): Record<Area, BusyEstimate> {
+  const out = {} as Record<Area, BusyEstimate>;
+  for (const area of AREAS) {
+    const h = holds[area] as BusyHold;
+    let e = cache.get(h);
+    if (!e) cache.set(h, (e = { ...h.estimate, uncertain: h.uncertain, uncertainWhy: h.uncertainWhy }));
+    out[area] = e;
+  }
+  return out;
+}
+
+/** Whether a hook must be set: to null only from something else (once), to a value unless it is the same. */
+function changed<V>(prev: V | null | 'never', next: V | null, same: (a: V, b: V) => boolean): boolean {
+  if (next === null) return prev !== null;
+  return prev === null || prev === 'never' || !same(prev, next);
+}
+
+function sameRecord<V>(a: Record<string, V>, b: Record<string, V>): boolean {
+  const ka = Object.keys(a);
+  return ka.length === Object.keys(b).length && ka.every((k) => Object.hasOwn(b, k) && a[k] === b[k]);
+}
+
+function sameBusyness(a: Busyness, b: Busyness): boolean {
+  return a.at.getTime() === b.at.getTime() && a.estimate === b.estimate && sameRecord(a.pistes, b.pistes)
+    && sameRecord(a.lifts, b.lifts) && sameRecord(a.queues, b.queues);
+}
+
+// ---------------------------------------------------------------- the worker, from the page
+
+/** What workerFetchParsed needs of a Worker. */
+export interface WorkerPort {
+  postMessage(m: unknown): void;
+  addEventListener(type: 'message' | 'error', listener: (e: MessageEvent) => void): void;
+}
+
+/**
+ * LiveDeps.fetchParsed by way of the worker (worker.ts): numbers each request and pairs the worker's answer with it,
+ * and serves the worker's calls for the native route with `native` (capacitorNative(): null in a browser, then the
+ * worker fetches itself). A worker that fails answers every request in flight as offline.
+ */
+export function workerFetchParsed(worker: WorkerPort, native: HttpDeps['native']): LiveDeps['fetchParsed'] {
+  let seq = 0;
+  const waiting = new Map<number, (r: LiveResult) => void>();
+  const post = (m: ToWorker): void => worker.postMessage(m);
+  worker.addEventListener('message', (e) => {
+    const m = e.data as FromWorker;
+    if ('nativeCall' in m) {
+      const n = m.nativeCall;
+      if (!native) { post({ nativeReply: n, failed: true }); return; }
+      native(m.url, m.as).then(
+        (r) => post({ nativeReply: n, status: r.status, body: r.body, headers: r.headers ?? {} }),
+        () => post({ nativeReply: n, failed: true }),
+      );
+      return;
+    }
+    const resolve = waiting.get(m.seq);
+    if (!resolve) return;
+    waiting.delete(m.seq);
+    resolve(m.result);
+  });
+  worker.addEventListener('error', () => {
+    for (const resolve of waiting.values()) resolve({ error: 'the live worker failed', kind: 'offline', retryAtMs: 0 });
+    waiting.clear();
+  });
+  post({ init: { native: native !== null } });
+  return (id, url) => new Promise<LiveResult>((resolve) => {
+    const n = ++seq;
+    waiting.set(n, resolve);
+    post({ seq: n, id, url });
+  });
+}

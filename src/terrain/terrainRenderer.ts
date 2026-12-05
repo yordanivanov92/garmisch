@@ -473,6 +473,10 @@ export class TerrainRenderer {
         const to = this.cache.slotOf(ref);
         (this.heights.image.data as Uint16Array).set((oldHeights.image.data as Uint16Array).subarray(from * n, (from + 1) * n), to * n);
         (this.normals.image.data as Uint8Array).set((oldNormals.image.data as Uint8Array).subarray(from * n * 2, (from + 1) * n * 2), to * n * 2);
+        // Listed for upload: once any layer is listed (a tile loading before the first draw), three uploads only the
+        // listed ones, and a carried-over layer left out would reach the graphics chip as zeros.
+        this.heights.addLayerUpdate(to);
+        this.normals.addLayerUpdate(to);
       }
       oldHeights.dispose();
       oldNormals.dispose();

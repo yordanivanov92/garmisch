@@ -57,6 +57,27 @@ const LEVELS: { q: Quality; label: string }[] = [
   { q: 'medium', label: 'Medium' },
   { q: 'high', label: 'High' },
 ];
+/**
+ * Credits. The terrain is Mapzen's Terrain Tiles (Tilezen, on AWS Open Data); their attribution
+ * list (github.com/tilezen/joerd, docs/attribution.md) asks for Mapzen and each source used. These
+ * are the sources covering this map; the full list ships in data/NOTICE.md.
+ */
+const TERRAIN_SOURCES = [
+  'Austria terrain data © offene Daten Österreichs – Digitales Geländemodell (DGM) Österreich (CC BY 3.0 AT).',
+  'Europe terrain data produced using Copernicus data and information funded by the European Union - EU-DEM layers.',
+  'Global ETOPO1 terrain data U.S. National Oceanic and Atmospheric Administration.',
+  'Global GMTED2010 and SRTM terrain data courtesy of the U.S. Geological Survey.',
+];
+// The app still ships the first version's heights (data/height.bin, made from these tiles), so their credits stay.
+// The map-data lines of attribution.json and the weather credit follow them in #attribution.
+const CREDITS = `
+  <h3 class="group-title">Credits</h3>
+  <p>Software: three.js (MIT licence, © three.js authors) and Capacitor (MIT licence, © Drifty Co.).
+    Licence texts: LICENSES.txt in the app.</p>
+  <p>Terrain: Terrain Tiles by Mapzen (Tilezen), from AWS Open Data; stitched and rounded to 0.1 m
+    for this map.</p>
+  <ul>${TERRAIN_SOURCES.map((t) => `<li>${t}</li>`).join('')}</ul>
+  <div id="attribution"></div>`;
 /** With "Now" on, the clock is read this often (ms); the sun moves on each new minute. */
 const CLOCK_MS = 10_000;
 
@@ -74,7 +95,8 @@ const toggle = (id: string, label: string) => `
  * Builds the settings sheet. time is the fixed time of day the app started with (null follows the
  * clock: "Now" on); diag whether diagnostics start shown; onDiag is told when they are switched.
  */
-export function createSettings(app: App, opts: { time: Date | null; diag: boolean; onDiag: (on: boolean) => void }): { open(): void; close(): void } {
+export function createSettings(app: App, opts: { time: Date | null; diag: boolean; onDiag: (on: boolean) => void }):
+  { open(): void; close(): void; isOpen(): boolean } {
   const scrim = document.createElement('div');
   scrim.id = 'settings-scrim';
   scrim.className = 'scrim';
@@ -107,7 +129,7 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
     <div class="group">
       ${toggle('diag-toggle', 'Diagnostics')}
     </div>
-    <div id="attribution" class="attribution"></div>`;
+    <div class="attribution credits">${CREDITS}</div>`;
   document.body.append(scrim, sheet);
 
   const $ = <T extends HTMLElement>(sel: string) => sheet.querySelector<T>(sel)!;
@@ -221,5 +243,5 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
   $('#close-settings').addEventListener('click', close);
   scrim.addEventListener('click', close);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheet.classList.contains('open')) close(); });
-  return { open, close };
+  return { open, close, isOpen: () => sheet.classList.contains('open') };
 }

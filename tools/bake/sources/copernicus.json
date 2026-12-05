@@ -1,0 +1,16 @@
+{
+  "files": [
+    {
+      "name": "Copernicus_DSM_COG_10_N47_00_E010_00_DEM.tif",
+      "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N47_00_E010_00_DEM/Copernicus_DSM_COG_10_N47_00_E010_00_DEM.tif",
+      "size": 41739228,
+      "lastModified": "Mon, 09 May 2022 14:26:37 GMT"
+    },
+    {
+      "name": "Copernicus_DSM_COG_10_N47_00_E011_00_DEM.tif",
+      "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N47_00_E011_00_DEM/Copernicus_DSM_COG_10_N47_00_E011_00_DEM.tif",
+      "size": 41548999,
+      "lastModified": "Mon, 09 May 2022 14:26:38 GMT"
+    }
+  ]
+}

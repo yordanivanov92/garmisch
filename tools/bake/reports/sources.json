@@ -1,0 +1,58 @@
+{
+  "finished": "2026-12-05T00:36:19.774Z",
+  "concurrency": 4,
+  "seconds": 234.6,
+  "total": {
+    "files": 786,
+    "downloaded": 785,
+    "cached": 1,
+    "failed": 0,
+    "bytes": 1089182153,
+    "downloadedBytes": 1036453994,
+    "retries": 0
+  },
+  "kinds": {
+    "dgm1": {
+      "files": 154,
+      "downloaded": 154,
+      "cached": 0,
+      "failed": 0,
+      "bytes": 429512034,
+      "downloadedBytes": 429512034,
+      "retries": 0,
+      "fileSeconds": 298.8
+    },
+    "dgm5": {
+      "files": 496,
+      "downloaded": 496,
+      "cached": 0,
+      "failed": 0,
+      "bytes": 104430076,
+      "downloadedBytes": 104430076,
+      "retries": 0,
+      "fileSeconds": 395.8
+    },
+    "copernicus": {
+      "files": 2,
+      "downloaded": 2,
+      "cached": 0,
+      "failed": 0,
+      "bytes": 83288227,
+      "downloadedBytes": 83288227,
+      "retries": 0,
+      "fileSeconds": 6.3
+    },
+    "lod2": {
+      "files": 134,
+      "downloaded": 133,
+      "cached": 1,
+      "failed": 0,
+      "bytes": 471951816,
+      "downloadedBytes": 419223657,
+      "retries": 0,
+      "fileSeconds": 229.5
+    }
+  },
+  "retried": [],
+  "failures": []
+}

@@ -1,0 +1,5565 @@
+{
+  "format": "garmisch-features-report-1",
+  "extract": "provisional",
+  "dir": "tools/bake/sources/osm-provisional",
+  "missing": [
+    "water",
+    "waterways",
+    "parking",
+    "peaks",
+    "places",
+    "buildingCount"
+  ],
+  "timestamps": {
+    "pistes": "2026-07-24T11:04:51Z",
+    "nordic": "2026-06-01T08:52:28Z",
+    "aerialways": "2026-06-01T08:52:28Z",
+    "aerialwayNodes": "2026-07-24T11:04:51Z",
+    "railways": "2026-07-24T11:04:51Z",
+    "roads": "2026-05-31T22:37:44Z",
+    "huts": "2026-06-01T08:52:28Z",
+    "forest": "2026-07-28T02:16:18Z"
+  },
+  "osmTimestamp": "2026-05-31T22:37:44Z",
+  "pending": [
+    "peaks",
+    "places",
+    "parking",
+    "water",
+    "waterways"
+  ],
+  "counts": {
+    "pistes": 93,
+    "segments": 216,
+    "nordic": 301,
+    "lifts": 45,
+    "stations": 89,
+    "supports": 385,
+    "standIns": 84,
+    "pois": 71,
+    "peaks": 0,
+    "places": 0,
+    "carParks": 0,
+    "waters": 0,
+    "paint": 518
+  },
+  "categories": {
+    "pistes": {
+      "extracted": 220,
+      "kept": 215,
+      "dropped": [
+        {
+          "id": "w307094347",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w660993809",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w685575985",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w941578227",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w1348656365",
+          "reason": "outside_map"
+        }
+      ]
+    },
+    "nordic": {
+      "extracted": 357,
+      "kept": 326,
+      "dropped": [
+        {
+          "id": "w30754911",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w30809382",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w30829068",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w38210687",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w104492985",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w143928488",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w145299496",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w145299513",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w148122116",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w148122121",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w298870974",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w298870981",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w476329711",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w551989183",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w564702513",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w665322466",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w665322467",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w723853252",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w858812385",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w858812386",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w860409009",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w860409010",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w1125116193",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w1125116194",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w1148347729",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w1427725027",
+          "reason": "outside_map"
+        },
+        {
+          "id": "r10773028",
+          "reason": "outside_map",
+          "note": "no member drawn on the map"
+        },
+        {
+          "id": "r12242261",
+          "reason": "outside_map",
+          "note": "no member drawn on the map"
+        },
+        {
+          "id": "r16945442",
+          "reason": "outside_map",
+          "note": "no member drawn on the map"
+        },
+        {
+          "id": "r16945443",
+          "reason": "outside_map",
+          "note": "no member drawn on the map"
+        },
+        {
+          "id": "r17016956",
+          "reason": "outside_map",
+          "note": "no member drawn on the map"
+        }
+      ]
+    },
+    "aerialways": {
+      "extracted": 61,
+      "kept": 45,
+      "dropped": [
+        {
+          "id": "w26179811",
+          "reason": "unsupported_type",
+          "note": "aerialway=goods"
+        },
+        {
+          "id": "w26820807",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w26955040",
+          "reason": "unsupported_type",
+          "note": "aerialway=goods"
+        },
+        {
+          "id": "w38499263",
+          "reason": "unsupported_type",
+          "note": "aerialway=goods"
+        },
+        {
+          "id": "w437095082",
+          "reason": "unsupported_type",
+          "note": "aerialway=goods"
+        },
+        {
+          "id": "w660993807",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w693757222",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w821514269",
+          "reason": "unsupported_type",
+          "note": "aerialway=explosive"
+        },
+        {
+          "id": "w951187700",
+          "reason": "unsupported_type",
+          "note": "aerialway=goods"
+        },
+        {
+          "id": "w1307110218",
+          "reason": "unsupported_type",
+          "note": "disused"
+        },
+        {
+          "id": "w1433174918",
+          "reason": "unsupported_type",
+          "note": "aerialway=goods"
+        },
+        {
+          "id": "w1433174919",
+          "reason": "unsupported_type",
+          "note": "aerialway=goods"
+        },
+        {
+          "id": "w1433174920",
+          "reason": "unsupported_type",
+          "note": "aerialway=goods"
+        },
+        {
+          "id": "w1433174921",
+          "reason": "unsupported_type",
+          "note": "aerialway=goods"
+        },
+        {
+          "id": "w1433174922",
+          "reason": "unsupported_type",
+          "note": "aerialway=goods"
+        },
+        {
+          "id": "w1433174923",
+          "reason": "unsupported_type",
+          "note": "aerialway=goods"
+        }
+      ]
+    },
+    "pylons": {
+      "extracted": 242,
+      "kept": 211,
+      "dropped": [
+        {
+          "id": "n286687478",
+          "reason": "unsupported_type",
+          "note": "on w26179811, aerialway=goods"
+        },
+        {
+          "id": "n294208647",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n327144987",
+          "reason": "outside_map",
+          "note": "off the clipped path of lift:w32481213"
+        },
+        {
+          "id": "n455452789",
+          "reason": "unsupported_type",
+          "note": "on w38499263, aerialway=goods"
+        },
+        {
+          "id": "n1453429568",
+          "reason": "unsupported_type",
+          "note": "on w38499263, aerialway=goods"
+        },
+        {
+          "id": "n1453429569",
+          "reason": "unsupported_type",
+          "note": "on w38499263, aerialway=goods"
+        },
+        {
+          "id": "n2909901044",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n3075474906",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n3075474910",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n3075474911",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n3075474912",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n3075474913",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n3075474914",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n3075474915",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n3543048836",
+          "reason": "outside_map",
+          "note": "off the clipped path of lift:w317559289"
+        },
+        {
+          "id": "n3543048891",
+          "reason": "outside_map",
+          "note": "off the clipped path of lift:w317500353"
+        },
+        {
+          "id": "n4314773291",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n6188395853",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n7099027032",
+          "reason": "unsupported_type",
+          "note": "on no way of the aerialways answer (snapshot mismatch)"
+        },
+        {
+          "id": "n8521515167",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n8521515211",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n8521515213",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n8521515214",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n8521515215",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n8521515216",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n8718818785",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n8718818786",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n8719551050",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n8719551051",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n8719551052",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n9892502806",
+          "reason": "outside_map",
+          "note": "off the clipped path of lift:w475173548"
+        }
+      ]
+    },
+    "stations": {
+      "extracted": 97,
+      "kept": 71,
+      "dropped": [
+        {
+          "id": "n286687147",
+          "reason": "unsupported_type",
+          "note": "on w26179811, aerialway=goods"
+        },
+        {
+          "id": "n295367417",
+          "reason": "unsupported_type",
+          "note": "on w26955040, aerialway=goods"
+        },
+        {
+          "id": "n455452788",
+          "reason": "unsupported_type",
+          "note": "on w38499263, aerialway=goods"
+        },
+        {
+          "id": "n2154998974",
+          "reason": "unsupported_type",
+          "note": "at no end of a kept lift"
+        },
+        {
+          "id": "n3237749548",
+          "reason": "unsupported_type",
+          "note": "at no end of a kept lift"
+        },
+        {
+          "id": "n4349259685",
+          "reason": "unsupported_type",
+          "note": "on w437095082, aerialway=goods"
+        },
+        {
+          "id": "n4828452947",
+          "reason": "unsupported_type",
+          "note": "at no end of a kept lift"
+        },
+        {
+          "id": "n6188395851",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n6513402070",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n7474087616",
+          "reason": "unsupported_type",
+          "note": "at no end of a kept lift"
+        },
+        {
+          "id": "n8521515172",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n8719551049",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n9414830685",
+          "reason": "duplicate",
+          "note": "a nearer or node station serves that lift end"
+        },
+        {
+          "id": "n9826427343",
+          "reason": "unsupported_type",
+          "note": "at no end of a kept lift"
+        },
+        {
+          "id": "n9826427360",
+          "reason": "unsupported_type",
+          "note": "at no end of a kept lift"
+        },
+        {
+          "id": "n11482622371",
+          "reason": "unsupported_type",
+          "note": "at no end of a kept lift"
+        },
+        {
+          "id": "w26954985",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w36553246",
+          "reason": "unsupported_type",
+          "note": "at no end of a kept lift"
+        },
+        {
+          "id": "w36575866",
+          "reason": "unsupported_type",
+          "note": "at no end of a kept lift"
+        },
+        {
+          "id": "w61695188",
+          "reason": "duplicate",
+          "note": "a nearer or node station serves that lift end"
+        },
+        {
+          "id": "w62033083",
+          "reason": "unsupported_type",
+          "note": "at no end of a kept lift"
+        },
+        {
+          "id": "w62080321",
+          "reason": "duplicate",
+          "note": "a nearer or node station serves that lift end"
+        },
+        {
+          "id": "w62093538",
+          "reason": "duplicate",
+          "note": "a nearer or node station serves that lift end"
+        },
+        {
+          "id": "w81016153",
+          "reason": "unsupported_type",
+          "note": "at no end of a kept lift"
+        },
+        {
+          "id": "w124074409",
+          "reason": "duplicate",
+          "note": "a nearer or node station serves that lift end"
+        },
+        {
+          "id": "w1303254566",
+          "reason": "unsupported_type",
+          "note": "at no end of a kept lift"
+        }
+      ]
+    },
+    "huts": {
+      "extracted": 357,
+      "kept": 71,
+      "dropped": [
+        {
+          "id": "n292977269",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n292995230",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n293604996",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n301614314",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n336231855",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n349930388",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n357214028",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n357214213",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n357218469",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n357482706",
+          "reason": "duplicate"
+        },
+        {
+          "id": "n389934107",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n436540726",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n436543543",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n441383000",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n446759346",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n453004897",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n476488947",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n476498599",
+          "reason": "duplicate"
+        },
+        {
+          "id": "n506701798",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n507690143",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n894728205",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n914032101",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n941278577",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n943979741",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n1166555799",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n1166555826",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n1361947709",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n1410988955",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n1414269419",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n1423824980",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n1584806311",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n1609997417",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n1617624623",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n1754946047",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n1755817544",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n1813798091",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n1851263421",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n1911556598",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n2299618565",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n2363116511",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n2363116512",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n2390382986",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n2401841189",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n2564307931",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n2815323137",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n2992084235",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n3062299415",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n3078451746",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n3094924716",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n3112096671",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n3154590255",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n3228504966",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n3334456146",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n3477481577",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n3486853516",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n3716065499",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n3903824048",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n3923436738",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n3942689790",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n3985097914",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n4023953557",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n4068353716",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n4080758948",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n4080775931",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n4080777389",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n4100238990",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n4127061825",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n4129183562",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n4143054096",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n4247493120",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n4248061667",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n4425271091",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n4445648402",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n4449205029",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n4453083582",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n4840076288",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n4920833991",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5151130346",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5475267105",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5478892038",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5478953747",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5478983189",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5478986661",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5478986662",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5484292833",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5504065879",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5506739032",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5522474242",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5577276378",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5589152823",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5594844921",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5691748931",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5926248351",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5936903195",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n5964769302",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n6179949258",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n6222606824",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n6246488869",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n6264495459",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n6467843157",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n6868182630",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n6892499858",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n6903140678",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n6970077023",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n7110982602",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n7193159801",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n7658280849",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n7658380684",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n7747877851",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n7850719113",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n7918355899",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n8044233780",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n8598719523",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n8615023623",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n8838536757",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n8895692679",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n9032003789",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n9183390174",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n9189405815",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n9189410618",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n9651060954",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n9871029781",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n9994339266",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n10563454093",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n10712345927",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n10753713222",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n10772778609",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n10823756072",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n11080744839",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n11108151933",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n11110193613",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n11216029949",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n11528137492",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n11624306298",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n11624306299",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n11978662963",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n11978874876",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n11978876544",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n11980968471",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n11981435719",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n11985427966",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n11986834275",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n11988342179",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n11989450885",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n11994900569",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12000122573",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12002170164",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12002671468",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12005616155",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12008869096",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12008880792",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12011702169",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12014210121",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12019385332",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12033724511",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12048364999",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12052410002",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12062495970",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12079414371",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12084357402",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12086536307",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12089166889",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12091333169",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12091448369",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12094600951",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12099644615",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12109661671",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n12114185035",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n12135499974",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12163214513",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12228054641",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12404821001",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12404838301",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12437044233",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12473158986",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12604074701",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12612358079",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12857050631",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12861908712",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12895161501",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n12979387384",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n13039523401",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n13043790329",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n13134373583",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n13134473510",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n13287836518",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n13289349677",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n13399243001",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "n13787382139",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w26923567",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w26933857",
+          "reason": "duplicate"
+        },
+        {
+          "id": "w26954262",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w26954262",
+          "reason": "duplicate"
+        },
+        {
+          "id": "w26955651",
+          "reason": "duplicate"
+        },
+        {
+          "id": "w33031254",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w36333750",
+          "reason": "duplicate"
+        },
+        {
+          "id": "w36334430",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w36334433",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w36334528",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w36544330",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w36555424",
+          "reason": "duplicate"
+        },
+        {
+          "id": "w36799292",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w38024453",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w39184276",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w41215382",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w41215384",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w41215387",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w56001590",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w57391752",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w57732776",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w57733364",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w57733366",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w57738681",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w57852568",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w57969046",
+          "reason": "duplicate"
+        },
+        {
+          "id": "w57971553",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w57979105",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w57986051",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w58282076",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w58324168",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w58324853",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w59088602",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w59109765",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w59113093",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w59113098",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w61320459",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w61327836",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w61414053",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w61584577",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w61693884",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w61695668",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w61696755",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w61985714",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w62087333",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w96107897",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w100240827",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w100865097",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w116240805",
+          "reason": "duplicate"
+        },
+        {
+          "id": "w123923649",
+          "reason": "duplicate"
+        },
+        {
+          "id": "w124074836",
+          "reason": "duplicate"
+        },
+        {
+          "id": "w124389528",
+          "reason": "duplicate"
+        },
+        {
+          "id": "w168343533",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w168343536",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w168343562",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w168640057",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w168699681",
+          "reason": "private"
+        },
+        {
+          "id": "w173682244",
+          "reason": "duplicate"
+        },
+        {
+          "id": "w179480607",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w197589379",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w197589379",
+          "reason": "duplicate"
+        },
+        {
+          "id": "w200723030",
+          "reason": "private"
+        },
+        {
+          "id": "w227895701",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w227945922",
+          "reason": "private"
+        },
+        {
+          "id": "w236047957",
+          "reason": "duplicate"
+        },
+        {
+          "id": "w239965372",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w241236132",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w243020356",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w243169364",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w255314703",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w255714660",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w256165268",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w256294719",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w257092231",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w263808485",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w269056943",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w295153756",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w303499628",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w304003009",
+          "reason": "private"
+        },
+        {
+          "id": "w316882886",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w360293635",
+          "reason": "duplicate"
+        },
+        {
+          "id": "w367698644",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w370669072",
+          "reason": "duplicate"
+        },
+        {
+          "id": "w389186851",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w404137206",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w410356518",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w411193740",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w424925474",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w424947015",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w424947016",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w938571480",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w976762505",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w992533081",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w1193740213",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "w1362255855",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "r5940850",
+          "reason": "not_on_mountain"
+        },
+        {
+          "id": "r5953839",
+          "reason": "not_on_mountain"
+        }
+      ]
+    },
+    "peaks": "pending",
+    "places": "pending",
+    "parking": "pending",
+    "water": "pending",
+    "waterways": "pending",
+    "roads": {
+      "extracted": 685,
+      "kept": 644,
+      "dropped": [
+        {
+          "id": "w4067776",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w4252608",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w28431073",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w28431083",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w31402906",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w50185920",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w60413457",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w80298041",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w82212187",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w82223536",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w124651935",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w149939145",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w149939146",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w149939147",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w149939148",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w154187590",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w154187594",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w154187598",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w154187602",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w155166952",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w157165713",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w157165716",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w178989480",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w222011263",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w222011272",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w233964987",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w233964989",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w243051569",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w247857277",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w264340212",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w303457498",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w326960562",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w326960563",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w337045374",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w541599746",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w758808645",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w765934897",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w765934898",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w1077809350",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w1172498535",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w1188746729",
+          "reason": "outside_map"
+        }
+      ]
+    },
+    "railways": {
+      "extracted": 174,
+      "kept": 161,
+      "dropped": [
+        {
+          "id": "w26186941",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w26186942",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w26980915",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w96298625",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w153954963",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w288041469",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w288041470",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w295649303",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w301305771",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w306537366",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w306537367",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w306538951",
+          "reason": "tunnel"
+        },
+        {
+          "id": "w570521929",
+          "reason": "outside_map"
+        }
+      ]
+    }
+  },
+  "corrections": {
+    "tags": [
+      {
+        "id": "r11087087",
+        "tags": {
+          "name": "Kochelberg-Abfahrt"
+        },
+        "found": true
+      }
+    ],
+    "drop": []
+  },
+  "standIns": [
+    {
+      "liftId": "lift:w24952444",
+      "count": 1,
+      "reason": "clearance"
+    },
+    {
+      "liftId": "lift:w24952701",
+      "count": 2,
+      "reason": "clearance"
+    },
+    {
+      "liftId": "lift:w24952701",
+      "count": 10,
+      "reason": "no_osm_pylons"
+    },
+    {
+      "liftId": "lift:w27691205",
+      "count": 5,
+      "reason": "no_osm_pylons"
+    },
+    {
+      "liftId": "lift:w30100452",
+      "count": 2,
+      "reason": "clearance"
+    },
+    {
+      "liftId": "lift:w32481213",
+      "count": 5,
+      "reason": "no_osm_pylons"
+    },
+    {
+      "liftId": "lift:w51036445",
+      "count": 1,
+      "reason": "clearance"
+    },
+    {
+      "liftId": "lift:w135270702",
+      "count": 3,
+      "reason": "no_osm_pylons"
+    },
+    {
+      "liftId": "lift:w158199683",
+      "count": 1,
+      "reason": "clearance"
+    },
+    {
+      "liftId": "lift:w158199683",
+      "count": 3,
+      "reason": "no_osm_pylons"
+    },
+    {
+      "liftId": "lift:w172439520",
+      "count": 2,
+      "reason": "clearance"
+    },
+    {
+      "liftId": "lift:w172439520",
+      "count": 11,
+      "reason": "no_osm_pylons"
+    },
+    {
+      "liftId": "lift:w202429911",
+      "count": 1,
+      "reason": "clearance"
+    },
+    {
+      "liftId": "lift:w208146099",
+      "count": 6,
+      "reason": "no_osm_pylons"
+    },
+    {
+      "liftId": "lift:w227407273",
+      "count": 1,
+      "reason": "clearance"
+    },
+    {
+      "liftId": "lift:w227407273",
+      "count": 5,
+      "reason": "no_osm_pylons"
+    },
+    {
+      "liftId": "lift:w317559289",
+      "count": 1,
+      "reason": "clearance"
+    },
+    {
+      "liftId": "lift:w331277463",
+      "count": 1,
+      "reason": "clearance"
+    },
+    {
+      "liftId": "lift:w331277463",
+      "count": 10,
+      "reason": "no_osm_pylons"
+    },
+    {
+      "liftId": "lift:w331277464",
+      "count": 5,
+      "reason": "no_osm_pylons"
+    },
+    {
+      "liftId": "lift:w432391120",
+      "count": 1,
+      "reason": "clearance"
+    },
+    {
+      "liftId": "lift:w432391120",
+      "count": 1,
+      "reason": "no_osm_pylons"
+    },
+    {
+      "liftId": "lift:w759937973",
+      "count": 1,
+      "reason": "clearance"
+    },
+    {
+      "liftId": "lift:w759937973",
+      "count": 2,
+      "reason": "no_osm_pylons"
+    },
+    {
+      "liftId": "lift:w1020776799",
+      "count": 3,
+      "reason": "no_osm_pylons"
+    }
+  ],
+  "stationOffsets": [
+    {
+      "stationId": "station:n336083613",
+      "liftId": "lift:w30450425",
+      "end": "top",
+      "metres": 0
+    },
+    {
+      "stationId": "station:n336083613",
+      "liftId": "lift:w31263994",
+      "end": "bottom",
+      "metres": 0
+    }
+  ],
+  "splitStationEnds": [
+    {
+      "stationId": "station:n650746784",
+      "liftId": "lift:w331277463",
+      "end": "top",
+      "metres": 30.3
+    }
+  ],
+  "unresolvedClearance": [],
+  "clearanceByType": {
+    "cable_car": {
+      "minM": 3.6,
+      "liftId": "lift:w176076149"
+    },
+    "gondola": {
+      "minM": 4.1,
+      "liftId": "lift:w30450425"
+    },
+    "t-bar": {
+      "minM": 2.1,
+      "liftId": "lift:w27691205"
+    },
+    "chair_lift": {
+      "minM": 2.3,
+      "liftId": "lift:w51036445"
+    },
+    "j-bar": {
+      "minM": 3,
+      "liftId": "lift:w158199683"
+    },
+    "drag_lift": {
+      "minM": 2,
+      "liftId": "lift:w208146099"
+    },
+    "platter": {
+      "minM": 2.4,
+      "liftId": "lift:w475173548"
+    }
+  },
+  "pistesOutsideDetailSide": "from the DGM5/DGM1 tiles in .cache (a report-only input; without them the side reads unknown)",
+  "pistesOutsideDetail": [
+    {
+      "pisteId": "piste:w405878141",
+      "lengthM": 2465.6,
+      "allSegmentsM": 2465.6,
+      "offBavarianDataM": 2465.6,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w51036446",
+      "lengthM": 2163,
+      "allSegmentsM": 2163,
+      "offBavarianDataM": 2163,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w236052089",
+      "lengthM": 2096.4,
+      "allSegmentsM": 2096.4,
+      "offBavarianDataM": 2096.4,
+      "topInDetail": true,
+      "groomed": false,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1468684798",
+      "lengthM": 1565.5,
+      "allSegmentsM": 1565.5,
+      "offBavarianDataM": 0,
+      "topInDetail": false,
+      "groomed": false,
+      "side": "bavaria"
+    },
+    {
+      "pisteId": "piste:w1350336804",
+      "lengthM": 1455.9,
+      "allSegmentsM": 1455.9,
+      "offBavarianDataM": 1455.9,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w100649268",
+      "lengthM": 1440,
+      "allSegmentsM": 1440,
+      "offBavarianDataM": 1440,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w685575986",
+      "lengthM": 1193.2,
+      "allSegmentsM": 1193.2,
+      "offBavarianDataM": 1193.2,
+      "topInDetail": false,
+      "groomed": false,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1350336807",
+      "lengthM": 1125.6,
+      "allSegmentsM": 1125.6,
+      "offBavarianDataM": 1125.6,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w95068930",
+      "lengthM": 1088.3,
+      "allSegmentsM": 1088.3,
+      "offBavarianDataM": 1088.3,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w51041009",
+      "lengthM": 1087.4,
+      "allSegmentsM": 1363.4,
+      "offBavarianDataM": 1087.4,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w259215757",
+      "lengthM": 943.9,
+      "allSegmentsM": 943.9,
+      "offBavarianDataM": 943.9,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w100649258",
+      "lengthM": 914.6,
+      "allSegmentsM": 914.6,
+      "offBavarianDataM": 914.6,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1350336805",
+      "lengthM": 905.6,
+      "allSegmentsM": 905.6,
+      "offBavarianDataM": 905.6,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1350336802",
+      "lengthM": 887.8,
+      "allSegmentsM": 887.8,
+      "offBavarianDataM": 887.8,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w95068935",
+      "lengthM": 839.3,
+      "allSegmentsM": 839.3,
+      "offBavarianDataM": 839.3,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w95068928",
+      "lengthM": 817.8,
+      "allSegmentsM": 850.3,
+      "offBavarianDataM": 817.8,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1350336801",
+      "lengthM": 813.6,
+      "allSegmentsM": 813.6,
+      "offBavarianDataM": 813.6,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w95068933",
+      "lengthM": 811.3,
+      "allSegmentsM": 811.3,
+      "offBavarianDataM": 811.3,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1241461913",
+      "lengthM": 768.3,
+      "allSegmentsM": 768.3,
+      "offBavarianDataM": 768.3,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w396610684",
+      "lengthM": 683.5,
+      "allSegmentsM": 683.5,
+      "offBavarianDataM": 683.5,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w95068929",
+      "lengthM": 605.4,
+      "allSegmentsM": 605.4,
+      "offBavarianDataM": 605.4,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w179480624",
+      "lengthM": 571.9,
+      "allSegmentsM": 571.9,
+      "offBavarianDataM": 571.9,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w396610681",
+      "lengthM": 531,
+      "allSegmentsM": 634.7,
+      "offBavarianDataM": 531,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w405878799",
+      "lengthM": 523,
+      "allSegmentsM": 523,
+      "offBavarianDataM": 523,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1351554650",
+      "lengthM": 515.1,
+      "allSegmentsM": 515.1,
+      "offBavarianDataM": 515.1,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w95068934",
+      "lengthM": 510.1,
+      "allSegmentsM": 510.1,
+      "offBavarianDataM": 510.1,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w396610682",
+      "lengthM": 499.1,
+      "allSegmentsM": 499.1,
+      "offBavarianDataM": 499.1,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w51041007",
+      "lengthM": 477.6,
+      "allSegmentsM": 477.6,
+      "offBavarianDataM": 477.6,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1351554649",
+      "lengthM": 462.4,
+      "allSegmentsM": 462.4,
+      "offBavarianDataM": 462.4,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1351554651",
+      "lengthM": 439.7,
+      "allSegmentsM": 439.7,
+      "offBavarianDataM": 439.7,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1350336803",
+      "lengthM": 346.1,
+      "allSegmentsM": 346.1,
+      "offBavarianDataM": 346.1,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1351554646",
+      "lengthM": 335.4,
+      "allSegmentsM": 335.4,
+      "offBavarianDataM": 335.4,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1241461918",
+      "lengthM": 312.6,
+      "allSegmentsM": 312.6,
+      "offBavarianDataM": 312.6,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1351554653",
+      "lengthM": 286.8,
+      "allSegmentsM": 286.8,
+      "offBavarianDataM": 286.8,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w100649266",
+      "lengthM": 250,
+      "allSegmentsM": 250,
+      "offBavarianDataM": 250,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1241461907",
+      "lengthM": 244.4,
+      "allSegmentsM": 244.4,
+      "offBavarianDataM": 244.4,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1079143589",
+      "lengthM": 235.3,
+      "allSegmentsM": 235.3,
+      "offBavarianDataM": 0,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "bavaria"
+    },
+    {
+      "pisteId": "piste:w660996044",
+      "lengthM": 204,
+      "allSegmentsM": 204,
+      "offBavarianDataM": 0,
+      "topInDetail": false,
+      "groomed": false,
+      "side": "bavaria"
+    },
+    {
+      "pisteId": "piste:w1351554648",
+      "lengthM": 199,
+      "allSegmentsM": 199,
+      "offBavarianDataM": 199,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w30100453",
+      "lengthM": 189.9,
+      "allSegmentsM": 377.5,
+      "offBavarianDataM": 0,
+      "topInDetail": true,
+      "groomed": true,
+      "side": "bavaria"
+    },
+    {
+      "pisteId": "piste:w1079143585",
+      "lengthM": 189.5,
+      "allSegmentsM": 189.5,
+      "offBavarianDataM": 0,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "bavaria"
+    },
+    {
+      "pisteId": "piste:w1351554652",
+      "lengthM": 187.8,
+      "allSegmentsM": 187.8,
+      "offBavarianDataM": 187.8,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1350336806",
+      "lengthM": 184.8,
+      "allSegmentsM": 184.8,
+      "offBavarianDataM": 184.8,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1351554647",
+      "lengthM": 181.5,
+      "allSegmentsM": 181.5,
+      "offBavarianDataM": 181.5,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w158199692",
+      "lengthM": 179.8,
+      "allSegmentsM": 179.8,
+      "offBavarianDataM": 0,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "bavaria"
+    },
+    {
+      "pisteId": "piste:w1241461912",
+      "lengthM": 151.9,
+      "allSegmentsM": 151.9,
+      "offBavarianDataM": 151.9,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1367991259",
+      "lengthM": 150.7,
+      "allSegmentsM": 150.7,
+      "offBavarianDataM": 0,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "bavaria"
+    },
+    {
+      "pisteId": "piste:w1079143588",
+      "lengthM": 63.4,
+      "allSegmentsM": 63.4,
+      "offBavarianDataM": 0,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "bavaria"
+    },
+    {
+      "pisteId": "piste:w1236583981",
+      "lengthM": 63.4,
+      "allSegmentsM": 63.4,
+      "offBavarianDataM": 63.4,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w1079143587",
+      "lengthM": 45.8,
+      "allSegmentsM": 45.8,
+      "offBavarianDataM": 0,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "bavaria"
+    },
+    {
+      "pisteId": "piste:w1468460659",
+      "lengthM": 40.9,
+      "allSegmentsM": 40.9,
+      "offBavarianDataM": 40.9,
+      "topInDetail": false,
+      "groomed": false,
+      "side": "tyrol"
+    },
+    {
+      "pisteId": "piste:w158199685",
+      "lengthM": 38.7,
+      "allSegmentsM": 38.7,
+      "offBavarianDataM": 0,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "bavaria"
+    },
+    {
+      "pisteId": "piste:w1079143586",
+      "lengthM": 37.4,
+      "allSegmentsM": 37.4,
+      "offBavarianDataM": 0,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "bavaria"
+    },
+    {
+      "pisteId": "piste:w158199687",
+      "lengthM": 17,
+      "allSegmentsM": 17,
+      "offBavarianDataM": 0,
+      "topInDetail": false,
+      "groomed": true,
+      "side": "bavaria"
+    }
+  ],
+  "pisteRuns": {
+    "differBy20Percent": 30,
+    "pistes": [
+      "piste:w23940435",
+      "piste:w30100453",
+      "piste:w33876169",
+      "piste:w36376477",
+      "piste:w51041009",
+      "piste:w100995049",
+      "piste:w135200908",
+      "piste:w202429914",
+      "piste:w202429931",
+      "piste:w205541421",
+      "piste:w213197919",
+      "piste:w213197920",
+      "piste:w236052089",
+      "piste:w306460410",
+      "piste:w306460416",
+      "piste:w317500351",
+      "piste:w317500352",
+      "piste:w317501202",
+      "piste:w317501203",
+      "piste:w317501901",
+      "piste:w317559288",
+      "piste:w324023191",
+      "piste:w755609328",
+      "piste:w799170758",
+      "piste:w1018463937",
+      "piste:w1020776801",
+      "piste:w1147651176",
+      "piste:w1147651186",
+      "piste:r11062771",
+      "piste:r11083802"
+    ]
+  },
+  "shortPistes": {
+    "under200m": 17,
+    "unnamedUnder300m": [
+      "piste:w158199685",
+      "piste:w158199687",
+      "piste:w158199692",
+      "piste:w1020776796",
+      "piste:w1079143585",
+      "piste:w1079143586",
+      "piste:w1079143587",
+      "piste:w1079143588",
+      "piste:w1079143589",
+      "piste:w1366679757",
+      "piste:w1367991259",
+      "piste:w1468460659"
+    ]
+  },
+  "dataNotes": [
+    {
+      "id": "station:n2123986510",
+      "name": "Längenfelderbahn top station",
+      "ele": 1651,
+      "y": 1867.3,
+      "note": "OSM ele 1651 m, terrain 1867.3 m (-216.3 m); the terrain height is used"
+    },
+    {
+      "id": "station:n11385202608",
+      "name": "Trögllift bottom station",
+      "ele": 1460,
+      "y": 1359.3,
+      "note": "OSM ele 1460 m, terrain 1359.3 m (100.7 m); the terrain height is used"
+    }
+  ],
+  "segmentFlags": {
+    "segments": 216,
+    "groomed": 209,
+    "snowmaking": 44,
+    "snowmakingNo": 26,
+    "snowmakingUntagged": 146,
+    "groomingUntagged": 138,
+    "neitherTag": 107
+  },
+  "snapshotMismatches": {
+    "orphanNodes": [
+      {
+        "id": "n2909901044",
+        "aerialway": "yes",
+        "name": null,
+        "onMap": false
+      },
+      {
+        "id": "n6188395851",
+        "aerialway": "station",
+        "name": null,
+        "onMap": false
+      },
+      {
+        "id": "n7099027032",
+        "aerialway": "pylon",
+        "name": null,
+        "onMap": true
+      },
+      {
+        "id": "n8521515167",
+        "aerialway": "pylon",
+        "name": null,
+        "onMap": false
+      },
+      {
+        "id": "n8521515211",
+        "aerialway": "pylon",
+        "name": null,
+        "onMap": false
+      },
+      {
+        "id": "n8521515213",
+        "aerialway": "pylon",
+        "name": null,
+        "onMap": false
+      },
+      {
+        "id": "n8521515214",
+        "aerialway": "pylon",
+        "name": null,
+        "onMap": false
+      },
+      {
+        "id": "n8521515215",
+        "aerialway": "pylon",
+        "name": null,
+        "onMap": false
+      },
+      {
+        "id": "n8521515216",
+        "aerialway": "pylon",
+        "name": null,
+        "onMap": false
+      },
+      {
+        "id": "n9826427343",
+        "aerialway": "station",
+        "name": "Gamskarlift",
+        "onMap": true
+      },
+      {
+        "id": "n9826427360",
+        "aerialway": "station",
+        "name": "Gamskarlift",
+        "onMap": true
+      },
+      {
+        "id": "n11482622371",
+        "aerialway": "station",
+        "name": "Gamskarlift",
+        "onMap": true
+      }
+    ],
+    "missingWayNodes": [
+      {
+        "liftId": "lift:w24952701",
+        "nodes": [
+          "n271152061"
+        ]
+      },
+      {
+        "liftId": "lift:w48479534",
+        "nodes": [
+          "n13108525752",
+          "n4314772881",
+          "n4314772883",
+          "n4314772884",
+          "n4314772886"
+        ]
+      },
+      {
+        "liftId": "lift:w150432510",
+        "nodes": [
+          "n8718818787",
+          "n9762145730"
+        ]
+      },
+      {
+        "liftId": "lift:w208146099",
+        "nodes": [
+          "n422071963"
+        ]
+      },
+      {
+        "liftId": "lift:w227407273",
+        "nodes": [
+          "n7057810470"
+        ]
+      },
+      {
+        "liftId": "lift:w317500353",
+        "nodes": [
+          "n4828452937"
+        ]
+      },
+      {
+        "liftId": "lift:w331277463",
+        "nodes": [
+          "n11482622452",
+          "n11482622440"
+        ]
+      },
+      {
+        "liftId": "lift:w331277464",
+        "nodes": [
+          "n3383359565"
+        ]
+      }
+    ],
+    "movedNodes": []
+  },
+  "clipped": {
+    "pistes": [
+      "w95068928",
+      "w177965676",
+      "w396610681",
+      "w396610682",
+      "w396610683",
+      "w660996044",
+      "w1241461907"
+    ],
+    "nordic": [
+      "w49340049",
+      "w51266524",
+      "w92953627",
+      "w145299514",
+      "w155579831",
+      "w476329714",
+      "w551988927",
+      "w771072773",
+      "w777521977",
+      "w858691089",
+      "w858691091",
+      "w858821008",
+      "w859007279",
+      "w913630978",
+      "w1020506663",
+      "w1427725028"
+    ],
+    "lifts": [
+      "w48479534",
+      "w150432510",
+      "w176076149"
+    ]
+  },
+  "longestPistes": [
+    {
+      "id": "piste:w100995049",
+      "name": "Kandahar-Abfahrt",
+      "ref": "5",
+      "difficulty": "advanced",
+      "lengthM": 9336,
+      "runM": 3456.5,
+      "dropM": 948.6,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 7
+    },
+    {
+      "id": "piste:w135200908",
+      "name": "Olympia Abfahrt",
+      "ref": "4",
+      "difficulty": "intermediate",
+      "lengthM": 7616.8,
+      "runM": 3144.5,
+      "dropM": 688.9,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 8
+    },
+    {
+      "id": "piste:w33876169",
+      "name": "Kochelberg-Abfahrt",
+      "ref": "1",
+      "difficulty": "intermediate",
+      "lengthM": 5908.2,
+      "runM": 3055.9,
+      "dropM": 607.7,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 6
+    },
+    {
+      "id": "piste:w236052089",
+      "name": "Neue Welt Abfahrt",
+      "ref": null,
+      "difficulty": "expert",
+      "lengthM": 4389.9,
+      "runM": 3329.6,
+      "dropM": 1733.9,
+      "detail": "partial",
+      "groomed": false,
+      "unnamed": false,
+      "segments": 3
+    },
+    {
+      "id": "piste:w205541421",
+      "name": "Osterfelder-Abfahrt",
+      "ref": "15",
+      "difficulty": "intermediate",
+      "lengthM": 4154.1,
+      "runM": 2257.7,
+      "dropM": 350.1,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 9
+    },
+    {
+      "id": "piste:w317559856",
+      "name": "Riffelabfahrt",
+      "ref": "30",
+      "difficulty": "intermediate",
+      "lengthM": 4006.3,
+      "runM": 4006.3,
+      "dropM": 646.4,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1
+    },
+    {
+      "id": "piste:r11083802",
+      "name": "Standard-Tonihütten Abfahrt",
+      "ref": "3",
+      "difficulty": "intermediate",
+      "lengthM": 3815.1,
+      "runM": 2451.3,
+      "dropM": 363.7,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 6
+    },
+    {
+      "id": "piste:w202429914",
+      "name": "Horn-Abfahrt",
+      "ref": "2",
+      "difficulty": "intermediate",
+      "lengthM": 3506,
+      "runM": 1810.1,
+      "dropM": 534.8,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 4
+    },
+    {
+      "id": "piste:w30100453",
+      "name": "Brunntal",
+      "ref": "11",
+      "difficulty": "intermediate",
+      "lengthM": 3243.7,
+      "runM": 1785.9,
+      "dropM": 282.6,
+      "detail": "partial",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 3
+    },
+    {
+      "id": "piste:w306460410",
+      "name": "Weißes Tal",
+      "ref": "3",
+      "difficulty": "easy",
+      "lengthM": 2890.1,
+      "runM": 1506.8,
+      "dropM": 285.2,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 6
+    }
+  ],
+  "pistes": [
+    {
+      "id": "piste:w23940435",
+      "name": "Längenfelder Abfahrt I",
+      "ref": "17",
+      "difficulty": "intermediate",
+      "lengthM": 1907.1,
+      "runM": 1390.9,
+      "dropM": 249.6,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 5,
+      "osmIds": [
+        "w23940435",
+        "w62090705",
+        "w202429912",
+        "w1147663038",
+        "w1456703723"
+      ]
+    },
+    {
+      "id": "piste:w30100453",
+      "name": "Brunntal",
+      "ref": "11",
+      "difficulty": "intermediate",
+      "lengthM": 3243.7,
+      "runM": 1785.9,
+      "dropM": 282.6,
+      "detail": "partial",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 3,
+      "osmIds": [
+        "w30100453",
+        "w317559286",
+        "w1147651181"
+      ]
+    },
+    {
+      "id": "piste:w33876169",
+      "name": "Kochelberg-Abfahrt",
+      "ref": "1",
+      "difficulty": "intermediate",
+      "lengthM": 5908.2,
+      "runM": 3055.9,
+      "dropM": 607.7,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 6,
+      "osmIds": [
+        "w33876169",
+        "w135273590",
+        "w801991919",
+        "w801991921",
+        "w1062648474",
+        "r11087087"
+      ]
+    },
+    {
+      "id": "piste:w36376477",
+      "name": "Kreuzwankl-Umfahrung",
+      "ref": "9",
+      "difficulty": "easy",
+      "lengthM": 2507,
+      "runM": 1450.5,
+      "dropM": 163.6,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 9,
+      "osmIds": [
+        "w36376477",
+        "w799275102",
+        "w801940713",
+        "w911873769",
+        "w912172500",
+        "w1279203180",
+        "w1279203181",
+        "w1279203182",
+        "r11062842"
+      ]
+    },
+    {
+      "id": "piste:w48040591",
+      "name": "Zufahrt Sonnalpin",
+      "ref": "6",
+      "difficulty": "easy",
+      "lengthM": 689.5,
+      "runM": 637.6,
+      "dropM": 48,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 3,
+      "osmIds": [
+        "w48040590",
+        "w48040591",
+        "w317502673"
+      ]
+    },
+    {
+      "id": "piste:w51036446",
+      "name": "10-Issental",
+      "ref": "5",
+      "difficulty": "easy",
+      "lengthM": 2163,
+      "runM": 2163,
+      "dropM": 349.3,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w51036446"
+      ]
+    },
+    {
+      "id": "piste:w51041007",
+      "name": "9 - Mitte",
+      "ref": "9",
+      "difficulty": "intermediate",
+      "lengthM": 477.6,
+      "runM": 477.6,
+      "dropM": 138.7,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w51041007"
+      ]
+    },
+    {
+      "id": "piste:w51041009",
+      "name": "3 - Klämmli",
+      "ref": "3",
+      "difficulty": "easy",
+      "lengthM": 1363.4,
+      "runM": 1087.4,
+      "dropM": 206.6,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 3,
+      "osmIds": [
+        "w51041009",
+        "w331277461",
+        "w331277462"
+      ]
+    },
+    {
+      "id": "piste:w95068928",
+      "name": "Hirschsprung",
+      "ref": "12",
+      "difficulty": "easy",
+      "lengthM": 850.3,
+      "runM": 817.8,
+      "dropM": 94.7,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 4,
+      "osmIds": [
+        "w95068928",
+        "w1241461908",
+        "w1241461909",
+        "w1241461910"
+      ]
+    },
+    {
+      "id": "piste:w95068929",
+      "name": "Bärengrubenabfahrt",
+      "ref": "7",
+      "difficulty": "easy",
+      "lengthM": 605.4,
+      "runM": 605.4,
+      "dropM": 117.9,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w95068929"
+      ]
+    },
+    {
+      "id": "piste:w95068930",
+      "name": "Wettersteinabfahrt",
+      "ref": "6",
+      "difficulty": "advanced",
+      "lengthM": 1088.3,
+      "runM": 1088.3,
+      "dropM": 329.1,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 2,
+      "osmIds": [
+        "w95068930",
+        "w177965676"
+      ]
+    },
+    {
+      "id": "piste:w95068933",
+      "name": "Racing S",
+      "ref": "4",
+      "difficulty": "advanced",
+      "lengthM": 811.3,
+      "runM": 811.3,
+      "dropM": 204.3,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w95068933"
+      ]
+    },
+    {
+      "id": "piste:w95068934",
+      "name": "Weißlähn",
+      "ref": "9",
+      "difficulty": "intermediate",
+      "lengthM": 510.1,
+      "runM": 510.1,
+      "dropM": 135.9,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w95068934"
+      ]
+    },
+    {
+      "id": "piste:w95068935",
+      "name": "Panoramaabfahrt",
+      "ref": "10",
+      "difficulty": "easy",
+      "lengthM": 839.3,
+      "runM": 839.3,
+      "dropM": 108.4,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w95068935"
+      ]
+    },
+    {
+      "id": "piste:w100649258",
+      "name": "8-Panorama",
+      "ref": "8",
+      "difficulty": "advanced",
+      "lengthM": 914.6,
+      "runM": 914.6,
+      "dropM": 263.5,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w100649258"
+      ]
+    },
+    {
+      "id": "piste:w100649266",
+      "name": "3 - Klämmli (Almplatz)",
+      "ref": null,
+      "difficulty": "easy",
+      "lengthM": 250,
+      "runM": 250,
+      "dropM": 25.1,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w100649266"
+      ]
+    },
+    {
+      "id": "piste:w100649268",
+      "name": "12 - Gaistal",
+      "ref": "12",
+      "difficulty": "easy",
+      "lengthM": 1440,
+      "runM": 1440,
+      "dropM": 255.6,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w100649268"
+      ]
+    },
+    {
+      "id": "piste:w100995049",
+      "name": "Kandahar-Abfahrt",
+      "ref": "5",
+      "difficulty": "advanced",
+      "lengthM": 9336,
+      "runM": 3456.5,
+      "dropM": 948.6,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 7,
+      "osmIds": [
+        "w100995049",
+        "w256613604",
+        "w383068630",
+        "w799124724",
+        "w1472589095",
+        "w1472589096",
+        "r11060962"
+      ]
+    },
+    {
+      "id": "piste:w135200908",
+      "name": "Olympia Abfahrt",
+      "ref": "4",
+      "difficulty": "intermediate",
+      "lengthM": 7616.8,
+      "runM": 3144.5,
+      "dropM": 688.9,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 8,
+      "osmIds": [
+        "w135200908",
+        "w799275103",
+        "w801869609",
+        "w912172499",
+        "w1027300439",
+        "w1147663033",
+        "w1147663034",
+        "r11062840"
+      ]
+    },
+    {
+      "id": "piste:w158199685",
+      "name": "Red run",
+      "ref": null,
+      "difficulty": "intermediate",
+      "lengthM": 38.7,
+      "runM": 38.7,
+      "dropM": 7.4,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w158199685"
+      ]
+    },
+    {
+      "id": "piste:w158199687",
+      "name": "Blue run",
+      "ref": null,
+      "difficulty": "easy",
+      "lengthM": 17,
+      "runM": 17,
+      "dropM": 1.2,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w158199687"
+      ]
+    },
+    {
+      "id": "piste:w158199692",
+      "name": "Blue run",
+      "ref": null,
+      "difficulty": "easy",
+      "lengthM": 179.8,
+      "runM": 179.8,
+      "dropM": 23.7,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w158199692"
+      ]
+    },
+    {
+      "id": "piste:w179480624",
+      "name": "Dorfabfahrt",
+      "ref": "14",
+      "difficulty": "easy",
+      "lengthM": 571.9,
+      "runM": 571.9,
+      "dropM": 55,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 2,
+      "osmIds": [
+        "w179480624",
+        "w396610683"
+      ]
+    },
+    {
+      "id": "piste:w202429914",
+      "name": "Horn-Abfahrt",
+      "ref": "2",
+      "difficulty": "intermediate",
+      "lengthM": 3506,
+      "runM": 1810.1,
+      "dropM": 534.8,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 4,
+      "osmIds": [
+        "w202429914",
+        "w661170208",
+        "r11084437",
+        "r11087083"
+      ]
+    },
+    {
+      "id": "piste:w202429931",
+      "name": "Längenfelder Abfahrt II",
+      "ref": "18",
+      "difficulty": "intermediate",
+      "lengthM": 1159.5,
+      "runM": 721.1,
+      "dropM": 142,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 5,
+      "osmIds": [
+        "w202429931",
+        "w213197922",
+        "w213197923",
+        "w1147663037",
+        "w1147663041"
+      ]
+    },
+    {
+      "id": "piste:w205541421",
+      "name": "Osterfelder-Abfahrt",
+      "ref": "15",
+      "difficulty": "intermediate",
+      "lengthM": 4154.1,
+      "runM": 2257.7,
+      "dropM": 350.1,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 9,
+      "osmIds": [
+        "w205541421",
+        "w475173539",
+        "w475173540",
+        "w475173544",
+        "w1147663042",
+        "w1147663043",
+        "w1147663044",
+        "w1148324461",
+        "w1254192144"
+      ]
+    },
+    {
+      "id": "piste:w213197919",
+      "name": "Bernadein-Abfahrt",
+      "ref": "16",
+      "difficulty": "intermediate",
+      "lengthM": 2592.6,
+      "runM": 1306.5,
+      "dropM": 327.5,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 3,
+      "osmIds": [
+        "w213197919",
+        "w1017193141",
+        "w1148324462"
+      ]
+    },
+    {
+      "id": "piste:w213197920",
+      "name": "Hochalmweg",
+      "ref": "19",
+      "difficulty": "easy",
+      "lengthM": 1525.3,
+      "runM": 1069.8,
+      "dropM": 92.9,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 7,
+      "osmIds": [
+        "w62090706",
+        "w213197920",
+        "w912173775",
+        "w1062648471",
+        "w1148324459",
+        "w1456703724",
+        "w1456703725"
+      ]
+    },
+    {
+      "id": "piste:w236052089",
+      "name": "Neue Welt Abfahrt",
+      "ref": null,
+      "difficulty": "expert",
+      "lengthM": 4389.9,
+      "runM": 3329.6,
+      "dropM": 1733.9,
+      "detail": "partial",
+      "groomed": false,
+      "unnamed": false,
+      "segments": 3,
+      "osmIds": [
+        "w236052089",
+        "w236052091",
+        "w236055882"
+      ]
+    },
+    {
+      "id": "piste:w259215757",
+      "name": "Red run",
+      "ref": null,
+      "difficulty": "intermediate",
+      "lengthM": 943.9,
+      "runM": 943.9,
+      "dropM": 228.4,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w259215757"
+      ]
+    },
+    {
+      "id": "piste:w306460410",
+      "name": "Weißes Tal",
+      "ref": "3",
+      "difficulty": "easy",
+      "lengthM": 2890.1,
+      "runM": 1506.8,
+      "dropM": 285.2,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 6,
+      "osmIds": [
+        "w306460410",
+        "w490663529",
+        "w1001671702",
+        "w1001671703",
+        "w1001671704",
+        "w1137822011"
+      ]
+    },
+    {
+      "id": "piste:w306460416",
+      "name": "Weißes Tal Süd",
+      "ref": "5",
+      "difficulty": "intermediate",
+      "lengthM": 2186.4,
+      "runM": 1122.9,
+      "dropM": 271.2,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 2,
+      "osmIds": [
+        "w306460416",
+        "w1137822014"
+      ]
+    },
+    {
+      "id": "piste:w307094529",
+      "name": "Kreuzjoch-Hexenkessel",
+      "ref": "10",
+      "difficulty": "easy",
+      "lengthM": 830.2,
+      "runM": 830.2,
+      "dropM": 125,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w307094529"
+      ]
+    },
+    {
+      "id": "piste:w317500351",
+      "name": "Wetterwandeck Ost",
+      "ref": "8",
+      "difficulty": "intermediate",
+      "lengthM": 1008.9,
+      "runM": 541.2,
+      "dropM": 98.4,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 2,
+      "osmIds": [
+        "w317500351",
+        "w1147651188"
+      ]
+    },
+    {
+      "id": "piste:w317500352",
+      "name": "Wetterwandeck",
+      "ref": "8",
+      "difficulty": "easy",
+      "lengthM": 2339,
+      "runM": 1221.4,
+      "dropM": 192.1,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 2,
+      "osmIds": [
+        "w317500352",
+        "w1137822015"
+      ]
+    },
+    {
+      "id": "piste:w317501202",
+      "name": "Sonnenkar",
+      "ref": "2",
+      "difficulty": "intermediate",
+      "lengthM": 1573.7,
+      "runM": 1041.7,
+      "dropM": 287.2,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 3,
+      "osmIds": [
+        "w317501202",
+        "w317559285",
+        "w1137822017"
+      ]
+    },
+    {
+      "id": "piste:w317501203",
+      "name": "Aspen Run",
+      "ref": "1",
+      "difficulty": "intermediate",
+      "lengthM": 2188.3,
+      "runM": 1153.8,
+      "dropM": 283.6,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 2,
+      "osmIds": [
+        "w317501203",
+        "w1137822016"
+      ]
+    },
+    {
+      "id": "piste:w317501900",
+      "name": "Weisses Tal",
+      "ref": "2",
+      "difficulty": "intermediate",
+      "lengthM": 526.2,
+      "runM": 526.2,
+      "dropM": 121.9,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w317501900"
+      ]
+    },
+    {
+      "id": "piste:w317501901",
+      "name": "Oberes weißes Tal",
+      "ref": "4",
+      "difficulty": "intermediate",
+      "lengthM": 1115.3,
+      "runM": 569.5,
+      "dropM": 138.6,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 2,
+      "osmIds": [
+        "w317501901",
+        "w1137822013"
+      ]
+    },
+    {
+      "id": "piste:w317559288",
+      "name": "Super-G",
+      "ref": "10",
+      "difficulty": "intermediate",
+      "lengthM": 1653.3,
+      "runM": 580.4,
+      "dropM": 162,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 4,
+      "osmIds": [
+        "w317559288",
+        "w1147651182",
+        "w1147651183",
+        "w1147651185"
+      ]
+    },
+    {
+      "id": "piste:w317559856",
+      "name": "Riffelabfahrt",
+      "ref": "30",
+      "difficulty": "intermediate",
+      "lengthM": 4006.3,
+      "runM": 4006.3,
+      "dropM": 646.4,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w317559856"
+      ]
+    },
+    {
+      "id": "piste:w324023191",
+      "name": "Bayernhaus-Abfahrt",
+      "ref": "6",
+      "difficulty": "easy",
+      "lengthM": 1643.2,
+      "runM": 1278.7,
+      "dropM": 137.5,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 4,
+      "osmIds": [
+        "w324023191",
+        "w801940714",
+        "w801940715",
+        "w801940718"
+      ]
+    },
+    {
+      "id": "piste:w396610681",
+      "name": "Familienabfahrt",
+      "ref": "3",
+      "difficulty": "easy",
+      "lengthM": 634.7,
+      "runM": 531,
+      "dropM": 126.3,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 2,
+      "osmIds": [
+        "w396610681",
+        "w629029433"
+      ]
+    },
+    {
+      "id": "piste:w396610682",
+      "name": "Sonnenhang",
+      "ref": "2",
+      "difficulty": "easy",
+      "lengthM": 499.1,
+      "runM": 499.1,
+      "dropM": 123.1,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w396610682"
+      ]
+    },
+    {
+      "id": "piste:w396610684",
+      "name": "Lähngrubenschuss",
+      "ref": "11",
+      "difficulty": "easy",
+      "lengthM": 683.5,
+      "runM": 683.5,
+      "dropM": 69.3,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 3,
+      "osmIds": [
+        "w396610684",
+        "w396610685",
+        "w1241461911"
+      ]
+    },
+    {
+      "id": "piste:w405878141",
+      "name": "11 - Hochfeldern",
+      "ref": null,
+      "difficulty": "easy",
+      "lengthM": 2465.6,
+      "runM": 2465.6,
+      "dropM": 321.7,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w405878141"
+      ]
+    },
+    {
+      "id": "piste:w405878799",
+      "name": "10a-Klawing",
+      "ref": null,
+      "difficulty": "easy",
+      "lengthM": 523,
+      "runM": 523,
+      "dropM": 60.5,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w405878799"
+      ]
+    },
+    {
+      "id": "piste:w660996044",
+      "name": "Nordhang",
+      "ref": null,
+      "difficulty": "advanced",
+      "lengthM": 204,
+      "runM": 204,
+      "dropM": 108.6,
+      "detail": "none",
+      "groomed": false,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w660996044"
+      ]
+    },
+    {
+      "id": "piste:w685575986",
+      "name": "Piste",
+      "ref": null,
+      "difficulty": "unknown",
+      "lengthM": 1193.2,
+      "runM": 1193.2,
+      "dropM": 360.9,
+      "detail": "none",
+      "groomed": false,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w685575986"
+      ]
+    },
+    {
+      "id": "piste:w755609328",
+      "name": "Oberauer Skiabfahrt",
+      "ref": null,
+      "difficulty": "easy",
+      "lengthM": 958.7,
+      "runM": 484.4,
+      "dropM": 81.7,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 2,
+      "osmIds": [
+        "w227407268",
+        "w755609328"
+      ]
+    },
+    {
+      "id": "piste:w755609333",
+      "name": "Blue run",
+      "ref": null,
+      "difficulty": "easy",
+      "lengthM": 533.2,
+      "runM": 533.2,
+      "dropM": 101.2,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w755609333"
+      ]
+    },
+    {
+      "id": "piste:w755609334",
+      "name": "Blue run",
+      "ref": null,
+      "difficulty": "easy",
+      "lengthM": 544.9,
+      "runM": 544.9,
+      "dropM": 101.2,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w755609334"
+      ]
+    },
+    {
+      "id": "piste:w777486419",
+      "name": "Gudiberg",
+      "ref": null,
+      "difficulty": "advanced",
+      "lengthM": 650,
+      "runM": 650,
+      "dropM": 204.8,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w777486419"
+      ]
+    },
+    {
+      "id": "piste:w799170758",
+      "name": "Kreuzwankl-Abfahrt",
+      "ref": "7",
+      "difficulty": "easy",
+      "lengthM": 2647.5,
+      "runM": 1240.3,
+      "dropM": 179.1,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 10,
+      "osmIds": [
+        "w799170758",
+        "w799281762",
+        "w1020776788",
+        "w1020776789",
+        "w1020776790",
+        "w1020776793",
+        "w1020776794",
+        "w1020776795",
+        "w1020776797",
+        "w1020776798"
+      ]
+    },
+    {
+      "id": "piste:w875818672",
+      "name": "Kathihang",
+      "ref": null,
+      "difficulty": "intermediate",
+      "lengthM": 311.5,
+      "runM": 311.5,
+      "dropM": 78.3,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w875818672"
+      ]
+    },
+    {
+      "id": "piste:w1018463937",
+      "name": "Hexenkessel",
+      "ref": "11",
+      "difficulty": "intermediate",
+      "lengthM": 1365.9,
+      "runM": 493.6,
+      "dropM": 99.2,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 6,
+      "osmIds": [
+        "w1018463937",
+        "w1018463938",
+        "w1018463939",
+        "w1018463940",
+        "w1018463942",
+        "w1148324460"
+      ]
+    },
+    {
+      "id": "piste:w1020776791",
+      "name": "Trögllifthang",
+      "ref": "8",
+      "difficulty": "intermediate",
+      "lengthM": 430.3,
+      "runM": 410.8,
+      "dropM": 100.9,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 2,
+      "osmIds": [
+        "w1020776791",
+        "w1020776792"
+      ]
+    },
+    {
+      "id": "piste:w1020776796",
+      "name": "Blue run",
+      "ref": null,
+      "difficulty": "novice",
+      "lengthM": 88.4,
+      "runM": 88.4,
+      "dropM": 5.4,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w1020776796"
+      ]
+    },
+    {
+      "id": "piste:w1020776801",
+      "name": "Rimmlermoos-Abfahrt",
+      "ref": "14",
+      "difficulty": "easy",
+      "lengthM": 480.4,
+      "runM": 344.1,
+      "dropM": 50,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 4,
+      "osmIds": [
+        "w1020776801",
+        "w1020776802",
+        "w1062648472",
+        "w1062648473"
+      ]
+    },
+    {
+      "id": "piste:w1079143585",
+      "name": "Blue run",
+      "ref": null,
+      "difficulty": "easy",
+      "lengthM": 189.5,
+      "runM": 189.5,
+      "dropM": 24.4,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w1079143585"
+      ]
+    },
+    {
+      "id": "piste:w1079143586",
+      "name": "Red run",
+      "ref": null,
+      "difficulty": "intermediate",
+      "lengthM": 37.4,
+      "runM": 37.4,
+      "dropM": 8.2,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w1079143586"
+      ]
+    },
+    {
+      "id": "piste:w1079143587",
+      "name": "Black run",
+      "ref": null,
+      "difficulty": "advanced",
+      "lengthM": 45.8,
+      "runM": 45.8,
+      "dropM": 8.1,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w1079143587"
+      ]
+    },
+    {
+      "id": "piste:w1079143588",
+      "name": "Blue run",
+      "ref": null,
+      "difficulty": "easy",
+      "lengthM": 63.4,
+      "runM": 63.4,
+      "dropM": 4.9,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w1079143588"
+      ]
+    },
+    {
+      "id": "piste:w1079143589",
+      "name": "Black run",
+      "ref": null,
+      "difficulty": "advanced",
+      "lengthM": 235.3,
+      "runM": 235.3,
+      "dropM": 48.1,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w1079143589"
+      ]
+    },
+    {
+      "id": "piste:w1147651176",
+      "name": "Wetterwandeck West",
+      "ref": "7",
+      "difficulty": "easy",
+      "lengthM": 992.2,
+      "runM": 499.1,
+      "dropM": 99.6,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 2,
+      "osmIds": [
+        "w1147651176",
+        "w1147651177"
+      ]
+    },
+    {
+      "id": "piste:w1147651186",
+      "name": "Panoramaabfahrt",
+      "ref": "9",
+      "difficulty": "intermediate",
+      "lengthM": 1729.9,
+      "runM": 1082.3,
+      "dropM": 138.4,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 2,
+      "osmIds": [
+        "w1147651186",
+        "w1147651187"
+      ]
+    },
+    {
+      "id": "piste:w1236583981",
+      "name": "Klämmli-Abfahrt",
+      "ref": "3",
+      "difficulty": "easy",
+      "lengthM": 63.4,
+      "runM": 63.4,
+      "dropM": 2.8,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1236583981"
+      ]
+    },
+    {
+      "id": "piste:w1241461907",
+      "name": "Hansebrandboden",
+      "ref": "16",
+      "difficulty": "easy",
+      "lengthM": 244.4,
+      "runM": 244.4,
+      "dropM": 43.2,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1241461907"
+      ]
+    },
+    {
+      "id": "piste:w1241461912",
+      "name": "Brückenabfahrt",
+      "ref": "8",
+      "difficulty": "intermediate",
+      "lengthM": 151.9,
+      "runM": 151.9,
+      "dropM": 24.6,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1241461912"
+      ]
+    },
+    {
+      "id": "piste:w1241461913",
+      "name": "Waldabfahrt",
+      "ref": "5",
+      "difficulty": "easy",
+      "lengthM": 768.3,
+      "runM": 768.3,
+      "dropM": 104,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1241461913"
+      ]
+    },
+    {
+      "id": "piste:w1241461918",
+      "name": "Piste 13",
+      "ref": "13",
+      "difficulty": "easy",
+      "lengthM": 312.6,
+      "runM": 312.6,
+      "dropM": 48.1,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w1241461918"
+      ]
+    },
+    {
+      "id": "piste:w1350336801",
+      "name": "5 - Hochbrand",
+      "ref": null,
+      "difficulty": "intermediate",
+      "lengthM": 813.6,
+      "runM": 813.6,
+      "dropM": 213.1,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1350336801"
+      ]
+    },
+    {
+      "id": "piste:w1350336802",
+      "name": "4 - Jägerhütte",
+      "ref": "4",
+      "difficulty": "intermediate",
+      "lengthM": 887.8,
+      "runM": 887.8,
+      "dropM": 199.4,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1350336802"
+      ]
+    },
+    {
+      "id": "piste:w1350336803",
+      "name": "2b - Bordercross/Ganghofer",
+      "ref": null,
+      "difficulty": "easy",
+      "lengthM": 346.1,
+      "runM": 346.1,
+      "dropM": 61.1,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1350336803"
+      ]
+    },
+    {
+      "id": "piste:w1350336804",
+      "name": "2 - Ganghofer",
+      "ref": null,
+      "difficulty": "easy",
+      "lengthM": 1455.9,
+      "runM": 1455.9,
+      "dropM": 223.5,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1350336804"
+      ]
+    },
+    {
+      "id": "piste:w1350336805",
+      "name": "7 - Rennstrecke",
+      "ref": null,
+      "difficulty": "intermediate",
+      "lengthM": 905.6,
+      "runM": 905.6,
+      "dropM": 251.6,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1350336805"
+      ]
+    },
+    {
+      "id": "piste:w1350336806",
+      "name": "2a -Steilhang/Ganghofer",
+      "ref": null,
+      "difficulty": "intermediate",
+      "lengthM": 184.8,
+      "runM": 184.8,
+      "dropM": 51.6,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1350336806"
+      ]
+    },
+    {
+      "id": "piste:w1350336807",
+      "name": "1 - Talabfahrt",
+      "ref": null,
+      "difficulty": "easy",
+      "lengthM": 1125.6,
+      "runM": 1125.6,
+      "dropM": 160.9,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1350336807"
+      ]
+    },
+    {
+      "id": "piste:w1351554646",
+      "name": "10-Abzweiger unter Gaistallift",
+      "ref": null,
+      "difficulty": "unknown",
+      "lengthM": 335.4,
+      "runM": 335.4,
+      "dropM": 13.7,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1351554646"
+      ]
+    },
+    {
+      "id": "piste:w1351554647",
+      "name": "9 - Illegale",
+      "ref": "9",
+      "difficulty": "intermediate",
+      "lengthM": 181.5,
+      "runM": 181.5,
+      "dropM": 57.6,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1351554647"
+      ]
+    },
+    {
+      "id": "piste:w1351554648",
+      "name": "9 - Steilhang",
+      "ref": "9",
+      "difficulty": "intermediate",
+      "lengthM": 199,
+      "runM": 199,
+      "dropM": 70.6,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1351554648"
+      ]
+    },
+    {
+      "id": "piste:w1351554649",
+      "name": "3 - Klämmli (zum Issental)",
+      "ref": null,
+      "difficulty": "unknown",
+      "lengthM": 462.4,
+      "runM": 462.4,
+      "dropM": 60.3,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1351554649"
+      ]
+    },
+    {
+      "id": "piste:w1351554650",
+      "name": "11a - Bielers Hang",
+      "ref": "11a",
+      "difficulty": "intermediate",
+      "lengthM": 515.1,
+      "runM": 515.1,
+      "dropM": 115.7,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1351554650"
+      ]
+    },
+    {
+      "id": "piste:w1351554651",
+      "name": "11 - Umfahrung (Gaistalberg)",
+      "ref": null,
+      "difficulty": "easy",
+      "lengthM": 439.7,
+      "runM": 439.7,
+      "dropM": 31.3,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1351554651"
+      ]
+    },
+    {
+      "id": "piste:w1351554652",
+      "name": "13 - Böhmig",
+      "ref": null,
+      "difficulty": "intermediate",
+      "lengthM": 187.8,
+      "runM": 187.8,
+      "dropM": 61.8,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1351554652"
+      ]
+    },
+    {
+      "id": "piste:w1351554653",
+      "name": "Ziehweg von 11/13 auf 10",
+      "ref": null,
+      "difficulty": "unknown",
+      "lengthM": 286.8,
+      "runM": 286.8,
+      "dropM": 36,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 1,
+      "osmIds": [
+        "w1351554653"
+      ]
+    },
+    {
+      "id": "piste:w1366679757",
+      "name": "Blue run",
+      "ref": null,
+      "difficulty": "easy",
+      "lengthM": 90.2,
+      "runM": 90.2,
+      "dropM": 4.9,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w1366679757"
+      ]
+    },
+    {
+      "id": "piste:w1367991259",
+      "name": "Red run",
+      "ref": null,
+      "difficulty": "intermediate",
+      "lengthM": 150.7,
+      "runM": 150.7,
+      "dropM": 8.6,
+      "detail": "none",
+      "groomed": true,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w1367991259"
+      ]
+    },
+    {
+      "id": "piste:w1468460659",
+      "name": "Piste",
+      "ref": null,
+      "difficulty": "unknown",
+      "lengthM": 40.9,
+      "runM": 40.9,
+      "dropM": 4.3,
+      "detail": "none",
+      "groomed": false,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w1468460659"
+      ]
+    },
+    {
+      "id": "piste:w1468684798",
+      "name": "Black run",
+      "ref": null,
+      "difficulty": "advanced",
+      "lengthM": 1565.5,
+      "runM": 1565.5,
+      "dropM": 62.9,
+      "detail": "none",
+      "groomed": false,
+      "unnamed": true,
+      "segments": 1,
+      "osmIds": [
+        "w1468684798"
+      ]
+    },
+    {
+      "id": "piste:r11061542",
+      "name": "Oberer Skiweg",
+      "ref": "12",
+      "difficulty": "easy",
+      "lengthM": 1017.7,
+      "runM": 1017.7,
+      "dropM": 83.5,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 3,
+      "osmIds": [
+        "w438324246",
+        "w438324247",
+        "w799170755"
+      ]
+    },
+    {
+      "id": "piste:r11062771",
+      "name": "Mittlerer Skiweg",
+      "ref": "13",
+      "difficulty": "easy",
+      "lengthM": 2734.9,
+      "runM": 1310.8,
+      "dropM": 194.2,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 9,
+      "osmIds": [
+        "w62091450",
+        "w256613710",
+        "w307094456",
+        "w799275107",
+        "w1021922899",
+        "w1147663035",
+        "w1147663036",
+        "w1367985168",
+        "r11062844"
+      ]
+    },
+    {
+      "id": "piste:r11083802",
+      "name": "Standard-Tonihütten Abfahrt",
+      "ref": "3",
+      "difficulty": "intermediate",
+      "lengthM": 3815.1,
+      "runM": 2451.3,
+      "dropM": 363.7,
+      "detail": "full",
+      "groomed": true,
+      "unnamed": false,
+      "segments": 6,
+      "osmIds": [
+        "w444903136",
+        "w801869606",
+        "w801869610",
+        "w911873772",
+        "w1020776803",
+        "r11083803"
+      ]
+    }
+  ],
+  "lifts": [
+    {
+      "id": "lift:w23943074",
+      "name": "Graseckbahn",
+      "ref": null,
+      "type": "cable_car",
+      "lengthM": 512.5,
+      "riseM": 112,
+      "bottom": {
+        "id": "station:n1581087518",
+        "name": "Graseckbahn bottom station",
+        "y": 770.9
+      },
+      "top": {
+        "id": "station:n259530947",
+        "name": "Graseckbahn top station",
+        "y": 882.9
+      },
+      "supports": 3,
+      "osmPylons": 1,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w23948552",
+      "name": "Alpspitzbahn",
+      "ref": null,
+      "type": "cable_car",
+      "lengthM": 3802.5,
+      "riseM": 1279.2,
+      "bottom": {
+        "id": "station:w26923256",
+        "name": "Alpspitzbahn Seilbahn",
+        "y": 748.3
+      },
+      "top": {
+        "id": "station:n259598756",
+        "name": "Bergstation Alpspitzbahn",
+        "y": 2027.5
+      },
+      "supports": 5,
+      "osmPylons": 3,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w23948605",
+      "name": "Hochalmbahn",
+      "ref": null,
+      "type": "cable_car",
+      "lengthM": 925.3,
+      "riseM": 327.8,
+      "bottom": {
+        "id": "station:n259599233",
+        "name": "Talstation Hochalmbahn",
+        "y": 1700.9
+      },
+      "top": {
+        "id": "station:n476750792",
+        "name": "Bergstation Hochalmbahn",
+        "y": 2028.7
+      },
+      "supports": 3,
+      "osmPylons": 1,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w23948696",
+      "name": "Kreuzeckbahn",
+      "ref": null,
+      "type": "gondola",
+      "lengthM": 2325.4,
+      "riseM": 877.9,
+      "bottom": {
+        "id": "station:w36781976",
+        "name": "Kreuzeckbahn Talstation",
+        "y": 760.7
+      },
+      "top": {
+        "id": "station:w36384374",
+        "name": "Kreuzeckbahn Bergstation",
+        "y": 1638.6
+      },
+      "supports": 5,
+      "osmPylons": 3,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w24952444",
+      "name": "Hausbergbahn",
+      "ref": null,
+      "type": "gondola",
+      "lengthM": 2070.3,
+      "riseM": 606.1,
+      "bottom": {
+        "id": "station:n271150601",
+        "name": "Talstation Hausbergbahn",
+        "y": 727.2
+      },
+      "top": {
+        "id": "station:w62093540",
+        "name": "Bergstation Hausberg",
+        "y": 1333.3
+      },
+      "supports": 14,
+      "osmPylons": 11,
+      "standIns": 1
+    },
+    {
+      "id": "lift:w24952701",
+      "name": "Adamswiesenlift",
+      "ref": null,
+      "type": "t-bar",
+      "lengthM": 888.1,
+      "riseM": 161.9,
+      "bottom": {
+        "id": "station:n11385186007",
+        "name": "Adamswiesenlift bottom station",
+        "y": 1167.4
+      },
+      "top": {
+        "id": "station:n9762135295",
+        "name": "Adamswiesenlift top station",
+        "y": 1329.3
+      },
+      "supports": 14,
+      "osmPylons": 0,
+      "standIns": 12
+    },
+    {
+      "id": "lift:w25524994",
+      "name": "Ehrwalder Almbahn",
+      "ref": "11",
+      "type": "gondola",
+      "lengthM": 2268.8,
+      "riseM": 391.2,
+      "bottom": {
+        "id": "station:w123125010",
+        "name": "Ehrwalder Almbahn Talstation",
+        "y": 1110.2
+      },
+      "top": {
+        "id": "station:w61577689",
+        "name": "Ehrwalder Almbahn Bergstation",
+        "y": 1501.4
+      },
+      "supports": 19,
+      "osmPylons": 17,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w25783583",
+      "name": "Eckbauerbahn",
+      "ref": null,
+      "type": "gondola",
+      "lengthM": 2158.8,
+      "riseM": 495.4,
+      "bottom": {
+        "id": "station:n281223528",
+        "name": "Talstation Eckbauerbahn",
+        "y": 730.3
+      },
+      "top": {
+        "id": "station:n281223529",
+        "name": "Bergstation Eckbauerbahn",
+        "y": 1225.7
+      },
+      "supports": 13,
+      "osmPylons": 11,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w27691205",
+      "name": "Osterfelderkopflift",
+      "ref": "L",
+      "type": "t-bar",
+      "lengthM": 434.3,
+      "riseM": 118.7,
+      "bottom": {
+        "id": "station:n304106826",
+        "name": "Osterfelderkopflift bottom station",
+        "y": 1929.7
+      },
+      "top": {
+        "id": "station:n304106830",
+        "name": "Osterfelderkopflift top station",
+        "y": 2048.4
+      },
+      "supports": 7,
+      "osmPylons": 0,
+      "standIns": 5
+    },
+    {
+      "id": "lift:w29705471",
+      "name": "Kreuzeck-Zubringer",
+      "ref": null,
+      "type": "magic_carpet",
+      "lengthM": 99.3,
+      "riseM": 14,
+      "bottom": {
+        "id": "station:lift:w29705471:bottom",
+        "name": "Kreuzeck-Zubringer bottom station",
+        "y": 1618
+      },
+      "top": {
+        "id": "station:lift:w29705471:top",
+        "name": "Kreuzeck-Zubringer top station",
+        "y": 1632
+      },
+      "supports": 2,
+      "osmPylons": 0,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w30100450",
+      "name": "Sonnenkar",
+      "ref": "A",
+      "type": "chair_lift",
+      "lengthM": 948.6,
+      "riseM": 283.5,
+      "bottom": {
+        "id": "station:n331561604",
+        "name": "Sonnenkar",
+        "y": 2297.6
+      },
+      "top": {
+        "id": "station:n331561605",
+        "name": "Sonnenkar",
+        "y": 2581.1
+      },
+      "supports": 8,
+      "osmPylons": 6,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w30100452",
+      "name": "Wetterwandeckbahn",
+      "ref": "E 4",
+      "type": "chair_lift",
+      "lengthM": 1533.9,
+      "riseM": 289.2,
+      "bottom": {
+        "id": "station:n331561748",
+        "name": "Wetterwandeckbahn",
+        "y": 2295.2
+      },
+      "top": {
+        "id": "station:n331561614",
+        "name": "Wetterwandeckbahn",
+        "y": 2584.4
+      },
+      "supports": 14,
+      "osmPylons": 10,
+      "standIns": 2
+    },
+    {
+      "id": "lift:w30450425",
+      "name": "Wankbahn",
+      "ref": null,
+      "type": "gondola",
+      "lengthM": 1729.7,
+      "riseM": 428.4,
+      "bottom": {
+        "id": "station:w41222948",
+        "name": "Wankbahn Talstation",
+        "y": 736.2
+      },
+      "top": {
+        "id": "station:n336083613",
+        "name": "Wankbahn Mittelstation",
+        "y": 1164.6
+      },
+      "supports": 10,
+      "osmPylons": 8,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w31263994",
+      "name": "Wankbahn",
+      "ref": null,
+      "type": "gondola",
+      "lengthM": 1461.3,
+      "riseM": 577.8,
+      "bottom": {
+        "id": "station:n336083613",
+        "name": "Wankbahn Mittelstation",
+        "y": 1164.6
+      },
+      "top": {
+        "id": "station:w57969043",
+        "name": "Wankbahn Bergstation",
+        "y": 1742.4
+      },
+      "supports": 13,
+      "osmPylons": 11,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w32481213",
+      "name": "Trögllift",
+      "ref": "E",
+      "type": "t-bar",
+      "lengthM": 423.4,
+      "riseM": 116.2,
+      "bottom": {
+        "id": "station:n11385202608",
+        "name": "Trögllift bottom station",
+        "y": 1359.3
+      },
+      "top": {
+        "id": "station:n8674192032",
+        "name": "Trögllift top station",
+        "y": 1475.5
+      },
+      "supports": 7,
+      "osmPylons": 0,
+      "standIns": 5
+    },
+    {
+      "id": "lift:w38323019",
+      "name": "Katzenkopflift",
+      "ref": null,
+      "type": "chair_lift",
+      "lengthM": 700.7,
+      "riseM": 227.9,
+      "bottom": {
+        "id": "station:n450162279",
+        "name": "Katzenkopflift",
+        "y": 1131.5
+      },
+      "top": {
+        "id": "station:n450162277",
+        "name": "Katzenkopflift",
+        "y": 1359.4
+      },
+      "supports": 12,
+      "osmPylons": 10,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w48479534",
+      "name": "Sonnenhangbahn Sunracer",
+      "ref": "1",
+      "type": "chair_lift",
+      "lengthM": 540.8,
+      "riseM": 138.3,
+      "bottom": {
+        "id": "station:lift:w48479534:bottom",
+        "name": "Sonnenhangbahn Sunracer bottom station",
+        "y": 1149.4
+      },
+      "top": {
+        "id": "station:w627813286",
+        "name": "Sonnenhangbahn Sun Racer",
+        "y": 1287.7
+      },
+      "supports": 6,
+      "osmPylons": 4,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w51036445",
+      "name": "Gaistal",
+      "ref": null,
+      "type": "chair_lift",
+      "lengthM": 1269.4,
+      "riseM": 345.7,
+      "bottom": {
+        "id": "station:n650746782",
+        "name": "Gaistal",
+        "y": 1523.4
+      },
+      "top": {
+        "id": "station:n650746796",
+        "name": "Gaistal",
+        "y": 1869.1
+      },
+      "supports": 14,
+      "osmPylons": 11,
+      "standIns": 1
+    },
+    {
+      "id": "lift:w51036448",
+      "name": "Ganghofer Blitz",
+      "ref": null,
+      "type": "chair_lift",
+      "lengthM": 1662.9,
+      "riseM": 426,
+      "bottom": {
+        "id": "station:n650746778",
+        "name": "Ganghofer Blitz",
+        "y": 1277.5
+      },
+      "top": {
+        "id": "station:n650746784",
+        "name": "Ganghofer Blitz",
+        "y": 1703.5
+      },
+      "supports": 18,
+      "osmPylons": 16,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w100492122",
+      "name": "Gudiberglift",
+      "ref": null,
+      "type": "chair_lift",
+      "lengthM": 580.6,
+      "riseM": 202.1,
+      "bottom": {
+        "id": "station:n1161719334",
+        "name": "Gudiberglift bottom station",
+        "y": 736.2
+      },
+      "top": {
+        "id": "station:n1161719331",
+        "name": "Gudiberglift top station",
+        "y": 938.3
+      },
+      "supports": 7,
+      "osmPylons": 5,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w124074408",
+      "name": "Tiroler Zugspitzbahn",
+      "ref": null,
+      "type": "cable_car",
+      "lengthM": 3598.9,
+      "riseM": 1704.6,
+      "bottom": {
+        "id": "station:n3543042221",
+        "name": "Tiroler Zugspitzbahn bottom station",
+        "y": 1223.8
+      },
+      "top": {
+        "id": "station:n4985695634",
+        "name": "Tiroler Zugspitzbahn Bergstation",
+        "y": 2928.4
+      },
+      "supports": 5,
+      "osmPylons": 3,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w135270702",
+      "name": "Rimmlermooslift 2",
+      "ref": null,
+      "type": "t-bar",
+      "lengthM": 255.3,
+      "riseM": 46.7,
+      "bottom": {
+        "id": "station:n1485726672",
+        "name": "Rimmlermooslift 2 bottom station",
+        "y": 1333.1
+      },
+      "top": {
+        "id": "station:n9762135284",
+        "name": "Rimmlermooslift 2 top station",
+        "y": 1379.8
+      },
+      "supports": 5,
+      "osmPylons": 0,
+      "standIns": 3
+    },
+    {
+      "id": "lift:w150432510",
+      "name": "Wettersteinbahn",
+      "ref": "2",
+      "type": "chair_lift",
+      "lengthM": 1071.9,
+      "riseM": 330.7,
+      "bottom": {
+        "id": "station:lift:w150432510:bottom",
+        "name": "Wettersteinbahn bottom station",
+        "y": 1160.1
+      },
+      "top": {
+        "id": "station:w86112669",
+        "name": "Wettersteinbahn Bergstation",
+        "y": 1490.8
+      },
+      "supports": 13,
+      "osmPylons": 11,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w158199683",
+      "name": "Skilift Eschenlohe",
+      "ref": null,
+      "type": "j-bar",
+      "lengthM": 252.2,
+      "riseM": 54.2,
+      "bottom": {
+        "id": "station:w158199690",
+        "name": "Skilift Eschenlohe",
+        "y": 643.1
+      },
+      "top": {
+        "id": "station:n1704329529",
+        "name": "Skilift Eschenlohe top station",
+        "y": 697.3
+      },
+      "supports": 6,
+      "osmPylons": 0,
+      "standIns": 4
+    },
+    {
+      "id": "lift:w172439520",
+      "name": "Bernadeinlift",
+      "ref": "J",
+      "type": "t-bar",
+      "lengthM": 993.7,
+      "riseM": 296,
+      "bottom": {
+        "id": "station:n259498581",
+        "name": "Bernadeinlift bottom station",
+        "y": 1500.9
+      },
+      "top": {
+        "id": "station:n1833449111",
+        "name": "Bernadeinlift top station",
+        "y": 1796.9
+      },
+      "supports": 15,
+      "osmPylons": 0,
+      "standIns": 13
+    },
+    {
+      "id": "lift:w176076149",
+      "name": "Laber-Bergbahn",
+      "ref": null,
+      "type": "cable_car",
+      "lengthM": 294.8,
+      "riseM": 175,
+      "bottom": {
+        "id": "station:lift:w176076149:bottom",
+        "name": "Laber-Bergbahn bottom station",
+        "y": 1497.6
+      },
+      "top": {
+        "id": "station:w51038810",
+        "name": "Laber-Bergbahn",
+        "y": 1672.6
+      },
+      "supports": 2,
+      "osmPylons": 0,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w202429911",
+      "name": "Kreuzwankl Ski Express",
+      "ref": null,
+      "type": "chair_lift",
+      "lengthM": 1015.6,
+      "riseM": 181,
+      "bottom": {
+        "id": "station:w62093536",
+        "name": "Kreuzwankl Ski Express",
+        "y": 1322.2
+      },
+      "top": {
+        "id": "station:w256613616",
+        "name": "Kreuzwankl Ski Express Bergstation",
+        "y": 1503.2
+      },
+      "supports": 10,
+      "osmPylons": 7,
+      "standIns": 1
+    },
+    {
+      "id": "lift:w202429924",
+      "name": "Längenfelderbahn",
+      "ref": null,
+      "type": "chair_lift",
+      "lengthM": 812.8,
+      "riseM": 259.3,
+      "bottom": {
+        "id": "station:n294251655",
+        "name": "Längenfelderbahn bottom station",
+        "y": 1608
+      },
+      "top": {
+        "id": "station:n2123986510",
+        "name": "Längenfelderbahn top station",
+        "y": 1867.3
+      },
+      "supports": 10,
+      "osmPylons": 8,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w202969212",
+      "name": "Forschungsbahn",
+      "ref": "178",
+      "type": "cable_car",
+      "lengthM": 326.6,
+      "riseM": 64.8,
+      "bottom": {
+        "id": "station:lift:w202969212:bottom",
+        "name": "Forschungsbahn bottom station",
+        "y": 2580.9
+      },
+      "top": {
+        "id": "station:lift:w202969212:top",
+        "name": "Forschungsbahn top station",
+        "y": 2645.7
+      },
+      "supports": 2,
+      "osmPylons": 0,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w205541419",
+      "name": "Hexenkesselbahn",
+      "ref": null,
+      "type": "chair_lift",
+      "lengthM": 458,
+      "riseM": 97.2,
+      "bottom": {
+        "id": "station:n2154998967",
+        "name": "Hexenkesselbahn bottom station",
+        "y": 1545
+      },
+      "top": {
+        "id": "station:n2154998959",
+        "name": "Hexenkesselbahn top station",
+        "y": 1642.2
+      },
+      "supports": 6,
+      "osmPylons": 4,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w205541420",
+      "name": "Kandahar-Express",
+      "ref": null,
+      "type": "chair_lift",
+      "lengthM": 1440.9,
+      "riseM": 536.8,
+      "bottom": {
+        "id": "station:n2154998980",
+        "name": "Kandahar-Express bottom station",
+        "y": 1166
+      },
+      "top": {
+        "id": "station:n2154998962",
+        "name": "Kandahar-Express top station",
+        "y": 1702.8
+      },
+      "supports": 11,
+      "osmPylons": 9,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w208146099",
+      "name": "Drag lift",
+      "ref": null,
+      "type": "drag_lift",
+      "lengthM": 560.9,
+      "riseM": 111.5,
+      "bottom": {
+        "id": "station:n7057824723",
+        "name": "Drag lift bottom station",
+        "y": 676.5
+      },
+      "top": {
+        "id": "station:n7057824719",
+        "name": "Drag lift top station",
+        "y": 788
+      },
+      "supports": 8,
+      "osmPylons": 0,
+      "standIns": 6
+    },
+    {
+      "id": "lift:w227407273",
+      "name": "Skilift Oberau",
+      "ref": null,
+      "type": "t-bar",
+      "lengthM": 463.9,
+      "riseM": 82,
+      "bottom": {
+        "id": "station:w159154726",
+        "name": "Skilift Oberau",
+        "y": 681.6
+      },
+      "top": {
+        "id": "station:n2360931449",
+        "name": "Skilift Oberau top station",
+        "y": 763.6
+      },
+      "supports": 8,
+      "osmPylons": 0,
+      "standIns": 6
+    },
+    {
+      "id": "lift:w256613608",
+      "name": "Kinderland",
+      "ref": null,
+      "type": "magic_carpet",
+      "lengthM": 73.2,
+      "riseM": 5.3,
+      "bottom": {
+        "id": "station:lift:w256613608:bottom",
+        "name": "Kinderland bottom station",
+        "y": 1329.1
+      },
+      "top": {
+        "id": "station:lift:w256613608:top",
+        "name": "Kinderland top station",
+        "y": 1334.4
+      },
+      "supports": 2,
+      "osmPylons": 0,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w276553259",
+      "name": "Issentalkopf",
+      "ref": null,
+      "type": "chair_lift",
+      "lengthM": 1423.2,
+      "riseM": 440.6,
+      "bottom": {
+        "id": "station:w627403025",
+        "name": "Isentalkopfbahn",
+        "y": 1483.1
+      },
+      "top": {
+        "id": "station:w627403029",
+        "name": "Issentalkopf",
+        "y": 1923.7
+      },
+      "supports": 15,
+      "osmPylons": 13,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w317500353",
+      "name": "Weisses Tal",
+      "ref": "C",
+      "type": "t-bar",
+      "lengthM": 1258.5,
+      "riseM": 336.6,
+      "bottom": {
+        "id": "station:n3543048890",
+        "name": "Weisses Tal bottom station",
+        "y": 2311.7
+      },
+      "top": {
+        "id": "station:lift:w317500353:top",
+        "name": "Weisses Tal top station",
+        "y": 2648.3
+      },
+      "supports": 14,
+      "osmPylons": 12,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w317559289",
+      "name": "Brunntal",
+      "ref": "F",
+      "type": "t-bar",
+      "lengthM": 1057.8,
+      "riseM": 263.5,
+      "bottom": {
+        "id": "station:n3238363099",
+        "name": "Brunntal bottom station",
+        "y": 2034.9
+      },
+      "top": {
+        "id": "station:lift:w317559289:top",
+        "name": "Brunntal top station",
+        "y": 2298.4
+      },
+      "supports": 16,
+      "osmPylons": 13,
+      "standIns": 1
+    },
+    {
+      "id": "lift:w331277463",
+      "name": "Hochbrand",
+      "ref": null,
+      "type": "t-bar",
+      "lengthM": 864.5,
+      "riseM": 252.9,
+      "bottom": {
+        "id": "station:n3383359560",
+        "name": "Hochbrand bottom station",
+        "y": 1451.9
+      },
+      "top": {
+        "id": "station:lift:w331277463:top",
+        "name": "Hochbrand top station",
+        "y": 1704.8
+      },
+      "supports": 13,
+      "osmPylons": 0,
+      "standIns": 11
+    },
+    {
+      "id": "lift:w331277464",
+      "name": "Klämmli",
+      "ref": null,
+      "type": "t-bar",
+      "lengthM": 483.9,
+      "riseM": 116.4,
+      "bottom": {
+        "id": "station:n3383359558",
+        "name": "Klämmli bottom station",
+        "y": 1508.4
+      },
+      "top": {
+        "id": "station:lift:w331277464:top",
+        "name": "Klämmli top station",
+        "y": 1624.8
+      },
+      "supports": 7,
+      "osmPylons": 0,
+      "standIns": 5
+    },
+    {
+      "id": "lift:w432391120",
+      "name": "Drag lift",
+      "ref": null,
+      "type": "drag_lift",
+      "lengthM": 113,
+      "riseM": 38.6,
+      "bottom": {
+        "id": "station:lift:w432391120:bottom",
+        "name": "Drag lift bottom station",
+        "y": 729.7
+      },
+      "top": {
+        "id": "station:lift:w432391120:top",
+        "name": "Drag lift top station",
+        "y": 768.3
+      },
+      "supports": 4,
+      "osmPylons": 0,
+      "standIns": 2
+    },
+    {
+      "id": "lift:w475173548",
+      "name": "Bernadeinlift",
+      "ref": "J",
+      "type": "platter",
+      "lengthM": 127.1,
+      "riseM": 36.5,
+      "bottom": {
+        "id": "station:n9382306433",
+        "name": "Bernadeinlift bottom station",
+        "y": 1795.6
+      },
+      "top": {
+        "id": "station:n4689656811",
+        "name": "Bernadeinlift top station",
+        "y": 1832.1
+      },
+      "supports": 4,
+      "osmPylons": 2,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w547665876",
+      "name": "Seilbahn Zugspitze",
+      "ref": null,
+      "type": "cable_car",
+      "lengthM": 4436.7,
+      "riseM": 1935.6,
+      "bottom": {
+        "id": "station:n4828110729",
+        "name": "Seilbahn Zugspitze Talstation",
+        "y": 994.2
+      },
+      "top": {
+        "id": "station:n5291656702",
+        "name": "Seilbahn Zugspitze Bergstation",
+        "y": 2929.8
+      },
+      "supports": 3,
+      "osmPylons": 1,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w759937973",
+      "name": "Hausberg",
+      "ref": null,
+      "type": "t-bar",
+      "lengthM": 236.1,
+      "riseM": 67.7,
+      "bottom": {
+        "id": "station:lift:w759937973:bottom",
+        "name": "Hausberg bottom station",
+        "y": 720.5
+      },
+      "top": {
+        "id": "station:lift:w759937973:top",
+        "name": "Hausberg top station",
+        "y": 788.2
+      },
+      "supports": 5,
+      "osmPylons": 0,
+      "standIns": 3
+    },
+    {
+      "id": "lift:w837978514",
+      "name": "Zugspitz-Gletscherbahn",
+      "ref": null,
+      "type": "cable_car",
+      "lengthM": 983.5,
+      "riseM": 343.8,
+      "bottom": {
+        "id": "station:lift:w837978514:bottom",
+        "name": "Zugspitz-Gletscherbahn bottom station",
+        "y": 2581.6
+      },
+      "top": {
+        "id": "station:n2127537067",
+        "name": "Gletscherbahn Bergstation",
+        "y": 2925.4
+      },
+      "supports": 2,
+      "osmPylons": 0,
+      "standIns": 0
+    },
+    {
+      "id": "lift:w1020776799",
+      "name": "Rimmlermooslift 1",
+      "ref": null,
+      "type": "t-bar",
+      "lengthM": 299.3,
+      "riseM": 36.7,
+      "bottom": {
+        "id": "station:n9414836762",
+        "name": "Rimmlermooslift 1 bottom station",
+        "y": 1325.7
+      },
+      "top": {
+        "id": "station:n9762135288",
+        "name": "Rimmlermooslift 1 top station",
+        "y": 1362.4
+      },
+      "supports": 5,
+      "osmPylons": 0,
+      "standIns": 3
+    }
+  ],
+  "sha256": {
+    "features.json": "22e4c5d04c4f75af3b2e36294f8f9d9b369131a2bbf892c56e4972dba952b697"
+  }
+}
