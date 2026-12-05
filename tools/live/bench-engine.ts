@@ -1,5 +1,6 @@
 /**
- * Cost of the live engine's per-frame calls (LiveSampler), on recorded weather and a synthetic wet radar series:
+ * Cost of the live engine's per-frame calls (LiveSampler), on recorded weather and a synthetic wet radar series, also
+ * while a refetched radar series and sky are cross-faded in:
  * time per call over 10 000 calls, and allocation over 300 000 calls (steady state, after warm-up), seen as the number
  * of young-generation collections (scavenges) V8 reports to a PerformanceObserver. A difference of heapUsed cannot
  * see allocation: short-lived garbage is collected between the two readings. A control that allocates 2 small
@@ -42,6 +43,12 @@ async function main(): Promise<void> {
   s = await accept(s, 'weather-summit', weather(W.summit), now);
   s = await accept(s, 'radar', { radar: Array.from({ length: 25 }, (_, k) => ({ timestamp: iso(t0 + k * 300_000), source: `RADARCOMP::RV::${iso(t0 + Math.min(k, 12) * 300_000)}`, precipitation_5: frame(k) })) }, now);
   const snap = snapshot(s, now);
+  // a third of the way through the cross-fades after a refetch of the radar and of both stations
+  let f = await accept(s, 'radar', { radar: Array.from({ length: 25 }, (_, k) => ({ timestamp: iso(t0 + k * 300_000), source: `RADARCOMP::RV::${iso(t0 + Math.min(k, 12) * 300_000)}`, precipitation_5: frame(k + 1) })) }, now + 30_000);
+  f = await accept(f, 'weather-valley', weather(W.valley.slice(1)), now + 30_000);
+  f = await accept(f, 'weather-summit', weather(W.summit.slice(1)), now + 30_000);
+  const fading = snapshot(f, now + 60_000);
+  if (!fading.radarPrevious || fading.skyFading.length === 0) throw new Error('no cross-fade to measure');
   const sampler = createSampler();
   const out = new Float32Array(N);
   const sink = new Float64Array(1);
@@ -57,6 +64,9 @@ async function main(): Promise<void> {
     ['precipAt', (i) => { tick(i); sink[0] += sampler.precipAt(snap, (i % 97) * 150 - 7000, (i % 89) * 150 - 6000, frameT).rateMmH; }],
     ['cloudsAt', (i) => { tick(i); sink[0] += sampler.cloudsAt(snap, frameT).driftSummit.x; }],
     ['precipFrame', (i) => { tick(i); sampler.precipFrame(snap, frameT, out); sink[0] += out[i % N]; }],
+    ['precipAt, fading', (i) => { tick(i); sink[0] += sampler.precipAt(fading, (i % 97) * 150 - 7000, (i % 89) * 150 - 6000, frameT).rateMmH; }],
+    ['cloudsAt, fading', (i) => { tick(i); sink[0] += sampler.cloudsAt(fading, frameT).driftSummit.x; }],
+    ['precipFrame, fading', (i) => { tick(i); sampler.precipFrame(fading, frameT, out); sink[0] += out[i % N]; }],
   ];
   let scavenges = 0;
   const obs = new PerformanceObserver((list) => {

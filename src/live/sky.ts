@@ -465,24 +465,39 @@ const lerpXZ = (p: { x: number; z: number }, q: { x: number; z: number }, a: num
 const sameDeck = (a: CloudLayer['kind'], b: CloudLayer['kind']): boolean =>
   a === b || (a === 'fog' && b === 'low') || (a === 'low' && b === 'fog');
 
-/** The layers between two whole hours: matching layers interpolated, the others faded out (A) and in (B). */
-function blendLayers(la: CloudLayer[], lb: CloudLayer[], a: number): CloudLayer[] {
-  const out: CloudLayer[] = [];
+/**
+ * Which layer of the next hour each layer of an hour slides into: for layer k of `la`, the index in `lb`, or −1 when
+ * it fades out instead. The same kind first, then the same deck (fog and low), each within SKY.crossfadeJumpM. Layers
+ * of `lb` that no layer slides into fade in. The one rule for blendLayers and the live sampler (sampler.ts).
+ */
+export function matchLayers(la: readonly CloudLayer[], lb: readonly CloudLayer[]): number[] {
+  const out: number[] = [];
   const used = new Set<number>();
   for (const p of la) {
     const close = (q: CloudLayer): boolean =>
       Math.abs(q.baseM - p.baseM) <= SKY.crossfadeJumpM && Math.abs(q.topM - p.topM) <= SKY.crossfadeJumpM;
     let j = lb.findIndex((q, k) => !used.has(k) && q.kind === p.kind && close(q));
     if (j < 0) j = lb.findIndex((q, k) => !used.has(k) && sameDeck(p.kind, q.kind) && close(q));
+    if (j >= 0) used.add(j);
+    out.push(j);
+  }
+  return out;
+}
+
+/** The layers between two whole hours: matching layers interpolated, the others faded out (A) and in (B). */
+function blendLayers(la: CloudLayer[], lb: CloudLayer[], a: number): CloudLayer[] {
+  const out: CloudLayer[] = [];
+  const match = matchLayers(la, lb);
+  la.forEach((p, k) => {
+    const j = match[k];
     if (j < 0) {
       out.push({ ...p, cover: p.cover * (1 - a) });
-      continue;
+      return;
     }
-    used.add(j);
     const q = lb[j];
     out.push({ kind: a < 0.5 ? p.kind : q.kind, baseM: lerp(p.baseM, q.baseM, a), topM: lerp(p.topM, q.topM, a), cover: lerp(p.cover, q.cover, a) });
-  }
-  lb.forEach((q, k) => { if (!used.has(k)) out.push({ ...q, cover: q.cover * a }); });
+  });
+  lb.forEach((q, k) => { if (!match.includes(k)) out.push({ ...q, cover: q.cover * a }); });
   return out.filter((l) => l.cover > 0).sort((p, q) => p.baseM - q.baseM || p.topM - q.topM);
 }
 

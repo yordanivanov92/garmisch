@@ -5,7 +5,7 @@ import { describe, expect, test } from 'vitest';
 import { busyInputs, busyness, holdLevel, type LevelHold } from '../../../src/live/busy';
 import {
   LIVE, SOURCES, SOURCE_ORDER, accept, due, emptyLive, isNight, reject, snapshot, started, type LiveSnapshot, type LiveState,
-  type SourceId,
+  type SourceId, type XZ,
 } from '../../../src/live/engine';
 import { restoreLive, saveLive } from '../../../src/live/persist';
 import { createSampler, driftAtHeight } from '../../../src/live/sampler';
@@ -352,6 +352,14 @@ describe('live engine', () => {
     expect(snap.parking?.every((it) => it.state === 'unknown')).toBe(true);
     expect(snap.notices.length).toBeGreaterThan(0);
     expect(numbersOf(snap).some(Number.isNaN)).toBe(false);
+    // a cross-fade begun after the clock's time is not waited for: the newest data is drawn alone
+    const r2 = await must(s, 'radar', radarBody(dryFrames(), t + 5 * MIN), t + 5 * MIN);
+    const w2 = await withFreshWeather(r2, t + 5 * MIN);
+    expect(snapshot(w2, t + 5 * MIN).radarWeight).toBe(0);
+    expect(snapshot(w2, t + 5 * MIN).skyWeight).toBe(0);
+    expect(snapshot(w2, back).radarPrevious).toBeNull();
+    expect(snapshot(w2, back).radarWeight).toBe(1);
+    expect(snapshot(w2, back).skyFading).toEqual([]);
     // a back-off is no reason to wait either
     let f = reject(s, 'radar', 'HTTP 500', t + 2 * MIN);
     expect(due(f, t + 2 * MIN + 30_000, some)).not.toContain('radar');
@@ -505,13 +513,18 @@ describe('live engine', () => {
     expect(text.length).toBeLessThan(200_000);
     expect(text).not.toMatch(/<html|status-list/);
     const back = restoreLive(text);
-    for (const at of [t, t + 7 * MIN, t + 25 * MIN, t + 4 * HOUR]) expect(snapshot(back, at)).toEqual(snapshot(s, at));
+    // a restored state starts with its cross-fades complete; once they are over the snapshots are the same
+    expect(snapshot(s, t).skyFading.length).toBeGreaterThan(0);
+    expect(snapshot(back, t).skyFading).toEqual([]);
+    for (const at of [t + LIVE.fadeMs, t + 7 * MIN, t + 25 * MIN, t + 4 * HOUR]) expect(snapshot(back, at)).toEqual(snapshot(s, at));
     expect(due(back, t + 7 * MIN, ALL)).toEqual(due(s, t + 7 * MIN, ALL));
     expect(saveLive(back)).toBe(text);
     // the drift offset survives
     const sampler = createSampler();
     const d1 = { ...sampler.cloudsAt(snapshot(s, t), t).driftValley };
-    expect(sampler.cloudsAt(snapshot(back, t), t).driftValley).toEqual(d1);
+    const d2 = sampler.cloudsAt(snapshot(back, t), t).driftValley;
+    expect(d2.x).toBeCloseTo(d1.x, 6);
+    expect(d2.z).toBeCloseTo(d1.z, 6);
 
     const empty = saveLive(emptyLive());
     expect(restoreLive(empty)).toEqual(emptyLive());
@@ -609,9 +622,9 @@ describe('live engine', () => {
     expect(before).toBeGreaterThan(40);
     expect(maxStep).toBeLessThan(before / 60);          // over 90 s, about 1/90 of the rate a second
     expect(prev).toBe(0);
-    expect(snapshot(s, t + 5 * MIN + LIVE.radarFadeMs).radarPrevious).toBeNull();
+    expect(snapshot(s, t + 5 * MIN + LIVE.fadeMs).radarPrevious).toBeNull();
     const out = new Float32Array(N), mid = new Float32Array(N);
-    sampler.precipFrame(snapshot(s, t + 5 * MIN + LIVE.radarFadeMs / 2), t + 5 * MIN + LIVE.radarFadeMs / 2, mid);
+    sampler.precipFrame(snapshot(s, t + 5 * MIN + LIVE.fadeMs / 2), t + 5 * MIN + LIVE.fadeMs / 2, mid);
     sampler.precipFrame(snapshot(s, t + 5 * MIN), t + 5 * MIN, out);
     expect(mid[20 * COLS + 17]).toBeCloseTo(out[20 * COLS + 17] / 2, 3);
   });
@@ -620,7 +633,8 @@ describe('live engine', () => {
     let s = await withWeather(emptyLive());
     s = await must(s, 'cloud-base', CLOUD_BASE, NOW);
     const sampler = createSampler();
-    const snap = snapshot(s, NOW);
+    const snap = snapshot(s, NOW + LIVE.fadeMs);          // the cloud base's cross-fade over
+    expect(snap.skyFading).toEqual([]);
     const inp = snap.skyInputs!;
     const first = Date.parse(WEATHER.valley[0].timestamp), last = Date.parse(WEATHER.valley[WEATHER.valley.length - 1].timestamp);
     for (let t = first - 2 * HOUR; t <= last + 2 * HOUR; t += 7 * MIN) {
@@ -680,6 +694,60 @@ describe('live engine', () => {
     // without a sky the sampler says so
     expect(sampler.cloudsAt(snapshot(emptyLive(), at), at).available).toBe(false);
     expect(sampler.cloudsAt(snapshot(emptyLive(), at), at).count).toBe(0);
+  });
+
+  test('a weather refetch is cross-faded in: no cloud value steps, drift continuous through the fade', async () => {
+    const t0 = DAY, t1 = DAY + 20 * MIN;
+    const rows = (o: Partial<SkyRow>): SkyRow[] => Array.from({ length: 40 }, (_, i) => row(floorHour(t0) + (i - 20) * HOUR, o));
+    const clear = rows({ cloud_cover: 0, wind_speed: 10, wind_direction: 240 });
+    const deckValley = rows({ cloud_cover: 100, dew_point: -0.5, visibility: 4000, wind_speed: 25, wind_direction: 300 });
+    const deckSummit = rows({ cloud_cover: 100, dew_point: -0.5, visibility: 200, wind_speed: 60, wind_direction: 330 });
+    const until = floorHour(t0) + HOUR;
+    let s = await must(emptyLive(), 'weather-valley', weatherBody(clear, until), t0);
+    s = await must(s, 'weather-summit', weatherBody(clear, until), t0);
+    // the two stations of the next fetch arrive two seconds apart
+    const s1 = await must(s, 'weather-valley', weatherBody(deckValley, until), t1);
+    const s2 = await must(s1, 'weather-summit', weatherBody(deckSummit, until), t1 + 2000);
+    const stateAt = (t: number): LiveState => (t < t1 ? s : t < t1 + 2000 ? s1 : s2);
+    const sampler = createSampler();
+    const profile = (t: number): number[] => {
+      const c = sampler.cloudsAt(snapshot(stateAt(t), t), t);
+      const out = [c.valleyCover, c.summitCover, c.summitInCloud, c.seaOfFog];
+      for (let h = 500; h <= 4000; h += 50) {
+        let d = 0;
+        for (let k = 0; k < c.count; k++) if (c.layers[k].baseM <= h && h <= c.layers[k].topM) d += c.layers[k].cover;
+        out.push(d);
+      }
+      return out;
+    };
+    const drift = (t: number): { v: XZ; s: XZ; wind: number } => {
+      const c = sampler.cloudsAt(snapshot(stateAt(t), t), t);
+      return { v: { ...c.driftValley }, s: { ...c.driftSummit }, wind: Math.hypot(c.windValley.x, c.windValley.z) + Math.hypot(c.windSummit.x, c.windSummit.z) };
+    };
+    expect(sampler.cloudsAt(snapshot(s, t1 - 1), t1 - 1).count).toBe(0);
+    const end = t1 + 2000 + LIVE.fadeMs;
+    expect(sampler.cloudsAt(snapshot(s2, end), end).count).toBeGreaterThan(0);
+    expect(profile(end).slice(4).some((d) => d > 0.9)).toBe(true);        // a full deck at the end
+    let biggest = 0;
+    for (let t = t1 - 60_000; t <= end + 60_000; t += 10_000) {
+      const a = profile(t), b = profile(t + 10_000);
+      for (let k = 0; k < a.length; k++) biggest = Math.max(biggest, Math.abs(b[k] - a[k]));
+      const p = drift(t), q = drift(t + 10_000);
+      const bound = 2 * 10 * (p.wind + q.wind) + 1;
+      expect(Math.hypot(q.v.x - p.v.x, q.v.z - p.v.z), `valley drift at ${t - t1}`).toBeLessThan(bound);
+      expect(Math.hypot(q.s.x - p.s.x, q.s.z - p.s.z), `summit drift at ${t - t1}`).toBeLessThan(bound);
+    }
+    expect(biggest).toBeLessThan(0.15);
+    // drift is continuous at the very moments of the refetch, not only from one 10-s step to the next
+    for (const at of [t1, t1 + 2000]) {
+      const p = drift(at - 1), q = drift(at);
+      expect(Math.hypot(q.s.x - p.s.x, q.s.z - p.s.z)).toBeLessThan(0.1);
+      expect(Math.hypot(q.v.x - p.v.x, q.v.z - p.v.z)).toBeLessThan(0.1);
+    }
+    // after the fade: the new inputs alone, as skyAt gives them
+    const after = snapshot(s2, end);
+    expect(after.skyFading).toEqual([]);
+    expect(sampler.cloudsAt(after, end).count).toBe(skyAt(after.skyInputs!, end).layers.length);
   });
 
   test('radar and station gauge: a diagnostic of agreement', async () => {

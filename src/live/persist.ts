@@ -26,7 +26,7 @@ const finiteOrNull = (x: number): number | null => (Number.isFinite(x) ? x : nul
 
 /**
  * The state as JSON text (under 200 KB with every source held): radar frames as base64, rows, items and the hint as
- * they are held. Not kept: the radar series being faded out (a restored state starts with its fade complete), the raw
+ * they are held. Not kept: the radar series and skies being faded out (a restored state starts with its fades complete), the raw
  * pages (never held), the sky's inputs (rebuilt), requests in flight (a restored state has none).
  */
 export function saveLive(state: LiveState): string {
@@ -152,7 +152,7 @@ export function restoreLive(text: string): LiveState {
       valley, summit, cloudBase, satellite,
       facilities: restoreItems(o.facilities), parking: restoreItems(o.parking),
       driftOffset: { valley: xz(d.valley), summit: xz(d.summit) },
-      skyInputs: buildSkyInputs(valley, summit, cloudBase),
+      skyInputs: buildSkyInputs(valley, summit, cloudBase), skyFading: [], skyAcceptedMs: null,
     };
     return state;
   } catch {
