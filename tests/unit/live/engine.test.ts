@@ -237,9 +237,9 @@ describe('live engine', () => {
         s = await must(s, 'facilities', makeResortHtml(LIFTS), t + m * MIN);
         base = await must(base, 'facilities', makeResortHtml(LIFTS), t + m * MIN);
       }
-      const snap = snapshot(s, t + m * MIN);
+      const snap = snapshot(s, t + m * MIN, ALL);
       snaps.push(snap);
-      const without = snapshot(base, t + m * MIN);
+      const without = snapshot(base, t + m * MIN, ALL);
       expect(snap.sky).toEqual(without.sky);
       expect(snap.status).toEqual(without.status);
       for (const id of SOURCE_ORDER) if (id !== 'radar') expect(snap.ages[id]).toEqual(without.ages[id]);
@@ -288,7 +288,7 @@ describe('live engine', () => {
     const gc = { area: 'garmisch-classic' as const, freshSnowCm: 0 };
     let s = await must(emptyLive(), 'facilities', makeResortHtml(LIFTS), t);
     s = await must(s, 'parking', makeResortHtml(PARKING), t);
-    const good = snapshot(s, t);
+    const good = snapshot(s, t, ALL);
     expect(good.status?.filter((it) => it.state === 'open').length).toBe(4);
     expect(busyInputs(good, gc).liftsTotal).toBe(3);
     // the layout changed: the counter disagrees with the rows. What the page says now is not known.
@@ -296,7 +296,7 @@ describe('live engine', () => {
     s = await accept(s, 'facilities', changed, t + 5 * MIN);
     expect(s.sources.facilities.failures).toBe(1);
     expect(s.sources.facilities.lastError).toMatch(/counter/);
-    const refused = snapshot(s, t + 5 * MIN);
+    const refused = snapshot(s, t + 5 * MIN, ALL);
     expect(refused.status?.map((it) => it.name)).toEqual(good.status?.map((it) => it.name));
     expect(refused.status?.every((it) => it.state === 'unknown')).toBe(true);
     expect(refused.notices).toEqual(['Lift status unavailable']);
@@ -305,41 +305,41 @@ describe('live engine', () => {
     expect(busyInputs(refused, gc)).toMatchObject({ liftsOpen: 2, liftsTotal: 3, liftSource: 'old', liftsUnavailable: true });
     // a network failure after the refusal changes nothing, and neither does a save and restore
     s = reject(s, 'facilities', 'HTTP 503', t + 10 * MIN);
-    expect(snapshot(s, t + 10 * MIN).status?.every((it) => it.state === 'unknown')).toBe(true);
-    expect(snapshot(restoreLive(saveLive(s)), t + 10 * MIN)).toEqual(snapshot(s, t + 10 * MIN));
+    expect(snapshot(s, t + 10 * MIN, ALL).status?.every((it) => it.state === 'unknown')).toBe(true);
+    expect(snapshot(restoreLive(saveLive(s)), t + 10 * MIN, ALL)).toEqual(snapshot(s, t + 10 * MIN, ALL));
     // a page accepted again is shown at once
     s = await must(s, 'facilities', makeResortHtml(LIFTS), t + 15 * MIN);
-    expect(snapshot(s, t + 15 * MIN).status).toEqual(good.status);
-    expect(snapshot(s, t + 15 * MIN).notices).toEqual([]);
+    expect(snapshot(s, t + 15 * MIN, ALL).status).toEqual(good.status);
+    expect(snapshot(s, t + 15 * MIN, ALL).notices).toEqual([]);
     // the parking page alike
     const p = await accept(s, 'parking', makeResortHtml([{ ...PARKING[0], counter: '5 von 2 frei' }, PARKING[1]]), t + 20 * MIN);
     expect(p.sources.parking.failures).toBe(1);
-    expect(snapshot(p, t + 20 * MIN).parking?.every((it) => it.state === 'unknown')).toBe(true);
-    expect(snapshot(p, t + 20 * MIN).notices).toEqual(['Parking status unavailable']);
+    expect(snapshot(p, t + 20 * MIN, ALL).parking?.every((it) => it.state === 'unknown')).toBe(true);
+    expect(snapshot(p, t + 20 * MIN, ALL).notices).toEqual(['Parking status unavailable']);
     // older than its gone limit: nothing; a page that was never understood shows nothing
-    expect(snapshot(p, t + 20 * MIN + 6 * HOUR + 1).parking).toBeNull();
+    expect(snapshot(p, t + 20 * MIN + 6 * HOUR + 1, ALL).parking).toBeNull();
     const never = await accept(emptyLive(), 'facilities', changed, t);
-    expect(snapshot(never, t).status).toBeNull();
-    expect(snapshot(never, t).notices).toEqual(['Lift status unavailable']);
+    expect(snapshot(never, t, ALL).status).toBeNull();
+    expect(snapshot(never, t, ALL).notices).toEqual(['Lift status unavailable']);
   });
 
   test('a network failure keeps the last accepted status until it is stale', async () => {
     const t = DAY;
     let s = await must(emptyLive(), 'facilities', makeResortHtml(LIFTS), t);
-    const good = snapshot(s, t).status;
+    const good = snapshot(s, t, ALL).status;
     for (let m = 5; m <= 45; m += 5) {
       s = reject(s, 'facilities', m % 10 ? 'timeout' : 'HTTP 502', t + m * MIN);
-      expect(snapshot(s, t + m * MIN).status, `minute ${m}`).toEqual(good);
-      expect(snapshot(s, t + m * MIN).notices).toEqual([]);
+      expect(snapshot(s, t + m * MIN, ALL).status, `minute ${m}`).toEqual(good);
+      expect(snapshot(s, t + m * MIN, ALL).notices).toEqual([]);
     }
     expect(s.sources.facilities.failures).toBe(9);
     // older than its stale limit: every state unknown, never the last known "open"
-    const old = snapshot(s, t + 46 * MIN);
+    const old = snapshot(s, t + 46 * MIN, ALL);
     expect(old.status?.map((it) => it.name)).toEqual(good?.map((it) => it.name));
     expect(old.status?.every((it) => it.state === 'unknown')).toBe(true);
     expect(old.notices).toEqual(['Lift status as of 10:01']);
-    expect(snapshot(s, t + 6 * HOUR + 1).status).toBeNull();
-    expect(snapshot(s, t + 6 * HOUR + 1).notices).toEqual(['Lift status unavailable']);
+    expect(snapshot(s, t + 6 * HOUR + 1, ALL).status).toBeNull();
+    expect(snapshot(s, t + 6 * HOUR + 1, ALL).notices).toEqual(['Lift status unavailable']);
   });
 
   test('a clock set back: everything due at once, the data held counts as stale', async () => {
@@ -353,7 +353,7 @@ describe('live engine', () => {
     expect(due(s, t + MIN, some)).toEqual([]);
     const back = t - 2 * HOUR;
     expect(due(s, back, some)).toEqual(['radar', 'weather-valley', 'weather-summit', 'facilities', 'parking', 'cloud-base']);
-    const snap = snapshot(s, back);
+    const snap = snapshot(s, back, ALL);
     for (const id of ['radar', 'weather-valley', 'weather-summit', 'facilities', 'parking', 'cloud-base'] as const) {
       expect(snap.ages[id].state, id).toBe('stale');
     }
@@ -364,15 +364,15 @@ describe('live engine', () => {
     // a cross-fade begun after the clock's time is not waited for: the newest data is drawn alone
     const r2 = await must(s, 'radar', radarBody(dryFrames(), t + 5 * MIN), t + 5 * MIN);
     const w2 = await withFreshWeather(r2, t + 5 * MIN);
-    expect(snapshot(w2, t + 5 * MIN).radarWeight).toBe(0);
-    expect(snapshot(w2, t + 5 * MIN).skyWeight).toBe(0);
-    expect(snapshot(w2, back).radarPrevious).toBeNull();
-    expect(snapshot(w2, back).radarWeight).toBe(1);
-    expect(snapshot(w2, back).skyFading).toEqual([]);
+    expect(snapshot(w2, t + 5 * MIN, ALL).radarWeight).toBe(0);
+    expect(snapshot(w2, t + 5 * MIN, ALL).skyWeight).toBe(0);
+    expect(snapshot(w2, back, ALL).radarPrevious).toBeNull();
+    expect(snapshot(w2, back, ALL).radarWeight).toBe(1);
+    expect(snapshot(w2, back, ALL).skyFading).toEqual([]);
     // fetched again at the new time: fresh and on its normal schedule from there
     const f = await must(s, 'facilities', makeResortHtml(LIFTS), back);
-    expect(snapshot(f, back).ages.facilities.state).toBe('fresh');
-    expect(snapshot(f, back).status?.filter((it) => it.state === 'open').length).toBe(4);
+    expect(snapshot(f, back, ALL).ages.facilities.state).toBe('fresh');
+    expect(snapshot(f, back, ALL).status?.filter((it) => it.state === 'open').length).toBe(4);
     expect(due(f, back + MIN, some)).not.toContain('facilities');
     expect(due(f, back + 15 * MIN - 1, some)).not.toContain('facilities');
     expect(due(f, back + 15 * MIN, some)).toContain('facilities');
@@ -443,7 +443,7 @@ describe('live engine', () => {
         const now = back + m * MIN;
         for (const id of due(s, now, ALL)) s = reject(mark ? started(s, id, now) : s, id, 'HTTP 503', now);
         if (m === 60) s = restoreLive(saveLive(s));
-        const snap = snapshot(s, now);
+        const snap = snapshot(s, now, ALL);
         expect(snap.ages.facilities.state, `minute ${m}`).not.toBe('fresh');
         expect(snap.status === null || snap.status.every((it) => it.state === 'unknown'), `minute ${m}`).toBe(true);
         expect(snap.parking === null || snap.parking.every((it) => it.state === 'unknown'), `minute ${m}`).toBe(true);
@@ -455,17 +455,17 @@ describe('live engine', () => {
     // a fetch that succeeds brings the page back, and once everything has, the clock notice goes
     const now = back + 181 * MIN;
     s = await must(s, 'facilities', makeResortHtml(LIFTS), now);
-    expect(snapshot(s, now).status?.filter((it) => it.state === 'open').length).toBe(4);
+    expect(snapshot(s, now, ALL).status?.filter((it) => it.state === 'open').length).toBe(4);
     s = await must(s, 'radar', radarBody(dryFrames(), now), now);
     s = await withFreshWeather(s, now);
     s = await must(s, 'cloud-base', CLOUD_BASE, now);
     s = await must(s, 'parking', makeResortHtml(PARKING), now);
     s = await must(s, 'satellite', { ...SAT_DAY, timeMs: now - 10 * MIN }, now);
-    expect(snapshot(s, now).notices).toEqual([]);
+    expect(snapshot(s, now, ALL).notices).toEqual([]);
     // a device clock behind the servers' time: new data from the future is stale, with the same one notice
     const ahead = await must(s, 'radar', radarBody(dryFrames(), now + HOUR), now + MIN);
-    expect(snapshot(ahead, now + MIN).ages.radar.state).toBe('stale');
-    expect(snapshot(ahead, now + MIN).notices).toEqual([NOTICES.clockDiffers]);
+    expect(snapshot(ahead, now + MIN, ALL).ages.radar.state).toBe('stale');
+    expect(snapshot(ahead, now + MIN, ALL).notices).toEqual([NOTICES.clockDiffers]);
   });
 
   test('a request in flight is not issued again until it settles or times out', async () => {
@@ -570,7 +570,7 @@ describe('live engine', () => {
     expect(late.radar).toBe(radar);
     expect(late.radarPrevious).toBeNull();
     expect(late.sources.radar).toMatchObject({ lastOkMs: t + 5 * MIN, failures: 0, lastError: '', dataMs: t });
-    expect(snapshot(late, t + 5 * MIN).ages.radar.ageMs).toBe(5 * MIN);
+    expect(snapshot(late, t + 5 * MIN, ALL).ages.radar.ageMs).toBe(5 * MIN);
     expect(due(late, t + 6 * MIN, ALL)).not.toContain('radar');
     // a weather answer observed two hours less far
     const oldRows = Array.from({ length: 40 }, (_, i) => row(floorHour(t) + (i - 22) * HOUR, { cloud_cover: 100 }));
@@ -593,7 +593,7 @@ describe('live engine', () => {
       expect(due(s, bad, ALL), String(bad)).toEqual([]);
       expect(isNight(bad)).toBe(false);
       for (const id of SOURCE_ORDER) expect(SOURCES[id].url(bad), `${id} ${bad}`).toMatch(/^https:\/\//);
-      const snap = snapshot(s, bad);
+      const snap = snapshot(s, bad, ALL);
       expect(snap.status).toBeNull();
       const inputs = busyInputs(snap, { area: 'garmisch-classic', freshSnowCm: 0 });
       expect(inputs.liftsTotal).toBe(0);
@@ -610,8 +610,8 @@ describe('live engine', () => {
     const { timeMs: _drop, ...untimed } = SAT_DAY;
     const s = await accept(emptyLive(), 'satellite', untimed, t);
     expect(s.sources.satellite.failures).toBe(0);
-    expect(snapshot(s, t).ages.satellite.state).toBe('stale');
-    expect(snapshot(s, t).satellite).toBeNull();
+    expect(snapshot(s, t, ALL).ages.satellite.state).toBe('stale');
+    expect(snapshot(s, t, ALL).satellite).toBeNull();
   });
 
   test('night schedule uses Berlin time', async () => {
@@ -653,7 +653,7 @@ describe('live engine', () => {
     let s = emptyLive();
     for (let t = start; t < start + 24 * HOUR; t += 10_000) {
       if (t % MIN === 0 && t >= start + 5 * MIN) {
-        const snap = snapshot(s, t);
+        const snap = snapshot(s, t, ALL);
         const at = new Date(t + HOUR).toISOString().slice(11, 16);
         for (const id of ['radar', 'weather-valley', 'weather-summit', 'cloud-base', 'facilities', 'parking'] as const) {
           expect(snap.ages[id].state, `${id} at ${at}`).toBe('fresh');
@@ -683,38 +683,45 @@ describe('live engine', () => {
     s = await must(s, 'facilities', makeResortHtml(LIFTS), t);
     s = await must(s, 'parking', makeResortHtml(PARKING), t);
     // 40 minutes later: the radar stale; the weather's observations (to 01:00 UTC) 8 hours old; lifts and parking fresh
-    const later = snapshot(s, t + 40 * MIN);
+    const later = snapshot(s, t + 40 * MIN, ALL);
     expect(later.notices).toEqual(['Rain radar is 40 minutes old', 'Weather report is 8 hours old']);
     expect(snapshot(s, t + 44 * MIN, { statusEnabled: false, satelliteEnabled: true }).notices)
       .toEqual(['Rain radar is 44 minutes old', 'Weather report is 8 hours old']);
     // a part that is unavailable comes before old ones
-    const gone = snapshot(s, t + 50 * MIN);
+    const gone = snapshot(s, t + 50 * MIN, ALL);
     expect(gone.notices).toEqual(['Rain radar unavailable', 'Weather report is 8 hours old', 'Lift status as of 10:01']);
     expect(snapshot(s, t + 50 * MIN, { statusEnabled: false, satelliteEnabled: false }).notices)
       .toEqual(['Rain radar unavailable', 'Weather report is 8 hours old']);
     // fresh: nothing to say; never tried: nothing either
-    expect(snapshot(s, t).notices).toEqual(['Weather report is 8 hours old']);
-    expect(snapshot(emptyLive(), t).notices).toEqual([]);
+    expect(snapshot(s, t, ALL).notices).toEqual(['Weather report is 8 hours old']);
+    expect(snapshot(emptyLive(), t, ALL).notices).toEqual([]);
+    // `show` must be given; a caller that forgets it anyway is shown nothing that can be switched off
+    // @ts-expect-error a call without `show` does not compile
+    const bare = snapshot(s, t);
+    expect([bare.status, bare.parking, bare.satellite, bare.lastStatus, bare.statusEnabled]).toEqual([null, null, null, null, false]);
+    expect(bare.notices).toEqual(['Weather report is 8 hours old']);
+    // @ts-expect-error neither does shownBusyness without it
+    expect(shownBusyness(null, s, t, { area: 'zugspitze', freshSnowCm: 0 }).estimate.liftSource).toBe('off');
   });
 
   test('credits list exactly the shown parts', async () => {
     const t = DAY;
-    expect(snapshot(emptyLive(), t).credits).toEqual([]);
+    expect(snapshot(emptyLive(), t, ALL).credits).toEqual([]);
     let s = await must(emptyLive(), 'radar', radarBody(dryFrames(), t), t);
-    expect(snapshot(s, t).credits).toEqual([WEATHER_CREDIT]);
+    expect(snapshot(s, t, ALL).credits).toEqual([WEATHER_CREDIT]);
     s = await must(s, 'cloud-base', CLOUD_BASE, t);
-    expect(snapshot(s, t).credits).toEqual([WEATHER_CREDIT]);           // no sky without the stations
+    expect(snapshot(s, t, ALL).credits).toEqual([WEATHER_CREDIT]);           // no sky without the stations
     s = await withWeather(s, t);
-    expect(snapshot(s, t).credits).toEqual([WEATHER_CREDIT, CLOUD_BASE_CREDIT]);
+    expect(snapshot(s, t, ALL).credits).toEqual([WEATHER_CREDIT, CLOUD_BASE_CREDIT]);
     s = await must(s, 'satellite', { ...SAT_DAY, timeMs: t - 10 * MIN }, t);
-    expect(snapshot(s, t).satellite).not.toBeNull();
-    expect(snapshot(s, t).credits).toEqual([WEATHER_CREDIT, CLOUD_BASE_CREDIT, SATELLITE_CREDIT]);
+    expect(snapshot(s, t, ALL).satellite).not.toBeNull();
+    expect(snapshot(s, t, ALL).credits).toEqual([WEATHER_CREDIT, CLOUD_BASE_CREDIT, SATELLITE_CREDIT]);
     expect(snapshot(s, t, { statusEnabled: true, satelliteEnabled: false }).credits).toEqual([WEATHER_CREDIT, CLOUD_BASE_CREDIT]);
     s = await must(s, 'parking', makeResortHtml(PARKING), t);
-    expect(snapshot(s, t).credits).toEqual([WEATHER_CREDIT, CLOUD_BASE_CREDIT, SATELLITE_CREDIT, STATUS_CREDIT]);
+    expect(snapshot(s, t, ALL).credits).toEqual([WEATHER_CREDIT, CLOUD_BASE_CREDIT, SATELLITE_CREDIT, STATUS_CREDIT]);
     expect(snapshot(s, t, { statusEnabled: false, satelliteEnabled: true }).credits).not.toContain(STATUS_CREDIT);
     // 46 minutes on: the radar and the picture are gone, the cloud base still shown with the sky
-    const later = snapshot(s, t + 46 * MIN);
+    const later = snapshot(s, t + 46 * MIN, ALL);
     expect(later.radar).toBeNull();
     expect(later.satellite).toBeNull();
     expect(later.credits).toEqual([WEATHER_CREDIT, CLOUD_BASE_CREDIT, STATUS_CREDIT]);
@@ -722,12 +729,12 @@ describe('live engine', () => {
 
   test('satellite: only a recent picture, only by day', async () => {
     let s = await must(emptyLive(), 'satellite', { ...SAT_DAY }, SAT_DAY.timeMs + 5 * MIN);
-    expect(snapshot(s, SAT_DAY.timeMs + 44 * MIN).satellite).not.toBeNull();
-    expect(snapshot(s, SAT_DAY.timeMs + 46 * MIN).satellite).toBeNull();
+    expect(snapshot(s, SAT_DAY.timeMs + 44 * MIN, ALL).satellite).not.toBeNull();
+    expect(snapshot(s, SAT_DAY.timeMs + 46 * MIN, ALL).satellite).toBeNull();
     // a day picture that is still recent after dark is not used
     s = await must(emptyLive(), 'satellite', { ...SAT_DAY, timeMs: Date.UTC(2026, 11, 4, 13, 30) }, Date.UTC(2026, 11, 4, 13, 35));
-    expect(snapshot(s, Date.UTC(2026, 11, 4, 14, 0)).satellite).not.toBeNull();
-    expect(snapshot(s, Date.UTC(2026, 11, 4, 14, 15)).satellite).toBeNull();     // 45 min old, but the sun is under 10°
+    expect(snapshot(s, Date.UTC(2026, 11, 4, 14, 0), ALL).satellite).not.toBeNull();
+    expect(snapshot(s, Date.UTC(2026, 11, 4, 14, 15), ALL).satellite).toBeNull();     // 45 min old, but the sun is under 10°
     // a night picture is refused
     const night = JSON.parse(readFileSync(join(FIXTURES, 'satellite-20261205T0115.json'), 'utf8')) as typeof SAT_DAY;
     const n = await accept(emptyLive(), 'satellite', night, night.timeMs + MIN);
@@ -754,15 +761,15 @@ describe('live engine', () => {
     expect(text).not.toMatch(/<html|status-list/);
     const back = restoreLive(text);
     // a restored state starts with its cross-fades complete; once they are over the snapshots are the same
-    expect(snapshot(s, t).skyFading.length).toBeGreaterThan(0);
-    expect(snapshot(back, t).skyFading).toEqual([]);
-    for (const at of [t + LIVE.fadeMs, t + 7 * MIN, t + 25 * MIN, t + 4 * HOUR]) expect(snapshot(back, at)).toEqual(snapshot(s, at));
+    expect(snapshot(s, t, ALL).skyFading.length).toBeGreaterThan(0);
+    expect(snapshot(back, t, ALL).skyFading).toEqual([]);
+    for (const at of [t + LIVE.fadeMs, t + 7 * MIN, t + 25 * MIN, t + 4 * HOUR]) expect(snapshot(back, at, ALL)).toEqual(snapshot(s, at, ALL));
     expect(due(back, t + 7 * MIN, ALL)).toEqual(due(s, t + 7 * MIN, ALL));
     expect(saveLive(back)).toBe(text);
     // the drift offset survives
     const sampler = createSampler();
-    const d1 = { ...sampler.cloudsAt(snapshot(s, t), t).driftValley };
-    const d2 = sampler.cloudsAt(snapshot(back, t), t).driftValley;
+    const d1 = { ...sampler.cloudsAt(snapshot(s, t, ALL), t).driftValley };
+    const d2 = sampler.cloudsAt(snapshot(back, t, ALL), t).driftValley;
     expect(d2.x).toBeCloseTo(d1.x, 6);
     expect(d2.z).toBeCloseTo(d1.z, 6);
 
@@ -783,18 +790,18 @@ describe('live engine', () => {
     const rows = hours.map((t) => row(t, { cloud_cover: t <= t0 ? 0 : 100 }));
     let s = await must(emptyLive(), 'weather-valley', weatherBody(rows, t0 + HOUR), t0 + 20 * MIN);
     s = await must(s, 'weather-summit', weatherBody(rows, t0 + HOUR), t0 + 20 * MIN);
-    const fresh = snapshot(s, t0 + 30 * MIN);
+    const fresh = snapshot(s, t0 + 30 * MIN, ALL);
     expect(fresh.sky?.amountSource).toBe('observed');
-    const later = snapshot(s, t0 + 4 * HOUR);
+    const later = snapshot(s, t0 + 4 * HOUR, ALL);
     expect(later.sky).not.toBeNull();
     expect(later.sky?.amountSource).toBe('forecast');
     expect(later.sky?.valleyCover).toBe(1);
     expect(later.notices).toEqual(['Weather report is 4 hours old']);
     expect(createSampler().cloudsAt(later, t0 + 4 * HOUR).amountSource).toBe('forecast');
-    expect(snapshot(s, t0 + 12 * HOUR + 1).sky).toBeNull();
+    expect(snapshot(s, t0 + 12 * HOUR + 1, ALL).sky).toBeNull();
     // one station gone or missing: no sky at all, rather than one built on a station's fallbacks
     const one = await must(emptyLive(), 'weather-valley', weatherBody(rows, t0 + HOUR), t0);
-    expect(snapshot(one, t0).sky).toBeNull();
+    expect(snapshot(one, t0, ALL).sky).toBeNull();
     // a response without a single observation is refused
     const none = await accept(emptyLive(), 'weather-valley', weatherBody(rows, -Infinity), t0);
     expect(none.sources['weather-valley'].lastError).toMatch(/observed/);
@@ -804,7 +811,7 @@ describe('live engine', () => {
     const t = DAY;
     const frames = Array.from({ length: 25 }, (_, k) => blob(5 + k, 20, 300));
     const s = await must(emptyLive(), 'radar', radarBody(frames, t), t);
-    const snap = snapshot(s, t);
+    const snap = snapshot(s, t, ALL);
     const radar = snap.radar as RadarSeries;
     const last = radar.timesMs[radar.timesMs.length - 1];
     const sampler = createSampler();
@@ -849,23 +856,23 @@ describe('live engine', () => {
     let s = await must(emptyLive(), 'radar', radarBody(first, t), t);
     const sampler = createSampler();
     const p = cellWorld(17, 20);
-    const before = sampler.precipAt(snapshot(s, t + 5 * MIN - 1), p.x, p.z, t + 5 * MIN - 1).rateMmH;
+    const before = sampler.precipAt(snapshot(s, t + 5 * MIN - 1, ALL), p.x, p.z, t + 5 * MIN - 1).rateMmH;
     s = await must(s, 'radar', radarBody(second, t + 5 * MIN), t + 5 * MIN);
     let prev = before;
     let maxStep = 0;
     for (let sec = 0; sec <= 120; sec++) {
       const now = t + 5 * MIN + sec * 1000;
-      const r = sampler.precipAt(snapshot(s, now), p.x, p.z, now).rateMmH;
+      const r = sampler.precipAt(snapshot(s, now, ALL), p.x, p.z, now).rateMmH;
       maxStep = Math.max(maxStep, Math.abs(r - prev));
       prev = r;
     }
     expect(before).toBeGreaterThan(40);
     expect(maxStep).toBeLessThan(before / 60);          // over 90 s, about 1/90 of the rate a second
     expect(prev).toBe(0);
-    expect(snapshot(s, t + 5 * MIN + LIVE.fadeMs).radarPrevious).toBeNull();
+    expect(snapshot(s, t + 5 * MIN + LIVE.fadeMs, ALL).radarPrevious).toBeNull();
     const out = new Float32Array(N), mid = new Float32Array(N);
-    sampler.precipFrame(snapshot(s, t + 5 * MIN + LIVE.fadeMs / 2), t + 5 * MIN + LIVE.fadeMs / 2, mid);
-    sampler.precipFrame(snapshot(s, t + 5 * MIN), t + 5 * MIN, out);
+    sampler.precipFrame(snapshot(s, t + 5 * MIN + LIVE.fadeMs / 2, ALL), t + 5 * MIN + LIVE.fadeMs / 2, mid);
+    sampler.precipFrame(snapshot(s, t + 5 * MIN, ALL), t + 5 * MIN, out);
     expect(mid[20 * COLS + 17]).toBeCloseTo(out[20 * COLS + 17] / 2, 3);
   });
 
@@ -873,7 +880,7 @@ describe('live engine', () => {
     let s = await withWeather(emptyLive());
     s = await must(s, 'cloud-base', CLOUD_BASE, NOW);
     const sampler = createSampler();
-    const snap = snapshot(s, NOW + LIVE.fadeMs);          // the cloud base's cross-fade over
+    const snap = snapshot(s, NOW + LIVE.fadeMs, ALL);          // the cloud base's cross-fade over
     expect(snap.skyFading).toEqual([]);
     const inp = snap.skyInputs!;
     const first = Date.parse(WEATHER.valley[0].timestamp), last = Date.parse(WEATHER.valley[WEATHER.valley.length - 1].timestamp);
@@ -907,7 +914,7 @@ describe('live engine', () => {
     const summitRows = fogRows.map((r) => ({ ...r, cloud_cover: 0, visibility: 50_000, dew_point: -20, sunshine: 60 }));
     let f = await must(emptyLive(), 'weather-valley', weatherBody(fogRows, t0 + 6 * HOUR), t0);
     f = await must(f, 'weather-summit', weatherBody(summitRows, t0 + 6 * HOUR), t0);
-    const fs = snapshot(f, t0);
+    const fs = snapshot(f, t0, ALL);
     const fogAt = (t: number): number => sampler.cloudsAt(fs, t).layers[0].fog;
     expect(skyAt(fs.skyInputs!, t0).layers[0].kind).toBe('fog');
     expect(skyAt(fs.skyInputs!, t0 + HOUR).layers[0].kind).toBe('low');
@@ -923,17 +930,17 @@ describe('live engine', () => {
       summit: WEATHER.summit.slice(6).map((r) => ({ ...r, wind_speed: (r.wind_speed ?? 0) + 20 })),
     };
     const at = NOW + 25 * MIN;
-    const before = { ...sampler.cloudsAt(snapshot(s, at), at).driftSummit };
-    const beforeV = { ...sampler.cloudsAt(snapshot(s, at), at).driftValley };
+    const before = { ...sampler.cloudsAt(snapshot(s, at, ALL), at).driftSummit };
+    const beforeV = { ...sampler.cloudsAt(snapshot(s, at, ALL), at).driftValley };
     const s2 = await withWeather(s, at, later);
-    const after = sampler.cloudsAt(snapshot(s2, at), at);
+    const after = sampler.cloudsAt(snapshot(s2, at, ALL), at);
     expect(after.driftSummit.x).toBeCloseTo(before.x, 6);
     expect(after.driftSummit.z).toBeCloseTo(before.z, 6);
     expect(after.driftValley.x).toBeCloseTo(beforeV.x, 6);
-    expect(driftAt(snapshot(s2, at).skyInputs!, SUMMIT.elev, at)).not.toEqual(driftAt(inp, SUMMIT.elev, at));
+    expect(driftAt(snapshot(s2, at, ALL).skyInputs!, SUMMIT.elev, at)).not.toEqual(driftAt(inp, SUMMIT.elev, at));
     // without a sky the sampler says so
-    expect(sampler.cloudsAt(snapshot(emptyLive(), at), at).available).toBe(false);
-    expect(sampler.cloudsAt(snapshot(emptyLive(), at), at).count).toBe(0);
+    expect(sampler.cloudsAt(snapshot(emptyLive(), at, ALL), at).available).toBe(false);
+    expect(sampler.cloudsAt(snapshot(emptyLive(), at, ALL), at).count).toBe(0);
   });
 
   test('a weather refetch is cross-faded in: no cloud value steps, drift continuous through the fade', async () => {
@@ -951,7 +958,7 @@ describe('live engine', () => {
     const stateAt = (t: number): LiveState => (t < t1 ? s : t < t1 + 2000 ? s1 : s2);
     const sampler = createSampler();
     const profile = (t: number): number[] => {
-      const c = sampler.cloudsAt(snapshot(stateAt(t), t), t);
+      const c = sampler.cloudsAt(snapshot(stateAt(t), t, ALL), t);
       const out = [c.valleyCover, c.summitCover, c.summitInCloud, c.seaOfFog];
       for (let h = 500; h <= 4000; h += 50) {
         let d = 0;
@@ -961,12 +968,12 @@ describe('live engine', () => {
       return out;
     };
     const drift = (t: number): { v: XZ; s: XZ; wind: number } => {
-      const c = sampler.cloudsAt(snapshot(stateAt(t), t), t);
+      const c = sampler.cloudsAt(snapshot(stateAt(t), t, ALL), t);
       return { v: { ...c.driftValley }, s: { ...c.driftSummit }, wind: Math.hypot(c.windValley.x, c.windValley.z) + Math.hypot(c.windSummit.x, c.windSummit.z) };
     };
-    expect(sampler.cloudsAt(snapshot(s, t1 - 1), t1 - 1).count).toBe(0);
+    expect(sampler.cloudsAt(snapshot(s, t1 - 1, ALL), t1 - 1).count).toBe(0);
     const end = t1 + 2000 + LIVE.fadeMs;
-    expect(sampler.cloudsAt(snapshot(s2, end), end).count).toBeGreaterThan(0);
+    expect(sampler.cloudsAt(snapshot(s2, end, ALL), end).count).toBeGreaterThan(0);
     expect(profile(end).slice(4).some((d) => d > 0.9)).toBe(true);        // a full deck at the end
     let biggest = 0;
     for (let t = t1 - 60_000; t <= end + 60_000; t += 10_000) {
@@ -985,7 +992,7 @@ describe('live engine', () => {
       expect(Math.hypot(q.v.x - p.v.x, q.v.z - p.v.z)).toBeLessThan(0.1);
     }
     // after the fade: the new inputs alone, as skyAt gives them
-    const after = snapshot(s2, end);
+    const after = snapshot(s2, end, ALL);
     expect(after.skyFading).toEqual([]);
     expect(sampler.cloudsAt(after, end).count).toBe(skyAt(after.skyInputs!, end).layers.length);
   });
@@ -1002,7 +1009,7 @@ describe('live engine', () => {
     const events: [number, unknown][] = [[t1, sky(100, -0.5, 300, 25)], [t1 + 40_000, sky(60, -3, 4000, 40)], [t1 + 70_000, sky(100, -0.2, 200, 5)]];
     const sampler = createSampler();
     const look = (st: LiveState, t: number): number[] => {
-      const c = sampler.cloudsAt(snapshot(st, t), t);
+      const c = sampler.cloudsAt(snapshot(st, t, ALL), t);
       const out = [c.valleyCover, c.summitCover, c.summitInCloud, c.seaOfFog];
       let sum = 0;
       for (let k = 0; k < c.count; k++) sum += c.layers[k].cover;
@@ -1016,14 +1023,14 @@ describe('live engine', () => {
     };
     // the valley's drift moves by the wind (the blend's own term aside: a few metres), never jumps
     const drift = (st: LiveState, t: number): { v: XZ; wind: number } => {
-      const c = sampler.cloudsAt(snapshot(st, t), t);
+      const c = sampler.cloudsAt(snapshot(st, t, ALL), t);
       return { v: { ...c.driftValley }, wind: Math.hypot(c.windValley.x, c.windValley.z) };
     };
     let prev = look(s, t1 - 5000), biggest = 0;
     let prevDrift = drift(s, t1 - 5000), driftJump = 0;
     for (let t = t1 - 4500; t <= t1 + 300_000; t += 500) {
       for (const [at, body] of events) if (at === t) s = await must(s, 'weather-valley', body, t);
-      expect(snapshot(s, t).skyFading.length).toBeLessThanOrEqual(LIVE.maxFadingSkies);
+      expect(snapshot(s, t, ALL).skyFading.length).toBeLessThanOrEqual(LIVE.maxFadingSkies);
       const cur = look(s, t);
       for (let k = 0; k < cur.length; k++) biggest = Math.max(biggest, Math.abs(cur[k] - prev[k]));
       prev = cur;
@@ -1042,12 +1049,12 @@ describe('live engine', () => {
     expect(driftJump).toBeLessThan(10);
     // in the end the newest sky alone, and a save keeps its drift
     const end = t1 + 300_000;
-    const snap = snapshot(s, end);
+    const snap = snapshot(s, end, ALL);
     expect(snap.skyFading).toEqual([]);
     expect(sampler.cloudsAt(snap, end).count).toBe(skyAt(snap.skyInputs!, end).layers.length);
-    expect(skyAt(snap.skyInputs!, end)).toEqual(skyAt(snapshot(restoreLive(saveLive(s)), end).skyInputs!, end));
+    expect(skyAt(snap.skyInputs!, end)).toEqual(skyAt(snapshot(restoreLive(saveLive(s)), end, ALL).skyInputs!, end));
     const d1 = { ...sampler.cloudsAt(snap, end).driftSummit }, v1 = { ...sampler.cloudsAt(snap, end).driftValley };
-    const restored = sampler.cloudsAt(snapshot(restoreLive(saveLive(s)), end), end);
+    const restored = sampler.cloudsAt(snapshot(restoreLive(saveLive(s)), end, ALL), end);
     expect(Math.hypot(restored.driftSummit.x - d1.x, restored.driftSummit.z - d1.z)).toBeLessThan(1e-6);
     expect(Math.hypot(restored.driftValley.x - v1.x, restored.driftValley.z - v1.z)).toBeLessThan(1e-6);
   });
@@ -1069,7 +1076,7 @@ describe('live engine', () => {
     const check = async (gaugeMm: number, frames: Uint16Array[]): Promise<LiveSnapshot['diagnostics']> => {
       let s = await must(emptyLive(), 'weather-valley', weatherBody(rows(gaugeMm), t + HOUR), t + 10 * MIN);
       s = await must(s, 'radar', radarBody(frames, t + 10 * MIN), t + 10 * MIN);
-      return snapshot(s, t + 10 * MIN).diagnostics;
+      return snapshot(s, t + 10 * MIN, ALL).diagnostics;
     };
     expect((await check(2, dryFrames())).radarStationMismatch).toBe(true);
     expect((await check(0, radarWet)).radarStationMismatch).toBe(true);
@@ -1080,13 +1087,13 @@ describe('live engine', () => {
     // the recorded real radar and weather: dry and dry
     let real = await withWeather(emptyLive());
     real = await must(real, 'radar', RADAR_REAL, NOW);
-    expect(snapshot(real, NOW).diagnostics.radarStationMismatch).toBe(false);
+    expect(snapshot(real, NOW, ALL).diagnostics.radarStationMismatch).toBe(false);
     // nothing to compare
-    expect(snapshot(await must(emptyLive(), 'radar', radarBody(dryFrames(), t), t), t).diagnostics.radarStationMismatch).toBeNull();
+    expect(snapshot(await must(emptyLive(), 'radar', radarBody(dryFrames(), t), t), t, ALL).diagnostics.radarStationMismatch).toBeNull();
     // only a diagnostic: the picture does not change
     let s = await must(emptyLive(), 'weather-valley', weatherBody(rows(2), t + HOUR), t + 10 * MIN);
     s = await must(s, 'radar', radarBody(dryFrames(), t + 10 * MIN), t + 10 * MIN);
-    expect(snapshot(s, t + 10 * MIN).radar?.maxRate).toBe(0);
+    expect(snapshot(s, t + 10 * MIN, ALL).radar?.maxRate).toBe(0);
   });
 
   test('busyness inputs: lifts, pistes, car parks once and only while running', async () => {
@@ -1095,7 +1102,7 @@ describe('live engine', () => {
     s = await must(s, 'radar', radarBody(dryFrames(), day), day);
     s = await must(s, 'facilities', makeResortHtml(LIFTS), day);
     s = await must(s, 'parking', makeResortHtml(PARKING), day);
-    const snap = snapshot(s, day);
+    const snap = snapshot(s, day, ALL);
     const gc = busyInputs(snap, { area: 'garmisch-classic', freshSnowCm: 0 });
     expect([gc.liftsOpen, gc.liftsTotal]).toEqual([2, 3]);
     expect([gc.pistesOpen, gc.pistesTotal]).toEqual([1, 2]);
@@ -1112,30 +1119,30 @@ describe('live engine', () => {
     // full car parks make a day busier, never quieter
     const free = await must(s, 'parking', makeResortHtml(PARKING.map((g) => ({ ...g, rows: g.rows.map((r) => ({ ...r, state: 'open' })) }))), day);
     expect(busyness(snap, { area: 'garmisch-classic', freshSnowCm: 0 }).load)
-      .toBeGreaterThanOrEqual(busyness(snapshot(free, day), { area: 'garmisch-classic', freshSnowCm: 0 }).load);
+      .toBeGreaterThanOrEqual(busyness(snapshot(free, day, ALL), { area: 'garmisch-classic', freshSnowCm: 0 }).load);
 
     // at night every lift is closed and the car parks say "belegt": not evidence of a full day
     const night = Date.UTC(2026, 11, 5, 22, 0);
     let n = await withWeather(emptyLive(), NOW);
     n = await must(n, 'facilities', makeResortHtml(NIGHT_LIFTS), night);
     n = await must(n, 'parking', makeResortHtml(PARKING), night);
-    const ni = busyInputs(snapshot(n, night), { area: 'garmisch-classic', freshSnowCm: 0 });
+    const ni = busyInputs(snapshot(n, night, ALL), { area: 'garmisch-classic', freshSnowCm: 0 });
     expect(ni.parkingTotal).toBe(0);
-    expect(busyness(snapshot(n, night), { area: 'garmisch-classic', freshSnowCm: 0 }).label).toBe('closed');
+    expect(busyness(snapshot(n, night, ALL), { area: 'garmisch-classic', freshSnowCm: 0 }).label).toBe('closed');
     // a lift open by its dot but outside its hours does not make the area run
     const late = Date.UTC(2026, 11, 5, 16, 30);         // 17:30 in Germany
     const l = await must(await must(emptyLive(), 'facilities', makeResortHtml(LIFTS), late), 'parking', makeResortHtml(PARKING), late);
-    expect(busyInputs(snapshot(l, late), { area: 'garmisch-classic', freshSnowCm: 0 }).parkingTotal).toBe(0);
+    expect(busyInputs(snapshot(l, late, ALL), { area: 'garmisch-classic', freshSnowCm: 0 }).parkingTotal).toBe(0);
 
     // stale status: unknown, never the old counts; no radar or weather: unknown weather
     // (the busyness has the old page's counts, said to be old: see the next test)
-    const old = busyInputs(snapshot(s, day + 46 * MIN), { area: 'garmisch-classic', freshSnowCm: NaN });
+    const old = busyInputs(snapshot(s, day + 46 * MIN, ALL), { area: 'garmisch-classic', freshSnowCm: NaN });
     expect(old).toMatchObject({ liftsOpen: 2, liftsTotal: 3, liftSource: 'old', liftsAgeMs: 46 * MIN, liftsUnavailable: false });
     expect(old.parkingTotal).toBe(0);
-    expect(snapshot(s, day + 46 * MIN).status?.every((it) => it.state === 'unknown')).toBe(true);
+    expect(snapshot(s, day + 46 * MIN, ALL).status?.every((it) => it.state === 'unknown')).toBe(true);
     expect(busyInputs(snap, { area: 'garmisch-classic', freshSnowCm: 0 }).liftSource).toBe('page');
     const bare = await must(emptyLive(), 'facilities', makeResortHtml(LIFTS), day);
-    const est = busyness(snapshot(bare, day), { area: 'garmisch-classic', freshSnowCm: NaN });
+    const est = busyness(snapshot(bare, day, ALL), { area: 'garmisch-classic', freshSnowCm: NaN });
     expect(est.missing).toEqual(expect.arrayContaining(['weather', 'car parks', 'fresh snow']));
     expect(Number.isFinite(est.load)).toBe(true);
   });
@@ -1318,10 +1325,10 @@ describe('live engine', () => {
     const s = await must(await withFreshWeather(emptyLive(), t), 'facilities', makeResortHtml(LIFTS), t);
     // the page turns stale 45 minutes and 1 ms after it arrived: at the mark it is fresh, at the call it is not
     const late = t + SOURCES.facilities.staleMs + 30_000;
-    expect(busyness(snapshot(s, late), zug).liftSource).toBe('old');
+    expect(busyness(snapshot(s, late, ALL), zug).liftSource).toBe('old');
     const b = shownBusyness(null, s, late, zug, ALL);
     expect([b.estimate.liftSource, b.uncertain]).toEqual(['page', false]);
-    expect(b.estimate).toEqual(busyness(snapshot(s, t + SOURCES.facilities.staleMs), zug));
+    expect(b.estimate).toEqual(busyness(snapshot(s, t + SOURCES.facilities.staleMs, ALL), zug));
   });
 
   test('level, label and reasons are shown together, from the estimate whose level is shown', async () => {
@@ -1339,13 +1346,13 @@ describe('live engine', () => {
     let s = await withFreshWeather(emptyLive(), t);
     s = await must(s, 'facilities', makeResortHtml(LIFTS), t);
     const ctx = { area: 'garmisch-classic' as const, freshSnowCm: 0 };
-    const b = shownBusyness(null, s, t + 25_000, ctx);
+    const b = shownBusyness(null, s, t + 25_000, ctx, ALL);
     const mark = Math.floor((t + 25_000) / MIN) * MIN;                 // worked out as of the whole minute
-    expect(b.estimate).toEqual(busyness(snapshot(s, mark), ctx));
+    expect(b.estimate).toEqual(busyness(snapshot(s, mark, ALL), ctx));
     expect(b.label).toBe(b.estimate.label);
     expect(b.reasons).toEqual(b.estimate.reasons);
-    expect(shownBusyness(b, s, t + 50_000, ctx)).toBe(b);
-    expect(shownBusyness(b, s, NaN, ctx)).toBe(b);
+    expect(shownBusyness(b, s, t + 50_000, ctx, ALL)).toBe(b);
+    expect(shownBusyness(b, s, NaN, ctx, ALL)).toBe(b);
     // switched off, the status is not used
     const off = shownBusyness(null, s, t, ctx, { statusEnabled: false, satelliteEnabled: false });
     expect(off.estimate).toEqual(busyness(snapshot(s, Math.floor(t / MIN) * MIN, { statusEnabled: false, satelliteEnabled: false }), ctx));

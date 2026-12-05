@@ -223,12 +223,12 @@ function step(prev: BusyHold, est: BusyEstimate, m: number): BusyHold {
  * then follows the data as holdBusyness says, whatever the second of the call.
  */
 export function shownBusyness(prev: BusyHold | null, state: LiveState, nowMs: number, ctx: AreaContext,
-  show?: ShowOptions): BusyHold {
+  show: ShowOptions): BusyHold {
   if (prev && prev.minute !== null && (!isValidTime(nowMs) || Math.floor(nowMs / MIN) === prev.minute)) return prev;
   return holdBusyness(prev, busynessAt(state, ctx, show), nowMs);
 }
 
 /** The area's estimate as of a whole minute (ms), from the snapshot of `state` then, as shownBusyness works it out. */
-export function busynessAt(state: LiveState, ctx: AreaContext, show?: ShowOptions): (minuteMs: number) => BusyEstimate {
+export function busynessAt(state: LiveState, ctx: AreaContext, show: ShowOptions): (minuteMs: number) => BusyEstimate {
   return (minuteMs) => busyness(snapshot(state, minuteMs, show), ctx);
 }

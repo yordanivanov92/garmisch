@@ -631,8 +631,10 @@ export interface LiveSnapshot {
   diagnostics: { radarStationMismatch: boolean | null; radarStationNote: string };
 }
 
-/** What the user has switched on; parts switched off are neither shown nor mentioned. Default: everything on. */
+/** What the user has switched on; parts switched off are neither shown nor mentioned. Always passed: there is no
+ *  default (a JavaScript caller that leaves it out is shown neither). */
 export interface ShowOptions { statusEnabled: boolean; satelliteEnabled: boolean }
+const SHOW_NOTHING: ShowOptions = Object.freeze({ statusEnabled: false, satelliteEnabled: false });
 
 /**
  * Age of a part. Data timed more than LIVE.clockAheadMs after `nowMs`, and all data while the clock is seen to have
@@ -666,9 +668,10 @@ const unavailable = (state: LiveState, id: SourceId, a: PartAge): boolean =>
 
 /**
  * Everything the app shows at `nowMs`: each part with its age (null when gone or never arrived), notices and credits.
- * Never throws.
+ * `options`: what the user has switched on (required). Never throws.
  */
-export function snapshot(state: LiveState, nowMs: number, show: ShowOptions = { statusEnabled: true, satelliteEnabled: true }): LiveSnapshot {
+export function snapshot(state: LiveState, nowMs: number, options: ShowOptions): LiveSnapshot {
+  const show = options ?? SHOW_NOTHING;
   const clockBack = isValidTime(nowMs) && clockMovedBack(state, nowMs);
   const ages = {} as Record<SourceId, PartAge>;
   for (const id of SOURCE_ORDER) ages[id] = partAge(state, id, nowMs, clockBack);

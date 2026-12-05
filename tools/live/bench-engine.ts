@@ -45,12 +45,12 @@ async function main(): Promise<void> {
   let s = await accept(emptyLive(), 'weather-valley', weather(W.valley), now);
   s = await accept(s, 'weather-summit', weather(W.summit), now);
   s = await accept(s, 'radar', { radar: Array.from({ length: 25 }, (_, k) => ({ timestamp: iso(t0 + k * 300_000), source: `RADARCOMP::RV::${iso(t0 + Math.min(k, 12) * 300_000)}`, precipitation_5: frame(k) })) }, now);
-  const snap = snapshot(s, now);
+  const snap = snapshot(s, now, { statusEnabled: true, satelliteEnabled: true });
   // a third of the way through the cross-fades after a refetch of the radar and of both stations
   let f = await accept(s, 'radar', { radar: Array.from({ length: 25 }, (_, k) => ({ timestamp: iso(t0 + k * 300_000), source: `RADARCOMP::RV::${iso(t0 + Math.min(k, 12) * 300_000)}`, precipitation_5: frame(k + 1) })) }, now + 30_000);
   f = await accept(f, 'weather-valley', weather(W.valley.slice(1)), now + 30_000);
   f = await accept(f, 'weather-summit', weather(W.summit.slice(1)), now + 30_000);
-  const fading = snapshot(f, now + 60_000);
+  const fading = snapshot(f, now + 60_000, { statusEnabled: true, satelliteEnabled: true });
   if (!fading.radarPrevious || fading.skyFading.length === 0) throw new Error('no cross-fade to measure');
   const sampler = createSampler();
   const out = new Float32Array(N);
