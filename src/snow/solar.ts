@@ -22,11 +22,10 @@ export function sunAt(hourStartMs: number): Sun {
 }
 
 // Clear-sky direct light on a horizontal surface, 1361·((1 − a·h)·τ + a·h)·sin(elevation) with τ = b^(m^c), is linear
-// in the height h: base + perM·h. Base, perM and sin(elevation) depend on the sun's elevation only; they are kept for
-// the last elevation asked (every cell of an hour shares one sun), so a cell costs no pow or sin. This is a cache of a
-// pure function: results do not depend on the order of calls.
+// in the height h: base + perM·h. Base and perM depend on the sun's elevation only; they are kept for the last elevation
+// asked (every cell of an hour shares one sun), so a cell costs no pow or sin. This is a cache of a pure function:
+// results do not depend on the order of calls.
 let cachedElevation = NaN;
-let cachedSin = 0;
 let cachedBase = 0;
 let cachedPerM = 0;
 
@@ -36,7 +35,6 @@ function clearSkyAt(elevationRad: number): void {
   const sin = Math.sin(elevationRad);
   const airMass = 1 / Math.sin(Math.max(elevationRad, P.airMassMinElevation));
   const tau = P.clearSkyTransmittance ** (airMass ** P.clearSkyAirMassExp);
-  cachedSin = sin;
   cachedBase = P.solarConstant * tau * sin;
   cachedPerM = P.solarConstant * (1 - tau) * (P.clearSkyHeightGain / 1000) * sin;
   cachedElevation = elevationRad;
@@ -47,6 +45,16 @@ function directHorizontal(elevationRad: number, heightM: number): number {
   if (!(elevationRad > 0)) return 0;
   clearSkyAt(elevationRad);
   return cachedBase + cachedPerM * heightM;
+}
+
+/**
+ * Clear-sky direct light on a horizontal surface as the line in height it is: base + perM·height (W/m², height in m);
+ * both 0 with the sun at or below the true horizon.
+ */
+export function directHorizontalLine(elevationRad: number): { base: number; perM: number } {
+  if (!(elevationRad > 0)) return { base: 0, perM: 0 };
+  clearSkyAt(elevationRad);
+  return { base: cachedBase, perM: cachedPerM };
 }
 
 /** Clear-sky light on a horizontal surface at `heightM` (W/m²): direct, and diffuse = 12% of it. Nothing with the sun down. */
@@ -75,18 +83,29 @@ export function lightOnCell(g: SnowGrid, i: number, sun: Sun, k: number): number
   const global = kk * (cachedBase + cachedPerM * g.elev[i]) * (1 + P.clearSkyDiffuseShare);
   const d = Math.min(1, Math.max(P.diffuseShareMin, P.diffuseShareA - P.diffuseShareB * kk));
   let light = d * global * g.skyView[i];
+  const gain = directGain(g, i, sun);
+  if (gain > 0) light += (1 - d) * global * gain;
+  return light;
+}
 
+/**
+ * Direct light on cell i in the open over direct light on flat open ground at its height, the sun at `sun`: 0 with the
+ * sun at or below the cell's horizon in its direction (linear between sectors) or behind its slope, else
+ * min(n·s / sin(elevation), P.slopeGainMax). Flat ground with a clear horizon gets exactly 1. The geometry of
+ * lightOnCell's direct light. Allocates nothing.
+ */
+export function directGain(g: SnowGrid, i: number, sun: Sun): number {
+  if (!(sun.elevation > 0)) return 0;
   const p = sun.azimuth / SECTOR;
   const lo = Math.floor(p);
   const f = p - lo;
   const k0 = ((lo % SECTORS) + SECTORS) % SECTORS;
   const k1 = k0 === SECTORS - 1 ? 0 : k0 + 1;
   const horizon = g.horizon[i * SECTORS + k0] * (1 - f) + g.horizon[i * SECTORS + k1] * f;
-  if (sun.elevation > horizon) {
-    const facing = g.nx[i] * sun.x + g.ny[i] * sun.y + g.nz[i] * sun.z;
-    if (facing > 0) light += (1 - d) * global * Math.min(facing / cachedSin, P.slopeGainMax);
-  }
-  return light;
+  if (!(sun.elevation > horizon)) return 0;
+  const facing = g.nx[i] * sun.x + g.ny[i] * sun.y + g.nz[i] * sun.z;
+  // sun.y is sin(elevation) (sky/sun.ts direction), the same number lightOnCell's cache holds.
+  return facing > 0 ? Math.min(facing / sun.y, P.slopeGainMax) : 0;
 }
 
 /**

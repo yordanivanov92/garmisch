@@ -166,6 +166,10 @@ export const P = Object.freeze({
   snowmakingMaxSwe: 250,
   /** Density (kg/m³) of machine snow. Plan, Task 3. */
   snowmakingRho: 450,
+  /** Snow guns run only while the sun is below this elevation (degrees) at mid-hour, seen from the map centre. Stage 3B, Task 1. */
+  snowmakingMaxSunDeg: -3,
+  /** … and only in hours with less valley precipitation (mm) than this. Stage 3B, Task 1. */
+  snowmakingMaxPrecipMm: 0.1,
   /** Time constant (h) of the decay of `fresh`, the recent snowfall. Plan, Task 3. */
   freshTauH: 48,
   /**

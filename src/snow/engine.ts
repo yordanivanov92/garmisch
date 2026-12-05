@@ -418,9 +418,24 @@ export class SnowEngine {
    * time. Times before the computed hour, and times beyond the end of the forcing, are dropped: the result is then
    * shorter than `timesMs`. Throws RangeError for times not ascending, ForcingRangeError (a DataError) when the forcing
    * does not reach back to the computed hour, and DataError when it is malformed or holds a value that is not a number
-   * in the hours to run.
+   * in the hours to run. Each SnowFields has arrays of its own (about 2 MB on the 512 × 640 grid): for many times, use
+   * forecastEach.
    */
   forecast(forcing: Forcing, timesMs: number[]): SnowFields[] {
+    const out: SnowFields[] = [];
+    this.forecastEach(forcing, timesMs, (f) => {
+      out.push({ ...f, depthMm: f.depthMm.slice(), pisteDepthMm: f.pisteDepthMm.slice(), sweMm: f.sweMm.slice(),
+        pisteSweMm: f.pisteSweMm.slice(), freshMm: f.freshMm.slice() });
+    });
+    return out;
+  }
+
+  /**
+   * Like forecast(), but hands each time's fields to `each` and reuses one SnowFields object: copy what you keep. `index`
+   * is the time's place in `timesMs`; the times forecast() drops are not handed over. The checks (and what they throw)
+   * are forecast()'s, all made before the first call of `each`; the engine does not change.
+   */
+  forecastEach(forcing: Forcing, timesMs: number[], each: (fields: SnowFields, index: number) => void): void {
     checkForcing(forcing);
     for (let k = 0; k < timesMs.length; k++) {
       if (!Number.isFinite(timesMs[k]) || (k > 0 && timesMs[k] < timesMs[k - 1])) {
@@ -434,17 +449,17 @@ export class SnowEngine {
       if (forcing.t0 > cu) throw new ForcingRangeError(cu, forcing.t0);
       checkForcingValues(forcing, cu, last);
     }
-    const out: SnowFields[] = [];
     let s: SnowState | null = null;
-    for (const t of timesMs) {
-      const hour = floorHour(t);
+    let fields: SnowFields | null = null;
+    for (let k = 0; k < timesMs.length; k++) {
+      const hour = floorHour(timesMs[k]);
       if (hour < cu) continue;
       if (hour > end) break;
       s ??= cloneState(this.core.s);
       if (hour > s.hour) advance(this.grid, forcing, s, hour);
-      out.push(this.fields(s));
+      fields = this.fields(s, fields ?? undefined);
+      each(fields, k);
     }
-    return out;
   }
 
   /** Snow depth (m) at world point (x, z) at the computed hour, of its cell's piste layer if `onPiste` and the cell has piste; 0 outside the grid. */
@@ -668,14 +683,14 @@ export class SnowEngine {
     };
   }
 
-  private fields(s: SnowState): SnowFields {
+  /** The fields of `s`: new, or written into `into` (every value of it) and returned. */
+  private fields(s: SnowState, into?: SnowFields): SnowFields {
     const g = this.grid;
     const n = g.w * g.h;
-    const depthMm = new Uint16Array(n);
-    const pisteDepthMm = new Uint16Array(n);
-    const sweMm = new Uint16Array(n);
-    const pisteSweMm = new Uint16Array(n);
-    const freshMm = new Uint16Array(n);
+    const out = into ?? { at: 0, w: g.w, h: g.h, depthMm: new Uint16Array(n), pisteDepthMm: new Uint16Array(n),
+      sweMm: new Uint16Array(n), pisteSweMm: new Uint16Array(n), freshMm: new Uint16Array(n) };
+    out.at = s.hour;
+    const { depthMm, pisteDepthMm, sweMm, pisteSweMm, freshMm } = out;
     const lo = P.freshTraceFromMm;
     const span = P.freshTraceToMm - P.freshTraceFromMm;
     for (let i = 0; i < n; i++) {
@@ -687,9 +702,11 @@ export class SnowEngine {
       if (fresh > lo) {
         const t = Math.min(1, (fresh - lo) / span);
         freshMm[i] = Math.min(CAP_MM, Math.round(fresh * t * t * (3 - 2 * t)));
+      } else {
+        freshMm[i] = 0;
       }
     }
-    return { at: s.hour, w: g.w, h: g.h, depthMm, pisteDepthMm, sweMm, pisteSweMm, freshMm };
+    return out;
   }
 }
 

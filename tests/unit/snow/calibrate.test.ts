@@ -1,12 +1,14 @@
 import { expect, test } from 'vitest';
 import { DataError } from '../../../src/data/load';
 import { applyCorrection, correctionAt, correctionFor, replayHorizonH, type Correction } from '../../../src/snow/calibrate';
-import { SECTORS, flatPoint, type SnowGrid } from '../../../src/snow/grid';
+import { SECTORS, buildSnowGrid, flatPoint, type SnowGrid } from '../../../src/snow/grid';
 import { advance, newState, type SnowState } from '../../../src/snow/model';
 import { STATIONS, type Reading } from '../../../src/snow/observations';
 import { P } from '../../../src/snow/params';
 import { steepCapM, type Cell } from '../../../src/snow/point';
+import type { Forcing } from '../../../src/snow/weather';
 import { recordedSeason } from '../../../tools/snow/validate';
+import { synthetic } from './synthetic';
 
 const HOUR = 3_600_000;
 const T = Date.parse('2026-12-01T06:00:00Z');
@@ -457,4 +459,120 @@ test('machine-made and groomed piste snow is not scaled by a station', () => {
   expect(correctionAt(removal, 800).addMm).toBeLessThan(-5);
   expect(Array.from(sr.sweP)).toEqual([200, 200, 195]);
   expect(sr.swe[2]).toBe(0);
+});
+
+// ---------------------------------------------------------------------------------------------- exposure
+
+/**
+ * A ridge running east–west, 30° on both sides, its foot at 719 m (the height of Garmisch's station), on a plain at
+ * 719 m: 40 × 40 snow cells. Three cells as buildSnowGrid makes them: open flat ground south of the ridge, and one cell
+ * on each flank two cells above its foot (777 m), whose 3 × 3 plane fit lies wholly on the flank.
+ */
+const TAN30 = Math.tan(30 * DEG);
+const ridge = buildSnowGrid(synthetic(160, 160, (_x, z) => 719 + TAN30 * Math.max(0, 400 - Math.abs(z))));
+const cellOf = (z: number) => ((z + 780) / 40) * ridge.w + 20;
+const [FLAT, SOUTH, NORTH] = [cellOf(740), cellOf(300), cellOf(-300)];
+const SPRING = Date.parse('2027-04-12T06:00:00Z');
+/** The station point at 06 UTC: bare, whatever the reading. */
+const bare = model({ '01550': [0, 0] });
+/** Garmisch's daily reading at `at`. */
+const garmisch = (depthCm: number, at = SPRING): Reading => ({ ...reading('01550', depthCm), at });
+
+test('the ridge has the cells the exposure tests need', () => {
+  expect(ridge.elev[FLAT]).toBeCloseTo(719, 0);
+  for (const i of [SOUTH, NORTH]) {
+    expect(ridge.elev[i]).toBeCloseTo(719 + 100 * TAN30, 0);
+    expect(ridge.slope[i] / DEG).toBeCloseTo(30, 0);
+  }
+  expect(ridge.slope[FLAT]).toBe(0);
+  expect(ridge.nz[SOUTH]).toBeGreaterThan(0.45);                                     // facing south (+z)
+  expect(ridge.nz[NORTH]).toBeLessThan(-0.45);
+});
+
+test('a positive correction leaves a bare sunny slope bare', () => {
+  // All three bare, no snowfall in the last 48 h; Garmisch reads 10 cm against a bare model point.
+  const c = correctionFor([garmisch(10)], bare, SPRING) as Correction;
+  expect(c.points[0].addMm).toBeCloseTo(0.1 * P.correctAddRho, 9);
+  const s = newState(ridge, SPRING);
+  applyCorrection(ridge, s, c);
+  expect(s.swe[FLAT]).toBeCloseTo(c.points[0].addMm, 3);
+  expect(s.swe[NORTH]).toBeGreaterThan(0);
+  expect(s.swe[SOUTH]).toBe(0);
+  expectSane(s);
+  // A piste on the sunny slope: bare, it stays bare; with groomed snow on bare natural ground, only the piste gains.
+  const withPiste: SnowGrid = { ...ridge, piste: ridge.piste.slice() };
+  withPiste.piste[SOUTH] = 1;
+  const p = newState(withPiste, SPRING);
+  applyCorrection(withPiste, p, c);
+  expect([p.swe[SOUTH], p.sweP[SOUTH]]).toEqual([0, 0]);
+  p.sweP[SOUTH] = 100;
+  p.rhoP[SOUTH] = 500;
+  applyCorrection(withPiste, p, c);
+  expect(p.swe[SOUTH]).toBe(0);
+  expect(p.sweP[SOUTH]).toBeGreaterThan(115);
+});
+
+test('a positive correction reaches a bare sunny slope after fresh snowfall', () => {
+  const c = correctionFor([garmisch(10)], bare, SPRING) as Correction;
+  const s = newState(ridge, SPRING);
+  s.fresh[SOUTH] = 5;                                                                 // 5 cm of new snow, at 100 kg/m³
+  applyCorrection(ridge, s, c);
+  expect(s.swe[SOUTH]).toBeGreaterThan(0);
+  expect(s.swe[SOUTH]).toBeCloseTo(s.swe[NORTH], 3);                                  // the same height: the same snow
+  // A trace of new snow, too little to show, is not new snow.
+  const t = newState(ridge, SPRING);
+  t.fresh[SOUTH] = 0.5 * (P.freshTraceFromMm * P.freshShowRho) / 1000;
+  applyCorrection(ridge, t, c);
+  expect(t.swe[SOUTH]).toBe(0);
+  // A sunny slope that still has snow gets the addition; a removal takes from it as from any other.
+  const u = newState(ridge, SPRING);
+  u.swe[SOUTH] = 10;
+  u.rho[SOUTH] = 300;
+  applyCorrection(ridge, u, c);
+  expect(u.swe[SOUTH]).toBeCloseTo(10 + (1 - 58 / P.correctFadeM) * c.points[0].addMm, 0);
+  const off = correctionFor([garmisch(0)], model({ '01550': [10, 0.04] }), SPRING) as Correction;
+  const v = newState(ridge, SPRING);
+  v.swe.fill(10);
+  v.rho.fill(250);
+  applyCorrection(ridge, v, off);
+  expect(v.swe[SOUTH]).toBeLessThan(10);
+  expect(v.swe[SOUTH]).toBeCloseTo(v.swe[NORTH], 3);
+});
+
+test('no daily white flash in a melt-out', () => {
+  // Five clear spring days, +8 °C by day and a light frost at night; each morning at 06 UTC Garmisch reads 8 cm while
+  // the model point is bare. The last thin snow melts on the morning of the first day, before the next reading.
+  const t0 = Date.parse('2027-04-11T07:00:00Z');
+  const day2 = Date.parse('2027-04-12T00:00:00Z');
+  const n = (day2 - t0) / HOUR + 4 * 24;
+  const f = (): Float32Array => new Float32Array(n);
+  const forcing: Forcing = { t0, n, tV: f(), tS: f(), rhV: f().fill(0.6), rhS: f().fill(0.6), precipV: f(), cloudV: f(),
+    cloudS: f(), solarS: f().fill(NaN), windS: f().fill(3), filled: new Uint8Array(n), observedUntil: t0 + n * HOUR };
+  for (let k = 0; k < n; k++) {
+    const h = new Date(t0 + k * HOUR).getUTCHours();
+    forcing.tV[k] = forcing.tS[k] = h >= 7 && h < 17 ? 8 : -1;
+  }
+  const s = newState(ridge, t0);
+  s.swe.fill(3);
+  s.rho.fill(350);
+  s.albedo.fill(0.6);
+  const south: { at: number; swe: number }[] = [];
+  let corrections = 0;
+  let flatMost = 0;
+  for (let k = 0; k < n; k++) {
+    advance(ridge, forcing, s, t0 + (k + 1) * HOUR);
+    if (new Date(s.hour).getUTCHours() === 6) {
+      applyCorrection(ridge, s, correctionFor([garmisch(8, s.hour)], bare, s.hour) as Correction);
+      corrections++;
+    }
+    south.push({ at: s.hour, swe: s.swe[SOUTH] });
+    flatMost = Math.max(flatMost, s.swe[FLAT]);
+  }
+  expectSane(s);
+  expect(corrections).toBe(4);
+  expect(south.find((x) => x.swe === 0)?.at).toBeLessThan(day2);                     // melted out on the first day
+  expect(flatMost).toBeGreaterThan(10);                                               // the corrections were applied
+  const days2to5 = south.filter((x) => x.at >= day2 && x.at < day2 + 4 * 24 * HOUR);
+  expect(days2to5.length).toBe(4 * 24);
+  for (const x of days2to5) expect(x.swe, new Date(x.at).toISOString()).toBe(0);
 });
