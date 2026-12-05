@@ -245,17 +245,19 @@ export class App {
   /**
    * Whole-frame figures for the last frame, shadow pass and post-processing included; parts: the triangles each part of
    * the scene asked for, both passes (buildings and lifts are not drawn yet). renders: frames drawn so far; loop: whether
-   * every animation frame is drawn (diagnostics shown) or only those something asks for.
+   * every animation frame is drawn (diagnostics shown) or only those something asks for; textures: those held on the
+   * graphics chip.
    */
   stats(): { triangles: number; calls: number; pixels: number; fps: number; gpu: string; quality: Quality; post: PostPath | null;
     parts: { terrain: number; trees: number; buildings: number; lifts: number };
-    trees: number; renders: number; loop: 'continuous' | 'on demand' } {
+    trees: number; renders: number; loop: 'continuous' | 'on demand'; textures: number } {
     const { render } = this.renderer.info;
     const c = this.renderer.domElement;
     return { triangles: render.triangles, calls: render.calls, pixels: c.width * c.height, fps: this.frameTimes.length,
       gpu: this.gpu, quality: this.level, post: this.post?.path ?? null,
       parts: { terrain: this.parts.terrain, trees: this.parts.trees, buildings: 0, lifts: 0 },
-      trees: this.lastTrees, renders: this.renders, loop: this.continuous ? 'continuous' : 'on demand' };
+      trees: this.lastTrees, renders: this.renders, loop: this.continuous ? 'continuous' : 'on demand',
+      textures: this.renderer.info.memory.textures };
   }
 
   /**
@@ -408,8 +410,9 @@ export class App {
 
 /**
  * Whether the frame loop draws another frame after this one: always while continuous (diagnostics
- * shown); otherwise while tile work is pending (not settled), the trees are fading (busy) or a
- * flight or glide moves the camera. Anything else that changes the picture asks for a frame itself.
+ * shown); otherwise while tile work is pending (not settled), the trees or the terrain are fading
+ * or a terrain tile is loading (busy; see TerrainRenderer.isSettled), or a flight or glide moves
+ * the camera. Anything else that changes the picture asks for a frame itself.
  */
 export function wantsNextFrame(s: { continuous: boolean; settled: boolean; busy: boolean; moving: boolean }): boolean {
   return s.continuous || !s.settled || s.busy || s.moving;

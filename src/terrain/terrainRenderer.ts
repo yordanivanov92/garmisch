@@ -162,6 +162,17 @@ export function planTerrain(input: PlanInput): TerrainPlan {
   };
 }
 
+/**
+ * Whether the picture of this plan still changes with time alone, with the camera standing still: the loop must draw
+ * on until it does not. Every selected node counts, not only those drawn: a node just outside the view fading in holds
+ * its drawn neighbour's edge at the coarser level (exactly 1 at birth) and blocks that neighbour's split, so its fade
+ * changes what is on screen.
+ */
+export function planChanging(plan: TerrainPlan, now: number): boolean {
+  return plan.main.nodes.some((n) => n.bornAt !== BORN_SETTLED && now - n.bornAt < FADE_SECONDS)
+    || plan.drawn.some((n) => n.edgeMorph.some((e) => e > 0 && e < 1) || n.cornerMorph.some((e) => e > 0 && e < 1));
+}
+
 // ---------------------------------------------------------------------------------------------- geometry
 
 /**
@@ -386,14 +397,15 @@ export class TerrainRenderer {
     }
   }
 
-  /**
-   * Selects and lays out the nodes for this frame: both passes, from the camera (and the shadow camera's frustum, if
-   * given). now: seconds, on a clock that only moves forward. Returns the triangles of both passes and the nodes drawn.
-   */
+  /** The finest level's range: the quality's, scaled for tests by lodScale. */
   private get lodD0(): number {
     return QUALITY[this.quality].lodD0 * this.lodScale;
   }
 
+  /**
+   * Selects and lays out the nodes for this frame: both passes, from the camera (and the shadow camera's frustum, if
+   * given). now: seconds, on a clock that only moves forward. Returns the triangles of both passes and the nodes drawn.
+   */
   update(camera: Camera, shadowCamera: OrthographicCamera | null, now: number): { triangles: number; nodes: number } {
     camera.updateMatrixWorld();
     if (shadowCamera) {
@@ -421,9 +433,7 @@ export class TerrainRenderer {
     this.casterAttrs = this.layout(this.casterMesh, this.casterAttrs, plan.casters, SHADOW_GRID, ranges);
     this.casterMesh.visible = shadowCamera !== null && plan.casters.length > 0;
 
-    const fading = plan.drawn.some((n) => n.bornAt !== BORN_SETTLED && now - n.bornAt < FADE_SECONDS)
-      || plan.drawn.some((n) => n.edgeMorph.some((e) => e > 0 && e < 1) || n.cornerMorph.some((e) => e > 0 && e < 1));
-    this.settled = this.cache.idle() && !fading;
+    this.settled = this.cache.idle() && !planChanging(plan, now);
     if (this.settled) for (const w of this.waiters.splice(0)) w();
     return { triangles: plan.triangles + plan.shadowTriangles, nodes: plan.drawn.length };
   }

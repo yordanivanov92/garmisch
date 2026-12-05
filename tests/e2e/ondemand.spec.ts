@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
+import { QUALITY } from '../../src/quality';
 import { centre, consoleErrors, open, setHidden, touchscreen } from './helpers';
 
 // The live loop draws only when something changed: an idle map on the table must not keep the
@@ -128,25 +129,33 @@ test('the last frame drawn after a flick and its glide is the settled picture', 
 });
 
 // The terrain keeps its tiles in a fixed number of texture layers per quality (TileCache): what a
-// pan leaves behind is evicted as new tiles need the room, so nothing grows past the cap and there
-// is nothing to release at rest.
-test('after a pan over the whole map, the map at rest keeps no more terrain than its layers, without drawing', async ({ page }) => {
+// pan leaves behind is evicted as new tiles need the room, so its memory is fixed by the preset and
+// there is nothing to release at rest. Checked here: the layers are the preset's, the pan fills
+// them (so eviction runs), the graphics chip holds no more textures after the pan nor after a
+// quality round trip (no arrays left behind), and nothing is drawn at rest.
+test('after a pan over the whole map, the terrain holds the preset\'s layers and no more textures, and nothing is drawn at rest', async ({ page }) => {
   test.setTimeout(300_000);
   await open(page, { quality: 'medium', view: 'classic', time: TIME });
+  await settle(page);
+  const start = await page.evaluate(() => ({ s: window.__garmisch.stats(), t: window.__garmisch.terrainStats() }));
+  expect(start.t.layersCap).toBe(QUALITY.medium.terrainLayers);
   // The map's half extent: setCamera clamps the target into it.
   const edge = await page.evaluate(() => {
     window.__garmisch.setCamera({ tx: 1e7, tz: 1e7 });
     return window.__garmisch.getCamera();
   });
   // Low over a grid across the whole map, a frame or two at each point: the finest tiles everywhere.
+  let most = 0;
   for (let i = 0; i < 8; i++) {
     for (let j = 0; j < 8; j++) {
       const tx = -edge.tx + (2 * edge.tx * (i + 0.5)) / 8;
       const tz = -edge.tz + (2 * edge.tz * (j + 0.5)) / 8;
       await page.evaluate((s) => window.__garmisch.setCamera(s), { tx, tz, distance: 800, tilt: 1.2 });
       await rendersOver(page, 2);
+      most = Math.max(most, await page.evaluate(() => window.__garmisch.terrainStats().layersUsed));
     }
   }
+  expect(most, 'the pan filled every layer').toBe(QUALITY.medium.terrainLayers);
   await settle(page);
   const before = await page.evaluate(() => window.__garmisch.stats().renders);
   await page.waitForTimeout(6_500);
@@ -154,6 +163,14 @@ test('after a pan over the whole map, the map at rest keeps no more terrain than
   expect(rest.s.renders, 'drawn while at rest').toBe(before);
   expect(rest.t.layersUsed).toBeLessThanOrEqual(rest.t.layersCap);
   expect(rest.t.pending).toBe(0);
+  expect(rest.s.textures, 'textures after the pan').toBe(start.s.textures);
+  // A quality round trip replaces the layer arrays: the old ones must be gone from the graphics chip.
+  for (const q of ['low', 'high', 'medium'] as const) {
+    await page.evaluate((quality) => window.__garmisch.setQuality(quality), q);
+    await settle(page);
+  }
+  expect((await page.evaluate(() => window.__garmisch.stats())).textures, 'textures after low, high and back to medium')
+    .toBe(start.s.textures);
   expect(consoleErrors(page)).toEqual([]);
 });
 

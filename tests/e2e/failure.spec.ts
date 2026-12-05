@@ -3,7 +3,7 @@ import { activeIntervals, consoleErrors, distinctCanvasColours, open, setHidden,
 
 const DATA_ERROR = 'Map data could not be loaded.';
 
-for (const file of ['map.json', 'terrain/logic.bin']) {
+for (const file of ['map.json', 'terrain/logic.bin', 'terrain/0/*.bin']) {
   test(`missing ${file} shows a message`, async ({ page }) => {
     await page.route(`**/data/${file}`, (r) => r.abort());
     await page.goto('/?still=1');
@@ -11,6 +11,17 @@ for (const file of ['map.json', 'terrain/logic.bin']) {
     await expect(page.locator('#loading')).toBeHidden();
   });
 }
+
+// The live loop schedules no frame before the level-0 terrain tiles are in (App.create): when they cannot be loaded,
+// the start fails with the data message, as in still mode.
+test('missing level-0 terrain tiles in the live loop show a message', async ({ page }) => {
+  await page.route('**/data/terrain/0/*.bin', (r) => r.abort());
+  await page.goto('/');
+  await expect(page.locator('#error')).toHaveText(DATA_ERROR);
+  await expect(page.locator('#loading')).toBeHidden();
+  const outcome = await page.evaluate(() => window.__garmisch.ready.then(() => 'resolved', (e: Error) => e.name + ': ' + e.message));
+  expect(outcome).toMatch(/could not be loaded/);
+});
 
 test('truncated logic grid shows a message', async ({ page }) => {
   await page.route('**/data/terrain/logic.bin', (r) => r.fulfill({ status: 200, contentType: 'application/octet-stream', body: Buffer.alloc(100) }));
