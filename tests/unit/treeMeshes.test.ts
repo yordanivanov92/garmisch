@@ -22,12 +22,14 @@ describe('tree mesh data', () => {
   });
 
   it('stands each tree 1 high with its trunk base at the origin', () => {
-    for (const v of data.variants) {
+    for (const [k, v] of data.variants.entries()) {
       const p = v.positions;
       let minY = Infinity;
       let maxY = -Infinity;
       for (let i = 1; i < p.length; i += 3) { minY = Math.min(minY, p[i]); maxY = Math.max(maxY, p[i]); }
-      expect(maxY).toBeCloseTo(1, 3);
+      // A middle level keeps its full mesh's frame: the top twig's tip, collapsed, may sit a little lower.
+      if (TREE_VARIANTS[k].middleOf === undefined) expect(maxY).toBeCloseTo(1, 3);
+      else { expect(maxY).toBeLessThanOrEqual(1); expect(maxY).toBeGreaterThan(0.99); }
       // Only the root flare the model sinks into the ground reaches below its ground plane.
       expect(minY).toBeLessThan(0);
       expect(minY).toBeGreaterThan(-0.05);
@@ -38,9 +40,10 @@ describe('tree mesh data', () => {
       let n = 0;
       let reach = 0;
       for (let i = 0; i < v.barkVertices; i++) if (ring(i)) { sx += p[i * 3]; sz += p[i * 3 + 2]; n++; }
-      expect(n).toBeGreaterThan(4);
+      expect(n).toBeGreaterThan(TREE_VARIANTS[k].middleOf === undefined ? 4 : 2);
       for (let i = 0; i < v.barkVertices; i++) if (ring(i)) reach = Math.max(reach, Math.hypot(p[i * 3], p[i * 3 + 2]));
-      expect(Math.hypot(sx / n, sz / n)).toBeLessThan(0.01);
+      // A middle level's base ring keeps a few of its vertices, so their mean sits less exactly on the axis.
+      expect(Math.hypot(sx / n, sz / n)).toBeLessThan(TREE_VARIANTS[k].middleOf === undefined ? 0.01 : 0.02);
       // A trunk, not a sprawl of roots.
       expect(reach).toBeLessThan(0.08);
     }
@@ -75,6 +78,35 @@ describe('tree mesh data', () => {
     }
   });
 
+  it("prunes the bare tree's middle level to a few hundred triangles that keep the full tree's outline", () => {
+    const mids = TREE_VARIANTS.flatMap((t, i) => (t.middleOf === undefined ? [] : [[i, t.middleOf] as const]));
+    expect(mids.length).toBeGreaterThan(0);
+    for (const [m, f] of mids) {
+      const mid = data.variants[m];
+      const full = data.variants[f];
+      expect(mid.kind).toBe(full.kind);
+      expect(mid.barkIndex).toBe(full.barkIndex);
+      expect(mid.index.length / 3).toBeLessThanOrEqual(700);
+      expect(mid.index.length / 3).toBeLessThan(full.index.length / 3 / 8);
+      // Same outline: the crown's reach in eight directions round the trunk and its height bands stay within a few
+      // per cent of the tree's height of the full mesh's (twigs are cut back to their limbs, limbs are not lost).
+      const reach = (p: Float32Array) => {
+        const r = new Float32Array(8 * 4);
+        for (let i = 0; i < p.length; i += 3) {
+          const a = Math.floor(((Math.atan2(p[i + 2], p[i]) / (2 * Math.PI) + 1) % 1) * 8) % 8;
+          const b = Math.min(3, Math.max(0, Math.floor(p[i + 1] * 4)));
+          r[b * 8 + a] = Math.max(r[b * 8 + a], Math.hypot(p[i], p[i + 2]));
+        }
+        return r;
+      };
+      const rf = reach(full.positions);
+      const rm = reach(mid.positions);
+      // Upper three bands: the crown (the lowest holds only the trunk).
+      for (let k = 8; k < 32; k++) { expect(rm[k]).toBeLessThanOrEqual(rf[k] + 1e-6); expect(rm[k]).toBeGreaterThan(rf[k] - 0.06); }
+      expect(mid.sphereRadius).toBeGreaterThan(full.sphereRadius * 0.9);
+    }
+  });
+
   it('is reproduced byte for byte by the import tool from the committed sources', () => {
     const built = buildTreeMeshes();
     expect(built.length).toBe(committed.length);
@@ -83,7 +115,7 @@ describe('tree mesh data', () => {
 });
 
 describe('tree asset loading', () => {
-  const req: TreeAssetRequest = { meshesUrl: 'meshes.zl', atlasUrls: [['p-a.png', 'p-b.png', 'p-d.png']], atlasLevel: 0, barks: [] };
+  const req: TreeAssetRequest = { meshesUrl: 'meshes.zl', atlasUrls: [['p-a.png', 'p-b.png', 'p-d.png']], atlasHalf: [false], atlasLevel: 0, barks: [] };
   const bytes = readFileSync(new URL('../../src/forest/trees/assets/treeMeshes.zl', import.meta.url));
   const fetchOk = async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
   const image = (side: number) => ({ width: side, height: side, data: new Uint8Array(side * side * 4) });

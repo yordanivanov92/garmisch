@@ -7,6 +7,10 @@
 export interface TreeSource {
   /** Source file name without extension (glTF + bin). */
   file: string;
+  /** Name in the data, if not the file's (at most 16 ASCII characters). */
+  name?: string;
+  /** If set, the model pruned to this many triangles (pruneTree.ts): a bare tree's middle level. */
+  prune?: number;
   kind: 'spruce' | 'bare';
   /** The bark texture, shrunk to 512² by copyTreeSources.ts. */
   bark: string;
@@ -17,4 +21,5 @@ export const TREE_SOURCES: readonly TreeSource[] = [
   { file: 'Pine_4', kind: 'spruce', bark: 'Bark_NormalTree_512.png' },
   { file: 'Pine_1', kind: 'spruce', bark: 'Bark_NormalTree_512.png' },
   { file: 'DeadTree_1', kind: 'bare', bark: 'Bark_DeadTree_512.png' },
+  { file: 'DeadTree_1', name: 'DeadTree_1_mid', kind: 'bare', bark: 'Bark_DeadTree_512.png', prune: 700 },
 ];

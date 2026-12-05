@@ -21,6 +21,8 @@ export interface TreeAssetRequest {
   meshesUrl: string;
   /** Per impostor variant of the plan, in atlas strip order: its a, b and d images (bakeImpostors.ts). */
   atlasUrls: [string, string, string][];
+  /** Per strip: whether it holds its frames at half size (textureMemory.ts halfStrip). */
+  atlasHalf: boolean[];
   /** Mip level the atlas is uploaded from (TreePlan.atlasLevel). */
   atlasLevel: number;
   /** Bark textures the plan's meshes use (indices into the mesh data's barks); none, and no needle mask, if no meshes. */
@@ -33,7 +35,7 @@ export interface TreeAssetData {
   needleMask: TextureLevel[] | null;
   /** Levels of each bark texture the request named, by bark index. */
   barks: Record<number, TextureLevel[]>;
-  /** The atlas from the plan's level: a RGBA8, b R8 (brightness), c RG8 at half size (needle-ness, depth). */
+  /** The atlas from the plan's level: a RGBA8, b RG8 (brightness, needle-ness), c R8 at half size (depth). */
   atlas: { a: TextureLevel[]; b: TextureLevel[]; c: TextureLevel[] };
 }
 
@@ -86,48 +88,62 @@ export async function loadTreeMeshData(url: string, fetchBytes: FetchBytes = def
 }
 
 /**
- * The atlas levels: each variant's strip (ATLAS_SIDE_PX square; a = normal and snow catch, b = coverage, brightness,
- * needle-ness; d = depth at half size) stacked, then the coverage-keeping mip chain down to frames of MIN_FRAME_PX,
- * from atlasLevel on; needle-ness and depth from the level below.
+ * The atlas levels: each variant's strip (from its ATLAS_SIDE_PX square images: a = normal and snow catch, b =
+ * coverage, brightness, needle-ness; d = depth at half size) with its own coverage-keeping mip chain, stacked (layout:
+ * textureMemory.ts atlasLayout), from atlasLevel down to a spruce's frames of MIN_FRAME_PX; depth from the level below.
+ * A half strip takes its chain from one level further down, its 8 x 8 frames laid out 16 x 4.
  */
-export function buildAtlasLevels(strips: { a: Uint8Array; b: Uint8Array; d: Uint8Array }[], atlasLevel: number): TreeAssetData['atlas'] {
+export function buildAtlasLevels(strips: { a: Uint8Array; b: Uint8Array; d: Uint8Array; half: boolean }[], atlasLevel: number): TreeAssetData['atlas'] {
   const w = ATLAS_SIDE_PX;
-  const h = ATLAS_SIDE_PX * strips.length;
-  const half = w >> 1;
-  const a = new Uint8Array(w * h * 4);
-  const b = new Uint8Array(w * h);
-  const needle = new Uint8Array(w * h);
-  const depth = new Uint8Array(w * h);
-  strips.forEach((s, i) => {
+  const halfSide = w >> 1;
+  const count = atlasFrameSizes(0).length - 1;
+  // Channel 2 is the snow catch, which the impostors threshold: ranked, so the share of snow is the same at every level.
+  const chains = strips.map((s) => {
+    const a = new Uint8Array(w * w * 4);
+    const b = new Uint8Array(w * w);
+    const needle = new Uint8Array(w * w);
+    const depth = new Uint8Array(w * w);
     for (let y = 0; y < w; y++) {
       for (let x = 0; x < w; x++) {
         const p = y * w + x;
-        const o = i * w * w + p;
-        a[o * 4] = s.a[p * 4];
-        a[o * 4 + 1] = s.a[p * 4 + 1];
-        a[o * 4 + 2] = s.a[p * 4 + 2];
-        a[o * 4 + 3] = s.b[p * 4];
-        b[o] = s.b[p * 4 + 1];
-        needle[o] = s.b[p * 4 + 2];
+        a[p * 4] = s.a[p * 4];
+        a[p * 4 + 1] = s.a[p * 4 + 1];
+        a[p * 4 + 2] = s.a[p * 4 + 2];
+        a[p * 4 + 3] = s.b[p * 4];
+        b[p] = s.b[p * 4 + 1];
+        needle[p] = s.b[p * 4 + 2];
         // The half-size depth, repeated: the chain's first level down averages it back to itself.
-        depth[o] = s.d[((y >> 1) * half + (x >> 1)) * 4];
+        depth[p] = s.d[((y >> 1) * halfSide + (x >> 1)) * 4];
       }
     }
+    return coverageMipChain({ a, b, extra: [needle, depth], width: w, height: w }, FRAME_PX, count + (s.half ? 1 : 0), [2]);
   });
-  // Channel 2 is the snow catch, which the impostors threshold: ranked, so the share of snow is the same at every level.
-  const levels: CoverageLevel[] = coverageMipChain({ a, b, extra: [needle, depth], width: w, height: h }, FRAME_PX,
-    atlasFrameSizes(0).length - 1, [2]);
-  const level = (l: CoverageLevel, data: Uint8Array) => ({ data, width: l.width, height: l.height });
-  const rg = (l: CoverageLevel) => {
-    const [n, d] = l.extra!;
-    const out = new Uint8Array(n.length * 2);
-    for (let i = 0; i < n.length; i++) { out[i * 2] = n[i]; out[i * 2 + 1] = d[i]; }
-    return level(l, out);
+  // Texture level `level` (of the full-size atlas), `texel` bytes a texel, each texel's bytes from a strip's level.
+  const stack = (level: number, texel: number, put: (l: CoverageLevel, i: number, out: Uint8Array, o: number) => void): TextureLevel => {
+    const width = w >> level;
+    const rows = strips.map((s) => (s.half ? width >> 2 : width));
+    const out = new Uint8Array(width * rows.reduce((t, r) => t + r, 0) * texel);
+    let y0 = 0;
+    strips.forEach((s, k) => {
+      const l = chains[k][level + (s.half ? 1 : 0)];
+      const f = l.width / 8;
+      for (let fr = 0; fr < 64; fr++) {
+        // The frame's slot in the source (8 x 8) and in the strip (8 x 8, or 16 x 4).
+        const sx = (fr % 8) * f;
+        const sy = Math.floor(fr / 8) * f;
+        const dx = (s.half ? fr % 16 : fr % 8) * f;
+        const dy = y0 + (s.half ? Math.floor(fr / 16) : Math.floor(fr / 8)) * f;
+        for (let y = 0; y < f; y++) for (let x = 0; x < f; x++) put(l, (sy + y) * l.width + sx + x, out, ((dy + y) * width + dx + x) * texel);
+      }
+      y0 += rows[k];
+    });
+    return { data: out, width, height: y0 };
   };
+  const levelsFrom = (from: number) => atlasFrameSizes(from).map((_, k) => from + k);
   return {
-    a: levels.slice(atlasLevel).map((l) => level(l, l.a)),
-    b: levels.slice(atlasLevel).map((l) => level(l, l.b!)),
-    c: levels.slice(atlasLevel + 1).map(rg),
+    a: levelsFrom(atlasLevel).map((l) => stack(l, 4, (s, i, out, o) => { out[o] = s.a[i * 4]; out[o + 1] = s.a[i * 4 + 1]; out[o + 2] = s.a[i * 4 + 2]; out[o + 3] = s.a[i * 4 + 3]; })),
+    b: levelsFrom(atlasLevel).map((l) => stack(l, 2, (s, i, out, o) => { out[o] = s.b![i]; out[o + 1] = s.extra![0][i]; })),
+    c: levelsFrom(atlasLevel + 1).map((l) => stack(l, 1, (s, i, out, o) => { out[o] = s.extra![1][i]; })),
   };
 }
 
@@ -159,7 +175,8 @@ export async function loadTreeAssetData(req: TreeAssetRequest, fetchBytes: Fetch
       barks[k] = boxMipChain(meshes.bark[k].data, meshes.bark[k].size);
     }
   }
-  const atlas = await step(req.atlasUrls.map((u) => u.join(' + ')).join(', '), () => buildAtlasLevels(strips, req.atlasLevel));
+  const atlas = await step(req.atlasUrls.map((u) => u.join(' + ')).join(', '),
+    () => buildAtlasLevels(strips.map((s, i) => ({ ...s, half: req.atlasHalf[i] })), req.atlasLevel));
   return { meshes, needleMask, barks, atlas };
 }
 

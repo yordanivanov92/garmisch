@@ -4,9 +4,13 @@ import {
   createTreeImpostorDepthMaterial, createTreeImpostorMaterial, createTreeMeshMaterial, createTreeUniforms, SURFACE_GLSL,
   treeAlbedoOf, TREE_SNOW_DEFAULT, TREE_SNOW_SPREAD,
 } from '../../src/forest/trees/treeMaterials';
+import { atlasLayout } from '../../src/forest/trees/textureMemory';
 
 const tex = () => new DataTexture(new Uint8Array(4), 1, 1);
-const atlas = { a: tex(), b: tex(), c: tex(), spheres: [{ centreY: 0.5, radius: 0.5 }, { centreY: 0.45, radius: 0.55 }], walk: [true, false] };
+const atlas = {
+  a: tex(), b: tex(), c: tex(), spheres: [{ centreY: 0.5, radius: 0.5 }, { centreY: 0.45, radius: 0.55 }], walk: [true, false],
+  layout: atlasLayout([0, 3]),
+};
 
 describe('tree materials', () => {
   it('starts the snow at 0.5 with a ±0.2 spread per tree, shared by every material', () => {
@@ -60,8 +64,8 @@ describe('tree materials', () => {
     expect(mesh.side).toBe(DoubleSide);
     expect(mesh.alphaToCoverage).toBe(true);
     const keys = [mesh.customProgramCacheKey(), createTreeImpostorMaterial(u, atlas).customProgramCacheKey(),
-      createTreeImpostorDepthMaterial(atlas).customProgramCacheKey()];
-    expect(new Set(keys).size).toBe(3);
+      createTreeImpostorMaterial(u, atlas, undefined, true).customProgramCacheKey(), createTreeImpostorDepthMaterial(atlas).customProgramCacheKey()];
+    expect(new Set(keys).size).toBe(4);
   });
 
   /** Runs a material's onBeforeCompile on three's own shader source, as the renderer would. */
@@ -76,8 +80,9 @@ describe('tree materials', () => {
     const hook = { pars: 'uniform float uHookPars;', vertex: 'transformed *= uHookScale;', uniforms: {}, key: '-h' };
     const mesh = compiled(createTreeMeshMaterial(u, { needleMask: tex(), bark: tex() }, { centreY: 0.5, radius: 0.5 }, hook), 'standard');
     const card = compiled(createTreeImpostorMaterial(u, atlas, hook), 'standard');
+    const near = compiled(createTreeImpostorMaterial(u, atlas, hook, true), 'standard');
     const depth = compiled(createTreeImpostorDepthMaterial(atlas, hook), 'depth');
-    for (const s of [mesh, card, depth]) {
+    for (const s of [mesh, card, near, depth]) {
       expect(s.vertexShader).toContain('uHookPars');
       expect(s.vertexShader).toContain('transformed *= uHookScale');
       // The shrink hook comes after the tree's own position is set.
@@ -85,7 +90,7 @@ describe('tree materials', () => {
       expect(s.vertexShader.indexOf(own)).toBeGreaterThanOrEqual(0);
       expect(s.vertexShader.indexOf('transformed *= uHookScale')).toBeGreaterThan(s.vertexShader.indexOf(own));
     }
-    for (const s of [mesh, card]) {
+    for (const s of [mesh, card, near]) {
       expect(s.vertexShader).not.toContain('#include <color_vertex>');
       expect(s.vertexShader).toContain('vTreeShade = instanceColor.g');
       expect(s.fragmentShader).not.toContain('#include <color_fragment>');
@@ -95,7 +100,39 @@ describe('tree materials', () => {
     expect(depth.fragmentShader).not.toContain('#include <alphatest_fragment>');
     // The card's normals go to view space through the tree's matrix once (it holds the model matrix already).
     expect(card.vertexShader).toContain('vTreeToView = mat3(viewMatrix) * transpose(inverse(mat3(treeW)));');
-    // The view pass writes the depth of the point shown, so the ground cuts the tree where it cuts the mesh.
-    expect(card.fragmentShader).toContain('gl_FragDepth');
+    // The near cards write the depth of the point shown, so the ground cuts the tree where it cuts the mesh.
+    expect(near.fragmentShader).toContain('gl_FragDepth');
+  });
+
+  it('caps the far cards and the shadow pass: read on the plane, two textures (shadow: one) per frame, no depth written', () => {
+    const u = createTreeUniforms();
+    const far = compiled(createTreeImpostorMaterial(u, atlas), 'standard').fragmentShader;
+    const near = compiled(createTreeImpostorMaterial(u, atlas, undefined, true), 'standard').fragmentShader;
+    const shadow = compiled(createTreeImpostorDepthMaterial(atlas), 'depth').fragmentShader;
+    const reads = (s: string, t: string) => s.split(`textureGrad(${t}`).length - 1;
+    // In the loop over the (at most 4) frames: the far card reads A and B once each, the shadow pass A only.
+    expect([reads(far, 'uTreeAtlasA'), reads(far, 'uTreeAtlasB'), reads(far, 'uTreeAtlasC')]).toEqual([1, 1, 0]);
+    expect([reads(shadow, 'uTreeAtlasA'), reads(shadow, 'uTreeAtlasB'), reads(shadow, 'uTreeAtlasC')]).toEqual([1, 0, 0]);
+    expect(far).toMatch(/for \(int k = 0; k < 4; k\+\+\)/);
+    // Neither writes gl_FragDepth, so the early depth test keeps running; nor do they walk.
+    for (const s of [far, shadow]) { expect(s).not.toContain('gl_FragDepth'); expect(s).not.toContain('uTreeAtlasC'); }
+    // The near card walks (two steps), checks the hit, and for a bare tree reads the depth once more: C four times in
+    // the source, at most three of them per frame (a spruce never takes the last).
+    expect(reads(near, 'uTreeAtlasC')).toBe(3);
+    expect([reads(near, 'uTreeAtlasA'), reads(near, 'uTreeAtlasB')]).toEqual([1, 1]);
+  });
+
+  it('draws only in its dither window, and an empty window collapses the instance in the view (the shadow keeps it)', () => {
+    const u = createTreeUniforms();
+    const mesh = compiled(createTreeMeshMaterial(u, { needleMask: tex(), bark: tex() }, { centreY: 0.5, radius: 0.5 }), 'standard');
+    const card = compiled(createTreeImpostorMaterial(u, atlas), 'standard');
+    const depth = compiled(createTreeImpostorDepthMaterial(atlas), 'depth');
+    for (const s of [mesh, card]) {
+      expect(s.vertexShader).toContain('attribute vec3 treeInstance;');
+      expect(s.vertexShader).toContain('if (treeInstance.y >= treeInstance.z) transformed = vec3(0.0);');
+      expect(s.fragmentShader).toContain('if (!treeInWindow(vTreeWindow)) discard;');
+    }
+    expect(depth.vertexShader).not.toContain('treeInstance.y >= treeInstance.z');
+    expect(depth.fragmentShader).not.toContain('treeInWindow');
   });
 });

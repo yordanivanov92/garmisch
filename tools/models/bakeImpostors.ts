@@ -110,6 +110,8 @@ async function main(): Promise<void> {
     const only = process.argv.slice(2);
     for (let v = 0; v < TREE_VARIANTS.length; v++) {
       if (only.length > 0 && !only.includes(TREE_VARIANTS[v].name)) continue;
+      // A middle level (the bare tree's pruned mesh) is never a card: its full mesh's strip stands in for it.
+      if (TREE_VARIANTS[v].middleOf !== undefined) continue;
       const t = Date.now();
       const r = await page.evaluate((i) => (window as unknown as { bakeVariant(i: number): Promise<{ name: string; a: string; b: string }> }).bakeVariant(i), v);
       const a = Buffer.from(r.a, 'base64');

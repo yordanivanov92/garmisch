@@ -20,6 +20,7 @@ import { PNG } from 'pngjs';
 import {
   KINDS, NAME_BYTES, NORMAL_SCALE, POSITION_SCALE, TREE_MESH_MAGIC, TREE_MESH_VERSION, UV_SCALE,
 } from '../../src/forest/trees/meshData';
+import { cutThin, pruneMesh, thickness } from './pruneTree';
 import { TREE_SOURCES } from './treeSources';
 
 export const SOURCES_DIR = join(import.meta.dirname, 'sources/trees');
@@ -34,6 +35,8 @@ export const NEEDLE_ALPHA_CUT = 0.5;
 const SKY_DIRECTIONS = 96;
 const SKY_LOWEST_DEG = -10;
 const OCCLUSION_RES = 384;
+/** The middle level keeps branches at least this thick (tree heights; see pruned). */
+const PRUNE_MIN_THICKNESS = 0.009;
 /** A vertex sees a direction if nothing lies further than this (in tree heights) in front of it there. */
 const OCCLUSION_BIAS = 0.006;
 
@@ -115,7 +118,7 @@ interface Model {
 }
 
 /** Joins bark and needles, drops degenerate triangles, winds each triangle to face its normals, and normalises. */
-function assemble(file: string): Model {
+export function assemble(file: string): Model {
   const { bark, leaves } = readGltf(file);
   const parts = leaves ? [bark, leaves] : [bark];
   const nv = parts.reduce((s, p) => s + p.pos.length / 3, 0);
@@ -167,6 +170,34 @@ function assemble(file: string): Model {
     for (let c = 0; c < 3; c++) nor[i * 3 + c] /= l;
   }
   return { pos, nor, uv, col, leaf, idx, barkIndexCount, barkVertices: bark.pos.length / 3, sourceHeight: top };
+}
+
+/**
+ * A bare tree's middle level (pruneTree.ts): its twigs thinner than PRUNE_MIN_THICKNESS (in tree heights) cut away,
+ * each cut closed with a tapered tip, then edge-collapsed to `target` triangles; its unused vertices dropped.
+ */
+function pruned(m: Model, occ: Float32Array, target: number): { m: Model; occ: Float32Array } {
+  if (m.barkIndexCount !== m.idx.length) throw new Error('only a bare tree (bark only) can be pruned');
+  const thick = thickness(m.pos, m.nor, m.idx);
+  const cut = cutThin({ pos: m.pos, nor: m.nor, uv: m.uv, scalars: [m.col, occ] }, m.idx, thick, PRUNE_MIN_THICKNESS);
+  const kept = pruneMesh(cut.v.pos, cut.idx, target);
+  const used = [...new Set(kept)].sort((a, b) => a - b);
+  const to = new Map(used.map((v, i) => [v, i]));
+  const pick = (src: Float32Array, n: number) => {
+    const out = new Float32Array(used.length * n);
+    used.forEach((v, i) => { for (let k = 0; k < n; k++) out[i * n + k] = src[v * n + k]; });
+    return out;
+  };
+  const pos = pick(cut.v.pos, 3);
+  for (let i = 0; i < pos.length; i++) pos[i] = Math.round(pos[i] * POSITION_SCALE) / POSITION_SCALE;
+  const idx = kept.map((v) => to.get(v)!);
+  return {
+    m: {
+      pos, nor: pick(cut.v.nor, 3), uv: pick(cut.v.uv, 2), col: pick(cut.v.scalars[0], 1), leaf: new Uint8Array(used.length),
+      idx, barkIndexCount: idx.length, barkVertices: used.length, sourceHeight: m.sourceHeight,
+    },
+    occ: pick(cut.v.scalars[1], 1),
+  };
 }
 
 /** The smallest sphere about a point on the y axis holding every vertex: its centre height and radius. */
@@ -308,14 +339,17 @@ export function buildTreeMeshes(): Uint8Array {
   w.bytes(Uint8Array.from(needleMask, (v) => Math.round(v * 255)));
   for (const f of barkFiles) w.bytes(barkBrightness(f));
   for (const s of TREE_SOURCES) {
-    const m = assemble(s.file);
+    const full = assemble(s.file);
+    // The occlusion of the whole tree, so a pruned one shades exactly as its full mesh does where they overlap.
+    const occFull = occlusion(full, leafAlpha, axisSphere(full.pos));
+    const { m, occ } = s.prune ? pruned(full, occFull, s.prune) : { m: full, occ: occFull };
     const sphere = axisSphere(m.pos);
-    const occ = occlusion(m, leafAlpha, sphere);
     const nv = m.pos.length / 3;
     let crown = 0;
     for (let i = 0; i < nv; i++) if (m.pos[i * 3 + 1] > 0.1) crown = Math.max(crown, Math.hypot(m.pos[i * 3], m.pos[i * 3 + 2]));
     const name = new Uint8Array(NAME_BYTES);
-    for (let i = 0; i < s.file.length; i++) name[i] = s.file.charCodeAt(i);
+    const label = s.name ?? s.file;
+    for (let i = 0; i < label.length; i++) name[i] = label.charCodeAt(i);
     w.bytes(name);
     w.u8(KINDS.indexOf(s.kind));
     w.u8(barkFiles.indexOf(s.bark));

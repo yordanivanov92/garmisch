@@ -17,6 +17,7 @@ import { boxMipChain, coverageMipChain } from '../../../src/forest/trees/mips';
 import { loadTreeMeshData } from '../../../src/forest/trees/treeAssetData';
 import { MESHES_URL, treeMeshGeometry } from '../../../src/forest/trees/treeAssets';
 import { FRAME_PX } from '../../../src/forest/trees/textureMemory';
+import { TREE_VARIANTS } from '../../../src/forest/trees/variants';
 import { createTreeUniforms, FRAME_CONTENT, HEMI_OCT_GLSL, SURFACE_GLSL, TREE_ALPHA_CUT } from '../../../src/forest/trees/treeMaterials';
 
 export const SUPERSAMPLE = 4;
@@ -83,6 +84,11 @@ const toBase64 = (b: Uint8Array) => {
 async function bakeVariant(index: number): Promise<{ name: string; a: string; b: string }> {
   const data = await loadTreeMeshData(MESHES_URL);
   const v = data.variants[index];
+  // A variant with a middle level (the bare tree) shows that level on its card: the card takes over from it on screen,
+  // so the two must show the same limbs (its full mesh's finer twigs are under a pixel by then). Framed by v's sphere,
+  // which the runtime places the card with.
+  const middle = TREE_VARIANTS.findIndex((t) => t.middleOf === index);
+  const shape = middle >= 0 ? data.variants[middle] : v;
   const renderer = new WebGLRenderer({ antialias: false, preserveDrawingBuffer: false });
   const S = FRAME_PX * SUPERSAMPLE;
   renderer.setSize(S, S);
@@ -94,7 +100,7 @@ async function bakeVariant(index: number): Promise<{ name: string; a: string; b:
   for (let i = 0; i < n * n; i++) rgba[i * 4 + 3] = data.needleMask.data[i];
   const needle = r8(coverageMipChain({ a: rgba, b: null, width: n, height: n }, n, Math.log2(n))
     .map((l) => ({ data: Uint8Array.from({ length: l.width * l.height }, (_, i) => l.a[i * 4 + 3]), width: l.width, height: l.height })), false);
-  const bark = r8(boxMipChain(data.bark[v.barkIndex].data, data.bark[v.barkIndex].size), true);
+  const bark = r8(boxMipChain(data.bark[shape.barkIndex].data, data.bark[shape.barkIndex].size), true);
   const material = new ShaderMaterial({
     vertexShader: VERTEX, fragmentShader: FRAGMENT, side: DoubleSide,
     uniforms: {
@@ -104,7 +110,7 @@ async function bakeVariant(index: number): Promise<{ name: string; a: string; b:
     },
   });
   const scene = new Scene();
-  scene.add(new Mesh(treeMeshGeometry(v), material));
+  scene.add(new Mesh(treeMeshGeometry(shape), material));
   const half = v.sphereRadius / FRAME_CONTENT;
   const camera = new OrthographicCamera(-half, half, half, -half, 0.01, 10);
   const centre = new Vector3(0, v.sphereCentreY, 0);

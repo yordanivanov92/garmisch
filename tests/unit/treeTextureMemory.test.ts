@@ -1,23 +1,31 @@
 import { describe, expect, it } from 'vitest';
 import { QUALITY } from '../../src/quality';
 import {
-  ATLAS_SIDE_PX, atlasBytes, FRAME_PX, MIN_FRAME_PX, meshTextureBytes, TREE_PLANS, TREE_TEXTURE_CAP_BYTES, treeFrameTriangles,
+  ATLAS_SIDE_PX, atlasBytes, atlasLayout, FRAME_PX, meshVariants, MIN_FRAME_PX, meshTextureBytes, TREE_PLANS, TREE_TEXTURE_CAP_BYTES, treeFrameTriangles,
   treeTextureBytes,
 } from '../../src/forest/trees/textureMemory';
 import { TREE_VARIANTS, IMPOSTOR_TRIANGLES } from '../../src/forest/trees/variants';
 
 describe('tree texture memory', () => {
-  it('counts an atlas as RGBA8 plus R8 texels, and RG8 at half size, mip levels down to frames of MIN_FRAME_PX', () => {
+  it('counts an atlas as RGBA8 plus RG8 texels, and R8 at half size, mip levels down to a spruce\'s frames of MIN_FRAME_PX', () => {
     expect(ATLAS_SIDE_PX).toBe(8 * FRAME_PX);
     const sum = (sides: number[]) => sides.reduce((s, n) => s + n * n, 0);
-    // One variant from the full-size level: 1024², 512², 256², 128², 64² (frames of 128 down to 8 px); the needle-ness
-    // and depth texture from 512² down to 64².
-    const full = sum([1024, 512, 256, 128, 64]) * 5 + sum([512, 256, 128, 64]) * 2;
-    expect(atlasBytes(1, 0)).toBe(full);
-    expect(atlasBytes(3, 0)).toBe(3 * full);
+    // One spruce from the full-size level: 1024², 512², 256², 128², 64² (frames of 128 down to 8 px); the depth
+    // texture from 512² down to 64².
+    const full = sum([1024, 512, 256, 128, 64]) * 6 + sum([512, 256, 128, 64]) * 1;
+    expect(atlasBytes([0], 0)).toBe(full);
+    expect(atlasBytes([0, 1, 2], 0)).toBe(3 * full);
+    // The bare tree's strip: as wide, a quarter as high (16 x 4 frames of 64 px).
+    const bare = [1024, 512, 256, 128, 64].reduce((s, n) => s + n * (n / 4), 0) * 6 + [512, 256, 128, 64].reduce((s, n) => s + n * (n / 4), 0);
+    expect(atlasBytes([3], 0)).toBe(bare);
+    expect(atlasBytes([0, 3], 0)).toBe(full + bare);
     // From the half-size level: 512² down to 64², and 256² down to 64².
-    expect(atlasBytes(1, 1)).toBe(sum([512, 256, 128, 64]) * 5 + sum([256, 128, 64]) * 2);
+    expect(atlasBytes([0], 1)).toBe(sum([512, 256, 128, 64]) * 6 + sum([256, 128, 64]));
     expect(FRAME_PX >> 4).toBe(MIN_FRAME_PX);
+    expect(atlasLayout([0, 3, 1])).toEqual({
+      strips: [{ y: 0, height: 1024, cols: 8, rows: 8 }, { y: 1024, height: 256, cols: 16, rows: 4 }, { y: 1280, height: 1024, cols: 8, rows: 8 }],
+      height: 2304,
+    });
   });
 
   it('counts mesh textures with full mip chains: the needle mask and the bark brightness', () => {
@@ -33,7 +41,7 @@ describe('tree texture memory', () => {
       expect(bytes).toBeLessThanOrEqual(TREE_TEXTURE_CAP_BYTES[q]);
     }
     expect([treeTextureBytes(TREE_PLANS.high), treeTextureBytes(TREE_PLANS.medium), treeTextureBytes(TREE_PLANS.low)])
-      .toEqual([31_244_287, 23_564_287, 4_262_570]);
+      .toEqual([28_892_159, 20_163_583, 3_243_007]);
     expect(TREE_TEXTURE_CAP_BYTES).toEqual({ low: 12e6, medium: 24e6, high: 48e6 });
   });
 
@@ -47,17 +55,30 @@ describe('tree texture memory', () => {
     }
   });
 
-  it('fits the mesh allowance and every tree as a card, view and shadow, within half the triangle budget', () => {
+  it('fits the mesh allowance, the pruned bare trees at their cap and every tree as a card, view and shadow, within half the triangle budget', () => {
     for (const q of ['low', 'medium', 'high'] as const) {
       const p = TREE_PLANS[q];
       const cards = QUALITY[q].treeCap * IMPOSTOR_TRIANGLES * 2;
-      expect(cards + p.meshTriangles).toBeLessThanOrEqual(QUALITY[q].budget.triangles / 2);
-      expect(treeFrameTriangles(q, p.meshTriangles)).toBe(cards + p.meshTriangles);
+      const middle = p.middle ? p.middle.cap * TREE_VARIANTS[p.middle.variant].triangles : 0;
+      expect(cards + p.meshTriangles + middle).toBeLessThanOrEqual(QUALITY[q].budget.triangles / 2);
+      expect(treeFrameTriangles(q, p.meshTriangles, p.middle)).toBe(cards + p.meshTriangles + middle);
       if (p.meshes.length > 0) {
-        // Room for a sensible number of the largest mesh: at least 150 at high.
+        // Room for a sensible number of the largest mesh: at least 120 at high (the bare tree's full mesh is only
+        // drawn above the swap size now; its pruned mesh below that has its own cap).
         const largest = Math.max(...p.meshes.map((v) => TREE_VARIANTS[v].triangles));
-        expect(p.meshTriangles / largest).toBeGreaterThanOrEqual(q === 'high' ? 150 : 40);
+        expect(p.meshTriangles / largest).toBeGreaterThanOrEqual(q === 'high' ? 120 : 40);
       }
     }
+  });
+
+  it("gives every quality the bare tree's pruned mesh with a hard cap, and near cards only at high and medium", () => {
+    for (const q of ['low', 'medium', 'high'] as const) {
+      const p = TREE_PLANS[q];
+      expect(p.middle).not.toBeNull();
+      expect(TREE_VARIANTS[p.middle!.variant].middleOf).toBe(p.impostors.find((v) => TREE_VARIANTS[v].kind === 'bare'));
+      expect(meshVariants(p)).toEqual([...p.meshes, p.middle!.variant]);
+    }
+    expect([TREE_PLANS.high.middle!.cap, TREE_PLANS.medium.middle!.cap, TREE_PLANS.low.middle!.cap]).toEqual([250, 200, 100]);
+    expect([TREE_PLANS.high.nearCards, TREE_PLANS.medium.nearCards, TREE_PLANS.low.nearCards]).toEqual([true, true, false]);
   });
 });

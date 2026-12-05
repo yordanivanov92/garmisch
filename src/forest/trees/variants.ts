@@ -12,6 +12,8 @@ export interface TreeVariantInfo {
   triangles: number;
   /** Which bark texture its mesh uses. */
   bark: number;
+  /** For a middle level: the variant it stands in for, between that variant's full mesh and its impostor card. */
+  middleOf?: number;
 }
 
 export const TREE_VARIANTS: readonly TreeVariantInfo[] = [
@@ -19,6 +21,7 @@ export const TREE_VARIANTS: readonly TreeVariantInfo[] = [
   { name: 'Pine_4', kind: 'spruce', triangles: 3370, bark: 0 },
   { name: 'Pine_1', kind: 'spruce', triangles: 3947, bark: 0 },
   { name: 'DeadTree_1', kind: 'bare', triangles: 6169, bark: 1 },
+  { name: 'DeadTree_1_mid', kind: 'bare', triangles: 699, bark: 1, middleOf: 3 },
 ];
 
 /** Triangles of an impostor card, in the view and again in the shadow map. */
