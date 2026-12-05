@@ -4,7 +4,8 @@
  */
 import { wetBulbAt } from '../snow/point';
 import { rhFromDewPoint } from '../snow/weather';
-import { LEVEL_LABELS, berlinParts, estimate, type BusyEstimate, type BusyInputs } from './busyness';
+import { LEVEL_LABELS, estimate, type BusyEstimate, type BusyInputs } from './busyness';
+import { berlinParts } from './calendar';
 import { LIVE, isValidTime, snapshot, type LiveSnapshot, type LiveState, type ShowOptions } from './engine';
 import { lonLatToWorld } from './geo';
 import { precipKind } from './radar';

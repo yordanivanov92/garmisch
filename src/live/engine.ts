@@ -28,7 +28,7 @@
 import { VALLEY, SUMMIT } from '../snow/params';
 import { sunAt } from '../snow/solar';
 import { brightSkyUrl } from '../snow/weather';
-import { berlinParts } from './busyness';
+import { berlinParts } from './calendar';
 import { lonLatToWorld } from './geo';
 import { RADAR_URL, decodeRadar, rateAt, type RadarSeries } from './radar';
 import { FACILITIES_URL, PARKING_URL, STATUS_CREDIT, parseFacilities, parseParking, type StatusItem } from './resort';

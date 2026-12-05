@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'vitest';
 import {
-  B, berlinParts, dayKind, estimate, liftCapacityPerHour, queueMinutes, skiersPerPiste,
+  B, estimate, liftCapacityPerHour, queueMinutes, skiersPerPiste,
   type BusyEstimate, type BusyInputs, type LiftInfo,
 } from '../../../src/live/busyness';
+import { berlinParts, dayKind } from '../../../src/live/calendar';
 import type { Area } from '../../../src/live/resort';
 
 const MIN = 60_000;
