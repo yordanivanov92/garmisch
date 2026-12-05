@@ -17,6 +17,7 @@ import { PostPipeline, type PostPath } from './post/pipeline';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
+import { createSnowClient, type SnowClient } from './snow/client';
 import { BASE_DEPTH, TerrainRenderer } from './terrain/terrainRenderer';
 
 export { DataError };
@@ -33,6 +34,8 @@ export interface AppOptions {
   debug?: 'cracks' | null;
   /** For tests: false draws no shadows (default true). */
   shadows?: boolean;
+  /** The snow layer's client; off when not given. */
+  snow?: SnowClient;
 }
 
 /** Share of the triangle budget kept for everything but terrain and trees (sky dome, base block). */
@@ -55,6 +58,8 @@ export class App {
   readonly hf: Heightfield;
   /** The live-data hooks (weather, busyness, car parks); stored only, nothing is drawn from them yet. */
   readonly overlays: Overlays;
+  /** The snow worker's frames and status (src/snow/client.ts). */
+  readonly snow: SnowClient;
   readonly scene = new Scene();
   private readonly host: HTMLElement;
   private readonly renderer: WebGLRenderer;
@@ -127,6 +132,7 @@ export class App {
     // Creating the layers schedules nothing; once a layer is drawn, its set must call this.invalidate() (none is yet).
     this.overlays = createOverlays(core.meta);
     this.debug = opts.debug ?? null;
+    this.snow = opts.snow ?? createSnowClient('off', null);
     this.level = opts.quality;
     this.still = opts.still;
     this.time = opts.time;

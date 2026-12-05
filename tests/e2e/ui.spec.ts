@@ -321,7 +321,8 @@ for (const file of brokenFiles) {
   test(`attribution: every required credit is shown when attribution.json ${file.name}`, async ({ page }) => {
     await page.route('**/data/attribution.json', (r) => r.fulfill({ status: 200, contentType: file.contentType, body: file.body }));
     const info: string[] = [];
-    page.on('console', (m) => { if (m.type() === 'info') info.push(m.text()); });
+    // Only the credits' own messages: other parts of the app (the snow service) say things too.
+    page.on('console', (m) => { if (m.type() === 'info' && /attribution|credit/.test(m.text())) info.push(m.text()); });
     await open(page, { still: '1' });
     // Once the file has been read (said once, as information, not as an error) the lines stay as they are.
     await expect.poll(() => info.length).toBe(1);

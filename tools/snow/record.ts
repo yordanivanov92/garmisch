@@ -14,7 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { STATIONS, dailyUrl, parseDailyRows, parsePoiCsv, poiUrl, type DailyRow, type Reading } from '../../src/snow/observations';
 import { SUMMIT, VALLEY, seasonStart } from '../../src/snow/params';
 import { brightSkyUrl, trimRows, type BrightSkyRow } from '../../src/snow/weather';
-import { forecastStart, getBytes, getJson } from './fetch';
+import { firstForecastHour } from '../../src/snow/rows';
+import { getBytes, getJson } from './fetch';
 
 const OUT_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/snow');
 const HOUR = 3_600_000;
@@ -25,12 +26,6 @@ interface OutFile { name: string; content: string | Uint8Array }
 type Source = (now: Date) => Promise<OutFile[]>;
 
 const isoZ = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
-
-/** Start of the first hour of a station whose row comes from a forecast source; the hour after the last row when there is none. */
-function firstForecastHour(json: unknown, url: string): number {
-  const { first, last } = forecastStart(json, url);
-  return first ?? last + HOUR;
-}
 
 /** A fixture file: the header fields first, then one row per line (compact, and readable in a diff). */
 function fixtureJson(head: Record<string, string>, rows: BrightSkyRow[]): string {
