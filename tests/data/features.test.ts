@@ -7,10 +7,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { CABLE_SAG, type Lift, type MapFeatures, type PisteSegment, type Station } from '../../src/data/formats';
+import { lakeLevels } from '../../tools/bake/features';
 import { bavarianDataAt } from '../../tools/bake/features/bavaria';
 import { DROP_REASONS, clipLine, clipRing, distanceAlong, insideRing, length3, pointAt2, pointLineDistance, xzOf } from '../../tools/bake/features/common';
 import { bakeLifts } from '../../tools/bake/features/lifts';
-import { MAX_SNOW_ID, bakePaint, selectInfrastructure } from '../../tools/bake/features/paint';
+import { MAX_SNOW_ID, bakePaint, footprintPieces, selectInfrastructure } from '../../tools/bake/features/paint';
 import { bakeNordic, longestRunChain } from '../../tools/bake/features/pistes';
 import { bakeCarParks, bakePeaks, bakePois, bakeWaters } from '../../tools/bake/features/points';
 import { DATA_DIR, TERRAIN_REPORTS_DIR } from '../../tools/bake/lib/dataDir';
@@ -130,11 +131,12 @@ describe('rules on synthetic input', () => {
     expect(verdicts.roads.get('w53')).toEqual({ reason: 'tunnel' });
     expect(verdicts.railways.get('w61')).toEqual({ reason: 'tunnel' });
     expect(verdicts.water.get('w72')).toMatchObject({ reason: 'too_small' });
-    expect(verdicts.waterways.get('w81')).toMatchObject({ reason: 'duplicate' });
+    // A river line inside a river polygon is painted too (at its own width, so a narrow polygon never breaks the river).
+    expect(verdicts.waterways.get('w81')).toBe(true);
     expect(verdicts.parking.get('n92')).toMatchObject({ reason: 'unsupported_type' });
     const { painted } = selectInfrastructure(infra);
     expect(painted.map((p) => [p.kind, osmId(p.element), p.polygon])).toEqual([['road_major', 'w51', false], ['road_major', 'w54', false],
-      ['road_minor', 'w52', false], ['railway', 'w62', false], ['lake', 'w71', true], ['river', 'w73', true], ['river', 'w82', false],
+      ['road_minor', 'w52', false], ['railway', 'w62', false], ['lake', 'w71', true], ['river', 'w73', true], ['river', 'w81', false], ['river', 'w82', false],
       ['parking', 'w91', true]]);
     expect(() => bakePaint(MAX_SNOW_ID - 1, ['a', 'b'], infra)).toThrow(/at most 4095/);
     expect(bakePaint(MAX_SNOW_ID - 1, ['a'], infra).paint).toHaveLength(MAX_SNOW_ID + 1);
@@ -149,6 +151,17 @@ describe('rules on synthetic input', () => {
     expect(painted.find((p) => osmId(p.element) === 'w84')?.rivers).toBeUndefined();
   });
 
+  test('a footprint pixel touching the rest only at a corner belongs to the same piece (8-connected)', () => {
+    // World metres; level-2 pixel centres lie at 2.5 + 5k. A 30 m block (6 x 6 centres) and one more centre at
+    // (32.5, 32.5) reached through a neck at the block's corner that holds no centre.
+    const ring: XZ[] = [{ x: 0.5, z: 0.5 }, { x: 30, z: 0.5 }, { x: 30, z: 29.5 }, { x: 34, z: 31 }, { x: 34, z: 34 }, { x: 31, z: 34 },
+      { x: 29.5, z: 30 }, { x: 0.5, z: 30 }, { x: 0.5, z: 0.5 }];
+    expect(footprintPieces([ring], [])).toEqual([925]);
+    // Two outer rings apart: two pieces; the 100 m² one keeps such a polygon unpainted (selectInfrastructure).
+    const sq = (x0: number, z0: number, x1: number, z1: number): XZ[] => [{ x: x0, z: z0 }, { x: x1, z: z0 }, { x: x1, z: z1 }, { x: x0, z: z1 }, { x: x0, z: z0 }];
+    expect(footprintPieces([sq(0.5, 0.5, 30, 30), sq(50.5, 0.5, 60, 10)], [])).toEqual([900, 100]);
+  });
+
   test('parking under 500 m² is not painted', () => {
     // 400 m² (20 m square) and 600 m² (24.49 m square); the car-park markers (features.json carParks) are not affected.
     const half600 = Math.sqrt(600) / 2;
@@ -159,12 +172,6 @@ describe('rules on synthetic input', () => {
     expect(verdicts.parking.get('w95')).toMatchObject({ reason: 'too_small' });
     expect(verdicts.parking.get('w96')).toBe(true);
     expect(bakeCarParks(infra.parking, [], flat).carParks.map((c) => c.name).sort()).toEqual(['Groß', 'Klein']);
-    // A 4 m wide, 300 m long diagonal strip (1200 m²) would paint as a row of separate dots on level 2's 5 m grid: not
-    // painted either.
-    const strip = way(97, { amenity: 'parking' }, [[0, 500], [212, 712], [215, 709], [3, 497], [0, 500]]);
-    const thin = selectInfrastructure({ ...infra, parking: [strip] });
-    expect(thin.painted).toEqual([]);
-    expect(thin.verdicts.parking.get('w97')).toMatchObject({ reason: 'too_small' });
   });
 
   test('nordic styles and names from relations', () => {
@@ -186,6 +193,17 @@ describe('rules on synthetic input', () => {
     expect(Math.max(...ring.map((p) => p.x))).toBe(10240);
     expect(clipRing([{ x: 20000, z: 0 }, { x: 20100, z: 0 }, { x: 20100, z: 100 }, { x: 20000, z: 0 }])).toBeNull();
   });
+});
+
+test('the features bake fails without the terrain bake\'s lake levels instead of writing level: null', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lakes-'));
+  const path = join(root, 'terrain.json');
+  expect(() => lakeLevels(path)).toThrow(/terrain.json is missing/);
+  writeFileSync(path, JSON.stringify({ lakes: 'pending' }));
+  expect(() => lakeLevels(path)).toThrow(/no lake levels \(lakes: "pending"\)/);
+  writeFileSync(path, JSON.stringify({ lakes: [{ id: 'water:w1', level: 972.8 }] }));
+  expect(lakeLevels(path)).toEqual(new Map([['water:w1', 972.8]]));
+  rmSync(root, { recursive: true, force: true });
 });
 
 describe('Bavarian data lookup', () => {
@@ -314,8 +332,8 @@ const readJson = <T>(path: string): T => JSON.parse(readFileSync(need(path), 'ut
 
 interface CategoryReport { extracted: number; kept: number; dropped: { id: string; reason: string; note?: string }[] }
 interface Report {
-  extract: 'frozen' | 'provisional'; missing: string[]; timestamps: Record<string, string>; pending: string[];
-  categories: Record<string, CategoryReport | 'pending'>;
+  extract: 'frozen'; timestamps: Record<string, string>;
+  categories: Record<string, CategoryReport>;
   standIns: { liftId: string; count: number; reason: string }[];
   pistesOutsideDetail: { pisteId: string; lengthM: number; allSegmentsM: number; offBavarianDataM: number | null; topInDetail: boolean; groomed: boolean;
     side: 'bavaria' | 'tyrol' | 'both' | 'unknown' }[];
@@ -344,18 +362,18 @@ describe('baked features', () => {
   test('the report names the extract it was baked from', () => {
     const r = report();
     expect(r.extract).toBe('frozen');
-    expect(r.missing).toEqual([]);
     expect(r.timestamps).toEqual(CHOICE.timestamps);
-    expect(r.pending).toEqual([]);
+    // No provisional leftovers: the report has no "missing" or "pending" fields any more.
+    expect(Object.keys(r)).not.toContain('missing');
+    expect(Object.keys(r)).not.toContain('pending');
     expect(r.sha256['features.json']).toBe(createHash('sha256').update(readFileSync(FEATURES)).digest('hex'));
   });
 
   test('every extracted element is kept or dropped for a listed reason', () => {
     const r = report();
     for (const category of Object.keys(SOURCES)) {
-      const c = r.categories[category];
-      expect(c, category).not.toBe('pending');
-      const cat = c as CategoryReport;
+      const cat = r.categories[category];
+      expect(cat, category).toBeDefined();
       expect(cat.kept + cat.dropped.length, category).toBe(cat.extracted);
       for (const d of cat.dropped) expect(DROP_REASONS, `${category} ${d.id}`).toContain(d.reason);
     }

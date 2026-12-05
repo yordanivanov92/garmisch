@@ -14,8 +14,12 @@ import { insideRing } from './common';
 export const EASE_M = 400;
 /** Spacing of the ribbon's points along the line. */
 export const RIBBON_STEP_M = 10;
-/** Distances inside a polygon, back from where the line crosses its edge, at which its cross-section is measured. */
-const SECTION_AT_M = [10, 20, 30, 40];
+/**
+ * Distances inside a polygon, back from where the line crosses its edge, at which its cross-section is measured: close
+ * to the edge, so the ribbon starts at the polygon's width where they meet (cuts 10 to 40 m in read a confluence or a
+ * widening further in: 4, 8, 31 and 159 m at the Loisach w27002959).
+ */
+const SECTION_AT_M = [2.5, 5, 7.5, 10];
 /** How far a cross-section is followed on each side. */
 const SECTION_MAX_M = 250;
 const SECTION_STEP_M = 0.25;
@@ -148,9 +152,11 @@ export function riverRibbons(line: XZ[], polys: RiverPolygon[], ownWidthM: numbe
     const value = (s: number, pick: (e: { h: number; o: number }) => number, base: number): number => {
       const u = s - s0;
       if (A.polygon && B.polygon && D < 2 * easeM) return pick(A) + (pick(B) - pick(A)) * smoothstep(u / D);
+      // One eased end: over EASE_M, or over the whole piece when it is shorter (a stub ends at its own width).
+      const ease = Math.min(easeM, D);
       let v = base;
-      if (A.polygon && u < easeM) v = pick(A) + (base - pick(A)) * smoothstep(u / easeM);
-      if (B.polygon && D - u < easeM) v = pick(B) + (base - pick(B)) * smoothstep((D - u) / easeM);
+      if (A.polygon && u < ease) v = pick(A) + (base - pick(A)) * smoothstep(u / ease);
+      if (B.polygon && D - u < ease) v = pick(B) + (base - pick(B)) * smoothstep((D - u) / ease);
       return v;
     };
     const n = Math.max(1, Math.ceil(D / RIBBON_STEP_M));

@@ -26,7 +26,7 @@ import { DATA_DIR, TERRAIN_REPORTS_DIR } from './lib/dataDir';
 import { selectInfrastructure, type InfraElement } from './features/paint';
 import { extractChoice, linesOf, readExtract, ringsOf, type OsmElement, type OsmQueryName } from './lib/osm';
 import { pointAt2 } from './features/common';
-import { EASE_M, riverRibbons, taperedCapsule, type RibbonPiece, type RiverPolygon } from './features/riverWidth';
+import { EASE_M, riverRibbons, taperedCapsule, type RiverPolygon } from './features/riverWidth';
 import { MaskPainter, PAINT_ORDER, idReachM, type PaintShape, type Pt } from './lib/sdf';
 import { DETAIL_AREAS, LOGIC } from './lib/world';
 
@@ -40,12 +40,6 @@ const L2_PIXEL_M2 = levelSpacing(2) ** 2;
  *  paints the width the app's drawing threshold assumes. */
 export const PAINT_WIDTH_M: Partial<Record<PaintKind, number>> = Object.fromEntries((['nordic', 'road_major', 'road_minor', 'railway', 'river'] as const)
   .map((k) => [k, PAINT_MIN_WIDTH_M[k]]));
-/** Report categories whose geometry the masks need, and the queries they come from. */
-const SOURCES: Record<string, OsmQueryName[]> = { parking: ['parking'], railways: ['railways'], roads: ['roads'], water: ['water'],
-  waterways: ['waterways'] };
-/** Where each infrastructure kind's elements are: lakes and river polygons in water, river lines in waterways. */
-const KIND_QUERIES: Partial<Record<PaintKind, OsmQueryName[]>> = { road_major: ['roads'], road_minor: ['roads'], railway: ['railways'],
-  lake: ['water'], river: ['water', 'waterways'], parking: ['parking'] };
 
 const sha256 = (data: Buffer | Uint8Array): string => createHash('sha256').update(data).digest('hex');
 function log(msg: string): void {
@@ -114,36 +108,26 @@ export function riverWidthM(tags: Record<string, string>): number {
 }
 
 /**
- * The shapes of a river line (features/riverWidth.ts): outside the river polygons, ribbon pieces whose width eases to
- * the polygons' where they meet (not where the line is a tributary of the polygon's river). Stretches at the line's own width on the line are one ribbon; easing stretches are
- * tapered capsules, one per step.
+ * The shapes of a river line (features/riverWidth.ts): the whole line at its own width, inside the river polygons too
+ * (where a polygon is narrower than the line's width it then never paints narrower), plus, outside the polygons, a
+ * tapered capsule per step where the ribbon eases to a polygon's cross-section (not where the line is a tributary of
+ * the polygon's river).
  */
 function riverShapes(id: number, element: OsmElement, polys: RiverPolygon[]): PaintShape[] {
   const own = riverWidthM(element.tags) / 2;
-  const out: PaintShape[] = [];
+  const out: PaintShape[] = [{ id, kind: 'river', lines: linesOf(element), halfWidth: own }];
   for (const line of linesOf(element)) {
     for (const piece of riverRibbons(line, polys, 2 * own, EASE_M, PAINT_WIDTH_M.river!, element.tags.name)) {
-      const plain = (i: number) => piece.halfWidth[i] === own && Math.abs(piece.centre[i].x - pointOn(line, piece, i).x) < 1e-9
-        && Math.abs(piece.centre[i].z - pointOn(line, piece, i).z) < 1e-9;
-      let run: Pt[] = [];
-      const flush = () => { if (run.length >= 2) out.push({ id, kind: 'river', lines: [run], halfWidth: own }); run = []; };
       for (let i = 0; i + 1 < piece.centre.length; i++) {
-        if (plain(i) && plain(i + 1)) {
-          if (run.length === 0) run.push(piece.centre[i]);
-          run.push(piece.centre[i + 1]);
-        } else {
-          flush();
-          out.push({ id, kind: 'river', rings: [taperedCapsule(piece.centre[i], piece.halfWidth[i], piece.centre[i + 1], piece.halfWidth[i + 1])] });
-        }
+        if (!piece.eased.some(Boolean)) break;
+        const onLine = (k: number) => piece.halfWidth[k] === own && Math.hypot(piece.centre[k].x - pointAt2(line, piece.s[k]).x,
+          piece.centre[k].z - pointAt2(line, piece.s[k]).z) < 1e-9;
+        if (onLine(i) && onLine(i + 1)) continue;   // the line's own ribbon covers it
+        out.push({ id, kind: 'river', rings: [taperedCapsule(piece.centre[i], piece.halfWidth[i], piece.centre[i + 1], piece.halfWidth[i + 1])] });
       }
-      flush();
     }
   }
   return out;
-}
-/** The point of the line itself at a piece's i-th distance (a piece's centre leaves the line only while easing). */
-function pointOn(line: Pt[], piece: RibbonPiece, i: number): Pt {
-  return pointAt2(line, piece.s[i]);
 }
 
 /** Pixel (c, r) of a mask, c, r ∈ [−1, 256]: the byte offset. */
@@ -282,12 +266,12 @@ export function renderMasks(dataDir: string, features: MapFeatures, w: RenderWin
 export function bakeMasks(): void {
   const choice = extractChoice();
   const dir = relative(ROOT, choice.dir);
-  log(`extract: ${choice.kind} (${dir})${choice.missing.length ? `; missing: ${choice.missing.join(', ')}` : ''}`);
+  log(`extract: ${choice.kind} (${dir})`);
   const features = JSON.parse(readFileSync(join(DATA_DIR, 'features.json'), 'utf8')) as MapFeatures;
   const indexPath = join(DATA_DIR, 'terrain/index.json');
   const index = JSON.parse(readFileSync(indexPath, 'utf8')) as TerrainIndex;
 
-  const elements = (q: OsmQueryName) => (choice.missing.includes(q) ? [] : readExtract(q, choice.dir).elements);
+  const elements = (q: OsmQueryName) => readExtract(q, choice.dir).elements;
   const infra = selectInfrastructure({ roads: elements('roads'), railways: elements('railways'), water: elements('water'),
     waterways: elements('waterways'), parking: elements('parking') }).painted;
   const shapes = paintShapes(features, infra);
@@ -389,8 +373,6 @@ export function bakeMasks(): void {
   const pngBytes = PNG.sync.write(png);
   writeFileSync(join(TERRAIN_REPORTS_DIR, 'mask-classic.png'), pngBytes);
 
-  const pendingCategories = Object.keys(SOURCES).filter((c) => SOURCES[c].some((q) => choice.missing.includes(q))).sort();
-  const pendingKinds = (Object.keys(KIND_QUERIES) as PaintKind[]).filter((k) => KIND_QUERIES[k]!.some((q) => choice.missing.includes(q)));
   const r1 = (v: number) => Math.round(v * 10) / 10;
   const r2 = (v: number) => Math.round(v * 100) / 100;
   const kinds: Record<string, number> = {};
@@ -401,12 +383,6 @@ export function bakeMasks(): void {
     format: 'garmisch-masks-report-1',
     extract: choice.kind,
     dir,
-    missing: choice.missing,
-    pending: pendingCategories,
-    pendingKinds,
-    pendingNote: pendingKinds.length
-      ? `no geometry yet for ${pendingKinds.join(', ')} (queries ${[...new Set(pendingKinds.flatMap((k) => KIND_QUERIES[k]!))].filter((q) => choice.missing.includes(q)).join(', ')} unanswered); they are not painted`
-      : 'none',
     widthsM: { piste: 'widthM of each line segment; areas their outline', ...PAINT_WIDTH_M, lake: 'outline', parking: 'outline', riverPolygons: 'outline' },
     // How far outside a shape of each kind pixels carry its id, and where the app paints it (formats.ts), per level.
     idReachM: Object.fromEntries(PAINT_ORDER.map((k) => [k, [0, 1, 2].map((l) => r2(idReachM(k, levelSpacing(l))))])),
@@ -431,7 +407,7 @@ export function bakeMasks(): void {
     sha256: { 'terrain/index.json': sha256(Buffer.from(indexText)), ...Object.fromEntries(Object.entries(shaOut).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) },
   };
   writeFileSync(join(TERRAIN_REPORTS_DIR, 'masks.json'), `${JSON.stringify(report, null, 2)}\n`);
-  log(`done: ${report.totalBytes} bytes of masks; pending: ${pendingCategories.join(', ') || 'none'}`);
+  log(`done: ${report.totalBytes} bytes of masks`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -3,8 +3,9 @@
  * points and labels, and the paint table, all with heights from the finest baked terrain (lib/sampler.ts).
  *
  * Reads the frozen OpenStreetMap extract (tools/bake/sources/osm/; lib/osm.ts extractChoice fails when it is missing or
- * incomplete, so `pending` in the report is empty), tools/bake/corrections.json (applied before everything else: `tags` sets tags per OSM id, a null value
- * removes one; `drop` removes elements) and the terrain in public/data/terrain/; for the report only, the DGM5/DGM1
+ * incomplete), tools/bake/corrections.json (applied before everything else: `tags` sets tags per OSM id, a null value
+ * removes one; `drop` removes elements), the terrain in public/data/terrain/ and the lake levels of
+ * tools/bake/reports/terrain.json (missing ones fail the bake); for the report only, the DGM5/DGM1
  * tiles in .cache/ (features/bavaria.ts: which pistes outside the detail areas lie off Bavarian elevation data; when the
  * tiles are not on disk the report says "unknown" and features.json is unchanged). Writes public/data/features.json and
  * tools/bake/reports/features.json (or, with GARMISCH_DATA_DIR=<dir>, <dir> and <dir>/../reports).
@@ -75,7 +76,7 @@ function settle(elements: OsmElement[], ...verdicts: Verdicts[]): Account {
 export function bakeFeatures(): void {
   const choice = extractChoice();
   const dir = relative(ROOT, choice.dir);
-  log(`extract: ${choice.kind} (${dir})${choice.missing.length ? `; missing, baked empty: ${choice.missing.join(', ')}` : ''}`);
+  log(`extract: ${choice.kind} (${dir})`);
 
   // Corrections, applied before everything else.
   const corrections = JSON.parse(readFileSync(CORRECTIONS, 'utf8')) as Corrections;
@@ -84,7 +85,6 @@ export function bakeFeatures(): void {
   const correctionDrops: Record<string, Dropped[]> = {};
   const answers = new Map<OsmQueryName, OsmElement[]>();
   for (const q of new Set(Object.values(CATEGORY_QUERIES).flat())) {
-    if (choice.missing.includes(q)) { answers.set(q, []); continue; }
     const kept: OsmElement[] = [];
     for (const e of readExtract(q, choice.dir).elements) {
       const id = osmId(e);
@@ -118,8 +118,7 @@ export function bakeFeatures(): void {
   const places = bakePlaces(get('places'), terrain);
   const carParks = bakeCarParks(get('parking'), lifts.stations, terrain);
   const terrainReport = join(TERRAIN_REPORTS_DIR, 'terrain.json');
-  const lakes = existsSync(terrainReport) ? (JSON.parse(readFileSync(terrainReport, 'utf8')) as { lakes?: unknown }).lakes : undefined;
-  const levels = Array.isArray(lakes) ? new Map((lakes as { id: string; level: number }[]).map((l) => [l.id, l.level])) : null;
+  const levels = lakeLevels(terrainReport);
   const waters = bakeWaters(get('water'), get('waterways'), levels, terrain);
   const paint = bakePaint(pistes.segments.length, nordic.tracks.map((t) => t.id),
     { roads: get('roads'), railways: get('railways'), water: get('water'), waterways: get('waterways'), parking: get('parking') });
@@ -141,9 +140,8 @@ export function bakeFeatures(): void {
     accounts[category].extracted += drops.length;
     accounts[category].dropped.push(...drops);
   }
-  const pending = Object.keys(CATEGORY_QUERIES).filter((c) => CATEGORY_QUERIES[c].some((q) => choice.missing.includes(q)));
-  const categories = Object.fromEntries(Object.keys(CATEGORY_QUERIES).map((c) => [c, pending.includes(c) ? 'pending'
-    : { ...accounts[c], dropped: [...accounts[c].dropped].sort((a, b) => cmpOsmId(a.id, b.id)) }]));
+  const categories = Object.fromEntries(Object.keys(CATEGORY_QUERIES).map((c) => [c,
+    { ...accounts[c], dropped: [...accounts[c].dropped].sort((a, b) => cmpOsmId(a.id, b.id)) }]));
 
   const timestamps = Object.values(choice.timestamps).sort();
   const features: MapFeatures = {
@@ -211,10 +209,8 @@ export function bakeFeatures(): void {
     format: 'garmisch-features-report-1',
     extract: choice.kind,
     dir,
-    missing: choice.missing,
     timestamps: choice.timestamps,
     osmTimestamp: features.osmTimestamp,
-    pending,
     counts: { pistes: features.pistes.length, segments: features.segments.length, nordic: features.nordic.length, lifts: features.lifts.length,
       stations: features.stations.length, supports: features.lifts.reduce((s, l) => s + l.supports.length, 0),
       standIns: lifts.standIns.reduce((s, x) => s + x.count, 0), pois: features.pois.length, peaks: features.peaks.length,
@@ -248,7 +244,15 @@ export function bakeFeatures(): void {
   };
   mkdirSync(REPORTS_DIR, { recursive: true });
   writeFileSync(join(REPORTS_DIR, 'features.json'), `${JSON.stringify(report, null, 2)}\n`);
-  log(`done: features.json ${text.length} bytes, sha-256 ${report.sha256['features.json'].slice(0, 16)}; pending: ${pending.join(', ') || 'none'}`);
+  log(`done: features.json ${text.length} bytes, sha-256 ${report.sha256['features.json'].slice(0, 16)}`);
+}
+
+/** The terrain bake's lake levels by lake id; throws when its report is missing or holds none, rather than label lakes without a level. */
+export function lakeLevels(terrainReport: string): Map<string, number> {
+  if (!existsSync(terrainReport)) throw new Error(`${terrainReport} is missing: run npm run bake:terrain first`);
+  const lakes = (JSON.parse(readFileSync(terrainReport, 'utf8')) as { lakes?: unknown }).lakes;
+  if (!Array.isArray(lakes)) throw new Error(`${terrainReport} has no lake levels (lakes: ${JSON.stringify(lakes)}): re-bake the terrain with the water extract`);
+  return new Map((lakes as { id: string; level: number }[]).map((l) => [l.id, l.level]));
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

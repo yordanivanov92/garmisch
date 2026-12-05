@@ -37,11 +37,13 @@ export const OSM_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../sour
  */
 export const OSM_PROVISIONAL_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../sources/osm-provisional');
 
-/** The extract a bake reads: always the real frozen one (kind 'frozen', nothing missing). */
+/**
+ * The extract a bake reads: always the real frozen one. `missing` is always empty (an incomplete extract is refused);
+ * it stays because the trees bake reads it.
+ */
 export interface ExtractChoice {
-  kind: 'frozen' | 'provisional';
+  kind: 'frozen';
   dir: string;
-  /** Queries without an answer: always empty, since an incomplete extract is refused. */
   missing: OsmQueryName[];
   /** OpenStreetMap data timestamp of each answer present. */
   timestamps: Partial<Record<OsmQueryName, string>>;

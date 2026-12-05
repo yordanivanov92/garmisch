@@ -2,7 +2,6 @@
   "format": "garmisch-features-report-1",
   "extract": "frozen",
   "dir": "tools/bake/sources/osm",
-  "missing": [],
   "timestamps": {
     "pistes": "2026-07-24T11:04:51Z",
     "nordic": "2026-06-01T08:52:28Z",
@@ -20,7 +19,6 @@
     "buildingCount": "2026-05-31T22:37:44Z"
   },
   "osmTimestamp": "2026-05-31T22:37:44Z",
-  "pending": [],
   "counts": {
     "pistes": 93,
     "segments": 216,
@@ -1811,7 +1809,7 @@
     },
     "parking": {
       "extracted": 573,
-      "kept": 214,
+      "kept": 222,
       "dropped": [
         {
           "id": "n301614315",
@@ -2097,16 +2095,6 @@
           "note": "unnamed, capacity under 30 and no station within 300 m"
         },
         {
-          "id": "w57852570",
-          "reason": "too_small",
-          "note": "unnamed, capacity under 30 and no station within 300 m"
-        },
-        {
-          "id": "w59000510",
-          "reason": "too_small",
-          "note": "unnamed, capacity under 30 and no station within 300 m"
-        },
-        {
           "id": "w61328762",
           "reason": "too_small",
           "note": "unnamed, capacity under 30 and no station within 300 m"
@@ -2156,11 +2144,6 @@
         },
         {
           "id": "w124970951",
-          "reason": "too_small",
-          "note": "unnamed, capacity under 30 and no station within 300 m"
-        },
-        {
-          "id": "w131584170",
           "reason": "too_small",
           "note": "unnamed, capacity under 30 and no station within 300 m"
         },
@@ -2243,11 +2226,6 @@
           "note": "unnamed, capacity under 30 and no station within 300 m"
         },
         {
-          "id": "w250720630",
-          "reason": "too_small",
-          "note": "unnamed, capacity under 30 and no station within 300 m"
-        },
-        {
           "id": "w255359069",
           "reason": "too_small",
           "note": "unnamed, capacity under 30 and no station within 300 m"
@@ -2278,11 +2256,6 @@
         },
         {
           "id": "w268232745",
-          "reason": "too_small",
-          "note": "unnamed, capacity under 30 and no station within 300 m"
-        },
-        {
-          "id": "w268281426",
           "reason": "too_small",
           "note": "unnamed, capacity under 30 and no station within 300 m"
         },
@@ -2500,11 +2473,6 @@
           "note": "unnamed, capacity under 30 and no station within 300 m"
         },
         {
-          "id": "w678827149",
-          "reason": "too_small",
-          "note": "unnamed, capacity under 30 and no station within 300 m"
-        },
-        {
           "id": "w699696172",
           "reason": "private"
         },
@@ -2629,11 +2597,6 @@
           "note": "unnamed, capacity under 30 and no station within 300 m"
         },
         {
-          "id": "w864951870",
-          "reason": "too_small",
-          "note": "unnamed, capacity under 30 and no station within 300 m"
-        },
-        {
           "id": "w865692946",
           "reason": "too_small",
           "note": "unnamed, capacity under 30 and no station within 300 m"
@@ -2745,11 +2708,6 @@
         },
         {
           "id": "w1115013607",
-          "reason": "too_small",
-          "note": "unnamed, capacity under 30 and no station within 300 m"
-        },
-        {
-          "id": "w1122951001",
           "reason": "too_small",
           "note": "unnamed, capacity under 30 and no station within 300 m"
         },

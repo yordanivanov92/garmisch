@@ -103,6 +103,13 @@ describe('river width where a line leaves a riverbank polygon', () => {
     expect(Math.abs(2 * unnamed.halfWidth[0] - 40)).toBeLessThanOrEqual(PIXEL);
   });
 
+  test('a stub shorter than EASE_M with a free end eases over its own length: no wide blob at the end', () => {
+    const [p] = riverRibbons(line(1000, 1100), [bank(0, 1000, -30, 30)], OWN);   // 100 m stub from a 60 m polygon
+    expect(Math.abs(2 * p.halfWidth[0] - 60)).toBeLessThanOrEqual(PIXEL);
+    expect(2 * p.halfWidth.at(-1)!).toBeCloseTo(OWN, 9);
+    expect(monotone(p.halfWidth, -1)).toBe(true);
+  });
+
   test('a line away from any polygon keeps its own width', () => {
     const [p] = riverRibbons(line(0, 1000), [bank(5000, 6000, -20, 20)], 20);
     expect(p.halfWidth.every((h) => h === 10)).toBe(true);
