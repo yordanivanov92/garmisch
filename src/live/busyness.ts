@@ -1,8 +1,8 @@
 /**
  * How busy each area probably is: an ESTIMATE from the calendar, the time of day, the weather, the lifts and pistes
  * that are open and the car parks reported occupied. Nothing here counts people; the app has no such measurement it
- * may use. The UI shows the result as "Busyness: estimate, not a count", with its label and its reasons, never with a
- * number of people.
+ * may use. The UI shows the result under BUSYNESS_LABEL ("Busyness: estimate, not a count"), with its label and its
+ * reasons, and with `uncertainWhy` whenever `uncertain` is set, never with a number of people.
  *
  * `skiers` and `flows` are the model's internal scale for drawing small figures on the pistes and at the lift stations
  * (`skiersPerPiste`, `queueMinutes`). They are continuous so that figures fade in and out smoothly, and they must never
@@ -138,6 +138,9 @@ export const B = deepFreeze({
   parkingProfileFull: 0.5,
   /** Highest load (share of a full day). Judgment (brief). */
   loadMax: 1.3,
+  /** How long the counts of the last lift page accepted are used once the page is stale, refused or the device clock
+   *  moved (ms); after that no level is given. Ruling of the final review. */
+  oldStatusMaxMs: 3 * 3_600_000,
   /** Load from which a level starts: moderate, busy, very busy. Judgment (brief). */
   levels: [0.2, 0.45, 0.8] as readonly number[],
   /** Inputs this far outside their range are clamped, not refused: cover (0..1), amounts (≥ 0). */
@@ -187,10 +190,20 @@ export const B = deepFreeze({
 
 // ---------------------------------------------------------------- the estimate
 
+/**
+ * Where the lift and piste counts come from. 'page': a fresh status page. 'old': the last page accepted, which is now
+ * stale or refused, or whose age the device clock makes unsure. 'off': the user switched the status off. 'none': the
+ * status is on but no page is held (never arrived, or no lift of the area known on it).
+ */
+export type LiftSource = 'page' | 'old' | 'off' | 'none';
+
 export interface BusyInputs {
   tMs: number;
   area: Area;
   liftsOpen: number; liftsTotal: number;          // from the resort status; total 0 = unknown
+  /** Where the counts come from; absent: 'page'. With 'old', how old the page is (ms), and whether it is unavailable
+   *  now (refused, or the device clock moved) rather than only old. */
+  liftSource?: LiftSource; liftsAgeMs?: number; liftsUnavailable?: boolean;
   /** Pistes open and in total, from the resort status; total 0 or absent = unknown. */
   pistesOpen?: number; pistesTotal?: number;
   parkingFull: number; parkingTotal: number;       // car parks of this area reported occupied
@@ -211,8 +224,9 @@ export type BusyReason = 'Christmas holidays' | 'school holidays' | 'weekend' | 
 export interface BusyEstimate {
   /** The area this estimate is for. */
   area: Area;
-  level: 0 | 1 | 2 | 3 | 4;
-  label: 'closed' | 'quiet' | 'moderate' | 'busy' | 'very busy';
+  /** null: no level can be given (the lift status is on but not known); shown as NO_LEVEL_LABEL, never guessed. */
+  level: 0 | 1 | 2 | 3 | 4 | null;
+  label: (typeof LEVEL_LABELS)[number] | typeof NO_LEVEL_LABEL;
   /** 0..1.3, share of a full day. */
   load: number;
   /** Continuous density driver for drawing figures on the pistes; 0 where the area has no skiing. Never shown as a
@@ -223,6 +237,12 @@ export interface BusyEstimate {
   reasons: BusyReason[];
   /** What the estimate had to do without; present only when something was missing. Any entry means less certain. */
   missing?: Missing[];
+  /** The lift counts are not from a fresh page (old, unavailable or switched off), or there is no level: the UI must
+   *  show `uncertainWhy` with the level ("lift status is 50 minutes old", LIFT_STATUS's sentences); '' when certain. */
+  uncertain: boolean;
+  uncertainWhy: string;
+  /** Where the lift counts came from: the hold lets a level on an old page follow "closed" only after its hold time. */
+  liftSource: LiftSource;
   /** People per hour coming up into the area by its access lifts and going down by them, on the scale of `skiers`:
    *  drives `queueMinutes` at access lifts. Never shown. Absent: no queue at access lifts. */
   flows?: { upPerHour: number; downPerHour: number };
@@ -230,6 +250,14 @@ export interface BusyEstimate {
 
 /** The label of each level (index): the one mapping, for the estimate and for whatever shows a level. */
 export const LEVEL_LABELS = Object.freeze(['closed', 'quiet', 'moderate', 'busy', 'very busy'] as const);
+/** The label when no level can be given. */
+export const NO_LEVEL_LABEL = 'unknown';
+/** The heading the UI shows over every busyness level. */
+export const BUSYNESS_LABEL = 'Busyness: estimate, not a count';
+/** Why an estimate is uncertain, the fixed sentences (an old page's says its age: liftStatusAge). */
+export const LIFT_STATUS = Object.freeze({ unavailable: 'lift status unavailable', switchedOff: 'lift status switched off' });
+/** Why an estimate on an old page is uncertain. */
+export const liftStatusAge = (ageMs: number): string => `lift status is ${Math.floor(ageMs / 60_000)} minutes old`;
 const clamp = (x: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, x));
 
 /** Piecewise-linear lookup, constant beyond the ends. Points are sorted by x. */
@@ -261,20 +289,30 @@ const coverOf = (x: number): number =>
   Number.isFinite(x) && x >= -B.coverTolerance && x <= 1 + B.coverTolerance ? clamp(x, 0, 1) : NaN;
 const hasOwn = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
 
+/** How certain the lift counts are, for result. */
+interface Certainty { liftSource: LiftSource; uncertainWhy: string }
+
 function result(area: Area, level: BusyEstimate['level'], load: number, skiers: number, reasons: BusyReason[],
-  missing: Set<Missing>, flows?: BusyEstimate['flows']): BusyEstimate {
-  const est: BusyEstimate = { area, level, label: LEVEL_LABELS[level], load, skiers, basis: 'estimate', reasons };
+  missing: Set<Missing>, c: Certainty, flows?: BusyEstimate['flows']): BusyEstimate {
+  const est: BusyEstimate = {
+    area, level, label: level === null ? NO_LEVEL_LABEL : LEVEL_LABELS[level], load, skiers, basis: 'estimate', reasons,
+    uncertain: c.liftSource !== 'page', uncertainWhy: c.uncertainWhy, liftSource: c.liftSource,
+  };
   if (missing.size > 0) est.missing = [...missing];
   if (flows) est.flows = flows;
   return est;
 }
 
-function levelOf(load: number): BusyEstimate['level'] {
+function levelOf(load: number): 1 | 2 | 3 | 4 {
   const [q, m, b] = B.levels;
   return load < q ? 1 : load < m ? 2 : load < b ? 3 : 4;
 }
 
-/** How busy an area probably is now. Never throws; never NaN. */
+/**
+ * How busy an area probably is now. Never throws; never NaN. Lift counts from an old page (`liftSource` 'old') are
+ * used for up to B.oldStatusMaxMs and the estimate is `uncertain`; past that, or with no page ('none'), there is no
+ * level. With the status switched off ('off') an unknown total counts as all open in the usual season, `uncertain`.
+ */
 export function estimate(inp: BusyInputs): BusyEstimate {
   const missing = new Set<Missing>();
   const area = inp.area;
@@ -285,6 +323,15 @@ export function estimate(inp: BusyInputs): BusyEstimate {
   const liftsTotal = amountOf(inp.liftsTotal), liftsOpen = amountOf(inp.liftsOpen);
   const liftsKnown = liftsTotal > 0 && liftsOpen <= liftsTotal;
   if (!liftsKnown) missing.add('lift status');
+  let source: LiftSource = inp.liftSource === 'old' || inp.liftSource === 'off' || inp.liftSource === 'none' ? inp.liftSource : 'page';
+  const ageMs = amountOf(inp.liftsAgeMs);
+  if (source === 'old' && (!liftsKnown || !(ageMs <= B.oldStatusMaxMs))) source = 'none';
+  if (source !== 'page') missing.add('lift status');
+  const certainty: Certainty = {
+    liftSource: source,
+    uncertainWhy: source === 'page' ? '' : source === 'off' ? LIFT_STATUS.switchedOff
+      : source === 'old' && !inp.liftsUnavailable ? liftStatusAge(ageMs) : LIFT_STATUS.unavailable,
+  };
   const pistesTotal = amountOf(inp.pistesTotal), pistesOpen = amountOf(inp.pistesOpen);
   const pistesKnown = pistesTotal > 0 && pistesOpen <= pistesTotal;
   const parkingTotal = amountOf(inp.parkingTotal), parkingFull = amountOf(inp.parkingFull);
@@ -307,12 +354,14 @@ export function estimate(inp: BusyInputs): BusyEstimate {
   const freshCm = amountOf(inp.freshSnowCm);
   const fresh = Number.isNaN(freshCm) ? (missing.add('fresh snow'), 0) : ramp(B.freshSnowAppeal, freshCm);
 
-  // Without a valid time (or a known area) nothing can be said: an empty estimate.
-  if (missing.has('time') || !model) return result(area, 0, 0, 0, [], missing);
+  // Without a valid time (or a known area) nothing can be said: an empty estimate. With the lift status on but not
+  // known: no level.
+  if (missing.has('time') || !model) return result(area, 0, 0, 0, [], missing, certainty);
+  if (source === 'none') return result(area, null, 0, 0, [], missing, certainty);
   const parts = berlinParts(inp.tMs);
   const cal = calendarDay(parts);
   if (!cal.schoolKnown) missing.add('school holidays');
-  const closed = (why: BusyReason): BusyEstimate => result(area, 0, 0, 0, [why], missing);
+  const closed = (why: BusyReason): BusyEstimate => result(area, 0, 0, 0, [why], missing, certainty);
 
   // Closed when the status says so; outside the usual season when there is no status at all.
   if (model.ski && pistesKnown && pistesOpen === 0) return closed('no pistes open');
@@ -325,7 +374,7 @@ export function estimate(inp: BusyInputs): BusyEstimate {
   if (profile <= 0) {
     // Outside the usual hours. With the status saying lifts are open, the clock alone does not claim "closed".
     if (!statusKnown) return closed('lifts closed');
-    return result(area, 1, 0, 0, [minutes < model.earlyUntilMin ? 'early' : 'late in the day'], missing);
+    return result(area, 1, 0, 0, [minutes < model.earlyUntilMin ? 'early' : 'late in the day'], missing, certainty);
   }
 
   // Sun: the sky now, blended with the forecast's sunny share of the hourly steps left before 16:00. The forecast's
@@ -381,7 +430,7 @@ export function estimate(inp: BusyInputs): BusyEstimate {
     upPerHour: peakPeople * waveRate(model.upWave, minutes),
     downPerHour: peakPeople * model.rideDownShare * waveRate(model.downWave, minutes),
   };
-  return result(area, levelOf(load), load, model.ski ? load * model.fullDay : 0, reasons, missing, flows);
+  return result(area, levelOf(load), load, model.ski ? load * model.fullDay : 0, reasons, missing, certainty, flows);
 }
 
 // ---------------------------------------------------------------- lifts and pistes
@@ -441,7 +490,7 @@ export function liftCapacityPerHour(type: string): number {
 export function queueMinutes(lifts: LiftInfo[], est: BusyEstimate): Map<string, number> {
   const out = new Map<string, number>();
   const model: AreaModel | undefined = hasOwn(B.areas, est.area) ? B.areas[est.area] : undefined;
-  const running = est.level > 0 && model !== undefined;
+  const running = (est.level ?? 0) > 0 && model !== undefined;
   const rides = running && model.ski && amount(est.skiers) ? est.skiers * B.ridesPerHour : 0;
   const up = running && est.flows && amount(est.flows.upPerHour) ? est.flows.upPerHour : 0;
   const down = running && est.flows && amount(est.flows.downPerHour) ? est.flows.downPerHour : 0;
@@ -482,7 +531,7 @@ export function skiersPerPiste(
   pistes: { id: string; lengthM: number; difficulty: string; open: boolean }[], est: BusyEstimate,
 ): Map<string, number> {
   const out = new Map<string, number>();
-  const skiers = amount(est.skiers) && est.level > 0 ? est.skiers : 0;
+  const skiers = amount(est.skiers) && (est.level ?? 0) > 0 ? est.skiers : 0;
   const target = Math.round(skiers * B.onPisteShare);
   const weightOf = (difficulty: string): number =>
     hasOwn(B.difficultyWeight, difficulty) ? B.difficultyWeight[difficulty] : B.difficultyWeight.other;

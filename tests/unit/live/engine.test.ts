@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { describe, expect, test } from 'vitest';
 import { busyInputs, busyness, holdBusyness, shownBusyness, type BusyHold } from '../../../src/live/busy';
-import { LEVEL_LABELS, type BusyEstimate, type BusyReason } from '../../../src/live/busyness';
+import { LEVEL_LABELS, LIFT_STATUS, NO_LEVEL_LABEL, type BusyEstimate, type BusyReason } from '../../../src/live/busyness';
 import {
   LIVE, NOTICES, SOURCES, SOURCE_ORDER, applyAnswer, due, emptyLive, isNight, parseAnswer, reject, snapshot, started, type LiveSnapshot,
   type LiveState, type ParsedAnswer, type SourceId, type XZ,
@@ -301,7 +301,8 @@ describe('live engine', () => {
     expect(refused.status?.every((it) => it.state === 'unknown')).toBe(true);
     expect(refused.notices).toEqual(['Lift status unavailable']);
     expect(refused.parking).toEqual(good.parking);                 // the other page is not touched
-    expect(busyInputs(refused, gc).liftsTotal).toBe(0);
+    // for the busyness, the counts of the page last accepted, said to be unavailable now
+    expect(busyInputs(refused, gc)).toMatchObject({ liftsOpen: 2, liftsTotal: 3, liftSource: 'old', liftsUnavailable: true });
     // a network failure after the refusal changes nothing, and neither does a save and restore
     s = reject(s, 'facilities', 'HTTP 503', t + 10 * MIN);
     expect(snapshot(s, t + 10 * MIN).status?.every((it) => it.state === 'unknown')).toBe(true);
@@ -1099,25 +1100,88 @@ describe('live engine', () => {
     expect(busyInputs(snapshot(l, late), { area: 'garmisch-classic', freshSnowCm: 0 }).parkingTotal).toBe(0);
 
     // stale status: unknown, never the old counts; no radar or weather: unknown weather
+    // (the busyness has the old page's counts, said to be old: see the next test)
     const old = busyInputs(snapshot(s, day + 46 * MIN), { area: 'garmisch-classic', freshSnowCm: NaN });
-    expect(old.liftsTotal).toBe(0);
+    expect(old).toMatchObject({ liftsOpen: 2, liftsTotal: 3, liftSource: 'old', liftsAgeMs: 46 * MIN, liftsUnavailable: false });
     expect(old.parkingTotal).toBe(0);
-    expect(old.pistesTotal).toBeUndefined();
+    expect(snapshot(s, day + 46 * MIN).status?.every((it) => it.state === 'unknown')).toBe(true);
+    expect(busyInputs(snap, { area: 'garmisch-classic', freshSnowCm: 0 }).liftSource).toBe('page');
     const bare = await must(emptyLive(), 'facilities', makeResortHtml(LIFTS), day);
     const est = busyness(snapshot(bare, day), { area: 'garmisch-classic', freshSnowCm: NaN });
     expect(est.missing).toEqual(expect.arrayContaining(['weather', 'car parks', 'fresh snow']));
     expect(Number.isFinite(est.load)).toBe(true);
   });
 
+  test('a lift page that fails: the last counts, said to be old, for 3 hours; then no level; never "all open"', async () => {
+    const t = DAY;                                          // Saturday 5 December, 10:01: a storm, every lift closed
+    const zug = { area: 'zugspitze' as const, freshSnowCm: 0 };
+    const s0 = await must(await withFreshWeather(emptyLive(), t), 'facilities', makeResortHtml(NIGHT_LIFTS), t);
+    let s = s0;
+    // with the status switched off, or with no lift status known, the same day would read busy: the danger
+    const off = busyness(snapshot(s, t, { statusEnabled: false, satelliteEnabled: false }), zug);
+    expect(off.level).toBeGreaterThanOrEqual(3);
+    expect(off).toMatchObject({ uncertain: true, uncertainWhy: LIFT_STATUS.switchedOff });
+    // the page fails from 10:16 on, for four hours
+    let h: BusyHold | null = null;
+    for (let sec = 0; sec <= 4 * 3600; sec += 20) {
+      const now = t + sec * 1000;
+      if (due(s, now, { ...ALL, satelliteEnabled: false }).includes('facilities')) s = reject(started(s, 'facilities', now), 'facilities', 'HTTP 503', now);
+      h = shownBusyness(h, s, now, zug, ALL);
+      const m = Math.floor(sec / 60);
+      if (m <= 45) expect([h.level, h.uncertain], `minute ${m}`).toEqual([0, false]);
+      else if (m <= 180) {
+        expect([h.level, h.label, h.reasons, h.uncertain], `minute ${m}`).toEqual([0, 'closed', ['lifts closed'], true]);
+        expect(h.uncertainWhy).toBe(`lift status is ${Math.floor((Math.floor(now / MIN) * MIN - t) / MIN)} minutes old`);
+      } else expect([h.level, h.label, h.uncertainWhy], `minute ${m}`).toEqual([null, NO_LEVEL_LABEL, LIFT_STATUS.unavailable]);
+    }
+    // a page refused: the counts of the one before, said to be unavailable
+    const refused = await accept(s0, 'facilities', makeResortHtml([{ ...NIGHT_LIFTS[0], counter: '9 von 3 geöffnet' }]), t + 20 * MIN);
+    expect(busyness(snapshot(refused, t + 20 * MIN, ALL), zug)).toMatchObject({ level: 0, uncertain: true, uncertainWhy: LIFT_STATUS.unavailable });
+    // never fetched, or tried and failed, in the season: no level, not a guessed one
+    const never = await withFreshWeather(emptyLive(), t);
+    for (const st of [never, reject(never, 'facilities', 'HTTP 503', t)]) {
+      const e = busyness(snapshot(st, t, ALL), zug);
+      expect(e).toMatchObject({ level: null, label: NO_LEVEL_LABEL, uncertain: true, uncertainWhy: LIFT_STATUS.unavailable });
+      expect(shownBusyness(null, st, t, zug, ALL).level).toBeNull();
+    }
+    // a page saved and restored keeps its counts and their time
+    const back = restoreLive(saveLive(s0));
+    expect(busyness(snapshot(back, t + 2 * HOUR, ALL), zug)).toEqual(busyness(snapshot(s0, t + 2 * HOUR, ALL), zug));
+    expect(busyness(snapshot(back, t + 2 * HOUR, ALL), zug).uncertainWhy).toBe('lift status is 120 minutes old');
+  });
+
+  test('the hold: "no level" comes and goes at once; a level on an old page does not skip the hold after "closed"', () => {
+    const t = DAY;
+    let h = holdBusyness(null, () => est(0, 'lifts closed'), t);
+    h = holdBusyness(h, () => est(3, 'sunny', 'old'), t + MIN);
+    expect([h.level, h.uncertain]).toEqual([0, false]);                  // the shown level, with its own flag
+    for (let m = 2; m <= 10; m++) {
+      h = holdBusyness(h, () => est(3, 'sunny', 'old'), t + m * MIN);
+      expect(h.level, `minute ${m}`).toBe(0);
+    }
+    h = holdBusyness(h, () => est(3, 'sunny', 'old'), t + 11 * MIN);
+    expect([h.level, h.uncertain, h.uncertainWhy]).toEqual([3, true, LIFT_STATUS.unavailable]);
+    h = holdBusyness(h, () => est(null), t + 12 * MIN);
+    expect([h.level, h.label]).toEqual([null, NO_LEVEL_LABEL]);
+    h = holdBusyness(h, () => est(2, 'weekday', 'old'), t + 13 * MIN);
+    expect(h.level).toBe(2);
+    h = holdBusyness(h, () => est(0), t + 14 * MIN);
+    expect(h.level).toBe(0);
+    h = holdBusyness(h, () => est(4, 'sunny'), t + 15 * MIN);           // a fresh page after "closed": at once
+    expect([h.level, h.uncertain]).toEqual([4, false]);
+  });
+
   /** A made-up estimate of a level, its reason telling which one it is. */
-  const est = (level: BusyEstimate['level'], reason: BusyReason = 'weekday'): BusyEstimate => ({
-    area: 'garmisch-classic', level, label: LEVEL_LABELS[level], load: level / 4, skiers: 0, basis: 'estimate', reasons: [reason],
+  const est = (level: BusyEstimate['level'], reason: BusyReason = 'weekday', liftSource: BusyEstimate['liftSource'] = 'page'): BusyEstimate => ({
+    area: 'garmisch-classic', level, label: level === null ? NO_LEVEL_LABEL : LEVEL_LABELS[level], load: (level ?? 0) / 4, skiers: 0,
+    basis: 'estimate', reasons: level === null ? [] : [reason], uncertain: liftSource !== 'page',
+    uncertainWhy: liftSource === 'page' ? '' : liftSource === 'off' ? LIFT_STATUS.switchedOff : LIFT_STATUS.unavailable, liftSource,
   });
 
   test('a shown busyness level is held against flicker', () => {
     const t = DAY;
     let h: BusyHold | null = null;
-    const shown: number[] = [];
+    const shown: (number | null)[] = [];
     // a load hovering at a threshold: the estimate's level flips between 2 and 3 every 3 minutes for an hour
     for (let m = 0; m <= 60; m++) {
       h = holdBusyness(h, () => est(Math.floor(m / 3) % 2 ? 3 : 2), t + m * MIN);
@@ -1147,9 +1211,9 @@ describe('live engine', () => {
       return est(3, 'weekend');
     };
     /** The level shown after a caller's last call in each minute it called in, calling at `times`. */
-    const run = (times: number[]): Map<number, number> => {
+    const run = (times: number[]): Map<number, number | null> => {
       let h: BusyHold | null = null;
-      const perMinute = new Map<number, number>();
+      const perMinute = new Map<number, number | null>();
       for (const now of times) {
         h = holdBusyness(h, at, now);
         perMinute.set(Math.floor((now - t) / MIN), h.level);
@@ -1204,7 +1268,7 @@ describe('live engine', () => {
     const b = shownBusyness(null, s, t + 25_000, ctx);
     const mark = Math.floor((t + 25_000) / MIN) * MIN;                 // worked out as of the whole minute
     expect(b.estimate).toEqual(busyness(snapshot(s, mark), ctx));
-    expect(b.label).toBe(LEVEL_LABELS[b.level]);
+    expect(b.label).toBe(b.estimate.label);
     expect(b.reasons).toEqual(b.estimate.reasons);
     expect(shownBusyness(b, s, t + 50_000, ctx)).toBe(b);
     expect(shownBusyness(b, s, NaN, ctx)).toBe(b);

@@ -4,7 +4,7 @@
  */
 import { wetBulbAt } from '../snow/point';
 import { rhFromDewPoint } from '../snow/weather';
-import { LEVEL_LABELS, estimate, type BusyEstimate, type BusyInputs } from './busyness';
+import { estimate, type BusyEstimate, type BusyInputs, type LiftSource } from './busyness';
 import { berlinParts } from './calendar';
 import { LIVE, isValidTime, snapshot, type LiveSnapshot, type LiveState, type ShowOptions } from './engine';
 import { lonLatToWorld } from './geo';
@@ -62,18 +62,26 @@ const isOpen = (s: StatusItem['state']): boolean => s === 'open' || s === 'limit
 
 /**
  * The estimate's inputs for one area at the snapshot's time. Unknown things are passed as unknown (NaN, or total 0),
- * never guessed (all of them at a time that is not valid): lift and piste counts only from a fresh page and only over items whose state is known; car parks
- * only while the area is running (some lift open now, within its hours), because the page reports car parks "belegt"
- * at night as well, where it means "not available" rather than "full"; each car park once (AreaContext.carParkAreas).
+ * never guessed (all of them at a time that is not valid). Lift and piste counts only over items whose state is
+ * known: from a fresh page ('page'), else from the last page accepted with its age ('old': stale, refused, or the
+ * device clock moved), 'none' when the status is on and no page with a known lift of the area is held, 'off' when the
+ * user switched it off. Car parks only while the area is running (some lift open, within its hours), because the
+ * page reports car parks "belegt" at night as well, where it means "not available" rather than "full"; each car park
+ * once (AreaContext.carParkAreas).
  */
 export function busyInputs(snap: LiveSnapshot, ctx: AreaContext): BusyInputs & { pistesOpen?: number; pistesTotal?: number } {
   const { area } = ctx;
   const t = snap.nowMs;
   const minutes = isValidTime(t) ? berlinParts(t).minutes : NaN;
+  const last = snap.lastStatus;
+  let liftSource: LiftSource = !snap.statusEnabled ? 'off' : !last ? 'none'
+    : snap.ages.facilities.state === 'fresh' && !last.unavailable ? 'page' : 'old';
+  const items = liftSource === 'page' || liftSource === 'old' ? (last as NonNullable<typeof last>).items : [];
   const known = (group: StatusItem['group']): StatusItem[] =>
-    (snap.status ?? []).filter((it) => it.area === area && it.group === group && it.state !== 'unknown');
+    items.filter((it) => it.area === area && it.group === group && it.state !== 'unknown');
   const lifts = known('lifts');
   const pistes = known('slopes');
+  if (lifts.length === 0 && liftSource !== 'off') liftSource = 'none';
   const running = lifts.some((l) => isOpen(l.state) && withinHours(l.hours, minutes));
 
   // car parks: one per name, for the area it belongs to
@@ -129,6 +137,7 @@ export function busyInputs(snap: LiveSnapshot, ctx: AreaContext): BusyInputs & {
   const out: BusyInputs & { pistesOpen?: number; pistesTotal?: number } = {
     tMs: t, area,
     liftsOpen: lifts.filter((l) => isOpen(l.state)).length, liftsTotal: lifts.length,
+    liftSource, liftsAgeMs: last ? last.ageMs : NaN, liftsUnavailable: last ? last.unavailable : false,
     parkingFull, parkingTotal,
     cloud, rainMmH, snowMmH, windSummitMs, tempC,
     freshSnowCm: ctx.freshSnowCm, sunnyHoursAhead,
@@ -153,8 +162,10 @@ const HOLD_MINUTES = LIVE.levelHoldMs / MIN;
  */
 export interface BusyHold {
   level: BusyEstimate['level'];
-  label: (typeof LEVEL_LABELS)[number];
+  label: BusyEstimate['label'];
   reasons: BusyEstimate['reasons'];
+  /** The shown estimate's: show `uncertainWhy` with the level when `uncertain` is set (see BusyEstimate). */
+  uncertain: boolean; uncertainWhy: string;
   estimate: BusyEstimate;
   /** The whole minute (nowMs / 60 000, rounded down) last sampled, or null when none was valid. */
   minute: number | null;
@@ -163,7 +174,7 @@ export interface BusyHold {
 }
 
 const showing = (est: BusyEstimate, minute: number | null): BusyHold => ({
-  level: est.level, label: LEVEL_LABELS[est.level], reasons: est.reasons, estimate: est, minute,
+  level: est.level, label: est.label, reasons: est.reasons, uncertain: est.uncertain, uncertainWhy: est.uncertainWhy, estimate: est, minute,
   pendingLevel: est.level, pendingSinceMinute: minute ?? 0,
 });
 
@@ -171,9 +182,11 @@ const showing = (est: BusyEstimate, minute: number | null): BusyHold => ({
  * The busyness to show, held so that a load hovering at a threshold does not flicker. Sampled on the whole-minute
  * grid: `estimateAt(m)` is asked for the estimate as of the whole minute m (ms), once for every minute since the last
  * call, so every caller, however often and at whatever second it calls, gets the same level for the same minute.
- * Later calls in a minute return `prev` unchanged. The first value, a change to or from 0 (closed), the first value
- * after a gap longer than LIVE.levelHoldMs and the first after the clock moved back are shown at once; any other
- * change once the new level has been the estimate at every minute for LIVE.levelHoldMs. A time that is not valid
+ * Later calls in a minute return `prev` unchanged. Shown at once: the first value, a change into or out of no level
+ * (null), a change to 0 (closed), a change from 0 to a level that does not rest on an old lift page (`liftSource`
+ * 'old'), the first value after a gap longer than LIVE.levelHoldMs and the first after the clock moved back. Any other
+ * change once the new level has been the estimate at every minute for LIVE.levelHoldMs. `uncertain` and the reasons
+ * are those of the estimate whose level is shown. A time that is not valid
  * changes nothing.
  */
 export function holdBusyness(prev: BusyHold | null, estimateAt: (minuteMs: number) => BusyEstimate, nowMs: number): BusyHold {
@@ -187,7 +200,8 @@ export function holdBusyness(prev: BusyHold | null, estimateAt: (minuteMs: numbe
 
 /** One minute of holdBusyness. */
 function step(prev: BusyHold, est: BusyEstimate, m: number): BusyHold {
-  if (est.level === prev.level || est.level === 0 || prev.level === 0) return showing(est, m);
+  if (est.level === prev.level || est.level === null || prev.level === null || est.level === 0) return showing(est, m);
+  if (prev.level === 0 && est.liftSource !== 'old') return showing(est, m);
   if (est.level !== prev.pendingLevel) return { ...prev, minute: m, pendingLevel: est.level, pendingSinceMinute: m };
   if (m - prev.pendingSinceMinute >= HOLD_MINUTES) return showing(est, m);
   return { ...prev, minute: m };

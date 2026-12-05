@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
-  B, estimate, liftCapacityPerHour, queueMinutes, skiersPerPiste,
+  B, BUSYNESS_LABEL, LIFT_STATUS, NO_LEVEL_LABEL, estimate, liftCapacityPerHour, queueMinutes, skiersPerPiste,
   type BusyEstimate, type BusyInputs, type LiftInfo,
 } from '../../../src/live/busyness';
 import { berlinParts, dayKind } from '../../../src/live/calendar';
@@ -47,7 +47,9 @@ function wellFormed(e: BusyEstimate): void {
   expect(e.load).toBeLessThanOrEqual(B.loadMax);
   expect(Number.isFinite(e.skiers)).toBe(true);
   expect(e.skiers).toBeGreaterThanOrEqual(0);
-  expect(e.label).toBe(LABELS[e.level]);
+  expect(e.label).toBe(e.level === null ? NO_LEVEL_LABEL : LABELS[e.level]);
+  expect(e.uncertain).toBe(e.liftSource !== 'page');
+  expect(e.uncertainWhy === '').toBe(!e.uncertain);
   expect(e.basis).toBe('estimate');
   expect(e.reasons.length).toBeLessThanOrEqual(3);
   for (const r of e.reasons) expect(REASONS.has(r)).toBe(true);
@@ -56,7 +58,7 @@ function wellFormed(e: BusyEstimate): void {
   for (const s of [e.label, ...e.reasons, ...(e.missing ?? [])]) expect(s).not.toMatch(/\d/);
   if (e.missing) expect(e.missing.length).toBeGreaterThan(0);
   if (e.flows) for (const v of [e.flows.upPerHour, e.flows.downPerHour]) expect(Number.isFinite(v) && v >= 0).toBe(true);
-  if (e.level === 0) {
+  if (e.level === null || e.level === 0) {
     expect(e.load).toBe(0);
     expect(e.skiers).toBe(0);
   } else if (e.load > 0) {
@@ -188,6 +190,46 @@ describe('busyness', () => {
     expect(unknown.missing).toContain('lift status');
   });
 
+  test('lift status old, unavailable or switched off: the last counts for 3 hours and said so, then no level', () => {
+    const sunnySat = { tMs: cet(2027, 1, 16, 11), cloud: 0, sunnyHoursAhead: 5 };
+    const fresh = estimate(inputs({ ...sunnySat }));
+    wellFormed(fresh);
+    expect(fresh).toMatchObject({ uncertain: false, uncertainWhy: '', liftSource: 'page' });
+    expect(fresh.level).toBeGreaterThanOrEqual(3);
+    // the last page's counts, 50 minutes old: the same level, said to be uncertain
+    const old = estimate(inputs({ ...sunnySat, liftSource: 'old', liftsAgeMs: 50 * MIN }));
+    wellFormed(old);
+    expect(old).toMatchObject({ level: fresh.level, load: fresh.load, uncertain: true, uncertainWhy: 'lift status is 50 minutes old' });
+    expect(old.missing).toContain('lift status');
+    // a closed page stays closed while it is old: never the "all open" of an unknown total
+    const closed = estimate(inputs({ ...sunnySat, liftsOpen: 0, liftSource: 'old', liftsAgeMs: 170 * MIN }));
+    wellFormed(closed);
+    expect(closed).toMatchObject({ level: 0, label: 'closed', reasons: ['lifts closed'], uncertain: true, uncertainWhy: 'lift status is 170 minutes old' });
+    const refused = estimate(inputs({ ...sunnySat, liftsOpen: 0, liftSource: 'old', liftsAgeMs: 2 * MIN, liftsUnavailable: true }));
+    expect(refused).toMatchObject({ level: 0, uncertain: true, uncertainWhy: LIFT_STATUS.unavailable });
+    // older than 3 hours, without any known lift, or with no page at all: no level, never a guess
+    for (const o of [{ liftSource: 'old', liftsAgeMs: B.oldStatusMaxMs + 1 }, { liftSource: 'old', liftsAgeMs: NaN },
+      { liftSource: 'old', liftsAgeMs: MIN, liftsOpen: 0, liftsTotal: 0 }, { liftSource: 'none' },
+      { liftSource: 'none', tMs: cet(2026, 10, 1, 11) }, { liftSource: 'none', tMs: cet(2027, 1, 16, 23) }] as Partial<BusyInputs>[]) {
+      const e = estimate(inputs({ ...sunnySat, ...o }));
+      wellFormed(e);
+      expect(e, JSON.stringify(o)).toMatchObject({ level: null, label: NO_LEVEL_LABEL, load: 0, skiers: 0, reasons: [], uncertain: true,
+        uncertainWhy: LIFT_STATUS.unavailable, liftSource: 'none' });
+      expect(e.flows).toBeUndefined();
+      expect(queueMinutes(LIFTS['garmisch-classic'], e).get('Kreuzeckbahn')).toBe(0);
+      expect([...skiersPerPiste([{ id: 'p', lengthM: 1000, difficulty: 'easy', open: true }], e).values()]).toEqual([0]);
+    }
+    expect(estimate(inputs({ ...sunnySat, liftSource: 'old', liftsAgeMs: B.oldStatusMaxMs })).level).toBe(fresh.level);
+    // switched off by the user: the plan's rule (all open in the season), said to be uncertain
+    const off = estimate(inputs({ ...sunnySat, liftsOpen: 0, liftsTotal: 0, liftSource: 'off' }));
+    wellFormed(off);
+    expect(off.level).toBeGreaterThanOrEqual(3);
+    expect(off).toMatchObject({ uncertain: true, uncertainWhy: LIFT_STATUS.switchedOff });
+    expect(B.oldStatusMaxMs).toBe(3 * HOUR);
+    expect([BUSYNESS_LABEL, NO_LEVEL_LABEL, LIFT_STATUS.unavailable, LIFT_STATUS.switchedOff])
+      .toEqual(['Busyness: estimate, not a count', 'unknown', 'lift status unavailable', 'lift status switched off']);
+  });
+
   test('night means zero', () => {
     const sunnyPeak = { cloud: 0, freshSnowCm: 30, sunnyHoursAhead: 8, parkingFull: 2 };
     for (const area of ['garmisch-classic', 'zugspitze', 'wank'] as const) {
@@ -231,7 +273,7 @@ describe('busyness', () => {
     for (let min = from; min <= to; min++) {
       const e = estimate({ ...base, tMs: cet(y, m, d, 0, min) });
       loads.push(e.load);
-      if (levels.length === 0 || levels[levels.length - 1] !== e.level) levels.push(e.level);
+      if (levels.length === 0 || levels[levels.length - 1] !== e.level) levels.push(e.level ?? NaN);
       for (const [id, q] of queueMinutes(lifts, e)) queues.get(id)!.push(q);
     }
     const what = `${area} ${name} ${JSON.stringify(wx)}`;

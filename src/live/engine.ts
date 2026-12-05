@@ -605,6 +605,12 @@ export interface LiveSnapshot {
   status: StatusItem[] | null;
   /** Car parks as the page lists them (one named under two areas is listed twice); `unknown` as `status`. */
   parking: StatusItem[] | null;
+  /** Whether the user has the resort status switched on (ShowOptions). */
+  statusEnabled: boolean;
+  /** For the busyness estimate only, never to be drawn (`status` is what may be shown): the items of the last lift
+   *  page accepted, how old it is, and whether it is unavailable now (the last answer refused, or the device clock
+   *  moved so that its age is not sure). null when the status is switched off or no page is held. */
+  lastStatus: { items: StatusItem[]; ageMs: number; unavailable: boolean } | null;
   ages: Record<SourceId, PartAge>;
   notices: string[];              // plain sentences for the UI, most important first, at most 3
   credits: string[];              // credits of every part that is shown
@@ -709,6 +715,10 @@ export function snapshot(state: LiveState, nowMs: number, show: ShowOptions = { 
   if (clock) gone.push(NOTICES.clockDiffers);
   const notices = [...gone, ...old].slice(0, LIVE.maxNotices);
 
+  const fa = ages.facilities;
+  const lastStatus = show.statusEnabled && state.facilities && fa.state !== 'never'
+    ? { items: state.facilities, ageMs: fa.ageMs, unavailable: state.sources.facilities.refused || byClock('facilities') } : null;
+
   const credits: string[] = [];
   const credit = (c: string): void => { if (!credits.includes(c)) credits.push(c); };
   if (radar) credit(SOURCES.radar.credit);
@@ -720,7 +730,7 @@ export function snapshot(state: LiveState, nowMs: number, show: ShowOptions = { 
   if (status || parking) credit(SOURCES.facilities.credit);
 
   return {
-    nowMs, radar, sky, satellite, status, parking, ages, notices, credits,
+    nowMs, radar, sky, satellite, status, parking, statusEnabled: show.statusEnabled, lastStatus, ages, notices, credits,
     radarPrevious, radarWeight: fade, skyInputs, driftOffset: view.driftOffset, skyFading, skyWeight,
     diagnostics: radarStationCheck(radar, shown(ages['weather-valley']) ? state.valley : null),
   };
