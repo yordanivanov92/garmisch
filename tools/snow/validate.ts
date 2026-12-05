@@ -27,7 +27,10 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 /** Start of the season's one snowy spell (the snowfall of 26/27 November 2026): its statistics are the telling ones. */
 export const SPELL_FROM = Date.parse('2026-11-27T00:00:00Z');
-/** The hour of the correction profile: every correcting station has a fresh reading (daily ≤ 30 h, hourly ≤ 3 h). */
+/**
+ * The hour of the correction profile: every correcting station has a recent reading (the daily one of 3 December, 06 UTC,
+ * a day before; the hourly ones of the last hours).
+ */
 export const PROFILE_AT = Date.parse('2026-12-04T06:00:00Z');
 /** The daily stations. */
 export const DAILY = Object.keys(STATIONS).filter((id) => STATIONS[id].kind === 'daily');

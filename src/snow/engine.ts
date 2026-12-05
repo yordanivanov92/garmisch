@@ -5,10 +5,11 @@
  * restores itself.
  *
  * Corrections. Every hour H with a reading of a correcting station in the hour ending at H, the engine advances to H and
- * takes each station's newest reading of that hour. The hour is decided as a whole: it is applied, with every station's
- * reading of the hour, when a daily reading is among them or an hourly one differs from its station point's depth by
- * more than HOURLY_DEADBAND; otherwise nothing is applied and its hourly readings are counted as quiet. Hourly depths
- * are noisy, so a quiet hour must not move the snow; when one station moves it, the quiet ones anchor their heights.
+ * takes each station's newest reading of that hour. A daily reading is always applied; an hourly one only when it
+ * differs from its station point's depth by more than HOURLY_DEADBAND, otherwise it is quiet: counted, never applied.
+ * Hourly depths are noisy, and correcting by that noise makes the snow jitter. When a station moves the snow in an hour
+ * with quiet stations, each quiet station anchors its height at the model's own depth (factor 1, nothing added or
+ * removed), so the correction between the stations is interpolated towards no change there, not towards the noise.
  *
  * Late readings. DWD publishes a daily reading about a day after the morning it describes, and an hourly reading can
  * come after its hour was computed. Such a reading is applied by re-running from a saved state before its hour, as long
@@ -18,8 +19,9 @@
  *   saved with the engine;
  * - hourly copies of the last `hourlyCopies` hours (default: the hourly horizon), in memory only, so a late hourly reading
  *   re-runs at most that many hours;
- * - for the hours of the hourly horizon, each station point's depth before that hour's correction, so a late hourly
- *   reading that leaves its hour quiet is only counted, without any re-run.
+ * - for the hours of the hourly horizon, each station point's depth before that hour's correction, so a late quiet
+ *   hourly reading for an hour in which nothing was applied is only counted, without any re-run. (In an hour that was
+ *   applied, it adds an anchor, and the hour is re-run.)
  * Every state is the engine before its hour's correction. A re-run gives the same as having had every reading on time.
  *
  * Snapshots and copies are kept compact: the piste layer only for the cells with piste (elsewhere it is always at its
@@ -64,7 +66,7 @@ export interface SnowStatus {
   filledHours: number;
   /** Readings that arrived too late to be applied (see the module comment). */
   skippedReadings: number;
-  /** Hourly readings of the hours left quiet (see the module comment); older readings of a station in its hour are not counted. */
+  /** Hourly readings within the deadband, not applied (see the module comment); older readings of a station in its hour are not counted. */
   quietReadings: number;
   /**
    * The stations of the snow card: Garmisch-Partenkirchen (its daily and hourly readings: the same place), Grainau-Eibsee
@@ -74,16 +76,34 @@ export interface SnowStatus {
   stations: { station: string; elev: number; measuredCm: number | null; modelCm: number }[];
 }
 
-/** A saved snapshot: its hour, and an id and bytes that never change once produced. */
+/** A snapshot part: its hour, its id, and its bytes. An id names the same bytes for good. */
 export interface SavedSnapshot { at: number; id: string; bytes: Uint8Array }
 
 /**
- * The engine's state in parts. `current` (the present state, the readings and the status) changes with every update;
- * each snapshot's id and bytes never change once produced, so a caller stores only the ids it has not stored yet and
- * deletes the ids no longer listed. Every part carries a magic, the format version, its length, a CRC-32 and the grid's
- * fingerprint.
+ * What save() returns: the changes to a caller's store of parts, which holds one current part and snapshot parts by id.
+ * To bring the store up to date:
+ * - replace its current part with `current`;
+ * - store each of `newSnapshots` under its id;
+ * - delete each stored snapshot whose id is not in `keep`.
+ * The store then holds exactly what restore() takes (SavedParts): `current`, and the parts of `keep` in that order.
+ * `newSnapshots` holds the snapshots of `keep` whose bytes this engine has not returned before (since it was made or
+ * restored); the engine keeps only their ids, not their bytes. If a store failed to write them, save({ allSnapshots:
+ * true }) returns the bytes of every snapshot in `keep`. Every part carries a magic, the format version, its length, a
+ * CRC-32 and the grid's fingerprint.
  */
 export interface Saved {
+  version: 2;
+  grid: { w: number; h: number; fingerprint: string };
+  /** The present state, the readings and the status: changes with every update. */
+  current: Uint8Array;
+  /** The snapshots the state consists of, oldest first. */
+  keep: { at: number; id: string }[];
+  /** The bytes of the snapshots of `keep` not returned by an earlier save(), oldest first. */
+  newSnapshots: SavedSnapshot[];
+}
+
+/** What restore() takes: the current part and every snapshot part of the save's `keep`, in that order. */
+export interface SavedParts {
   version: 2;
   grid: { w: number; h: number; fingerprint: string };
   current: Uint8Array;
@@ -271,8 +291,8 @@ export class SnowEngine {
   private skipped = new Set<string>();
   private observedUntil = 0;
   private fieldsCache: { core: Core; fields: SnowFields } | null = null;
-  /** Each frozen state's saved form, made once. */
-  private readonly encoded = new WeakMap<Frozen, SavedSnapshot>();
+  /** The id of each snapshot whose bytes save() has returned (or restore() was given). */
+  private readonly savedIds = new WeakMap<Frozen, string>();
 
   /** An engine with no snow anywhere at `seasonStartMs` (a whole hour). */
   constructor(grid: SnowGrid, seasonStartMs: number, options: SnowEngineOptions = {}) {
@@ -308,7 +328,8 @@ export class SnowEngine {
    * ones): those of other stations or of an earlier season are ignored, those already seen change nothing, and a new or
    * changed one for an hour already computed is applied as the module comment says. A state from before the season of
    * `nowMs` is reset to an empty one at that season's start. Throws DataError when the forcing is malformed, holds a
-   * value that is not a number in the hours to run, or does not reach back to the hour the run must start from (the
+   * value that is not a number in the hours to run, ends its observations before the hour computed already, or does
+   * not reach back to the hour the run must start from (the
    * stored hour, the saved state of a re-run, or the new season's start; the message names it, so the caller can fetch
    * from it). Whatever it throws, the engine is left as it was.
    */
@@ -324,6 +345,10 @@ export class SnowEngine {
     const skipped = new Set(reset ? [] : this.skipped);
     const curHour = base.core.s.hour;
     const doneThrough = base.core.doneThrough;
+    const observedEnd = Math.min(floorHour(forcing.observedUntil), forcing.t0 + forcing.n * HOUR);
+    if (observedEnd < curHour) {
+      throw new DataError(`forcing: observed until ${iso(observedEnd)}, before the hour computed already, ${iso(curHour)}`);
+    }
 
     // New or changed readings (within the input the last one of a station and time wins).
     const incoming = new Map<string, Reading>();
@@ -377,9 +402,8 @@ export class SnowEngine {
       }
     }
 
-    const observedEnd = Math.min(floorHour(forcing.observedUntil), forcing.t0 + forcing.n * HOUR);
     let target = Math.max(from, Math.min(floorHour(nowMs), observedEnd));
-    if (source) target = Math.max(target, Math.min(curHour, observedEnd));
+    if (source) target = Math.max(target, curHour);
     const run = source !== null || target > doneThrough;
     if (run && target > from) {
       if (forcing.t0 > from) throw new DataError(`forcing does not reach back to ${iso(from)}: it starts at ${iso(forcing.t0)}`);
@@ -483,7 +507,7 @@ export class SnowEngine {
    * 4 bytes, then float32 data: the grid's swe, rho, albedo, fresh (w·h each), sweP, rhoP, albedoP (piste cells only, in
    * cell order), then each station point's seven values. All little-endian. Hourly copies are not saved.
    */
-  save(): Saved {
+  save(options: { allSnapshots?: boolean } = {}): Saved {
     if (!LITTLE_ENDIAN) throw new RangeError('snow engine: saving needs a little-endian platform');
     const head = {
       seasonStart: this.seasonStart, observedUntil: this.observedUntil, stations: POINT_STATIONS,
@@ -492,24 +516,27 @@ export class SnowEngine {
       core: this.meta(this.core),
     };
     const current = this.encodePart(MAGIC_CURRENT, head, this.freeze(this.core));
-    const snapshots = this.snapshots.map((f) => {
-      let saved = this.encoded.get(f);
-      if (!saved) {
+    const keep: Saved['keep'] = [];
+    const newSnapshots: SavedSnapshot[] = [];
+    for (const f of this.snapshots) {
+      let id = options.allSnapshots ? undefined : this.savedIds.get(f);
+      if (id === undefined) {
         const bytes = this.encodePart(MAGIC_SNAPSHOT, { core: this.meta(f) }, f);
-        saved = { at: f.hour, id: `${f.hour}-${hex8(new DataView(bytes.buffer).getUint32(12, true))}`, bytes };
-        this.encoded.set(f, saved);
+        id = `${f.hour}-${hex8(new DataView(bytes.buffer).getUint32(12, true))}`;
+        this.savedIds.set(f, id);
+        newSnapshots.push({ at: f.hour, id, bytes });
       }
-      return saved;
-    });
-    return { version: FORMAT, grid: { w: this.grid.w, h: this.grid.h, fingerprint: this.fingerprint }, current, snapshots };
+      keep.push({ at: f.hour, id });
+    }
+    return { version: FORMAT, grid: { w: this.grid.w, h: this.grid.h, fingerprint: this.fingerprint }, current, keep, newSnapshots };
   }
 
   /**
-   * The engine saved by save(), on `grid`. Throws DataError on a wrong version or grid (size or fingerprint), and on any
+   * The engine saved by save() (the parts a store holds, see Saved), on `grid`. Throws DataError on a wrong version or grid (size or fingerprint), and on any
    * part whose magic, format, length, checksum, fingerprint, header or values are not right; every length is checked
    * before anything is allocated from it.
    */
-  static restore(grid: SnowGrid, saved: Saved, options: SnowEngineOptions = {}): SnowEngine {
+  static restore(grid: SnowGrid, saved: SavedParts, options: SnowEngineOptions = {}): SnowEngine {
     const fail = (why: string): never => { throw new DataError(`saved snow state: ${why}`); };
     if (!LITTLE_ENDIAN) throw new RangeError('snow engine: restoring needs a little-endian platform');
     if (saved?.version !== FORMAT) fail(`version ${String(saved?.version)}, expected ${FORMAT}`);
@@ -580,7 +607,7 @@ export class SnowEngine {
     };
     const now = frozenOf(current, 'current state');
     const snapshots: Frozen[] = [];
-    const ids: SavedSnapshot[] = [];
+    const ids: string[] = [];
     for (const [k, s] of saved.snapshots.entries()) {
       const what = `snapshot ${k}`;
       const part = readPart(s?.bytes, MAGIC_SNAPSHOT, fingerprint, floats, what);
@@ -591,7 +618,7 @@ export class SnowEngine {
       if (k > 0 && !(f.hour > snapshots[k - 1].hour)) fail('snapshots are not in time order');
       if (f.hour > now.hour) fail(`${what} is newer than the state`);
       snapshots.push(f);
-      ids.push({ at: s.at, id: s.id, bytes: s.bytes });
+      ids.push(s.id);
     }
     if (snapshots.length === 0) fail('no snapshot');
     if (records.length > 0 && records[records.length - 1].hour > now.hour) fail('a record is newer than the state');
@@ -599,7 +626,7 @@ export class SnowEngine {
     const e = new SnowEngine(grid, start, options);
     e.core = e.thaw(now);
     e.snapshots = snapshots;
-    snapshots.forEach((f, k) => e.encoded.set(f, ids[k]));
+    snapshots.forEach((f, k) => e.savedIds.set(f, ids[k]));
     e.records = records;
     e.readings = readings;
     e.byKey = new Map(readings.map((r) => [keyOf(r), r]));
@@ -752,20 +779,28 @@ export class SnowEngine {
       if (CORRECTING.has(r.station) && !skipped.has(keyOf(r))) newest.set(r.station, r);   // ascending: the last is the newest
     }
     if (newest.size === 0) return;
-    const moves = [...newest.values()].some((r) => isDaily(r.station)
-      || Math.abs(r.depthCm - depthCm(c.points[POINT_STATIONS.indexOf(r.station)])) > band(r.depthCm));
-    if (!moves) {
-      c.quietReadings += newest.size;
-      return;
+    const pointCm = (station: string) => depthCm(c.points[POINT_STATIONS.indexOf(station)]);
+    const moving: Reading[] = [];
+    const quiet: Reading[] = [];
+    for (const r of newest.values()) {
+      (isDaily(r.station) || Math.abs(r.depthCm - pointCm(r.station)) > band(r.depthCm) ? moving : quiet).push(r);
     }
+    c.quietReadings += quiet.length;
+    if (moving.length === 0) return;
     const rec = w.records.find((x) => x.hour === hour);
     if (rec) rec.applied = true;
+    // A quiet station anchors its height at the model's depth: its point is made factor 1, nothing added. Where a moving
+    // station stands at the same height (Garmisch's daily and hourly readings), the moving one holds that height.
+    const anchors = new Set(quiet.filter((q) => !moving.some((m) => Math.abs(m.elev - q.elev) < 1)).map((q) => q.station));
     const cellOf = (station: string): Cell | null => {
       const p = c.points[POINT_STATIONS.indexOf(station)];
       return p ? { swe: p.swe[0], rho: p.rho[0], albedo: p.albedo[0] } : null;
     };
-    const corr = correctionFor([...newest.values()], cellOf, hour);
-    if (!corr) return;
+    const anchored = quiet.filter((q) => anchors.has(q.station)).map((q) => ({ ...q, depthCm: pointCm(q.station) }));
+    const found = correctionFor([...moving, ...anchored], cellOf, hour);
+    if (!found) return;
+    const corr = { at: found.at, points: found.points.map((p) => (anchors.has(p.station) ? { ...p, factor: 1, addMm: 0 } : p)) };
+    if (corr.points.every((p) => p.factor === 1 && p.addMm === 0)) return;
     applyCorrection(this.grid, c.s, corr);
     for (const [k, p] of c.points.entries()) applyCorrection(this.pointGrids[k], p, corr);
     c.correctedAt = hour;
@@ -841,6 +876,7 @@ function readPart(bytes: Uint8Array | undefined, magic: string, fingerprint: str
   const m = String.fromCharCode(b[0], b[1], b[2], b[3]);
   if (m !== magic) fail(`magic is ${JSON.stringify(m)}, expected "${magic}"`);
   if (dv.getUint16(4, true) !== FORMAT) fail(`format ${dv.getUint16(4, true)}, expected ${FORMAT}`);
+  if (dv.getUint16(6, true) !== 0) fail(`reserved field is ${dv.getUint16(6, true)}, expected 0`);
   if (dv.getUint32(8, true) !== b.length) fail(`${b.length} bytes, its header says ${dv.getUint32(8, true)}`);
   const crc = dv.getUint32(12, true);
   if (crc32(b.subarray(16)) !== crc) fail('checksum does not match');
