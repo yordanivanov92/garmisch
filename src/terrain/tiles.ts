@@ -88,6 +88,40 @@ export function lodFor(distance: number, d0: number): number {
   return lod;
 }
 
+/** Catmull-Rom weights for the point halfway between the middle two of four evenly spaced samples. */
+const HALFWAY = [-1 / 16, 9 / 16, 9 / 16, -1 / 16];
+
+/**
+ * How the quad whose north-west corner is sample (i, j), `step` samples on a side, is cut into two
+ * triangles: true for the diagonal from its north-west to its south-east corner, false for the
+ * one from north-east to south-west. A fixed diagonal draws a narrow ridge or gully that runs
+ * across it as a zig-zag. The cut whose midpoint lies closer to the ground's height at the quad's
+ * centre wins, which keeps a crest or a gully through the centre in one piece. That height is the
+ * sample there when the quad holds one (step >= 2), else a bicubic estimate from the 4 x 4 samples
+ * around the quad. On a tie the diagonal joining the two closer heights wins, then north-east to
+ * south-west. Diagonals never lie on a tile edge, so neighbouring tiles still meet exactly.
+ */
+export function cutsNorthWest(hf: Heightfield, i: number, j: number, step: number): boolean {
+  const ha = hf.cell(i, j);
+  const he = hf.cell(i + step, j);
+  const hb = hf.cell(i, j + step);
+  const hd = hf.cell(i + step, j + step);
+  let hc = 0;
+  if (step >= 2) {
+    hc = hf.cell(i + step / 2, j + step / 2);
+  } else {
+    for (let q = 0; q < 4; q++) {
+      let row = 0;
+      for (let p = 0; p < 4; p++) row += HALFWAY[p] * hf.cell(i - 1 + p, j - 1 + q);
+      hc += HALFWAY[q] * row;
+    }
+  }
+  const nw = Math.abs((ha + hd) / 2 - hc);
+  const ne = Math.abs((he + hb) / 2 - hc);
+  if (nw !== ne) return nw < ne;
+  return Math.abs(ha - hd) < Math.abs(he - hb);
+}
+
 /**
  * The surface of a tile as drawn at a level of detail, at world (x, z): the height of the triangle
  * of buildTileGeometry's grid that holds the point, and the steepness of that triangle (rise over
@@ -108,7 +142,8 @@ export function surfaceAt(hf: Heightfield, tile: Tile, lod: number, x: number, z
   const u = clamp((x - xa) / (xe - xa), 0, 1);
   const v = clamp((z - za) / (zb - za), 0, 1);
   // The quad's corners as buildTileGeometry names them: a north-west, e north-east, b south-west,
-  // d south-east. Its two triangles (a, b, e) and (e, b, d) meet along the diagonal from e to b.
+  // d south-east. Its two triangles are (a, b, d) and (a, d, e), meeting along a to d, or
+  // (a, b, e) and (e, b, d), meeting along e to b (cutsNorthWest).
   const ha = hf.cell(ia, ja);
   const he = hf.cell(ia + step, ja);
   const hb = hf.cell(ia, ja + step);
@@ -116,7 +151,16 @@ export function surfaceAt(hf: Heightfield, tile: Tile, lod: number, x: number, z
   let y: number;
   let dhdu: number;
   let dhdv: number;
-  if (u + v <= 1) {
+  if (cutsNorthWest(hf, ia, ja, step)) {
+    if (v >= u) {
+      dhdu = hd - hb;
+      dhdv = hb - ha;
+    } else {
+      dhdu = he - ha;
+      dhdv = hd - he;
+    }
+    y = ha + dhdu * u + dhdv * v;
+  } else if (u + v <= 1) {
     dhdu = he - ha;
     dhdv = hb - ha;
     y = ha + dhdu * u + dhdv * v;
@@ -148,8 +192,9 @@ function writeNormal(hf: Heightfield, i: number, j: number, out: Float32Array, o
 /**
  * Geometry of one tile at a level of detail: an (n+1) x (n+1) grid with n = TILE_CELLS >> lod,
  * grid vertex (c, r) at index r * (n + 1) + c (c runs east, r runs south), followed by the skirt's
- * bottom vertices, n + 1 per edge for the north, east, south and west edges in turn. Triangles face
- * up; skirt triangles face out of the tile. Attributes: position and normal, in world metres.
+ * bottom vertices, n + 1 per edge for the north, east, south and west edges in turn. Each grid
+ * quad is cut along the diagonal cutsNorthWest picks. Triangles face up; skirt triangles face out
+ * of the tile. Attributes: position and normal, in world metres.
  */
 export function buildTileGeometry(hf: Heightfield, tile: Tile, lod: number): BufferGeometry {
   const n = TILE_CELLS >> lod;
@@ -182,6 +227,22 @@ export function buildTileGeometry(hf: Heightfield, tile: Tile, lod: number): Buf
     (k) => grid(n - k, n), // south, east to west
     (k) => grid(0, n - k), // west, south to north
   ];
+  // Per edge: whether it lies inside the map (between two tiles), and whether its first and last
+  // cells (in walking order) touch the map's border. An inner skirt stops one cell short of the
+  // border: seen exactly edge-on from outside the map, a skirt reaching the border can prick a
+  // line of samples through the base wall in front of it, and the wall covers that last cell's
+  // crack anyway. Its two triangles there are kept, collapsed to a point, so the count holds.
+  const { W, H } = hf.meta;
+  const west = tile.i0 === 0;
+  const east = tile.i0 + TILE_CELLS >= W;
+  const north = tile.j0 === 0;
+  const south = tile.j0 + TILE_CELLS >= H;
+  const edgeEnds: { inner: boolean; first: boolean; last: boolean }[] = [
+    { inner: !north, first: west, last: east },
+    { inner: !east, first: north, last: south },
+    { inner: !south, first: east, last: west },
+    { inner: !west, first: south, last: north },
+  ];
 
   const index = vertexCount > 65535 ? new Uint32Array(6 * n * n + 24 * n) : new Uint16Array(6 * n * n + 24 * n);
   let t = 0;
@@ -191,8 +252,13 @@ export function buildTileGeometry(hf: Heightfield, tile: Tile, lod: number): Buf
       const b = grid(c, r + 1);
       const e = grid(c + 1, r);
       const d = grid(c + 1, r + 1);
-      index[t++] = a; index[t++] = b; index[t++] = e;
-      index[t++] = e; index[t++] = b; index[t++] = d;
+      if (cutsNorthWest(hf, tile.i0 + c * step, tile.j0 + r * step, step)) {
+        index[t++] = a; index[t++] = b; index[t++] = d;
+        index[t++] = a; index[t++] = d; index[t++] = e;
+      } else {
+        index[t++] = a; index[t++] = b; index[t++] = e;
+        index[t++] = e; index[t++] = b; index[t++] = d;
+      }
     }
   }
 
@@ -206,8 +272,13 @@ export function buildTileGeometry(hf: Heightfield, tile: Tile, lod: number): Buf
       position[dst + 2] = position[src + 2];
       normal.copyWithin(dst, src, src + 3);
     }
+    const { inner, first, last } = edgeEnds[e];
     for (let k = 0; k < n; k++) {
       const t0 = top(k);
+      if (inner && ((k === 0 && first) || (k === n - 1 && last))) {
+        for (let q = 0; q < 6; q++) index[t++] = t0;
+        continue;
+      }
       const t1 = top(k + 1);
       const b0 = base + k;
       const b1 = base + k + 1;

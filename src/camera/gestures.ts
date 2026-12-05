@@ -9,9 +9,11 @@
  * finger lands or lifts, so every change in the number of fingers starts from where they are
  * and nothing jumps). A pan or pinch that ends while moving glides on briefly (not in still mode).
  *
- * A flight started while fingers are on the map (a preset tapped with another finger) wins: the
- * fingers' movement is ignored while it flies, they carry on from where they are once it has
- * landed, and lifting them does not glide (which would stop the flight).
+ * A flight started while fingers are on the map (a preset tapped with another finger) wins: from
+ * then on that gesture's movement is ignored, during the flight and after it has landed, until
+ * every finger has lifted, and lifting them does not glide (which would stop the flight). On a
+ * slow device the flight can land before the last move of the gesture is applied; that move
+ * must not pan the camera off the place it flew to. The next touch starts afresh.
  */
 import type { App } from '../app';
 import { animate, flightsStarted, isMoving, stopMotion } from './flyTo';
@@ -67,10 +69,13 @@ export function attachGestures(el: HTMLElement, app: App): () => void {
 
   const reanchor = () => { for (const f of fingers.values()) { f.ax = f.x; f.ay = f.y; } };
 
-  /** True, after dropping the fingers' movement so far, if a flight has started or is flying. */
+  /**
+   * True, after dropping the fingers' movement so far, if a flight has started or is flying, or
+   * has flown since this gesture began.
+   */
   function yieldToFlight(): boolean {
     const started = flightsStarted(app);
-    if (started === flightsSeen && !isMoving(app)) return false;
+    if (!flewDuringGesture && started === flightsSeen && !isMoving(app)) return false;
     flightsSeen = started;
     flewDuringGesture = true;
     pending = false;

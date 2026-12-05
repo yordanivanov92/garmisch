@@ -33,6 +33,8 @@ const FOREST_FLOOR_NEAR_M = 700;
 const FOREST_FLOOR_FAR_M = 3000;
 /** How far a half-and-half mix of snow and canopy is turned to grey (see forestMix). */
 const FOREST_GREY = 0.85;
+/** How much less grey that mix gets among drawn trees. */
+const FOREST_GREY_IN_TREES = 0.6;
 /** Share of the sunlight full forest cover keeps off the floor between drawn trees, and off the canopy tint seen from afar. */
 const FOREST_SHADE = 0.3;
 const FOREST_CANOPY_SHADE = 0.15;
@@ -164,9 +166,10 @@ vec3 forestTint(vec3 ground, float cover) {
   // The floor between drawn trees lies in their shade; the canopy seen from afar takes the sun,
   // so the hills under the forest keep their relief.
   terrainForestShade = cover * mix(${FOREST_CANOPY_SHADE.toFixed(3)}, ${FOREST_SHADE.toFixed(3)}, trees);
-  // Through grey only where the tint stands in for the trees: between drawn trees the floor stays
-  // cool snow.
-  return forestMix(floorGround, forestCanopy(), canopyShare, ${FOREST_GREY.toFixed(3)} * (1.0 - trees));
+  // Through grey, fully where the tint stands in for the trees. Between drawn trees the canopy
+  // share still grows with distance, and a straight mix of snow and canopy there reads slate-teal
+  // at 1.5 to 3 km, so some grey stays; not all, or the floor close up turns grey too.
+  return forestMix(floorGround, forestCanopy(), canopyShare, ${FOREST_GREY.toFixed(3)} * (1.0 - ${FOREST_GREY_IN_TREES.toFixed(3)} * trees));
 }
 `;
 
