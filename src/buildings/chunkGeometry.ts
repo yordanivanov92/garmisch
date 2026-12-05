@@ -3,12 +3,14 @@
  * with its near and far geometry in the attribute layout the building material reads. Pure; runs in the building
  * worker (buildingWorker.ts), or on the page where no worker can be made.
  *
- * Per vertex (28 bytes):
+ * Per vertex (29 bytes):
  * - position: Float32 × 3, world metres;
  * - normal: Int8 × 4 normalised (x, y, z, 0), the face's normal;
  * - aInfo: Uint16 × 4: height above the building's lowest vertex × 32; the building's seed (12 bits) | part << 12
- *   (0 wall, 1 roof) | kind << 13 (KIND_*); position along its wall from the wall's start × 16; the wall's length × 16;
- * - aRef: Int16 × 2: the building's reference point (the middle of its extent) minus the vertex, x and z, × 32.
+ *   (0 wall, 1 roof) | kind << 13 (KIND_*); on walls, position along its wall from the wall's start × 16 and the wall's
+ *   length × 16; on roofs, 1 if the face is raised (see RAISED_M), and 0;
+ * - aRef: Int16 × 2: the building's reference point (the middle of its extent) minus the vertex, x and z, × 32;
+ * - aEave: Uint8: on walls, metres below the roof line × 4 (0 along the wall's top edge); 0 on roofs.
  * Every vertex of a building, at either level, so names the same reference point (with the lowest vertex under it):
  * the material fades a building as a whole, by that point's distance, and both levels agree on it.
  */
@@ -22,11 +24,24 @@ export const CELL_SIZE = CHUNK_SIZE / CELLS;
 /** Wall kinds 0..3 take the palette colour of that index. */
 export const KIND_WOOD = 4;
 export const KIND_BRIDGE = 5;
-/** Flag bit 0: a highlighted building (a hut or a station). */
+/** Flag bit 0: a highlighted building (matched to a station or a place); bit 1: a flat roof. */
 const FLAG_HIGHLIGHTED = 1;
+const FLAG_FLAT_ROOF = 2;
+/**
+ * Highlighted buildings take the timber colour only up to this footprint (of their extent, m²): huts. The stations
+ * (the Zugspitze's 58 × 62 m, the Hausberg's 27 × 35 m, ...) and highlighted flat-roofed buildings keep plaster walls.
+ */
+export const HUT_MAX_M2 = 400;
+/**
+ * A roof face whose lowest point lies more than this above its building's lowest roof point is raised: a tower's
+ * roof, a spire, its crown of gables. Raised faces need to be shallower for snow (see buildingMaterial.ts). Steep
+ * faces lower down (a nave's upper roof, a stepped roof) keep the ordinary rule: on the Partenkirchen church those
+ * lie up to 17 m above the eaves, the tower's crown 26 m and more.
+ */
+export const RAISED_M = 20;
 
 export interface PackedLod {
-  position: Float32Array; normal: Int8Array; info: Uint16Array; ref: Int16Array; index: Uint32Array;
+  position: Float32Array; normal: Int8Array; info: Uint16Array; ref: Int16Array; eave: Uint8Array; index: Uint32Array;
   /** The extent of its vertices. */
   box: Box;
 }
@@ -60,10 +75,16 @@ export function buildingHash(tx: number, tz: number, b: number): number {
   return hash32(Math.imul(tx + 1, 73856093) ^ Math.imul(tz + 1, 19349663) ^ Math.imul(b + 1, 83492791));
 }
 
-/** Wall kind of a building: a bridge, a highlighted building (wood), or one of the four palette colours by hash. */
-export function buildingKind(flags: number, hash: number): number {
+/**
+ * Wall kind of a building: a bridge; a highlighted hut (timber: highlighted, not flat-roofed, at most HUT_MAX_M2); the
+ * first palette colour for the other highlighted buildings and the flat-roofed ones; or one of the four palette colours
+ * by hash. A station complex is several buildings side by side (the Hausberg valley station: the highlighted hall and
+ * three flat-roofed annexes): by hash, its slabs alternated light and dark; in one colour it reads as one building.
+ */
+export function buildingKind(flags: number, hash: number, footprintM2: number): number {
   if (flags & BUILDING_FLAG_BRIDGE) return KIND_BRIDGE;
-  if (flags & FLAG_HIGHLIGHTED) return KIND_WOOD;
+  if (flags & FLAG_HIGHLIGHTED && !(flags & FLAG_FLAT_ROOF) && footprintM2 <= HUT_MAX_M2) return KIND_WOOD;
+  if (flags & (FLAG_HIGHLIGHTED | FLAG_FLAT_ROOF)) return 0;
   return (hash >>> 12) & 3;
 }
 
@@ -83,12 +104,24 @@ function union(a: Box, b: Box): Box {
     maxY: Math.max(a.maxY, b.maxY), minZ: Math.min(a.minZ, b.minZ), maxZ: Math.max(a.maxZ, b.maxZ) };
 }
 
+interface FaceShapes {
+  /** Walls: position along the wall from its start, and its length, across the ground along the wall. */
+  u: Float32Array; len: Float32Array;
+  /** Walls: metres below the roof line. */
+  below: Float32Array;
+  /** Roofs: 1 on raised faces (RAISED_M). */
+  raised: Uint8Array;
+}
+
 /**
- * Along each wall: the position of every wall vertex from the start of its wall, and the wall's length, both measured
- * across the ground along the wall. A wall is a connected set of wall triangles (vertices are not shared between faces
- * of different normal).
+ * Per vertex, what the material needs of its face. A face is a connected set of triangles of one part (vertices are
+ * not shared between faces of different normal): a wall, or a roof face.
+ * - Along each wall: the position of every vertex from the start of the wall and the wall's length; and how far below
+ *   the roof line it lies (the wall's top vertices are on the roof line; each lower vertex lies below the top vertex
+ *   nearest along the wall).
+ * - Roof faces: whether raised.
  */
-function wallSpans(lod: BuildingLod): { u: Float32Array; len: Float32Array } {
+function faceShapes(lod: BuildingLod, buildings: number): FaceShapes {
   const n = lod.part.length;
   const parent = new Int32Array(n);
   for (let i = 0; i < n; i++) parent[i] = i;
@@ -98,12 +131,26 @@ function wallSpans(lod: BuildingLod): { u: Float32Array; len: Float32Array } {
   };
   const idx = lod.index;
   for (let t = 0; t < idx.length; t += 3) {
-    if (lod.part[idx[t]] !== 0) continue;
     const a = find(idx[t]);
     for (let k = 1; k < 3; k++) {
       const b = find(idx[t + k]);
       if (b !== a) parent[b] = a;
     }
+  }
+  // Roof faces: raised where the face's lowest point is well above its building's lowest roof point.
+  const roofMin = new Float64Array(buildings).fill(Infinity);
+  const faceMin = new Map<number, number>();
+  for (let i = 0; i < n; i++) {
+    if (lod.part[i] !== 1) continue;
+    const y = lod.position[i * 3 + 1];
+    const b = lod.building[i];
+    if (y < roofMin[b]) roofMin[b] = y;
+    const r = find(i);
+    faceMin.set(r, Math.min(faceMin.get(r) ?? Infinity, y));
+  }
+  const raised = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    if (lod.part[i] === 1 && faceMin.get(find(i))! - roofMin[lod.building[i]] > RAISED_M) raised[i] = 1;
   }
   const u = new Float32Array(n);
   const lo = new Map<number, number>();
@@ -120,13 +167,35 @@ function wallSpans(lod: BuildingLod): { u: Float32Array; len: Float32Array } {
     hi.set(r, Math.max(hi.get(r) ?? -Infinity, u[i]));
   }
   const len = new Float32Array(n);
+  const members = new Map<number, number[]>();
   for (let i = 0; i < n; i++) {
     if (lod.part[i] !== 0) continue;
     const r = find(i);
     u[i] -= lo.get(r)!;
     len[i] = hi.get(r)! - lo.get(r)!;
+    let m = members.get(r);
+    if (!m) members.set(r, (m = []));
+    m.push(i);
   }
-  return { u, len };
+  // Below the roof line: a wall's vertices more than half a metre (or half its height) above its lowest are its top.
+  const below = new Float32Array(n);
+  for (const m of members.values()) {
+    let yMin = Infinity;
+    let yMax = -Infinity;
+    for (const i of m) {
+      yMin = Math.min(yMin, lod.position[i * 3 + 1]);
+      yMax = Math.max(yMax, lod.position[i * 3 + 1]);
+    }
+    const topFrom = yMin + Math.min(0.5, 0.5 * (yMax - yMin));
+    const tops = m.filter((i) => lod.position[i * 3 + 1] > topFrom);
+    for (const i of m) {
+      if (lod.position[i * 3 + 1] > topFrom) continue;
+      let best = tops[0];
+      for (const t of tops) if (Math.abs(u[t] - u[i]) < Math.abs(u[best] - u[i])) best = t;
+      below[i] = best === undefined ? 0 : Math.max(0, lod.position[best * 3 + 1] - lod.position[i * 3 + 1]);
+    }
+  }
+  return { u, len, below, raised };
 }
 
 interface Building { refX: number; refZ: number; baseY: number; seedKind: number; cell: number }
@@ -134,7 +203,7 @@ interface Building { refX: number; refZ: number; baseY: number; seedKind: number
 const q = (v: number, scale: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(v * scale)));
 
 /** The vertices and triangles of one level that belong to one cell's buildings, packed. */
-function packLod(lod: BuildingLod, buildings: Building[], cell: number, walls: { u: Float32Array; len: Float32Array }): PackedLod | null {
+function packLod(lod: BuildingLod, buildings: Building[], cell: number, faces: FaceShapes): PackedLod | null {
   const n = lod.part.length;
   const map = new Int32Array(n).fill(-1);
   let count = 0;
@@ -144,6 +213,7 @@ function packLod(lod: BuildingLod, buildings: Building[], cell: number, walls: {
   const normal = new Int8Array(count * 4);
   const info = new Uint16Array(count * 4);
   const ref = new Int16Array(count * 2);
+  const eave = new Uint8Array(count);
   const box = emptyBox();
   for (let v = 0; v < n; v++) {
     const o = map[v];
@@ -159,8 +229,13 @@ function packLod(lod: BuildingLod, buildings: Building[], cell: number, walls: {
     for (let k = 0; k < 3; k++) normal[o * 4 + k] = q(lod.normal[v * 3 + k], 127, -127, 127);
     info[o * 4] = q(y - b.baseY, 32, 0, 65535);
     info[o * 4 + 1] = b.seedKind | (lod.part[v] << 12);
-    info[o * 4 + 2] = q(walls.u[v], 16, 0, 65535);
-    info[o * 4 + 3] = q(walls.len[v], 16, 0, 65535);
+    if (lod.part[v] === 0) {
+      info[o * 4 + 2] = q(faces.u[v], 16, 0, 65535);
+      info[o * 4 + 3] = q(faces.len[v], 16, 0, 65535);
+      eave[o] = q(faces.below[v], 4, 0, 255);
+    } else {
+      info[o * 4 + 2] = faces.raised[v];
+    }
     ref[o * 2] = q(b.refX - x, 32, -32768, 32767);
     ref[o * 2 + 1] = q(b.refZ - z, 32, -32768, 32767);
   }
@@ -174,7 +249,7 @@ function packLod(lod: BuildingLod, buildings: Building[], cell: number, walls: {
     index[k++] = map[lod.index[t + 1]];
     index[k++] = map[lod.index[t + 2]];
   }
-  return { position, normal, info, ref, index, box };
+  return { position, normal, info, ref, eave, index, box };
 }
 
 /** Splits a decoded chunk into its cells and packs each level of each cell for drawing; cells with no buildings are left out. */
@@ -192,10 +267,11 @@ export function packBuildingChunk(chunk: BuildingChunk, place: ChunkPlace): Pack
     const h = buildingHash(place.tx, place.tz, i);
     const col = Math.min(CELLS - 1, Math.max(0, Math.floor((refX - place.x0) / CELL_SIZE)));
     const row = Math.min(CELLS - 1, Math.max(0, Math.floor((refZ - place.z0) / CELL_SIZE)));
-    return { refX, refZ, baseY: b.minY, seedKind: (h & 0xfff) | (buildingKind(chunk.flags[i], h) << 13), cell: col + CELLS * row };
+    const footprint = Number.isFinite(b.minX) ? (b.maxX - b.minX) * (b.maxZ - b.minZ) : 0;
+    return { refX, refZ, baseY: b.minY, seedKind: (h & 0xfff) | (buildingKind(chunk.flags[i], h, footprint) << 13), cell: col + CELLS * row };
   });
-  const nearWalls = wallSpans(chunk.near);
-  const farWalls = wallSpans(chunk.far);
+  const nearWalls = faceShapes(chunk.near, chunk.count);
+  const farWalls = faceShapes(chunk.far, chunk.count);
   const cells: PackedCell[] = [];
   for (let c = 0; c < CELLS * CELLS; c++) {
     const near = packLod(chunk.near, buildings, c, nearWalls);
@@ -213,7 +289,7 @@ export function packedBuffers(p: PackedChunk): ArrayBuffer[] {
   for (const c of p.cells) {
     for (const l of [c.near, c.far]) {
       if (l) out.push(l.position.buffer as ArrayBuffer, l.normal.buffer as ArrayBuffer, l.info.buffer as ArrayBuffer,
-        l.ref.buffer as ArrayBuffer, l.index.buffer as ArrayBuffer);
+        l.ref.buffer as ArrayBuffer, l.eave.buffer as ArrayBuffer, l.index.buffer as ArrayBuffer);
     }
   }
   return out;

@@ -155,8 +155,14 @@ export function fetchMaskTile(level: number, tx: number, tz: number, base = DEFA
   return fetchInflated(base, `terrain/${level}/${tileKey(tx, tz)}.mask.zl`, MASK_SAMPLES * MASK_SAMPLES * 4, get);
 }
 
+/** A building chunk's bytes, undecoded (parseBuildingChunk decodes them, anywhere), and the path they came from. */
+export async function fetchBuildingBytes(key: string, base = DEFAULT_BASE, get: Fetcher = defaultFetch): Promise<{ bytes: ArrayBuffer; path: string }> {
+  return { bytes: await fetchBytes(base, `buildings/${key}.bin`, get), path: joinPath(base, `buildings/${key}.bin`) };
+}
+
 export async function fetchBuildingChunk(key: string, base = DEFAULT_BASE, get: Fetcher = defaultFetch): Promise<BuildingChunk> {
-  return parseBuildingChunk(key, await fetchBytes(base, `buildings/${key}.bin`, get), joinPath(base, `buildings/${key}.bin`));
+  const { bytes, path } = await fetchBuildingBytes(key, base, get);
+  return parseBuildingChunk(key, bytes, path);
 }
 
 export async function fetchTreeChunk(key: string, base = DEFAULT_BASE, get: Fetcher = defaultFetch): Promise<TreeChunk> {

@@ -13,15 +13,27 @@ async function look(page: Page, view: CameraState): Promise<void> {
   await page.evaluate((v) => { window.__garmisch.setCamera(v); return window.__garmisch.settle(); }, view);
 }
 
+/** What the buildings add to the renderer's own count of the frame (shadow pass included): shown minus hidden. */
+async function added(page: Page): Promise<{ triangles: number; calls: number }> {
+  const shown = await page.evaluate(() => window.__garmisch.stats());
+  await page.evaluate(() => window.__garmisch.showBuildings(false));
+  const hidden = await page.evaluate(() => window.__garmisch.stats());
+  await page.evaluate(() => window.__garmisch.showBuildings(true));
+  return { triangles: shown.triangles - hidden.triangles, calls: shown.calls - hidden.calls };
+}
+
 test('village is drawn', async ({ page }) => {
   await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
   await look(page, FIXTURE_VIEWS.village);
   const s = await page.evaluate(() => window.__garmisch.stats());
   expect(s.parts.buildings).toBeGreaterThan(0);
-  // Three meshes, one of them in the shadow pass: at most 4 draw calls added (with WEBGL_multi_draw, one per mesh).
-  const b = await page.evaluate(() => window.__garmisch.buildingStats());
-  expect(b.calls).toBeGreaterThan(0);
-  expect(b.calls).toBeLessThanOrEqual(4);
+  // Four meshes, two of them in the shadow pass: at most 4 draw calls added (with WEBGL_multi_draw, one per mesh).
+  const a = await added(page);
+  expect(a.triangles).toBeGreaterThan(0);
+  expect(a.calls).toBeGreaterThan(0);
+  expect(a.calls).toBeLessThanOrEqual(4);
+  // The view's own count agrees with the renderer's.
+  expect(s.parts.buildings).toBe(a.triangles);
 });
 
 // The fixture village: twelve houses 10 × 12 m, centres from (−1845, −1830) to (−1755, −1770), 6 m to the eaves. Seen
@@ -80,10 +92,15 @@ for (const [name, view] of Object.entries(VIEWS)) {
       await page.evaluate((quality) => { window.__garmisch.setQuality(quality); return window.__garmisch.settle(); }, q);
       const s = await page.evaluate(() => window.__garmisch.stats());
       expect(s.quality).toBe(q);
-      expect(s.parts.buildings, `${q}: building triangles`).toBeLessThanOrEqual(0.2 * BUDGET_TRIANGLES[q]);
+      const a = await added(page);
+      expect(a.triangles, `${q}: building triangles`).toBeLessThanOrEqual(0.2 * BUDGET_TRIANGLES[q]);
+      expect(a.calls, `${q}: building draw calls`).toBeLessThanOrEqual(4);
+      expect(s.triangles, `${q}: whole frame`).toBeLessThanOrEqual(BUDGET_TRIANGLES[q]);
       const b = await page.evaluate(() => window.__garmisch.buildingStats());
-      expect(b.calls, `${q}: building draw calls`).toBeLessThanOrEqual(4);
       expect(b.dropped, `${q}: cells that found their mesh full`).toBe(0);
+      console.log(`BUDGET ${name} ${q}: frame ${s.triangles} triangles ${s.calls} calls; buildings ${a.triangles} triangles `
+        + `(${(100 * a.triangles / BUDGET_TRIANGLES[q]).toFixed(1)} % of the budget, ${b.shadowTriangles} in the shadow pass) ${a.calls} calls; `
+        + `ranges ${b.near.toFixed(0)} / ${b.far.toFixed(0)} m`);
     }
   });
 }

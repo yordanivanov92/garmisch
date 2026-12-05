@@ -5,7 +5,7 @@
 import { parseBuildingChunk } from '../data/load';
 import { packBuildingChunk, packedBuffers, type ChunkPlace, type PackedChunk } from './chunkGeometry';
 
-export interface DecodeRequest { id: number; key: string; place: ChunkPlace; bytes: ArrayBuffer }
+export interface DecodeRequest { id: number; key: string; place: ChunkPlace; bytes: ArrayBuffer; path: string }
 export type DecodeReply = { id: number; packed: PackedChunk } | { id: number; error: string };
 
 interface WorkerScope {
@@ -15,9 +15,9 @@ interface WorkerScope {
 const scope = self as unknown as WorkerScope;
 
 scope.onmessage = (e) => {
-  const { id, key, place, bytes } = e.data;
+  const { id, key, place, bytes, path } = e.data;
   try {
-    const packed = packBuildingChunk(parseBuildingChunk(key, bytes, `buildings/${key}.bin`), place);
+    const packed = packBuildingChunk(parseBuildingChunk(key, bytes, path), place);
     scope.postMessage({ id, packed }, packedBuffers(packed));
   } catch (err) {
     scope.postMessage({ id, error: (err as Error).message }, []);
