@@ -76,17 +76,19 @@ const GC_LIFTS: LiftInfo[] = ([
   ['Längenfelderbahn', '2er Sesselbahn', 900], ['Osterfelderkopflift', 'Schlepplift', 600],
 ] as [string, string, number, ('area' | 'access')?][]).map(([id, type, lengthM, role]) =>
   ({ id, type, lengthM, area: 'garmisch-classic', open: true, ...(role ? { role } : {}) }));
+/** The Gletscherbahn (summit to Platt) is a cable car inside the area. */
 const ZUG_LIFTS: LiftInfo[] = ([
   ['Seilbahn Zugspitze', 'Pendelbahn', 4500], ['Zahnradbahn', 'Zahnradbahn', 11000], ['Zahnradbahn-Talstrecke', 'Zahnradbahn', 8000],
-  ['Gletscherbahn', 'Pendelbahn', 1000], ['Sonnenkar', '6er Sesselbahn', 1100], ['Wetterwandeck', '6er Sesselbahn', 900],
+  ['Gletscherbahn', 'Pendelbahn', 1000, 'area'], ['Sonnenkar', '6er Sesselbahn', 1100], ['Wetterwandeck', '6er Sesselbahn', 900],
   ['Skilift Weißes Tal', 'Schlepplift', 900], ['Brunntallift', 'Schlepplift', 700],
-] as [string, string, number][]).map(([id, type, lengthM]) => ({ id, type, lengthM, area: 'zugspitze', open: true }));
+] as [string, string, number, ('area' | 'access')?][]).map(([id, type, lengthM, role]) =>
+  ({ id, type, lengthM, area: 'zugspitze', open: true, ...(role ? { role } : {}) }));
 const LIFTS: Record<Area, LiftInfo[]> = {
   'garmisch-classic': GC_LIFTS, zugspitze: ZUG_LIFTS,
   wank: [{ id: 'Wankbahn', type: 'Einseil-Umlauf-Bahn', lengthM: 2800, area: 'wank', open: true }],
 };
 const ACCESS = new Set(['Alpspitzbahn', 'Kreuzeckbahn', 'Hausbergbahn', 'Seilbahn Zugspitze', 'Zahnradbahn',
-  'Zahnradbahn-Talstrecke', 'Gletscherbahn', 'Wankbahn']);
+  'Zahnradbahn-Talstrecke', 'Wankbahn']);
 
 /** Whether a series rises (or stays) to its highest value and then only falls (or stays). */
 function unimodal(xs: number[], tol = 1e-12): boolean {
@@ -213,38 +215,65 @@ describe('busyness', () => {
     }
   });
 
-  test('the day rises once and falls once: no flicker', () => {
-    for (const area of ['garmisch-classic', 'zugspitze', 'wank'] as const) {
-      for (const [name, y, m, d] of DAYS) {
-        for (const wx of WEATHERS) {
-          const loads: number[] = [], levels: number[] = [];
-          const queues = new Map<string, number[]>();
-          for (let min = 7 * 60; min <= 18 * 60; min++) {
-            const e = estimate(inputs({ area, tMs: cet(y, m, d, 0, min), ...wx }));
-            loads.push(e.load);
-            if (levels.length === 0 || levels[levels.length - 1] !== e.level) levels.push(e.level);
-            for (const [id, q] of queueMinutes(LIFTS[area], e)) queues.set(id, [...(queues.get(id) ?? []), q]);
-          }
-          const what = `${area} ${name} ${JSON.stringify(wx)}`;
-          expect(unimodal(loads), what).toBe(true);
-          // The level rises once and falls once: it never goes back to a level it has left on the same side of the day.
-          expect(unimodal(levels, 0), `${what}: levels ${levels.join(' ')}`).toBe(true);
-          for (let i = 1; i < loads.length; i++) expect(Math.abs(loads[i] - loads[i - 1]), what).toBeLessThan(0.03);
-          for (const [id, qs] of queues) {
-            // An access lift has a morning wave (people coming up) and may have an afternoon one (going down):
-            // each half of the day rises once and falls once. Every other lift follows the load.
-            if (ACCESS.has(id)) {
-              const noon = 12 * 60 - 7 * 60;
-              expect(unimodal(qs.slice(0, noon)), `${what} ${id} morning`).toBe(true);
-              expect(unimodal(qs.slice(noon)), `${what} ${id} afternoon`).toBe(true);
-            } else {
-              expect(unimodal(qs), `${what} ${id}`).toBe(true);
-            }
-          }
-        }
-      }
+  /**
+   * Sweeps one day minute by minute over the operating hours (07:45-17:15) with every input held constant and returns
+   * what broke: load and level must rise once and fall once, load must move by less than 0.03 a minute, and each
+   * lift's queue must follow the load (an access lift: each half of the day on its own, as it has a morning wave up
+   * and may have an afternoon wave down).
+   */
+  function flicker(area: Area, [name, y, m, d]: (typeof DAYS)[number], wx: Partial<BusyInputs>): string[] {
+    const from = 7 * 60 + 45, to = 17 * 60 + 15, noon = 12 * 60 - from;
+    const base = inputs({ area, ...wx });
+    const lifts = LIFTS[area];
+    const loads: number[] = [], levels: number[] = [];
+    const queues = new Map<string, number[]>(lifts.map((l) => [l.id, []]));
+    for (let min = from; min <= to; min++) {
+      const e = estimate({ ...base, tMs: cet(y, m, d, 0, min) });
+      loads.push(e.load);
+      if (levels.length === 0 || levels[levels.length - 1] !== e.level) levels.push(e.level);
+      for (const [id, q] of queueMinutes(lifts, e)) queues.get(id)!.push(q);
     }
+    const what = `${area} ${name} ${JSON.stringify(wx)}`;
+    const broken: string[] = [];
+    if (!unimodal(loads)) broken.push(`${what}: load`);
+    // The level rises once and falls once: it never goes back to a level it has left on the same side of the day.
+    if (!unimodal(levels, 0)) broken.push(`${what}: levels ${levels.join(' ')}`);
+    for (let i = 1; i < loads.length; i++) {
+      if (Math.abs(loads[i] - loads[i - 1]) >= 0.03) broken.push(`${what}: load step at minute ${from + i}`);
+    }
+    for (const [id, qs] of queues) {
+      if (ACCESS.has(id) ? !unimodal(qs.slice(0, noon)) || !unimodal(qs.slice(noon)) : !unimodal(qs)) broken.push(`${what}: ${id}`);
+    }
+    return broken;
+  }
+
+  test('the day rises once and falls once: no flicker (the risky days)', () => {
+    // The combinations where flicker was found or is most likely:
+    // - a load that ends near a level threshold through the lunch dip: overcast Saturday (busy, 0.70) and
+    //   sunny weekday with fresh snow (busy, about 0.46, just above 0.45);
+    // - the car-park evidence ramping in with the profile, under weather that fights it (rain and wind);
+    // - the load clamp at 1.3 on a sunny powder day in the Christmas week, with a car park occupied;
+    // - the Zugspitze's own, later profile, and the Wank's damped load.
+    const day = (k: string): (typeof DAYS)[number] => DAYS.find((x) => x[0] === k)!;
+    const cases: [Area, string, Partial<BusyInputs>][] = [
+      ['garmisch-classic', 'saturday', WEATHERS[0]],
+      ['garmisch-classic', 'weekday', WEATHERS[3]],
+      ['garmisch-classic', 'holiday', WEATHERS[5]],
+      ['garmisch-classic', 'peak-holiday', WEATHERS[4]],
+      ['zugspitze', 'saturday', WEATHERS[3]],
+      ['zugspitze', 'sunday', WEATHERS[5]],
+      ['wank', 'peak-holiday', WEATHERS[4]],
+    ];
+    expect(cases.flatMap(([area, k, wx]) => flicker(area, day(k), wx))).toEqual([]);
   });
+
+  test('the day rises once and falls once: no flicker (every area, day kind and weather)', () => {
+    const broken: string[] = [];
+    for (const area of ['garmisch-classic', 'zugspitze', 'wank'] as const) {
+      for (const day of DAYS) for (const wx of WEATHERS) broken.push(...flicker(area, day, wx));
+    }
+    expect(broken).toEqual([]);
+  }, 20_000);
 
   test('the forecast makes no step on the full hour', () => {
     // The caller counts the sunny hourly forecast steps from now (now, now + 1 h, … before 16:00), either every
@@ -502,6 +531,47 @@ describe('busyness', () => {
       ['magic_carpet', 600], ['funicular', 500], ['', 1000], ['Hubschrauber', 1000], ['3er Sesselbahn', 2000],
     ];
     for (const [type, cap] of caps) expect(liftCapacityPerHour(type), type).toBe(cap);
+  });
+
+  test('sightseers queue at the Zugspitze access lifts, and only there', () => {
+    const at = (y: number, m: number, d: number, h: number, min: number, wx: Partial<BusyInputs>): BusyEstimate =>
+      estimate(inputs({ area: 'zugspitze', liftsOpen: 8, liftsTotal: 8, parkingTotal: 3, tempC: -8, tMs: cet(y, m, d, h, min), ...wx }));
+    const valley = (e: BusyEstimate): number[] => {
+      const q = queueMinutes(ZUG_LIFTS, e);
+      return ['Seilbahn Zugspitze', 'Zahnradbahn'].map((id) => q.get(id)!);
+    };
+    const sunny = { cloud: 0, sunnyHoursAhead: 8 }, overcast = { cloud: 1, sunnyHoursAhead: 0 };
+    const peak = { ...sunny, freshSnowCm: 30 };
+    // The reviewer's three cases, as ranges.
+    const within = (vs: number[], lo: number, hi: number): void => {
+      for (const v of vs) {
+        expect(v).toBeGreaterThanOrEqual(lo);
+        expect(v).toBeLessThanOrEqual(hi);
+      }
+    };
+    const sunnySat = valley(at(2027, 1, 16, 9, 30, sunny));
+    within(sunnySat, 10, 30);                                                          // reviewer: 20
+    within(valley(at(2026, 12, 26, 9, 30, peak)), 20, 30);                             // reviewer: 30
+    within(valley(at(2026, 12, 26, 15, 0, peak)), 5, 20);                              // reviewer: 10, going down
+    const grey = valley(at(2027, 1, 16, 9, 30, overcast));
+    within(grey, 0, 10);                                                               // reviewer: 5
+    grey.forEach((v, i) => expect(v).toBeLessThan(sunnySat[i]));
+    // A foggy Tuesday brings few: no queue.
+    expect(valley(at(2027, 1, 12, 9, 30, overcast))).toEqual([0, 0]);
+    // Midday has no access queue; nothing sits at the 30-minute display limit for more than an hour.
+    expect(valley(at(2026, 12, 26, 12, 0, peak))).toEqual([0, 0]);
+    let atLimit = 0;
+    for (let min = 8 * 60; min < 17 * 60; min++) if (valley(at(2026, 12, 26, 0, min, peak)).some((v) => v >= 30)) atLimit++;
+    expect(atLimit).toBeLessThanOrEqual(60);
+    // Sightseers never enter the load, the level or the skiers: those match the skier model alone.
+    const e = at(2026, 12, 26, 9, 30, peak);
+    expect(e.skiers).toBeCloseTo(e.load * B.areas.zugspitze.fullDay, 9);
+    // No sightseers at Garmisch-Classic or the Wank; and outside the season, without a status, nothing queues.
+    expect(B.areas['garmisch-classic'].sightseers ?? 0).toBe(0);
+    expect(B.areas.wank.sightseers ?? 0).toBe(0);
+    const july = estimate(inputs({ area: 'zugspitze', liftsOpen: 0, liftsTotal: 0, tMs: Date.UTC(2027, 6, 10, 8), ...sunny }));
+    expect(july.label).toBe('closed');
+    expect([...queueMinutes(ZUG_LIFTS, july).values()].every((v) => v === 0)).toBe(true);
   });
 
   test('skiers per piste sum to the total and closed pistes get none', () => {

@@ -41,6 +41,10 @@ interface AreaModel {
   downWave: readonly [number, number];
   /** Share of the people present who leave by lift rather than on skis. */
   rideDownShare: number;
+  /** Sightseers on a full day (load 1), riding the access lifts up and down with the same waves and the same day and
+   *  weather as the skiers. They count only in `flows` (the access-lift queues), never in `load`, `level` or `skiers`,
+   *  and are never shown as a number. Absent: none. */
+  sightseers?: number;
   /** Usual season, ["MM-DD", "MM-DD"] (may wrap the year), used only while the lift and piste status is missing;
    *  null: no season (the area is not a ski area). */
   season: readonly [string, string] | null;
@@ -82,6 +86,7 @@ export const B = deepFreeze({
       earlyUntilMin: 660, lunchFromMin: 735, lunchToMin: 840,
       upWave: [510, 630], downWave: [780, 990],                                  // 08:30-10:30; 13:00-16:30
       rideDownShare: 1,                                                          // no run to the valley
+      sightseers: 1200,                                                          // judgment: summit visitors on a fine day
       season: ['11-15', '05-01'],                                                // rough
     },
     wank: {
@@ -91,6 +96,7 @@ export const B = deepFreeze({
       earlyUntilMin: 630, lunchFromMin: 720, lunchToMin: 825,
       upWave: [495, 615], downWave: [870, 1005],
       rideDownShare: 0.5,                                                        // judgment: tobogganers go down on sledges
+      // No sightseers beyond `fullDay`: the Wank's load already counts its visitors (walkers, tobogganers).
       season: null,
     },
   } as Readonly<Record<Area, AreaModel>>,
@@ -486,8 +492,9 @@ export function estimate(inp: BusyInputs): BusyEstimate {
     .slice(0, 3)
     .map((e) => e.r);
 
-  // Figures: skiers present, and the people riding the access lifts up in the morning and down in the afternoon.
-  const peakPeople = Math.min(B.loadMax, load / profile) * model.fullDay;
+  // Figures: skiers present, and the people riding the access lifts up in the morning and down in the afternoon
+  // (skiers, and sightseers where the area has them).
+  const peakPeople = Math.min(B.loadMax, load / profile) * (model.fullDay + (model.sightseers ?? 0));
   const flows = {
     upPerHour: peakPeople * waveRate(model.upWave, minutes),
     downPerHour: peakPeople * model.rideDownShare * waveRate(model.downWave, minutes),
@@ -502,7 +509,9 @@ export interface LiftInfo {
   /** Length along the line, m; absent or not positive: a typical length for its kind. */
   lengthM?: number;
   area: Area; open: boolean;
-  /** 'access' brings people up from the valley (and down again), 'area' serves the skiing; absent: by its kind. */
+  /** 'access' brings people up from the valley (and down again), 'area' serves the skiing; absent: by its kind
+   *  (`B.liftRole`). The caller must set 'area' for a lift that starts inside the area although its kind would make it
+   *  'access': a cable car between two parts of the skiing, such as the Hochalmbahn or the Gletscherbahn. */
   role?: LiftRole;
 }
 
