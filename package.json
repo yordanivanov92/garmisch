@@ -23,7 +23,8 @@
     "bake:trees": "NODE_OPTIONS=--max-old-space-size=6144 tsx tools/bake/trees.ts",
     "android:build": "node tools/android/check-node.mjs && npm run build && npx cap sync android && cd android && ./gradlew assembleDebug",
     "models:trees": "tsx tools/models/importTrees.ts",
-    "models:measure": "tsx tools/models/measureTreeScreen.ts"
+    "models:measure": "tsx tools/models/measureTreeScreen.ts",
+    "models:impostors": "tsx tools/models/bakeImpostors.ts"
   },
   "dependencies": {
     "@capacitor/android": "^9.1.0",
