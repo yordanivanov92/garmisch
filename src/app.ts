@@ -48,17 +48,19 @@ export class App {
   private readonly sky: SkyRig;
   private readonly terrain: TerrainView;
   private readonly forest: ForestView;
-  private readonly still: boolean;
+  /** Still mode: a frame is drawn only when something changed or one is asked for. */
+  readonly still: boolean;
   private readonly gpu: string;
-  private quality: Quality;
+  private level: Quality;
   private time: Date | null;
   private state: CameraState;
   private rafId = 0;
   private lastFrameMs = 0;
   private readonly frameTimes: number[] = [];
   private readonly waiters: { resolve: () => void; reject: (e: unknown) => void }[] = [];
-  private readonly frameCallbacks: ((dt: number) => void)[] = [];
+  private frameCallbacks: ((dt: number) => void)[] = [];
   private readonly contextCallbacks: ((lost: boolean) => void)[] = [];
+  private readonly failureCallbacks: ((e: unknown) => void)[] = [];
   private contextLost = false;
 
   /**
@@ -77,7 +79,7 @@ export class App {
     opts: { quality: Quality; still: boolean; time: Date | null }) {
     this.host = host;
     this.hf = hf;
-    this.quality = opts.quality;
+    this.level = opts.quality;
     this.still = opts.still;
     this.time = opts.time;
     this.state = clampState(presetState('overview', hf), hf);
@@ -89,17 +91,19 @@ export class App {
     this.renderer.toneMapping = NeutralToneMapping;
     this.gpu = gpuName(gl);
 
-    this.sky = new SkyRig(this.scene, QUALITY[this.quality].shadowMap);
+    this.sky = new SkyRig(this.scene, QUALITY[this.level].shadowMap);
     // The forest's density map is a stand-in derived from the terrain until real forest outlines
     // arrive; the forest view places trees from it and the terrain tints the ground from it.
     const density = buildDensityMap(hf);
-    this.forest = new ForestView(hf, density, this.quality);
-    this.terrain = new TerrainView(hf, this.quality, { density, fade: this.forest.fade, share: this.forest.share });
+    this.forest = new ForestView(hf, density, this.level);
+    this.terrain = new TerrainView(hf, this.level, { density, fade: this.forest.fade, share: this.forest.share });
     this.scene.add(this.terrain.object, this.forest.object);
 
     host.appendChild(canvas);
     this.resize();
+    // A turn of the phone resizes the host; the window event covers browsers that report it late.
     new ResizeObserver(() => this.resize()).observe(host);
+    window.addEventListener('resize', () => this.resize());
 
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
@@ -123,6 +127,20 @@ export class App {
     return { ...this.state };
   }
 
+  get quality(): Quality {
+    return this.level;
+  }
+
+  /** The canvas the map is drawn on. */
+  get canvas(): HTMLCanvasElement {
+    return this.renderer.domElement;
+  }
+
+  /** Width over height of the view. */
+  get aspect(): number {
+    return this.view.aspect;
+  }
+
   /** Moves the camera; the state is clamped into its valid range. */
   setCamera(s: CameraState): void {
     this.state = clampState(s, this.hf);
@@ -130,8 +148,8 @@ export class App {
   }
 
   setQuality(q: Quality): void {
-    if (q === this.quality) return;
-    this.quality = q;
+    if (q === this.level) return;
+    this.level = q;
     this.terrain.setQuality(q);
     this.forest.setQuality(q);
     this.sky.setShadowMapSize(QUALITY[q].shadowMap);
@@ -157,15 +175,25 @@ export class App {
   }
 
   /** Whole-frame figures for the last frame, shadow pass included. */
-  stats(): { triangles: number; calls: number; pixels: number; fps: number; gpu: string } {
+  stats(): { triangles: number; calls: number; pixels: number; fps: number; gpu: string; quality: Quality } {
     const { render } = this.renderer.info;
     const c = this.renderer.domElement;
-    return { triangles: render.triangles, calls: render.calls, pixels: c.width * c.height, fps: this.frameTimes.length, gpu: this.gpu };
+    return { triangles: render.triangles, calls: render.calls, pixels: c.width * c.height, fps: this.frameTimes.length,
+      gpu: this.gpu, quality: this.level };
   }
 
-  /** Calls cb before every frame with the seconds since the previous frame (0 on the first). */
-  onFrame(cb: (dtSeconds: number) => void): void {
+  /**
+   * Calls cb before every frame with the seconds since the previous frame (0 on the first).
+   * Returns a function that stops the calls.
+   */
+  onFrame(cb: (dtSeconds: number) => void): () => void {
     this.frameCallbacks.push(cb);
+    return () => { this.frameCallbacks = this.frameCallbacks.filter((c) => c !== cb); };
+  }
+
+  /** Calls cb with the error when a frame throws: the frame loop has stopped and the map no longer changes. */
+  onFailure(cb: (e: unknown) => void): void {
+    this.failureCallbacks.push(cb);
   }
 
   /** Calls cb with true when the graphics context is lost, and with false once a frame is drawn after it is restored. */
@@ -176,7 +204,7 @@ export class App {
   private resize(force = false): void {
     const w = Math.max(this.host.clientWidth, 1);
     const h = Math.max(this.host.clientHeight, 1);
-    const ratio = pixelRatioFor(w, h, window.devicePixelRatio || 1, QUALITY[this.quality].maxPixels);
+    const ratio = pixelRatioFor(w, h, window.devicePixelRatio || 1, QUALITY[this.level].maxPixels);
     const size = this.renderer.getSize(new Vector2());
     if (!force && size.x === w && size.y === h && this.renderer.getPixelRatio() === ratio) return;
     this.renderer.setPixelRatio(ratio);
@@ -202,13 +230,15 @@ export class App {
     while (this.frameTimes[0] <= nowMs - 1000) this.frameTimes.shift();
     let settled = true;
     try {
-      for (const cb of this.frameCallbacks) cb(dt);
+      // A copy: a callback may stop its own calls.
+      for (const cb of [...this.frameCallbacks]) cb(dt);
       settled = this.render(dt);
     } catch (e) {
       // The loop stops here: a frame that failed would most likely fail again, every frame.
       // Whoever waits for this frame learns how it went; with nobody waiting, the failure is
       // rethrown so it still reaches the console.
       const waiters = this.waiters.splice(0);
+      for (const cb of this.failureCallbacks) cb(e);
       for (const w of waiters) w.reject(e);
       if (waiters.length === 0) throw e;
       return;
@@ -236,7 +266,7 @@ export class App {
     });
     const ground = this.terrain.update(this.view, this.sky.shadowCamera);
     // Trees get what the frame budget leaves after the terrain, up to the quality's tree cap.
-    const budget = QUALITY[this.quality].budget.triangles;
+    const budget = QUALITY[this.level].budget.triangles;
     const metresPerPixel = (2 * Math.tan((FOV_DEG * Math.PI) / 360) * this.state.distance) / this.renderer.domElement.height;
     const trees = this.forest.update(target, metresPerPixel, (k) => this.terrain.lodOf(k),
       treesWithin(budget * (1 - OTHER_TRIANGLES_SHARE), ground.triangles + ground.shadowTriangles),

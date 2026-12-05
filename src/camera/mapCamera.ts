@@ -139,3 +139,110 @@ export function tiltBy(s: CameraState, dyPx: number, viewportH: number, hf: Heig
   const dTilt = (dyPx / viewportH) * (LIMITS.maxTilt - LIMITS.minTilt);
   return clampState({ ...c, tilt: clamp(c.tilt + dTilt, LIMITS.minTilt, LIMITS.maxTilt) }, hf);
 }
+
+/**
+ * Zooms by scale about a point on the screen, (ox, oy) pixels from the view centre (y down) in a
+ * view viewportH pixels high: the terrain seen at that point stays at that point. The ground point
+ * is found by marching the line of sight through the pixel over the heightfield, about one cell
+ * at a time, then bisecting. The new target is then chosen so that, at the new distance, the same
+ * line of sight through the same pixel meets that ground point again; as the target's height
+ * follows the terrain under it, the nearest such target is searched for outwards from where a
+ * target at its old height would be, then bisected. A pixel that shows sky or lands off the map
+ * zooms about the centre.
+ */
+export function zoomAt(s: CameraState, scale: number, ox: number, oy: number, viewportH: number, hf: Heightfield): CameraState {
+  const c = clampState(s, hf);
+  const z = zoom(c, scale, hf);
+  if (!Number.isFinite(ox) || !Number.isFinite(oy) || !Number.isFinite(viewportH) || viewportH <= 0) return z;
+  if ((ox === 0 && oy === 0) || z.distance === c.distance) return z;
+  // The line of sight through the pixel, in world axes: right u, up v, ahead 1 in camera axes.
+  const u = (2 * ox / viewportH) * TAN_HALF_FOV;
+  const v = (-2 * oy / viewportH) * TAN_HALF_FOV;
+  const sa = Math.sin(c.azimuth), ca = Math.cos(c.azimuth);
+  const st = Math.sin(c.tilt), ct = Math.cos(c.tilt);
+  const len = Math.hypot(1, u, v);
+  const rx = (u * ca + v * st * sa + ct * sa) / len;
+  const ry = (v * ct - st) / len;
+  const rz = (u * sa - v * st * ca - ct * ca) / len;
+  if (ry >= -1e-6) return z; // at or above the horizon
+  const e = cameraPosition(c, hf);
+  const t = hitDistance(e, rx, ry, rz, hf);
+  if (t === null) return z;
+  const px = e.x + t * rx, py = e.y + t * ry, pz = e.z + t * rz;
+  // The camera sits at target + d * back, back = (-sa ct, st, ca ct) pointing from the target to
+  // the camera. The new camera must see p at some distance lambda along the same line of sight:
+  // target = p - lambda * r - d * back, and the target's height must be the terrain's under it.
+  const d = z.distance;
+  const bx = -sa * ct, by = st, bz = ca * ct;
+  const tx = (lambda: number) => px - lambda * rx - d * bx;
+  const tz = (lambda: number) => pz - lambda * rz - d * bz;
+  const miss = (lambda: number) => hf.heightAt(tx(lambda), tz(lambda)) - (py - lambda * ry - d * by);
+  // Start where a target at its old height would be (the view scaled about p), then look for
+  // the nearest lambda either side at which the target lands on the terrain: step outwards, a
+  // cell at a time at first and then in growing steps, until the miss changes sign; then bisect.
+  const cell = hf.meta.mPerPx;
+  const l0 = t * (z.distance / c.distance);
+  const f0 = miss(l0);
+  let best = l0;
+  if (f0 !== 0) {
+    // Miss at the far end of the last step on each side: ahead (larger lambda) and back.
+    let near = 0, fAhead = f0, fBack = f0;
+    for (let k = 0; k < ROOT_SEARCH_STEPS; k++) {
+      const far = near + Math.max(cell, near * 0.15);
+      const fa = miss(l0 + far);
+      if (Math.sign(fa) !== Math.sign(fAhead)) { best = bisectRoot(miss, l0 + near, fAhead, l0 + far); break; }
+      fAhead = fa;
+      if (l0 - far > 0) {
+        const fb = miss(l0 - far);
+        if (Math.sign(fb) !== Math.sign(fBack)) { best = bisectRoot(miss, l0 - near, fBack, l0 - far); break; }
+        fBack = fb;
+      }
+      near = far;
+    }
+  }
+  return clampState({ ...z, tx: tx(best), tz: tz(best) }, hf);
+}
+
+/** In zoomAt, how many steps either side of the first guess to look for the new target. */
+const ROOT_SEARCH_STEPS = 64;
+/** Bisection steps for the new target: a step / 2^30. */
+const ROOT_BISECT_STEPS = 30;
+
+/** A root of f between a (where f is fa) and b, where f has the other sign or is 0. */
+function bisectRoot(f: (x: number) => number, a: number, fa: number, b: number): number {
+  let lo = a, hi = b, flo = fa;
+  for (let i = 0; i < ROOT_BISECT_STEPS; i++) {
+    const mid = (lo + hi) / 2;
+    const fm = f(mid);
+    if (Math.sign(fm) === Math.sign(flo)) { lo = mid; flo = fm; } else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+/** Bisection steps once the march has crossed the terrain: a cell / 2^24. */
+const BISECT_STEPS = 24;
+
+/**
+ * Distance along the unit ray from e with direction r to where it first meets the terrain, or null
+ * if it leaves the map or passes below the lowest ground first. Steps about one cell at a time.
+ */
+function hitDistance(e: { x: number; y: number; z: number }, rx: number, ry: number, rz: number, hf: Heightfield): number | null {
+  const step = hf.meta.mPerPx;
+  const above = (t: number) => e.y + t * ry - hf.heightAt(e.x + t * rx, e.z + t * rz);
+  // Nothing to hit above the highest ground: start where the ray comes down to it.
+  let prev = e.y > hf.meta.maxElev ? (e.y - hf.meta.maxElev) / -ry : 0;
+  if (above(prev) <= 0) return prev;
+  for (let t = prev + step; ; t += step) {
+    const x = e.x + t * rx, z = e.z + t * rz;
+    if (!hf.contains(x, z) || e.y + t * ry < hf.meta.minElev) return null;
+    if (above(t) <= 0) {
+      let lo = prev, hi = t;
+      for (let k = 0; k < BISECT_STEPS; k++) {
+        const mid = (lo + hi) / 2;
+        if (above(mid) > 0) lo = mid; else hi = mid;
+      }
+      return (lo + hi) / 2;
+    }
+    prev = t;
+  }
+}
