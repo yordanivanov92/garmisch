@@ -60,6 +60,7 @@ async function coloursAt(page: Page, points: [number, number][], r = 0, darkest 
 test('pistes are painted', async ({ page }) => {
   await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
   // The Kandahar's first segment, (700, −450) to (300, 200), 25 m wide, from 250 m (the camera's closest; 150 m asked).
+  // The edge band, 1.6 m wide as drawn, starts at the drawn edge, 0.5 m outside the true one: its middle is 0.3 m inside.
   const a = [700, -450];
   const b = [300, 200];
   const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -72,14 +73,14 @@ test('pistes are painted', async ({ page }) => {
   for (const t of [0.24, 0.25, 0.26]) {
     const c = at(t);
     centre.push([c[0], c[1]]);
-    for (const side of [-1, 1]) edge.push([c[0] + side * (12.5 - 0.8) * across[0], c[1] + side * (12.5 - 0.8) * across[1]]);
+    for (const side of [-1, 1]) edge.push([c[0] + side * (12.5 - 0.3) * across[0], c[1] + side * (12.5 - 0.3) * across[1]]);
   }
   for (const c of await coloursAt(page, centre, 1)) expect(luma(c)).toBeGreaterThan(215);
   for (const c of await coloursAt(page, edge, 1)) expect(luma(c)).toBeLessThan(90);
 
-  // The Red Area, seen from the north: its north edge (z = 125), 0.8 m inside, clear of the Fixture Blue.
+  // The Red Area, seen from the north: its north edge (z = 125), 0.3 m inside, clear of the Fixture Blue.
   await look(page, { tx: 1250, tz: 180, distance: 450, azimuth: 180 * DEG, tilt: 40 * DEG });
-  for (const [r, g] of await coloursAt(page, [[1230, 125.8], [1250, 125.8], [1270, 125.8]], 1, true)) expect(r - g).toBeGreaterThan(60);
+  for (const [r, g] of await coloursAt(page, [[1230, 125.3], [1250, 125.3], [1270, 125.3]], 1, true)) expect(r - g).toBeGreaterThan(60);
 });
 
 test('ice, road and railway', async ({ page }) => {

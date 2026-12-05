@@ -207,3 +207,54 @@ test.describe('paint at phone density', () => {
     });
   }
 });
+
+/**
+ * Fix round 1, part 2 (fix1b-), on the masks whose infrastructure gaps under 1.5 pixels are closed: the first review's
+ * Hausberg, Kreuzeck, town and overview views again at noon; at phone density, the 12.5 m stripe between the two lower
+ * Kreuzeck car parks (open at the finest mask level, closed at the coarser) either side of the 2-to-1 level change; and
+ * cross-country junctions and parallel tracks east of Farchant from the camera's closest (250 m; 150 m asked), 400 m and
+ * 1500 m; and the Olympia piste's edge bands, 1.6 m wide as drawn, close up (250 m also with the terrain drawn at its
+ * finest level everywhere in view: lodScale 4) and at 2 km.
+ */
+for (const name of ['paint-hausberg', 'paint-kreuzeck-450m', 'paint-town', 'paint-overview'] as const) {
+  test(`review screenshot fix1b ${name}`, async ({ page }, info) => {
+    await open(page, { still: '1', quality: 'medium', time: PAINT_TIMES.noon });
+    const v = PAINT[name];
+    const s = { tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG };
+    await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, s);
+    await page.screenshot({ path: `${dir}/fix1b-${name}-noon-${info.project.name}.png` });
+  });
+}
+const NORDIC = {
+  'junction-a': { tx: 3690, tz: -6870 },
+  'junction-b': { tx: 2600, tz: -7090 },
+  'junction-c': { tx: 4740, tz: -8150 },
+  'parallel': { tx: 3450, tz: -6670 },
+};
+const FIX1B: Record<string, { tx: number; tz: number; distance: number; azimuthDeg: number; tiltDeg: number; lodScale?: number }> = {
+  ...Object.fromEntries([6000, 7000, 7500, 8000, 8500, 9500].map((distance) =>
+    [`fix1b-kreuzeck-stripe-${distance}m`, { tx: -850, tz: 115, distance, azimuthDeg: 180, tiltDeg: 35 }])),
+  'fix1b-olympia-250m': { tx: 194, tz: 930, distance: 250, azimuthDeg: 200, tiltDeg: 35 },
+  'fix1b-olympia-250m-finest': { tx: 194, tz: 930, distance: 250, azimuthDeg: 200, tiltDeg: 35, lodScale: 4 },
+  'fix1b-olympia-400m': { tx: 194, tz: 930, distance: 400, azimuthDeg: 200, tiltDeg: 35 },
+  'fix1b-olympia-600m': { tx: 194, tz: 930, distance: 600, azimuthDeg: 200, tiltDeg: 35 },
+  'fix1b-olympia-2km': { tx: 194, tz: 930, distance: 2000, azimuthDeg: 200, tiltDeg: 35 },
+  ...Object.fromEntries(Object.entries(NORDIC).flatMap(([n, p]) => [250, 400, 1500].map((distance) =>
+    [`fix1b-nordic-${n}-${distance}m`, { ...p, distance, azimuthDeg: 200, tiltDeg: 45 }]))),
+};
+test.describe('paint at phone density, part 2', () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  for (const [name, v] of Object.entries(FIX1B)) {
+    test(`review screenshot ${name}`, async ({ page }, info) => {
+      test.skip(info.project.name !== 'portrait', 'the phone held upright');
+      await open(page, { still: '1', quality: 'medium', time: PAINT_TIMES.noon });
+      const s = { tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG };
+      await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, s);
+      if (v.lodScale) {
+        await page.evaluate((k) => window.__garmisch.setTerrainLodScale(k), v.lodScale);
+        await page.evaluate(() => window.__garmisch.settle());
+      }
+      await page.screenshot({ path: `${dir}/${name}-dsf2.625-${info.project.name}.png` });
+    });
+  }
+});

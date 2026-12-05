@@ -13,7 +13,8 @@
  *   fwidth(d), but no more than the four nearest pixels' gradient says, so the middle of a ribbon a pixel or two wide
  *   stays solid (paintEdgeWidth). Snow lies over infrastructure. Gaps under 1.5 mask pixels between infrastructure
  *   shapes are closed by the bake, so sdfInfra is positive across them.
- *   Every distance the look measures (the edge band, a road's bank, a shore's drift) is from the true edge, d = 0.
+ *   Every distance the look measures (a road's bank, a shore's drift) is from the true edge, d = 0; the piste's edge
+ *   band close up is from the drawn edge (the threshold), so that it is EDGE_BAND_M wide as drawn.
  * - Colours and thresholds where pistes, or infrastructure kinds, meet blend over the four nearest pixels' codes with
  *   the bilinear weights; codes are never blended, and a kind's look fades out where another kind takes over.
  * - A node blends its own mask level with its parent's by the vertex morph, so paint changes level as smoothly as the
@@ -426,11 +427,15 @@ vec2 paintAlong(vec2 grad, vec2 dpx, vec2 dpy) {
 float paintTrust(vec2 grad) { return smoothstep(0.75, 0.92, length(grad)); }
 
 // Snow paint over the ground's colour: the groomed or track colour, its fine detail, and the difficulty band. d: the
-// distance from the true edge, fw: how much d changes over a pixel, s: the mask pixel size, halfW: half the ribbon's
-// width (areas: PAINT_G.halfWidthMax).
-vec3 paintSnowLook(vec3 albedo, float d, float fw, float s, float halfW, vec4 edge, vec4 base, vec4 style, vec2 grad,
-    vec2 dpx, vec2 dpy) {
+// distance from the true edge, thr: the drawing threshold (the drawn edge), fw: how much d changes over a pixel, s: the
+// mask pixel size, halfW: half the ribbon's width (areas: PAINT_G.halfWidthMax).
+vec3 paintSnowLook(vec3 albedo, float d, float thr, float fw, float s, float halfW, vec4 edge, vec4 base, vec4 style,
+    vec2 grad, vec2 dpx, vec2 dpy) {
   vec3 c = mix(albedo, base.rgb, base.a);
+  // Where the band is drawn at its width on the ground, it starts at the drawn edge, which lies outside the true one by
+  // the threshold (0.5 m at the finest mask): it is EDGE_BAND_M wide as drawn. Once it is widened in screen space it
+  // starts at the true edge, as it always did: far away the drawn edge's offset adds to its width.
+  float d0 = thr * (1.0 - smoothstep(0.5, 1.0, 1.25 * fw / PAINT_EDGE_BAND));
   // The ridge along a ribbon's middle: between mask pixels, d reads up to half a pixel lower there than halfW.
   float ridge = halfW - 0.5 * s;
   if (uPaintDetail > 0.5 && fw < 0.2) {
@@ -440,7 +445,7 @@ vec3 paintSnowLook(vec3 albedo, float d, float fw, float s, float halfW, vec4 ed
     // beside the band, where the 0.25 m steps of the distances would bend them most against the band's edge.
     float area = smoothstep(25.0, 30.0, halfW);
     float end = min(ridge, 28.0);
-    float cord = style.x * (1.0 - smoothstep(0.075, 0.15, fw)) * smoothstep(PAINT_EDGE_BAND + 0.4, PAINT_EDGE_BAND + 2.4, d)
+    float cord = style.x * (1.0 - smoothstep(0.075, 0.15, fw)) * smoothstep(PAINT_EDGE_BAND + 0.4, PAINT_EDGE_BAND + 2.4, d - d0)
       * (1.0 - smoothstep(end - 2.0, end, d)) * mix(1.0, paintTrust(grad), area);
     if (cord > 0.0) c *= 1.0 - 0.05 * cord * (0.5 + 0.5 * cos(6.2831853 * d / 0.45));
     // Track-set snow: a faint, even grain. A 4 m track is narrower than a mask pixel at every level, so nothing inside
@@ -448,11 +453,11 @@ vec3 paintSnowLook(vec3 albedo, float d, float fw, float s, float halfW, vec4 ed
     float grain = (style.z + style.w > 0.0 ? 1.0 : 0.0) * (1.0 - smoothstep(0.05, 0.12, fw));
     if (grain > 0.0) c *= 1.0 - 0.035 * grain * terrainNoise(vTerrainPos.xz / 0.35);
   }
-  float band = paintBand(d, PAINT_EDGE_BAND, fw, ${glslFloat(FAR_BAND_STRENGTH)});
+  float band = paintBand(d - d0, PAINT_EDGE_BAND, fw, ${glslFloat(FAR_BAND_STRENGTH)});
   // A ribbon too narrow, as drawn, to hold a band along each edge and a middle (the ridge's dips would cross the band's
   // inner edge and bead it) is filled with a paler difficulty colour instead. How much is decided by the ribbon's width,
   // the mask pixel and the pixel on screen alone, so it changes smoothly with distance and never along a ribbon.
-  float room = ridge - max(PAINT_EDGE_BAND, 1.25 * fw);
+  float room = ridge - d0 - max(PAINT_EDGE_BAND, 1.25 * fw);
   float lo = 0.5 * fw + 0.5;
   float amount = mix(band, ${glslFloat(FILL_STRENGTH)}, 1.0 - smoothstep(lo, lo + max(1.5, 2.0 * fw), room));
   if (style.y > 0.0) {
@@ -590,7 +595,7 @@ vec3 terrainPaint(vec3 albedo, vec3 slopeN) {
     float aa = paintEdgeWidth(w.x, grad, dpx, dpy);
     paintSnowCover = smoothstep(-aa, aa, d.x - thr) * strength;
     float s = mix(vMaskF.w, vMaskC.w, toCoarse);
-    vec3 snow = paintSnowLook(albedo, d.x, w.x, s, mix(F.halfW, C.halfW, k), mix(F.edge, C.edge, k), mix(F.base, C.base, k),
+    vec3 snow = paintSnowLook(albedo, d.x, thr, w.x, s, mix(F.halfW, C.halfW, k), mix(F.edge, C.edge, k), mix(F.base, C.base, k),
       mix(F.style, C.style, k), grad, dpx, dpy);
     colour = mix(colour, snow, paintSnowCover);
   }
