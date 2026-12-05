@@ -124,3 +124,39 @@ test.describe('phone density', () => {
     await page.screenshot({ path: `${dir}/overview-dsf2.625-${info.project.name}.png` });
   });
 });
+
+// Buildings (task 7) at twice the pixel density, as on a phone: Garmisch from 1500 m by day and at night, Partenkirchen
+// close, Farchant, the Zugspitze summit station and the Schneefernerhaus, the Hausberg and Kreuzeck valley stations,
+// and the overview with the towns far away; the hand-over between the levels from two camera positions 40 m apart.
+// In world metres (x east, z south); all in portrait, Garmisch also in landscape.
+test.describe('buildings', () => {
+  test.use({ deviceScaleFactor: 2 });
+  const NIGHT = '2026-12-21T21:00:00Z';
+  const VIEWS: Record<string, { tx: number; tz: number; distance: number; azimuthDeg: number; tiltDeg: number; time?: string }> = {
+    'buildings-garmisch-1500': { tx: 800, tz: -2100, distance: 1500, azimuthDeg: 200, tiltDeg: 35 },
+    'buildings-garmisch-1500-night': { tx: 800, tz: -2100, distance: 1500, azimuthDeg: 200, tiltDeg: 35, time: NIGHT },
+    'buildings-partenkirchen-400': { tx: 2800, tz: -2350, distance: 400, azimuthDeg: 160, tiltDeg: 30 },
+    'buildings-partenkirchen-400-night': { tx: 2800, tz: -2350, distance: 400, azimuthDeg: 160, tiltDeg: 30, time: NIGHT },
+    'buildings-farchant-800': { tx: 2720, tz: -6560, distance: 800, azimuthDeg: 200, tiltDeg: 30 },
+    'buildings-zugspitze-station': { tx: -6497, tz: 5928, distance: 450, azimuthDeg: 30, tiltDeg: 25 },
+    'buildings-schneefernerhaus': { tx: -6910, tz: 6550, distance: 500, azimuthDeg: 340, tiltDeg: 25 },
+    'buildings-hausberg-station': { tx: 1568, tz: -1032, distance: 350, azimuthDeg: 160, tiltDeg: 30 },
+    'buildings-kreuzeck-station': { tx: -736, tz: 171, distance: 350, azimuthDeg: 160, tiltDeg: 30 },
+    'buildings-handover-a': { tx: 800, tz: -2100, distance: 1100, azimuthDeg: 20, tiltDeg: 22 },
+    'buildings-handover-b': { tx: 800, tz: -2140, distance: 1100, azimuthDeg: 20, tiltDeg: 22 },
+  };
+  for (const [name, v] of Object.entries(VIEWS)) {
+    test(`review screenshot ${name}`, async ({ page }, info) => {
+      test.skip(info.project.name === 'landscape' && name !== 'buildings-garmisch-1500', 'portrait, and Garmisch in landscape');
+      await open(page, { still: '1', quality: 'medium', time: v.time ?? TIME });
+      const s = { tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG };
+      await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, s);
+      await page.screenshot({ path: `${dir}/${name}-${info.project.name}.png` });
+    });
+  }
+  test('review screenshot buildings-overview', async ({ page }, info) => {
+    test.skip(info.project.name === 'landscape', 'portrait');
+    await open(page, { still: '1', quality: 'medium', time: TIME, view: 'overview' });
+    await page.screenshot({ path: `${dir}/buildings-overview-${info.project.name}.png` });
+  });
+});

@@ -1,0 +1,220 @@
+/**
+ * A decoded building chunk made ready for drawing: split into CELLS × CELLS cells (by where each building stands), each
+ * with its near and far geometry in the attribute layout the building material reads. Pure; runs in the building
+ * worker (buildingWorker.ts), or on the page where no worker can be made.
+ *
+ * Per vertex (28 bytes):
+ * - position: Float32 × 3, world metres;
+ * - normal: Int8 × 4 normalised (x, y, z, 0), the face's normal;
+ * - aInfo: Uint16 × 4: height above the building's lowest vertex × 32; the building's seed (12 bits) | part << 12
+ *   (0 wall, 1 roof) | kind << 13 (KIND_*); position along its wall from the wall's start × 16; the wall's length × 16;
+ * - aRef: Int16 × 2: the building's reference point (the middle of its extent) minus the vertex, x and z, × 32.
+ * Every vertex of a building, at either level, so names the same reference point (with the lowest vertex under it):
+ * the material fades a building as a whole, by that point's distance, and both levels agree on it.
+ */
+import { BUILDING_FLAG_BRIDGE, CHUNK_SIZE } from '../data/formats';
+import type { BuildingChunk, BuildingLod } from '../data/load';
+import type { Box } from './lod';
+
+/** Cells per chunk side: 320 m cells. */
+export const CELLS = 4;
+export const CELL_SIZE = CHUNK_SIZE / CELLS;
+/** Wall kinds 0..3 take the palette colour of that index. */
+export const KIND_WOOD = 4;
+export const KIND_BRIDGE = 5;
+/** Flag bit 0: a highlighted building (a hut or a station). */
+const FLAG_HIGHLIGHTED = 1;
+
+export interface PackedLod {
+  position: Float32Array; normal: Int8Array; info: Uint16Array; ref: Int16Array; index: Uint32Array;
+  /** The extent of its vertices. */
+  box: Box;
+}
+
+export interface PackedCell {
+  /** Cell number within the chunk: column + CELLS · row. */
+  cell: number;
+  near: PackedLod | null; far: PackedLod | null;
+  /** The extent of both levels. */
+  box: Box;
+}
+
+export interface PackedChunk { key: string; cells: PackedCell[] }
+
+/** Where the chunk lies: its grid cell, and its north-west corner in world metres. */
+export interface ChunkPlace { tx: number; tz: number; x0: number; z0: number }
+
+/** A 32-bit integer hash (the murmur3 finaliser). */
+export function hash32(n: number): number {
+  let h = n | 0;
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+/** A building's hash, from its chunk and its index in it: the low 12 bits seed its windows, bits 12–13 pick its wall colour. */
+export function buildingHash(tx: number, tz: number, b: number): number {
+  return hash32(Math.imul(tx + 1, 73856093) ^ Math.imul(tz + 1, 19349663) ^ Math.imul(b + 1, 83492791));
+}
+
+/** Wall kind of a building: a bridge, a highlighted building (wood), or one of the four palette colours by hash. */
+export function buildingKind(flags: number, hash: number): number {
+  if (flags & BUILDING_FLAG_BRIDGE) return KIND_BRIDGE;
+  if (flags & FLAG_HIGHLIGHTED) return KIND_WOOD;
+  return (hash >>> 12) & 3;
+}
+
+const emptyBox = (): Box => ({ minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity, minZ: Infinity, maxZ: -Infinity });
+
+function grow(b: Box, x: number, y: number, z: number): void {
+  if (x < b.minX) b.minX = x;
+  if (x > b.maxX) b.maxX = x;
+  if (y < b.minY) b.minY = y;
+  if (y > b.maxY) b.maxY = y;
+  if (z < b.minZ) b.minZ = z;
+  if (z > b.maxZ) b.maxZ = z;
+}
+
+function union(a: Box, b: Box): Box {
+  return { minX: Math.min(a.minX, b.minX), maxX: Math.max(a.maxX, b.maxX), minY: Math.min(a.minY, b.minY),
+    maxY: Math.max(a.maxY, b.maxY), minZ: Math.min(a.minZ, b.minZ), maxZ: Math.max(a.maxZ, b.maxZ) };
+}
+
+/**
+ * Along each wall: the position of every wall vertex from the start of its wall, and the wall's length, both measured
+ * across the ground along the wall. A wall is a connected set of wall triangles (vertices are not shared between faces
+ * of different normal).
+ */
+function wallSpans(lod: BuildingLod): { u: Float32Array; len: Float32Array } {
+  const n = lod.part.length;
+  const parent = new Int32Array(n);
+  for (let i = 0; i < n; i++) parent[i] = i;
+  const find = (i: number): number => {
+    while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; }
+    return i;
+  };
+  const idx = lod.index;
+  for (let t = 0; t < idx.length; t += 3) {
+    if (lod.part[idx[t]] !== 0) continue;
+    const a = find(idx[t]);
+    for (let k = 1; k < 3; k++) {
+      const b = find(idx[t + k]);
+      if (b !== a) parent[b] = a;
+    }
+  }
+  const u = new Float32Array(n);
+  const lo = new Map<number, number>();
+  const hi = new Map<number, number>();
+  for (let i = 0; i < n; i++) {
+    if (lod.part[i] !== 0) continue;
+    const nx = lod.normal[i * 3];
+    const nz = lod.normal[i * 3 + 2];
+    const h = Math.hypot(nx, nz);
+    // Along the wall, to the right seen from outside.
+    u[i] = h > 1e-3 ? (lod.position[i * 3] * -nz + lod.position[i * 3 + 2] * nx) / h : 0;
+    const r = find(i);
+    lo.set(r, Math.min(lo.get(r) ?? Infinity, u[i]));
+    hi.set(r, Math.max(hi.get(r) ?? -Infinity, u[i]));
+  }
+  const len = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    if (lod.part[i] !== 0) continue;
+    const r = find(i);
+    u[i] -= lo.get(r)!;
+    len[i] = hi.get(r)! - lo.get(r)!;
+  }
+  return { u, len };
+}
+
+interface Building { refX: number; refZ: number; baseY: number; seedKind: number; cell: number }
+
+const q = (v: number, scale: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(v * scale)));
+
+/** The vertices and triangles of one level that belong to one cell's buildings, packed. */
+function packLod(lod: BuildingLod, buildings: Building[], cell: number, walls: { u: Float32Array; len: Float32Array }): PackedLod | null {
+  const n = lod.part.length;
+  const map = new Int32Array(n).fill(-1);
+  let count = 0;
+  for (let v = 0; v < n; v++) if (buildings[lod.building[v]].cell === cell) map[v] = count++;
+  if (count === 0) return null;
+  const position = new Float32Array(count * 3);
+  const normal = new Int8Array(count * 4);
+  const info = new Uint16Array(count * 4);
+  const ref = new Int16Array(count * 2);
+  const box = emptyBox();
+  for (let v = 0; v < n; v++) {
+    const o = map[v];
+    if (o < 0) continue;
+    const b = buildings[lod.building[v]];
+    const x = lod.position[v * 3];
+    const y = lod.position[v * 3 + 1];
+    const z = lod.position[v * 3 + 2];
+    position[o * 3] = x;
+    position[o * 3 + 1] = y;
+    position[o * 3 + 2] = z;
+    grow(box, x, y, z);
+    for (let k = 0; k < 3; k++) normal[o * 4 + k] = q(lod.normal[v * 3 + k], 127, -127, 127);
+    info[o * 4] = q(y - b.baseY, 32, 0, 65535);
+    info[o * 4 + 1] = b.seedKind | (lod.part[v] << 12);
+    info[o * 4 + 2] = q(walls.u[v], 16, 0, 65535);
+    info[o * 4 + 3] = q(walls.len[v], 16, 0, 65535);
+    ref[o * 2] = q(b.refX - x, 32, -32768, 32767);
+    ref[o * 2 + 1] = q(b.refZ - z, 32, -32768, 32767);
+  }
+  let triangles = 0;
+  for (let t = 0; t < lod.index.length; t += 3) if (map[lod.index[t]] >= 0) triangles++;
+  const index = new Uint32Array(triangles * 3);
+  let k = 0;
+  for (let t = 0; t < lod.index.length; t += 3) {
+    if (map[lod.index[t]] < 0) continue;
+    index[k++] = map[lod.index[t]];
+    index[k++] = map[lod.index[t + 1]];
+    index[k++] = map[lod.index[t + 2]];
+  }
+  return { position, normal, info, ref, index, box };
+}
+
+/** Splits a decoded chunk into its cells and packs each level of each cell for drawing; cells with no buildings are left out. */
+export function packBuildingChunk(chunk: BuildingChunk, place: ChunkPlace): PackedChunk {
+  const boxes = Array.from({ length: chunk.count }, emptyBox);
+  for (const lod of [chunk.near, chunk.far]) {
+    for (let v = 0; v < lod.building.length; v++) {
+      grow(boxes[lod.building[v]], lod.position[v * 3], lod.position[v * 3 + 1], lod.position[v * 3 + 2]);
+    }
+  }
+  const buildings: Building[] = boxes.map((b, i) => {
+    // A building with no vertices (none so far) is never drawn: any cell will do.
+    const refX = Number.isFinite(b.minX) ? (b.minX + b.maxX) / 2 : place.x0;
+    const refZ = Number.isFinite(b.minZ) ? (b.minZ + b.maxZ) / 2 : place.z0;
+    const h = buildingHash(place.tx, place.tz, i);
+    const col = Math.min(CELLS - 1, Math.max(0, Math.floor((refX - place.x0) / CELL_SIZE)));
+    const row = Math.min(CELLS - 1, Math.max(0, Math.floor((refZ - place.z0) / CELL_SIZE)));
+    return { refX, refZ, baseY: b.minY, seedKind: (h & 0xfff) | (buildingKind(chunk.flags[i], h) << 13), cell: col + CELLS * row };
+  });
+  const nearWalls = wallSpans(chunk.near);
+  const farWalls = wallSpans(chunk.far);
+  const cells: PackedCell[] = [];
+  for (let c = 0; c < CELLS * CELLS; c++) {
+    const near = packLod(chunk.near, buildings, c, nearWalls);
+    const far = packLod(chunk.far, buildings, c, farWalls);
+    if (!near && !far) continue;
+    const box = near && far ? union(near.box, far.box) : (near ?? far)!.box;
+    cells.push({ cell: c, near, far, box });
+  }
+  return { key: chunk.key, cells };
+}
+
+/** The buffers of a packed chunk, to hand over to another thread without copying. */
+export function packedBuffers(p: PackedChunk): ArrayBuffer[] {
+  const out: ArrayBuffer[] = [];
+  for (const c of p.cells) {
+    for (const l of [c.near, c.far]) {
+      if (l) out.push(l.position.buffer as ArrayBuffer, l.normal.buffer as ArrayBuffer, l.info.buffer as ArrayBuffer,
+        l.ref.buffer as ArrayBuffer, l.index.buffer as ArrayBuffer);
+    }
+  }
+  return out;
+}

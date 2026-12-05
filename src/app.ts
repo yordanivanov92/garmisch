@@ -4,6 +4,7 @@
 import {
   Color, NeutralToneMapping, PCFShadowMap, PerspectiveCamera, Scene, Vector2, Vector3, WebGLRenderer,
 } from 'three';
+import { BuildingView, windowLight } from './buildings/buildingView';
 import { isMoving } from './camera/flyTo';
 import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, type CameraState } from './camera/mapCamera';
 import { DataError, loadCore, type CoreData } from './data/load';
@@ -67,8 +68,9 @@ export class App {
   private readonly sky: SkyRig;
   private readonly terrain: TerrainRenderer;
   private readonly forest: ForestView;
+  private readonly buildings: BuildingView;
   /** Triangles of the last frame's parts, both passes. */
-  private parts = { terrain: 0, trees: 0 };
+  private parts = { terrain: 0, trees: 0, buildings: 0 };
   private readonly debug: 'cracks' | null;
   /** Post-processing, while the quality has it on; null draws straight to the screen. */
   private post: PostPipeline | null = null;
@@ -156,8 +158,11 @@ export class App {
     this.forest = new ForestView(halfResolution(hf), density, this.level, { heightAt: (x, z) => hf.heightAt(x, z) });
     this.terrain = new TerrainRenderer(core, this.level, this.still,
       { forest: { density, fade: this.forest.fade, share: this.forest.share } });
-    this.scene.add(this.terrain.object, this.forest.object);
+    this.buildings = new BuildingView(core.meta, this.level, this.still,
+      { multiDraw: this.renderer.extensions.has('WEBGL_multi_draw') });
+    this.scene.add(this.terrain.object, this.forest.object, this.buildings.object);
     if (this.debug === 'cracks') {
+      this.buildings.object.visible = false;
       // Wherever the terrain leaves a gap, the clear colour shows: nothing else is drawn behind it.
       this.scene.background = new Color('#ff00ff');
       this.scene.fog = null;
@@ -221,6 +226,7 @@ export class App {
     this.level = q;
     this.terrain.setQuality(q);
     this.forest.setQuality(q);
+    this.buildings.setQuality(q);
     this.sky.setShadowMapSize(QUALITY[q].shadowMap);
     this.setPost(QUALITY[q].post);
     this.resize();
@@ -257,7 +263,7 @@ export class App {
 
   /**
    * Whole-frame figures for the last frame, shadow pass and post-processing included; parts: the triangles each part of
-   * the scene asked for, both passes (buildings and lifts are not drawn yet). renders: frames drawn so far; loop: whether
+   * the scene asked for, both passes (lifts are not drawn yet). renders: frames drawn so far; loop: whether
    * every animation frame is drawn (diagnostics shown) or only those something asks for; textures: those held on the
    * graphics chip.
    */
@@ -268,7 +274,7 @@ export class App {
     const c = this.renderer.domElement;
     return { triangles: render.triangles, calls: render.calls, pixels: c.width * c.height, fps: this.frameTimes.length,
       gpu: this.gpu, quality: this.level, post: this.post?.path ?? null,
-      parts: { terrain: this.parts.terrain, trees: this.parts.trees, buildings: 0, lifts: 0 },
+      parts: { terrain: this.parts.terrain, trees: this.parts.trees, buildings: this.parts.buildings, lifts: 0 },
       trees: this.lastTrees, renders: this.renders, loop: this.continuous ? 'continuous' : 'on demand',
       textures: this.renderer.info.memory.textures };
   }
@@ -285,6 +291,11 @@ export class App {
   /** The terrain as drawn: its statistics, the height it draws at a point, and when it has settled. */
   get terrainView(): Pick<TerrainRenderer, 'stats' | 'heightAt' | 'whenSettled' | 'lodScale'> {
     return this.terrain;
+  }
+
+  /** The buildings as drawn: their statistics. */
+  get buildingView(): Pick<BuildingView, 'stats' | 'resetWorst'> {
+    return this.buildings;
   }
 
   /** Where world point (x, y, z) appears in the view, in CSS pixels; visible: in front of the camera and on screen. */
@@ -396,18 +407,20 @@ export class App {
       minY: hf.meta.minElev, maxY: hf.meta.maxElev,
     });
     const ground = this.terrain.update(this.view, this.sky.shadowCamera, performance.now() / 1000);
-    // Trees get what the frame budget leaves after the terrain, up to the quality's tree cap. The
+    const houses = this.buildings.update(this.view, this.sky.shadowCamera, windowLight(sun.elevationRad), performance.now() / 1000);
+    // Trees get what the frame budget leaves after the terrain and the buildings, up to the quality's tree cap. The
     // logic grid they stand on never changes: one ground version.
     const budget = QUALITY[this.level].budget.triangles;
     // Per CSS pixel, not drawing-buffer pixel: what is worth drawing depends on how big it looks,
     // which is the same on a phone at 2.6 device pixels per CSS pixel as on a screen at 1.
     const metresPerPixel = (2 * Math.tan((FOV_DEG * Math.PI) / 360) * this.state.distance) / this.renderer.getSize(this.cssSize).y;
     const trees = this.forest.update(target, metresPerPixel, () => 0,
-      treesWithin(budget * (1 - OTHER_TRIANGLES_SHARE), ground.triangles), this.still ? Infinity : dt);
-    this.parts = { terrain: ground.triangles, trees: trees.triangles + trees.shadowTriangles };
-    // The terrain is unsettled while a tile it asked for is loading or a level is fading or morphing in.
-    const complete = !trees.pending && this.terrain.isSettled;
-    const busy = trees.fading || !this.terrain.isSettled;
+      treesWithin(budget * (1 - OTHER_TRIANGLES_SHARE), ground.triangles + houses.triangles), this.still ? Infinity : dt);
+    this.parts = { terrain: ground.triangles, trees: trees.triangles + trees.shadowTriangles, buildings: houses.triangles };
+    // The terrain is unsettled while a tile it asked for is loading or a level is fading or morphing in; the buildings
+    // while a chunk or cell they need is on its way, or a cell that arrived in view fades in.
+    const complete = !trees.pending && this.terrain.isSettled && !houses.pending;
+    const busy = trees.fading || !this.terrain.isSettled || houses.pending || houses.changing;
     // Still mode draws only complete pictures, except right after a resize: a cleared canvas would show black.
     if (this.still && !complete && !this.cleared) return { settled: false, busy: true };
     this.cleared = false;
