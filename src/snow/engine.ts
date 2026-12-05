@@ -676,7 +676,8 @@ export class SnowEngine {
     c.correctedAt = hour;
   }
 
-  private status(): SnowStatus {
+  /** The status as the last update gave it (after restore: as the saved engine's last update left it). */
+  status(): SnowStatus {
     const c = this.core;
     const cu = c.s.hour;
     const newest = (accept: (r: Reading) => boolean): Reading | null => {

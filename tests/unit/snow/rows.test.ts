@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
-import { fetchWindow, mergeRows, type StationRows } from '../../../src/snow/rows';
+import { DataError } from '../../../src/data/load';
+import { fetchWindow, firstForecastHour, firstForecastOf, forecastStart, mergeRows, type StationRows } from '../../../src/snow/rows';
 import type { BrightSkyRow } from '../../../src/snow/weather';
 
 const HOUR = 3_600_000;
@@ -87,4 +88,36 @@ test('a restart after days offline: the stored forecast before now is not taken 
   expect(merged.rows.some((r) => r.temperature === 9)).toBe(false);
   expect(merged.rows.filter((r) => hourOf(r) >= 144 && hourOf(r) < 240).every((r) => r.temperature === 2)).toBe(true);
   expect(merged.rows).toHaveLength(240 + 7 * 24 + 1);
+});
+
+test('fetch window: a clock far behind the stored rows gives a window that ends no earlier than it starts', () => {
+  // observed to hour 240; the device clock says a month before H0
+  const stored = stationRows(span(0, 240, 1), null);
+  const w = fetchWindow(stored, H0 - 30 * DAY, SEASON);
+  expect(w.from.getTime()).toBe(H0 + 240 * HOUR - 48 * HOUR);
+  expect(w.to.getTime()).toBe(w.from.getTime());
+});
+
+/** A Bright Sky answer: rows of hours `observed` from an observation source, then `forecast` from MOSMIX. */
+function answer(observed: number[], forecast: number[]): unknown {
+  const r = (k: number, source: number) => ({ ...row(k, 1), source_id: source });
+  return {
+    weather: [...observed.map((k) => r(k, 7)), ...forecast.map((k) => r(k, 9))],
+    sources: [{ id: 7, observation_type: 'historical' }, { id: 9, observation_type: 'forecast' }],
+  };
+}
+
+test('an answer\'s first forecast hour: the first MOSMIX row, else the hour after its last row', () => {
+  expect(forecastStart(answer([0, 1, 2], [3, 4]), 'u')).toEqual({ first: H0 + 3 * HOUR, last: H0 + 4 * HOUR });
+  expect(firstForecastHour(answer([0, 1, 2], [3, 4]), 'u')).toBe(H0 + 3 * HOUR);
+  expect(firstForecastHour(answer([0, 1, 2], []), 'u')).toBe(H0 + 3 * HOUR);
+  expect(() => forecastStart(answer([], []), 'u')).toThrow(DataError);
+  expect(() => forecastStart({ weather: [{ ...row(0, 1), source_id: 3 }], sources: [] }, 'u')).toThrow(/unknown source/);
+  expect(() => forecastStart({ weather: [] }, 'u')).toThrow(DataError);
+});
+
+test('the forcing\'s first forecast hour: the earlier station\'s; the hour after the last row when neither has one', () => {
+  expect(firstForecastOf({ valley: stationRows(span(0, 9, 1), 6), summit: stationRows(span(0, 9, 1), 5) })).toBe(H0 + 5 * HOUR);
+  expect(firstForecastOf({ valley: stationRows(span(0, 9, 1), null), summit: stationRows(span(0, 9, 1), 7) })).toBe(H0 + 7 * HOUR);
+  expect(firstForecastOf({ valley: stationRows(span(0, 9, 1), null), summit: stationRows(span(0, 11, 1), null) })).toBe(H0 + 12 * HOUR);
 });
