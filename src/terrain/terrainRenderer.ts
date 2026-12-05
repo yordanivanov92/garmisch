@@ -11,15 +11,21 @@
  *   frustum but the main camera's eye (so caster and receiver share their level of detail), on resident tiles only, no
  *   finer than SHADOW_TEXELS_PER_CELL shadow texels per grid cell, keeping only nodes whose shadow can fall into view;
  * - the floor closing the block from below.
+ *
+ * Paint (paint.ts): with the map's features given, the paint masks of levels 0..2 stream into their own texture array
+ * (a second TileCache, the same discipline as the heights) as the drawn nodes ask for them, and every node of the main
+ * mesh carries its fine and coarse mask (maskSlotsFor): no draw call and no triangle is added. A node whose mask is
+ * null draws no paint and fetches nothing.
  */
 import {
-  BufferAttribute, BufferGeometry, DataArrayTexture, DynamicDrawUsage, Frustum, Group, InstancedBufferAttribute,
+  BufferAttribute, BufferGeometry, DataArrayTexture, DataTexture, DynamicDrawUsage, Frustum, Group, InstancedBufferAttribute,
   InstancedBufferGeometry, LinearMipmapLinearFilter, Box3, LinearFilter, Matrix4, Mesh, MeshBasicMaterial, MeshDepthMaterial,
   MeshStandardMaterial,
-  NearestFilter, RedIntegerFormat, RGFormat, UnsignedByteType, UnsignedShortType, Vector3, type Camera, type OrthographicCamera,
+  NearestFilter, RedIntegerFormat, RGBAFormat, RGFormat, UnsignedByteType, UnsignedShortType, Vector3, type Camera,
+  type OrthographicCamera,
 } from 'three';
-import { levelSpacing, tileSize, TILE_SAMPLES, type MapMeta, type TerrainIndex } from '../data/formats';
-import { DataError, fetchTerrainTile, type CoreData } from '../data/load';
+import { levelSpacing, MASK_SAMPLES, tileSize, TILE_SAMPLES, type MapFeatures, type MapMeta, type TerrainIndex } from '../data/formats';
+import { DataError, fetchMaskTile, fetchTerrainTile, type CoreData } from '../data/load';
 import { Heightfield } from '../geo/heightfield';
 import { QUALITY, type Quality } from '../quality';
 import {
@@ -27,8 +33,9 @@ import {
   selectNodes, type NodeSel, type Selection, type TileRef,
 } from './cdlod';
 import { CDLOD_INSTANCE_ATTRIBUTES } from './cdlodShader';
+import { PAINT_INSTANCE_ATTRIBUTES, paintInfo } from './paint';
 import {
-  buildMapTextures, createTerrainDepthMaterial, createTerrainMaterial, type CdlodUniforms, type ForestTint,
+  buildMapTextures, createTerrainDepthMaterial, createTerrainMaterial, type CdlodUniforms, type ForestTint, type PaintUniforms,
 } from './terrainMaterial';
 import { TileCache } from './tileCache';
 
@@ -38,8 +45,11 @@ export const BASE_DEPTH = 1000;
 export const SHADOW_GRID = 8;
 /** The caster's grid cells are at least this many shadow-map texels across: finer detail would not show. */
 export const SHADOW_TEXELS_PER_CELL = 4;
-/** Tile loads in flight at once. */
+/** Tile loads in flight at once, heights and masks. */
 const CONCURRENCY = 4;
+const MASK_CONCURRENCY = 2;
+/** bornAt of a mask tile that is not loaded: far in the future, so it has not faded in at all. */
+export const BORN_MISSING = 1e9;
 /** The caster test treats the sun as no lower than this (sine of its elevation), as the shadow box does. */
 const MIN_SUN_SINE = 0.05;
 
@@ -230,10 +240,14 @@ export function buildNodeGeometry(grid: number, skirts: boolean): InstancedBuffe
   return g;
 }
 
-/** Per-instance attribute buffers for `capacity` nodes. */
-function instanceAttributes(g: InstancedBufferGeometry, capacity: number): Record<string, InstancedBufferAttribute> {
+/** The main mesh's per-instance attributes: the node's, and its paint masks'. */
+const MAIN_ATTRIBUTES: readonly string[] = [...CDLOD_INSTANCE_ATTRIBUTES, ...PAINT_INSTANCE_ATTRIBUTES];
+
+/** Per-instance attribute buffers (vec4 each) for `capacity` nodes. */
+function instanceAttributes(g: InstancedBufferGeometry, capacity: number,
+  names: readonly string[] = CDLOD_INSTANCE_ATTRIBUTES): Record<string, InstancedBufferAttribute> {
   const out: Record<string, InstancedBufferAttribute> = {};
-  for (const name of CDLOD_INSTANCE_ATTRIBUTES) {
+  for (const name of names) {
     const a = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4);
     a.setUsage(DynamicDrawUsage);
     g.setAttribute(name, a);
@@ -278,6 +292,52 @@ export function tileNormals(heights: Uint16Array, spacing: number, out: Uint8Arr
   }
 }
 
+// ---------------------------------------------------------------------------------------------- masks
+
+/** A mask a node samples: its tile (null: no paint), texture layer (−1: none or not loaded) and when it arrived. */
+export interface MaskSlot { ref: TileRef | null; layer: number; born: number }
+/** A node's two masks; morph: whether they are two levels the vertex morph blends (else the coarse one stands in). */
+export interface MaskSlots { fine: MaskSlot; coarse: MaskSlot; morph: boolean }
+export interface MaskLookup {
+  /** The tile's layer and arrival time if resident, else null. */
+  slot(ref: TileRef): { slot: number; born: number } | null;
+  /** Whether the tile exists (holds paint). */
+  hasMask(ref: TileRef): boolean;
+}
+
+const NO_PAINT: MaskSlot = { ref: null, layer: -1, born: BORN_SETTLED };
+
+/**
+ * The masks a node samples (see paint.ts maskBlend for how the shader combines them). Where its mask level and its
+ * parent's differ, both, blended by the morph; a tile not loaded is drawn as absent and fades in when it arrives. Where
+ * they are one tile, that tile; until it is loaded and has faded in, the nearest coarser tile at hand stands in for it,
+ * so paint fades from the coarser level to the finer, never from nothing (a level without a tile here is no paint).
+ */
+export function maskSlotsFor(node: Pick<NodeSel, 'mask' | 'parentMask'>, lookup: MaskLookup, now: number): MaskSlots {
+  const slotOf = (r: TileRef | null): MaskSlot => {
+    if (!r) return NO_PAINT;
+    const s = lookup.slot(r);
+    return s ? { ref: r, layer: s.slot, born: s.born } : { ref: r, layer: -1, born: BORN_MISSING };
+  };
+  const f = node.mask;
+  const c = node.parentMask;
+  const same = f !== null && c !== null && f.level === c.level && f.tx === c.tx && f.tz === c.tz;
+  if (!same) return { fine: slotOf(f), coarse: slotOf(c), morph: true };
+  const fine = slotOf(f);
+  if (fine.layer >= 0 && now - fine.born >= FADE_SECONDS) return { fine, coarse: fine, morph: false };
+  let coarse: MaskSlot = { ref: null, layer: -1, born: BORN_MISSING };
+  for (let level = f.level - 1; level >= 0; level--) {
+    const ref = { level, tx: f.tx >> (f.level - level), tz: f.tz >> (f.level - level) };
+    if (!lookup.hasMask(ref)) { coarse = NO_PAINT; break; }
+    const s = lookup.slot(ref);
+    if (s) { coarse = { ref, layer: s.slot, born: s.born }; break; }
+  }
+  return { fine, coarse, morph: false };
+}
+
+/** One number per tile, as TileCache keys them. */
+const tileKeyOf = (r: TileRef): number => (r.level * 1024 + r.tz) * 1024 + r.tx;
+
 // ---------------------------------------------------------------------------------------------- renderer
 
 export interface TerrainStats {
@@ -293,6 +353,8 @@ export interface TerrainStats {
   inUsePerLevel: number[]; residentPerLevel: number[];
   /** Tile loads pending and tiles that failed. */
   pending: number; failed: number;
+  /** Paint masks: layers holding tiles and how many there are, loads pending, tiles failed (all 0 without paint). */
+  masks: { used: number; cap: number; pending: number; failed: number };
 }
 
 export interface TerrainRendererOptions {
@@ -300,6 +362,10 @@ export interface TerrainRendererOptions {
   forest?: ForestTint | null;
   /** Loads a tile's heights; the default fetches it from data/. */
   load?: (ref: TileRef) => Promise<Uint16Array>;
+  /** The map's features: with them the ground is painted (paint.ts); without, it is not. */
+  paint?: MapFeatures | null;
+  /** Loads a tile's paint mask; the default fetches it from data/. */
+  loadMask?: (ref: TileRef) => Promise<Uint8Array>;
 }
 
 export class TerrainRenderer {
@@ -333,6 +399,17 @@ export class TerrainRenderer {
   private settled = false;
   private waiters: (() => void)[] = [];
   private readonly mapTextures: { normal: { dispose(): void }; cover: { dispose(): void } };
+  /** Paint: the mask tiles (null without features), the tiles that exist, and when each resident tile arrived (NaN:
+   *  just now, stamped at the next update). */
+  private maskCache: TileCache<MaskTile> | null = null;
+  private readonly loadMask: (ref: TileRef) => Promise<Uint8Array>;
+  private readonly maskExists = new Set<number>();
+  private readonly maskBorn = new Map<number, number>();
+  private masks: DataArrayTexture;
+  private readonly paintInfoTexture: DataTexture;
+  private readonly paintUniforms: PaintUniforms;
+  /** The main pass's nodes' masks this frame. */
+  private maskSlots = new Map<NodeSel, MaskSlots>();
 
   constructor(core: CoreData, quality: Quality, still: boolean, opts: TerrainRendererOptions = {}) {
     this.index = core.terrain;
@@ -352,14 +429,26 @@ export class TerrainRenderer {
     };
     this.casterUniforms = { ...this.uniforms, uGrid: { value: SHADOW_GRID } };
 
+    this.loadMask = opts.loadMask ?? ((r) => fetchMaskTile(r.level, r.tx, r.tz));
+    const paint = opts.paint ?? null;
+    const info = paint ? paintInfo(paint) : { width: 1, height: 1, data: new Uint8Array(4) };
+    this.paintInfoTexture = makePaintInfoTexture(info);
+    this.masks = makeMaskArray(paint ? QUALITY[quality].maskLayers : 1);
+    if (paint) {
+      for (const [level, tx, tz, , , hasMask] of core.terrain.tiles) if (hasMask) this.maskExists.add(tileKeyOf({ level, tx, tz }));
+      this.maskCache = this.makeMaskCache(QUALITY[quality].maskLayers);
+    }
+    this.paintUniforms = { uMasks: { value: this.masks }, uPaintInfo: { value: this.paintInfoTexture },
+      uPaintDetail: { value: paintDetail(quality) } };
+
     const hf = new Heightfield(core.meta, core.logic);
     const map = buildMapTextures(hf);
     this.mapTextures = map;
-    this.material = createTerrainMaterial(hf, this.uniforms, map, opts.forest ?? null);
+    this.material = createTerrainMaterial(hf, this.uniforms, map, opts.forest ?? null, this.paintUniforms);
     this.depthMaterial = createTerrainDepthMaterial(this.casterUniforms);
 
     const mainGeometry = buildNodeGeometry(QUALITY[quality].terrainGrid, true);
-    this.mainAttrs = instanceAttributes(mainGeometry, 256);
+    this.mainAttrs = instanceAttributes(mainGeometry, 256, MAIN_ATTRIBUTES);
     this.mainMesh = new Mesh(mainGeometry, this.material);
     this.mainMesh.name = 'terrain';
     this.mainMesh.frustumCulled = false;
@@ -422,6 +511,7 @@ export class TerrainRenderer {
     this.cache.use(inUse, plan.main.wanted);
 
     camera.getWorldPosition(_v);
+    const masksFading = this.updateMasks(plan.drawn, _v, now);
     this.eye = { x: _v.x, y: _v.y, z: _v.z };
     this.now = now;
     (this.uniforms.uEye.value as Vector3).copy(_v);
@@ -433,7 +523,7 @@ export class TerrainRenderer {
     this.casterAttrs = this.layout(this.casterMesh, this.casterAttrs, plan.casters, SHADOW_GRID, ranges);
     this.casterMesh.visible = shadowCamera !== null && plan.casters.length > 0;
 
-    this.settled = this.cache.idle() && !planChanging(plan, now);
+    this.settled = this.cache.idle() && (this.maskCache?.idle() ?? true) && !masksFading && !planChanging(plan, now);
     if (this.settled) for (const w of this.waiters.splice(0)) w();
     return { triangles: plan.triangles + plan.shadowTriangles, nodes: plan.drawn.length };
   }
@@ -458,7 +548,7 @@ export class TerrainRenderer {
     if (after.terrainGrid !== before.terrainGrid) {
       this.mainMesh.geometry.dispose();
       const g = buildNodeGeometry(after.terrainGrid, true);
-      this.mainAttrs = instanceAttributes(g, 256);
+      this.mainAttrs = instanceAttributes(g, 256, MAIN_ATTRIBUTES);
       this.mainMesh.geometry = g;
       this.uniforms.uGrid.value = after.terrainGrid;
     }
@@ -494,13 +584,40 @@ export class TerrainRenderer {
       this.uniforms.uHeights.value = this.heights;
       this.uniforms.uNormals.value = this.normals;
     }
+    if (this.maskCache && after.maskLayers !== before.maskLayers) {
+      // The mask tiles at hand move over likewise, keeping their arrival times (nothing fades in again).
+      const oldCache = this.maskCache;
+      const oldMasks = this.masks;
+      const seed: { ref: TileRef; value: MaskTile }[] = [];
+      const inUse = [...this.maskSlots.values()].flatMap((m) => [m.fine.ref, m.coarse.ref]).filter((r): r is TileRef => r !== null);
+      for (const ref of inUse.concat(oldCache.residents())) {
+        const value = oldCache.get(ref);
+        if (value) seed.push({ ref, value });
+      }
+      this.masks = makeMaskArray(after.maskLayers);
+      this.maskCache = this.makeMaskCache(after.maskLayers, seed);
+      const n = MASK_SAMPLES * MASK_SAMPLES * 4;
+      for (const ref of this.maskCache.residents()) {
+        const from = oldCache.slotOf(ref);
+        const to = this.maskCache.slotOf(ref);
+        (this.masks.image.data as Uint8Array).set((oldMasks.image.data as Uint8Array).subarray(from * n, (from + 1) * n), to * n);
+        this.masks.addLayerUpdate(to);
+      }
+      this.forgetEvicted();
+      oldMasks.dispose();
+      oldCache.close();
+      this.paintUniforms.uMasks.value = this.masks;
+    }
+    this.paintUniforms.uPaintDetail.value = paintDetail(q);
+    this.maskSlots = new Map();
     this.plan = null;
     this.settled = false;
   }
 
   /** After the graphics context is restored: every resident layer is uploaded again from the CPU copies. */
   restoreAfterContextLoss(): void {
-    for (const t of [this.heights, this.normals]) {
+    this.paintInfoTexture.needsUpdate = true;
+    for (const t of [this.heights, this.normals, this.masks]) {
       t.clearLayerUpdates();
       t.needsUpdate = true;
     }
@@ -515,8 +632,9 @@ export class TerrainRenderer {
     for (const r of this.cache.residents()) residentPerLevel[r.level]++;
     const s = this.cache.stats();
     const fading = (this.plan?.drawn ?? []).filter((n) => n.bornAt !== BORN_SETTLED && this.now - n.bornAt < FADE_SECONDS).length;
+    const m = this.maskCache?.stats() ?? { resident: 0, capacity: 0, pending: 0, failed: 0 };
     return { nodes: this.plan?.drawn.length ?? 0, perLevel, instances: this.mainMesh.geometry.instanceCount, fading, layersUsed: s.resident, layersCap: s.capacity, inUsePerLevel, residentPerLevel,
-      pending: s.pending, failed: s.failed };
+      pending: s.pending, failed: s.failed, masks: { used: m.resident, cap: m.capacity, pending: m.pending, failed: m.failed } };
   }
 
   /** Height in metres of the surface drawn at world (x, z) as of the last update (NaN before the first or off the map). */
@@ -536,9 +654,12 @@ export class TerrainRenderer {
     this.depthMaterial.dispose();
     this.heights.dispose();
     this.normals.dispose();
+    this.masks.dispose();
+    this.paintInfoTexture.dispose();
     this.mapTextures.normal.dispose();
     this.mapTextures.cover.dispose();
     this.cache.clear();
+    this.maskCache?.close();
   }
 
   private makeCache(layers: number, seed: { ref: TileRef; value: Uint16Array }[] = []): TileCache<Uint16Array> {
@@ -546,6 +667,71 @@ export class TerrainRenderer {
     // A cache replaced by setQuality may still finish loads: they belong to the old arrays.
     cache.onLoaded((ref, value, slot) => { if (cache === this.cache) this.upload(ref, value, slot); });
     return cache;
+  }
+
+  private makeMaskCache(layers: number, seed: { ref: TileRef; value: MaskTile }[] = []): TileCache<MaskTile> {
+    const load = async (ref: TileRef): Promise<MaskTile> => ({ bytes: await this.loadMask(ref) });
+    const cache = new TileCache<MaskTile>(layers, load, { pinned: [], concurrency: MASK_CONCURRENCY, seed });
+    cache.onLoaded((ref, tile, slot) => {
+      const bytes = tile.bytes;
+      tile.bytes = null;
+      if (cache !== this.maskCache || !bytes) return;
+      (this.masks.image.data as Uint8Array).set(bytes, slot * MASK_SAMPLES * MASK_SAMPLES * 4);
+      this.masks.addLayerUpdate(slot);
+      this.masks.needsUpdate = true;
+      this.maskBorn.set(tileKeyOf(ref), NaN);
+    });
+    return cache;
+  }
+
+  /**
+   * The drawn nodes' masks for this frame (maskSlotsFor), and the mask cache told which tiles are in use and which are
+   * wanted: coarser levels first (they stand in for finer ones), nearest first within a level. Returns whether a mask
+   * is still fading in.
+   */
+  private updateMasks(drawn: NodeSel[], eye: Vector3, now: number): boolean {
+    this.maskSlots = new Map();
+    const cache = this.maskCache;
+    if (!cache) return false;
+    // Tiles that arrived since the last frame start their fade now (in still mode they are there at once).
+    for (const [k, born] of this.maskBorn) if (Number.isNaN(born)) this.maskBorn.set(k, this.still ? BORN_SETTLED : now);
+    const lookup: MaskLookup = {
+      slot: (r) => {
+        const slot = cache.slotOf(r);
+        return slot < 0 ? null : { slot, born: this.maskBorn.get(tileKeyOf(r)) ?? BORN_SETTLED };
+      },
+      hasMask: (r) => this.maskExists.has(tileKeyOf(r)),
+    };
+    const inUse: TileRef[] = [];
+    const wanted = new Map<number, { ref: TileRef; dist: number }>();
+    let fading = false;
+    for (const node of drawn) {
+      const slots = maskSlotsFor(node, lookup, now);
+      this.maskSlots.set(node, slots);
+      const dist = Math.hypot(node.x0 + node.size / 2 - eye.x, node.z0 + node.size / 2 - eye.z);
+      for (const m of [slots.fine, slots.coarse]) {
+        if (m.ref && m.layer >= 0) {
+          inUse.push(m.ref);
+          if (now - m.born < FADE_SECONDS) fading = true;
+        }
+      }
+      for (const ref of [node.mask, node.parentMask]) {
+        if (!ref || cache.resident(ref)) continue;
+        const k = tileKeyOf(ref);
+        const w = wanted.get(k);
+        if (!w || dist < w.dist) wanted.set(k, { ref, dist });
+      }
+    }
+    const order = [...wanted.values()].sort((a, b) => a.ref.level - b.ref.level || a.dist - b.dist).map((w) => w.ref);
+    cache.use(inUse, order);
+    this.forgetEvicted();
+    return fading || [...this.maskBorn.values()].some((b) => Number.isNaN(b));
+  }
+
+  /** Drops the arrival times of mask tiles no longer resident. */
+  private forgetEvicted(): void {
+    const resident = new Set((this.maskCache?.residents() ?? []).map(tileKeyOf));
+    for (const k of [...this.maskBorn.keys()]) if (!resident.has(k)) this.maskBorn.delete(k);
   }
 
   /** Copies a tile into its layer of both arrays (heights, and normals computed from them). */
@@ -568,7 +754,7 @@ export class TerrainRenderer {
       fresh.setAttribute('position', g.getAttribute('position'));
       fresh.setIndex(g.getIndex());
       g.dispose();
-      attrs = instanceAttributes(fresh, Math.max(nodes.length, 2 * attrs.aNode.count));
+      attrs = instanceAttributes(fresh, Math.max(nodes.length, 2 * attrs.aNode.count), Object.keys(attrs));
       mesh.geometry = g = fresh;
     }
     const ox = -(this.meta.W * this.meta.mPerPx) / 2;
@@ -578,6 +764,9 @@ export class TerrainRenderer {
       edge: attrs.aEdge.array as Float32Array, corner: attrs.aCorner.array as Float32Array,
       data: attrs.aData.array as Float32Array, parent: attrs.aParent.array as Float32Array,
     };
+    const paint = attrs.aMask ? {
+      fine: attrs.aMask.array as Float32Array, coarse: attrs.aParentMask.array as Float32Array, born: attrs.aMaskBorn.array as Float32Array,
+    } : null;
     let k = 0;
     for (const node of nodes) {
       const dataSlot = this.cache.slotOf(node.data);
@@ -595,6 +784,17 @@ export class TerrainRenderer {
         arr[o + 1] = (node.x0 - (ox + ref.tx * ts)) / s;
         arr[o + 2] = (node.z0 - (oz + ref.tz * ts)) / s;
         arr[o + 3] = node.size / grid / s;
+      }
+      if (paint) {
+        const m = this.maskSlots.get(node) ?? { fine: NO_PAINT, coarse: NO_PAINT, morph: false };
+        for (const [arr, slot] of [[paint.fine, m.fine], [paint.coarse, m.coarse]] as const) {
+          const ref = slot.ref;
+          arr[o] = slot.layer;
+          arr[o + 1] = ref ? ox + ref.tx * tileSize(ref.level) : 0;
+          arr[o + 2] = ref ? oz + ref.tz * tileSize(ref.level) : 0;
+          arr[o + 3] = ref ? levelSpacing(ref.level) : levelSpacing(3);
+        }
+        paint.born[o] = m.fine.born; paint.born[o + 1] = m.coarse.born; paint.born[o + 2] = m.morph ? 1 : 0; paint.born[o + 3] = 0;
       }
       k++;
     }
@@ -633,3 +833,35 @@ function makeNormalArray(layers: number): DataArrayTexture {
   t.needsUpdate = true;
   return t;
 }
+
+/**
+ * A mask tile as the mask cache holds it: its bytes only until they are copied into the masks' array (whose CPU copy
+ * restores the layers after a context loss and moves them on a quality change); after that the entry is a marker.
+ */
+interface MaskTile { bytes: Uint8Array | null }
+
+/** The paint masks: RGBA8 [b0, b1, sdfSnow, sdfInfra], filtered for the distances, fetched as bytes for the codes. */
+function makeMaskArray(layers: number): DataArrayTexture {
+  const t = new DataArrayTexture(new Uint8Array(MASK_SAMPLES * MASK_SAMPLES * 4 * layers), MASK_SAMPLES, MASK_SAMPLES, layers);
+  t.format = RGBAFormat;
+  t.type = UnsignedByteType;
+  t.minFilter = LinearFilter;
+  t.magFilter = LinearFilter;
+  t.generateMipmaps = false;
+  t.unpackAlignment = 1;
+  t.needsUpdate = true;
+  return t;
+}
+
+function makePaintInfoTexture(info: { width: number; height: number; data: Uint8Array }): DataTexture {
+  const t = new DataTexture(info.data, info.width, info.height, RGBAFormat, UnsignedByteType);
+  t.minFilter = NearestFilter;
+  t.magFilter = NearestFilter;
+  t.generateMipmaps = false;
+  t.unpackAlignment = 1;
+  t.needsUpdate = true;
+  return t;
+}
+
+/** The paint's fine detail is drawn at every quality but low. */
+const paintDetail = (q: Quality): number => (q === 'low' ? 0 : 1);

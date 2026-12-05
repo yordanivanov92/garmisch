@@ -22,7 +22,12 @@ export interface QualityPreset {
   terrainLevels: 7 | 8;
   /** Texture-array layers for terrain tiles: the most tiles resident at once. */
   terrainLayers: number;
-  /** Texture-array layers for terrain mask tiles (paint; not loaded yet). */
+  /**
+   * Texture-array layers for the paint mask tiles (258² RGBA8, 266 kB each, held on the GPU and once in the array's CPU
+   * copy: 17 / 26 / 34 MB each at low / medium / high): the most resident at once. Enough for the
+   * masks of every preset view, both orientations (tests/unit/terrainBudget.test.ts); past it, far nodes paint from a
+   * coarser mask level.
+   */
   maskLayers: number;
   /**
    * Most trees drawn at once; past it the forest thins out evenly. Tuned so that trees, each also
@@ -38,13 +43,13 @@ export interface QualityPreset {
 }
 
 export const QUALITY: Record<Quality, QualityPreset> = {
-  low: { maxPixels: 1_200_000, shadowMap: 1024, lodD0: 200, terrainGrid: 16, terrainLevels: 7, terrainLayers: 96, maskLayers: 32,
+  low: { maxPixels: 1_200_000, shadowMap: 1024, lodD0: 200, terrainGrid: 16, terrainLevels: 7, terrainLayers: 96, maskLayers: 64,
     treeCap: 5800, treeDistance: 1600, post: false,
     budget: { triangles: 420_000, calls: 70 } },
-  medium: { maxPixels: 2_500_000, shadowMap: 2048, lodD0: 280, terrainGrid: 16, terrainLevels: 8, terrainLayers: 160, maskLayers: 48,
+  medium: { maxPixels: 2_500_000, shadowMap: 2048, lodD0: 280, terrainGrid: 16, terrainLevels: 8, terrainLayers: 160, maskLayers: 96,
     treeCap: 14_500, treeDistance: 2000, post: true,
     budget: { triangles: 1_050_000, calls: 105 } },
-  high: { maxPixels: 4_000_000, shadowMap: 4096, lodD0: 480, terrainGrid: 16, terrainLevels: 8, terrainLayers: 256, maskLayers: 64,
+  high: { maxPixels: 4_000_000, shadowMap: 4096, lodD0: 480, terrainGrid: 16, terrainLevels: 8, terrainLayers: 256, maskLayers: 128,
     treeCap: 29_000, treeDistance: 3000, post: true,
     budget: { triangles: 2_100_000, calls: 150 } },
 };

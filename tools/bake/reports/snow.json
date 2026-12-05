@@ -1,0 +1,176 @@
+{
+  "builtAt": "2026-12-05T06:13:27.175Z",
+  "computedUntil": "2026-12-05T05:00:00.000Z",
+  "seasonStart": "2026-10-01T00:00:00.000Z",
+  "runSeconds": 19.7,
+  "grid": {
+    "w": 512,
+    "h": 640,
+    "cell": 40,
+    "minElevM": 639,
+    "maxElevM": 2947,
+    "forestShare": 0.46,
+    "pisteCells": 7488,
+    "snowmakingCells": 988,
+    "paintPixels": {
+      "piste": 116867,
+      "snowmaking": 36367,
+      "nordic": 24002,
+      "ungroomed": 6560
+    }
+  },
+  "files": {
+    "grid.zl": 5065330,
+    "start.json": 543,
+    "start/current.zl": 4249912,
+    "start/snap-1796104800000-3b322c39.zl": 4226803,
+    "start/snap-1796191200000-3d2b8683.zl": 4251393,
+    "start/snap-1796277600000-a1c170e3.zl": 4235235,
+    "start/snap-1796364000000-bda81662.zl": 4222812,
+    "start/rows.json.gz": 42436,
+    "start/frame.bin": 1310720
+  },
+  "totalBytes": 27605184,
+  "status": {
+    "observedUntil": "2026-12-05T05:00:00.000Z",
+    "lastReadingAt": "2026-12-05T05:00:00.000Z",
+    "correctedAt": "2026-12-04T20:00:00.000Z",
+    "filledHours": 8,
+    "skippedReadings": 0,
+    "quietReadings": 69,
+    "pendingReadings": 0
+  },
+  "stations": [
+    {
+      "station": "01550",
+      "name": "Garmisch-Partenkirchen",
+      "elev": 719,
+      "measuredCm": 6,
+      "modelCm": 4.5
+    },
+    {
+      "station": "01734",
+      "name": "Grainau-Eibsee",
+      "elev": 1008,
+      "measuredCm": 27,
+      "modelCm": 10.4
+    },
+    {
+      "station": "Z917_",
+      "name": "Osterfelderkopf",
+      "elev": 1800,
+      "measuredCm": 40,
+      "modelCm": 41.7
+    },
+    {
+      "station": "Z914_",
+      "name": "Zugspitzplatt",
+      "elev": 2420,
+      "measuredCm": 38,
+      "modelCm": 38.7
+    }
+  ],
+  "bands": [
+    {
+      "fromM": 500,
+      "toM": 750,
+      "cells": 23040,
+      "meanSweMm": 9,
+      "meanDepthCm": 3.7,
+      "coveredShare": 0.77,
+      "northDepthCm": 4.6,
+      "southDepthCm": 2.6
+    },
+    {
+      "fromM": 750,
+      "toM": 1000,
+      "cells": 55720,
+      "meanSweMm": 13.8,
+      "meanDepthCm": 6.4,
+      "coveredShare": 0.99,
+      "northDepthCm": 7.1,
+      "southDepthCm": 5.6
+    },
+    {
+      "fromM": 1000,
+      "toM": 1250,
+      "cells": 73600,
+      "meanSweMm": 27.1,
+      "meanDepthCm": 12.9,
+      "coveredShare": 1,
+      "northDepthCm": 14,
+      "southDepthCm": 11.6
+    },
+    {
+      "fromM": 1250,
+      "toM": 1500,
+      "cells": 62877,
+      "meanSweMm": 39.7,
+      "meanDepthCm": 19.1,
+      "coveredShare": 1,
+      "northDepthCm": 20.1,
+      "southDepthCm": 17.8
+    },
+    {
+      "fromM": 1500,
+      "toM": 1750,
+      "cells": 53262,
+      "meanSweMm": 68.6,
+      "meanDepthCm": 30.7,
+      "coveredShare": 1,
+      "northDepthCm": 33,
+      "southDepthCm": 28.5
+    },
+    {
+      "fromM": 1750,
+      "toM": 2000,
+      "cells": 28001,
+      "meanSweMm": 94.4,
+      "meanDepthCm": 40.1,
+      "coveredShare": 1,
+      "northDepthCm": 41.1,
+      "southDepthCm": 37.6
+    },
+    {
+      "fromM": 2000,
+      "toM": 2250,
+      "cells": 17542,
+      "meanSweMm": 94.3,
+      "meanDepthCm": 37.7,
+      "coveredShare": 0.97,
+      "northDepthCm": 40.4,
+      "southDepthCm": 34.2
+    },
+    {
+      "fromM": 2250,
+      "toM": 2500,
+      "cells": 9788,
+      "meanSweMm": 99.5,
+      "meanDepthCm": 37.1,
+      "coveredShare": 0.94,
+      "northDepthCm": 39.5,
+      "southDepthCm": 33.2
+    },
+    {
+      "fromM": 2500,
+      "toM": 2750,
+      "cells": 3490,
+      "meanSweMm": 148.2,
+      "meanDepthCm": 51.8,
+      "coveredShare": 0.94,
+      "northDepthCm": 49.6,
+      "southDepthCm": 49.2
+    },
+    {
+      "fromM": 2750,
+      "toM": 3000,
+      "cells": 360,
+      "meanSweMm": 220.4,
+      "meanDepthCm": 75,
+      "coveredShare": 1,
+      "northDepthCm": 74.3,
+      "southDepthCm": 72.8
+    }
+  ],
+  "provisional": []
+}

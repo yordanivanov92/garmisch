@@ -6,11 +6,14 @@ import {
 } from 'three';
 import { isMoving } from './camera/flyTo';
 import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, type CameraState } from './camera/mapCamera';
-import { DataError, loadCore, type CoreData } from './data/load';
+import type { MapFeatures } from './data/formats';
+import { DataError, loadCore, loadFeatures, type CoreData } from './data/load';
 import { ForestView, treesWithin } from './forest/forestView';
 import { buildDensityMap } from './forest/placement';
 import { halfResolution } from './forest/tiles';
 import { Heightfield } from './geo/heightfield';
+import type { LiveClient } from './live/client';
+import { lateLive, type LiveContext } from './live/late';
 import type { Overlays } from './overlays/hooks';
 import { createOverlays } from './overlays/overlays';
 import { PostPipeline, type PostPath } from './post/pipeline';
@@ -18,6 +21,7 @@ import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
 import { createSnowClient, type SnowClient } from './snow/client';
+import { paintInfo } from './terrain/paint';
 import { BASE_DEPTH, TerrainRenderer } from './terrain/terrainRenderer';
 
 export { DataError };
@@ -36,6 +40,8 @@ export interface AppOptions {
   shadows?: boolean;
   /** The snow layer's client; off when not given. */
   snow?: SnowClient;
+  /** Makes the live client over the app's hooks and height grid (src/live/late.ts); off when not given. */
+  live?: (ctx: LiveContext) => LiveClient;
 }
 
 /** Share of the triangle budget kept for everything but terrain and trees (sky dome, base block). */
@@ -54,12 +60,36 @@ async function loadCoreData(): Promise<CoreData> {
   }
 }
 
+/**
+ * features.json: the features for the overlays, and the same for the ground's paint if its paint table can be read.
+ * The map can be drawn without it: then a warning says so and the ground is not painted; if only the paint table
+ * cannot be read, a warning says so, the ground is not painted, and the overlays keep the features.
+ */
+async function loadFeaturesOrNull(): Promise<{ features: MapFeatures | null; paint: MapFeatures | null }> {
+  let features: MapFeatures;
+  try {
+    features = await loadFeatures();
+  } catch (e) {
+    console.warn(`The map's features (features.json) could not be loaded, so the ground is not painted: ${(e as Error).message}`);
+    return { features: null, paint: null };
+  }
+  try {
+    paintInfo(features);
+    return { features, paint: features };
+  } catch (e) {
+    console.warn(`The map's paint table (features.json) could not be read, so the ground is not painted: ${(e as Error).message}`);
+    return { features, paint: null };
+  }
+}
+
 export class App {
   readonly hf: Heightfield;
   /** The live-data hooks (weather, busyness, car parks); stored only, nothing is drawn from them yet. */
   readonly overlays: Overlays;
   /** The snow worker's frames and status (src/snow/client.ts). */
   readonly snow: SnowClient;
+  /** The live data (src/live/late.ts): fills the overlay hooks once started (main.ts starts it after the first frame). */
+  readonly live: LiveClient;
   readonly scene = new Scene();
   private readonly host: HTMLElement;
   private readonly renderer: WebGLRenderer;
@@ -113,8 +143,8 @@ export class App {
     const canvas = document.createElement('canvas');
     const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance' });
     if (!gl) throw new NoWebGL2Error('WebGL 2 is not available');
-    const core = await loadCoreData();
-    const app = new App(host, canvas, gl, core, opts);
+    const [core, { features, paint }] = await Promise.all([loadCoreData(), loadFeaturesOrNull()]);
+    const app = new App(host, canvas, gl, core, features, paint, opts);
     // The level-0 terrain tiles are needed before anything can be drawn: no frame runs before they are in, so a frame
     // that fails always has its caller waiting (none asked for while loading, such as the first resize's).
     await app.terrain.ready();
@@ -124,13 +154,16 @@ export class App {
   }
 
   private constructor(host: HTMLElement, canvas: HTMLCanvasElement, gl: WebGL2RenderingContext, core: CoreData,
-    opts: AppOptions) {
+    features: MapFeatures | null, paint: MapFeatures | null, opts: AppOptions) {
     const hf = new Heightfield(core.meta, core.logic);
     this.host = host;
     this.hf = hf;
-    // Features are not loaded yet: the busyness and car-park layers accept every id until they are.
+    // Without features the busyness and car-park layers accept every id.
     // Creating the layers schedules nothing; once a layer is drawn, its set must call this.invalidate() (none is yet).
-    this.overlays = createOverlays(core.meta);
+    this.overlays = createOverlays(core.meta, features);
+    const live: LiveContext = { overlays: this.overlays, meta: core.meta, heightAt: (x, z) => hf.heightAt(x, z) };
+    this.live = opts.live ? opts.live(live) : lateLive('off', live);
+    this.live.onHooksChanged(() => this.liveHooksChanged());
     this.debug = opts.debug ?? null;
     this.snow = opts.snow ?? createSnowClient('off', null);
     this.level = opts.quality;
@@ -155,7 +188,7 @@ export class App {
     const density = buildDensityMap(hf);
     this.forest = new ForestView(halfResolution(hf), density, this.level, { heightAt: (x, z) => hf.heightAt(x, z) });
     this.terrain = new TerrainRenderer(core, this.level, this.still,
-      { forest: { density, fade: this.forest.fade, share: this.forest.share } });
+      { forest: { density, fade: this.forest.fade, share: this.forest.share }, paint });
     this.scene.add(this.terrain.object, this.forest.object);
     if (this.debug === 'cracks') {
       // Wherever the terrain leaves a gap, the clear colour shows: nothing else is drawn behind it.
@@ -330,6 +363,13 @@ export class App {
     this.cleared = true;
     this.invalidate();
   }
+
+  /**
+   * A live hook was set to a value that differs from the one before by more than a layer could show (see
+   * LiveClient.onHooksChanged). Nothing is drawn from the hooks yet, so no frame is asked for: the frame loop stays at
+   * rest. A layer drawn from a hook calls this.invalidate() here when a value it draws has changed.
+   */
+  private liveHooksChanged(): void {}
 
   /** Something changed: draw a frame. */
   private invalidate(): void {

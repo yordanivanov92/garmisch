@@ -102,12 +102,6 @@ function pageItems(): StatusItem[] {
 
 describe.skipIf(!real)('on the real map', () => {
   const m = mapNames(FEATURES);
-  const lift = (name: string) => {
-    const l = FEATURES.lifts.filter((q) => q.name === name);
-    expect(l.length, name).toBeGreaterThan(0);
-    return l.map((q) => m.lifts.find((x) => x.id === q.id) ?? { id: q.id, area: '', role: undefined });
-  };
-
   test('the resort page items match the map', () => {
     const items = pageItems();
     const found = matchToMap(items, m.names);
@@ -163,24 +157,42 @@ describe.skipIf(!real)('on the real map', () => {
       const n = byId.get(f.id as string)!;
       return n.sections ?? [n.id];
     };
+    // (however many sections a bake draws the Wankbahn as, its one item colours all of them)
     const wank = FEATURES.lifts.filter((l) => l.name === 'Wankbahn');
-    expect(wank.length).toBe(2);
+    expect(wank.length).toBeGreaterThan(0);
     expect([...sections('Wankbahn')].sort()).toEqual(wank.map((l) => l.id).sort());
     expect([sections('Zahnradbahn'), sections('Zahnradbahn-Talstrecke')]).toEqual([[], []]);
-    expect(FEATURES.lifts.filter((l) => l.name === 'Bernadeinlift').map((l) => byId.get(l.id)?.sections)).toEqual([undefined, undefined]);
+    // the Bernadeinlift's features share no station: none is drawn as a section of another
+    const bernadein = FEATURES.lifts.filter((l) => l.name === 'Bernadeinlift');
+    expect(bernadein.length).toBeGreaterThan(0);
+    expect(bernadein.every((l) => byId.get(l.id)?.sections === undefined)).toBe(true);
   });
 
   test('access and area roles', () => {
-    const roles = (name: string) => lift(name).map((l) => [l.area, l.role]);
+    // As sets: how many features (sections) a bake draws a lift or a run as changes from bake to bake; the area and the
+    // role of each do not. A lift's feature counts by the name entry that draws it (its own, or the lift it is part of).
+    const set = <V>(xs: V[]): V[] => [...new Map(xs.map((x) => [JSON.stringify(x), x])).values()]
+      .sort((p, q) => JSON.stringify(p).localeCompare(JSON.stringify(q)));
+    const entriesOf = (name: string) => {
+      const ids = FEATURES.lifts.filter((q) => q.name === name).map((q) => q.id);
+      expect(ids.length, name).toBeGreaterThan(0);
+      return m.names.filter((n) => n.kind === 'lift' && (n.sections ?? [n.id]).some((id) => ids.includes(id)));
+    };
+    const roles = (name: string) => set(entriesOf(name).map((n) => {
+      const l = m.lifts.find((x) => x.id === n.id);
+      return [l?.area ?? '', l?.role ?? null];
+    }));
     expect(roles('Seilbahn Zugspitze')).toEqual([['zugspitze', 'access']]);
     expect(roles('Tiroler Zugspitzbahn')).toEqual([['zugspitze', 'access']]);
     expect(roles('Zugspitz-Gletscherbahn')).toEqual([['zugspitze', 'area']]);
     expect(roles('Hochalmbahn')).toEqual([['garmisch-classic', 'area']]);
     for (const name of ['Kreuzeckbahn', 'Alpspitzbahn', 'Hausbergbahn']) expect(roles(name), name).toEqual([['garmisch-classic', 'access']]);
-    // the Wankbahn is mapped in two sections: one lift, from the valley, as long as both
-    const wank = FEATURES.lifts.filter((q) => q.name === 'Wankbahn');
-    const wankLift = m.lifts.filter((l) => wank.some((q) => q.id === l.id));
-    expect(wankLift.map((l) => [l.area, l.role, l.lengthM])).toEqual([['wank', 'access', wank[0].lengthM + wank[1].lengthM]]);
+    // the Wankbahn: from the valley, and as long as all the sections it is drawn as
+    expect(roles('Wankbahn')).toEqual([['wank', 'access']]);
+    for (const n of entriesOf('Wankbahn')) {
+      const length = (n.sections ?? [n.id]).reduce((sum, id) => sum + FEATURES.lifts.find((q) => q.id === id)!.lengthM, 0);
+      expect(m.lifts.find((x) => x.id === n.id)!.lengthM).toBeCloseTo(length, 6);
+    }
     // the rack railway is not a lift on this map (OpenStreetMap maps it as a railway): an access lift without geometry,
     // counted with the cable car; its valley section is matched but not counted (it feeds both)
     expect(FEATURES.lifts.filter((q) => /zahnradbahn/i.test(q.name))).toEqual([]);
@@ -188,17 +200,23 @@ describe.skipIf(!real)('on the real map', () => {
       { id: 'nomap:zahnradbahn', type: 'Zahnradbahn', area: 'zugspitze', open: false, role: 'access' },
     ]);
     const zugAccess = m.lifts.filter((l) => l.area === 'zugspitze' && l.role === 'access').map((l) => m.names.find((n) => n.id === l.id)?.name);
-    expect(zugAccess.sort()).toEqual(['Seilbahn Zugspitze', 'Tiroler Zugspitzbahn', 'Zahnradbahn']);
+    expect(set(zugAccess)).toEqual(['Seilbahn Zugspitze', 'Tiroler Zugspitzbahn', 'Zahnradbahn']);
     // lifts and pistes of the Ehrwalder Alm, the Tyrolean side and the valley around belong to no area
     for (const name of ['Ehrwalder Almbahn', 'Ganghofer Blitz', 'Eckbauerbahn', 'Graseckbahn', 'Hausberg']) {
-      expect(roles(name), name).toEqual([['', undefined]]);
+      expect(roles(name), name).toEqual([['', null]]);
     }
-    const pisteArea = (name: string): (Area | '')[] =>
-      FEATURES.pistes.filter((p) => p.name === name).map((p) => m.pistes.find((q) => q.id === p.id)!.area);
-    expect(pisteArea('Riffelabfahrt')).toEqual(['zugspitze']);
-    expect(pisteArea('Kandahar-Abfahrt')).toEqual(['garmisch-classic']);
-    expect(pisteArea('Neue Welt Abfahrt')).toEqual(['', '']);
-    expect(pisteArea('Panoramaabfahrt').sort()).toEqual(['', 'zugspitze']);    // one on the Ehrwalder Alm, one on the Platt
+    const areasOf = (name: string): (Area | '')[] => {
+      const areas = FEATURES.pistes.filter((p) => p.name === name).map((p) => m.pistes.find((q) => q.id === p.id)!.area);
+      expect(areas.length, name).toBeGreaterThan(0);
+      return set(areas);
+    };
+    // a run's area is that of its label point: a bake that draws a long run in parts may label a lower part outside
+    // every area, never in another one
+    const inAreas = (name: string) => areasOf(name).filter((a) => a !== '');
+    expect(inAreas('Riffelabfahrt')).toEqual(['zugspitze']);
+    expect(inAreas('Kandahar-Abfahrt')).toEqual(['garmisch-classic']);
+    expect(areasOf('Neue Welt Abfahrt')).toEqual(['']);                      // the Tyrolean side
+    expect(areasOf('Panoramaabfahrt')).toEqual(['', 'zugspitze']);            // one on the Ehrwalder Alm, one on the Platt
     // every area has lifts
     for (const a of AREAS) expect(m.lifts.some((l) => l.area === a), a).toBe(true);
   });
