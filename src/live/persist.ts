@@ -57,7 +57,7 @@ export function saveLive(state: LiveState): string {
     facilities: state.facilities, parking: state.parking,
     // the rows held are a waiting sky's rows already: keep its offsets, which continue the drift drawn
     driftOffset: state.skyPending?.offset ?? state.driftOffset,
-    serverOffsetMs: state.serverOffsetMs, serverCandidateMs: state.serverCandidateMs,
+    serverOffsetMs: state.serverOffsetMs, serverCandidateMs: state.serverCandidateMs, serverCandidateHost: state.serverCandidateHost,
   });
 }
 
@@ -66,6 +66,7 @@ const need = (ok: boolean): void => { if (!ok) throw new Unreadable(); };
 const isNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 const numOrNull = (x: unknown): number | null => { need(x === null || isNum(x)); return x as number | null; };
+const strOrNull = (x: unknown): string | null => { need(x === null || typeof x === 'string'); return x as string | null; };
 const xz = (x: unknown): XZ => { need(isObj(x) && isNum(x.x) && isNum(x.z)); const o = x as Record<string, number>; return { x: o.x, z: o.z }; };
 
 const GROUPS: readonly string[] = ['lifts', 'slopes', 'infrastructure', 'parking'];
@@ -174,6 +175,7 @@ export function restoreLive(text: string): LiveState {
       driftOffset: { valley: xz(d.valley), summit: xz(d.summit) },
       skyInputs: buildSkyInputs(valley, summit, cloudBase), skyFading: [], skyAcceptedMs: null, skyPending: null,
       serverOffsetMs: numOrNull(o.serverOffsetMs), serverCandidateMs: numOrNull(o.serverCandidateMs),
+      serverCandidateHost: strOrNull(o.serverCandidateHost),
     };
     return state;
   } catch {

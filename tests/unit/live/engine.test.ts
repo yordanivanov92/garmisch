@@ -5,11 +5,11 @@ import { describe, expect, test } from 'vitest';
 import { busyInputs, busyness, busynessAt, holdBusyness, shownBusyness, type BusyHold } from '../../../src/live/busy';
 import { LEVEL_LABELS, LIFT_STATUS, NO_LEVEL_LABEL, type BusyEstimate, type BusyReason } from '../../../src/live/busyness';
 import {
-  LIVE, LIVE_VERSION, NOTICES, SOURCES, SOURCE_ORDER, applyAnswer, due, emptyLive, isNight, parseAnswer, reject, snapshot, started, type LiveSnapshot,
+  LIVE, LIVE_VERSION, NOTICES, SOURCES, SOURCE_ORDER, applyAnswer, due, emptyLive, isNight, parseAnswer, reject, snapshot, sourceUrl, started, type LiveSnapshot,
   type LiveState, type ParsedAnswer, type SourceId, type XZ,
 } from '../../../src/live/engine';
 import { restoreLive, saveLive } from '../../../src/live/persist';
-import { createSampler, driftAtHeight } from '../../../src/live/sampler';
+import { createSampler, driftAtHeight, sampleTime } from '../../../src/live/sampler';
 import { lonLatToWorld, radarToLonLat } from '../../../src/live/geo';
 import { RADAR_BOX, type RadarSeries } from '../../../src/live/radar';
 import { STATUS_CREDIT } from '../../../src/live/resort';
@@ -159,14 +159,16 @@ describe('live engine', () => {
     // at night the satellite (a daylight hint) is never due
     expect(due(emptyLive(), Date.UTC(2026, 11, 5, 23, 0), ALL)).toEqual(SOURCE_ORDER.filter((id) => id !== 'satellite'));
     // the plan's sources and hosts
-    expect(SOURCES.radar.url(DAY)).toBe('https://api.brightsky.dev/radar?bbox=996,614,1035,647&format=compressed'
+    expect(sourceUrl(emptyLive(), 'radar', DAY)).toBe('https://api.brightsky.dev/radar?bbox=996,614,1035,647&format=compressed'
       + '&date=2026-12-05T08:00:00Z&last_date=2026-12-05T11:00:00Z');
-    expect(SOURCES['weather-valley'].url(DAY)).toBe(`https://api.brightsky.dev/weather?dwd_station_id=${VALLEY.dwd}`
+    expect(sourceUrl(emptyLive(), 'weather-valley', DAY)).toBe(`https://api.brightsky.dev/weather?dwd_station_id=${VALLEY.dwd}`
       + '&date=2026-12-04T09:00:00Z&last_date=2026-12-07T09:00:00Z');
-    expect(SOURCES['weather-summit'].url(DAY)).toContain(`dwd_station_id=${SUMMIT.dwd}`);
-    expect(SOURCES['cloud-base'].url(DAY)).toMatch(/^https:\/\/opendata\.dwd\.de\//);
-    expect(SOURCES.satellite.url(DAY)).toMatch(/^https:\/\/view\.eumetsat\.int\//);
-    expect(SOURCES.facilities.url(DAY)).toMatch(/^https:\/\/zugspitze\.de\//);
+    expect(sourceUrl(emptyLive(), 'weather-summit', DAY)).toContain(`dwd_station_id=${SUMMIT.dwd}`);
+    expect(sourceUrl(emptyLive(), 'cloud-base', DAY)).toMatch(/^https:\/\/opendata\.dwd\.de\//);
+    expect(sourceUrl(emptyLive(), 'satellite', DAY)).toMatch(/^https:\/\/view\.eumetsat\.int\//);
+    expect(sourceUrl(emptyLive(), 'facilities', DAY)).toMatch(/^https:\/\/zugspitze\.de\//);
+    for (const id of SOURCE_ORDER) expect(new URL(sourceUrl(emptyLive(), id, DAY)).host, id).toBe(SOURCES[id].host);
+    expect([...new Set(SOURCE_ORDER.map((id) => SOURCES[id].host))]).toEqual(['api.brightsky.dev', 'zugspitze.de', 'opendata.dwd.de', 'view.eumetsat.int']);
     const native = SOURCE_ORDER.filter((id) => SOURCES[id].needsNative);
     expect(native).toEqual(['facilities', 'parking', 'cloud-base']);
   });
@@ -593,7 +595,7 @@ describe('live engine', () => {
     for (const bad of [NaN, Infinity, -Infinity, 1e300, -1e300, 8.64e15 + 1]) {
       expect(due(s, bad, ALL), String(bad)).toEqual([]);
       expect(isNight(bad)).toBe(false);
-      for (const id of SOURCE_ORDER) expect(SOURCES[id].url(bad), `${id} ${bad}`).toMatch(/^https:\/\//);
+      for (const id of SOURCE_ORDER) expect(sourceUrl(s, id, bad), `${id} ${bad}`).toMatch(/^https:\/\//);
       const snap = snapshot(s, bad, ALL);
       expect(snap.status).toBeNull();
       const inputs = busyInputs(snap, { area: 'garmisch-classic', freshSnowCm: 0 });
@@ -663,7 +665,7 @@ describe('live engine', () => {
         expect(snap.notices, at).toEqual([]);
       }
       for (const id of due(s, t, ALL)) {
-        const host = new URL(SOURCES[id].url(t)).host;
+        const host = new URL(sourceUrl(s, id, t)).host;
         const hour = `${new Date(t + HOUR).getUTCHours()}`;
         const n = perHour.get(hour) ?? {};
         n[host] = (n[host] ?? 0) + 1;
@@ -925,6 +927,31 @@ describe('live engine', () => {
     // the schedule: daytime intervals, and the satellite (the sun is up at 11:30)
     expect(due(s, dev, ALL)).toContain('satellite');
     expect(due(s, dev + 16 * MIN, ALL)).toContain('facilities');
+    // the addresses ask for the servers' day and hours: radar frames from an hour before 11:30 (10:30 UTC) to two after
+    expect(sourceUrl(s, 'radar', dev)).toContain('&date=2026-12-05T09:30:00Z&last_date=2026-12-05T12:30:00Z');
+    expect(sourceUrl(s, 'weather-valley', dev)).toContain('&date=2026-12-04T10:00:00Z&last_date=2026-12-07T10:00:00Z');
+    expect(sourceUrl(emptyLive(), 'radar', dev)).toContain('&date=2026-12-05T21:30:00Z');
+    // a picture of unknown time is checked for the sun at its arrival in the servers' time (11:30): taken; the device's
+    // 23:30 would refuse it
+    const untimed = { rgba: SAT_DAY.rgba, cols: SAT_DAY.cols, rows: SAT_DAY.rows };
+    const sat = applyAnswer(s, await parseAnswer('satellite', untimed, dev), dev);
+    expect([sat.sources.satellite.lastError, sat.sources.satellite.summary, sat.satellite?.timeMs]).toEqual(['', 'cloud mask of unknown time', T]);
+    const satBlind = await accept(emptyLive(), 'satellite', untimed, dev);
+    expect([satBlind.sources.satellite.failures, satBlind.sources.satellite.lastError]).toEqual([1, expect.stringMatching(/night/)]);
+    // the sampler at "now" (the snapshot's time, sampleTime): the radar's frames and the sky of 11:30; the device's
+    // time would fall outside the frames
+    const at = cellWorld(20, 15);
+    const rain = Array.from({ length: 25 }, () => blob(20, 15, 2000));
+    const wet = applyAnswer(s, await parseAnswer('radar', radarBody(rain, T - 5 * MIN), dev), dev);
+    const ws = snapshot(wet, dev, ALL);
+    const sampler = createSampler();
+    expect(sampleTime(ws)).toBe(T);
+    expect(sampleTime(ws, 30_000)).toBe(T + 30_000);
+    const p = sampler.precipAt(ws, at.x, at.z, sampleTime(ws));
+    expect([p.available, p.rateMmH > 0]).toEqual([true, true]);
+    expect(sampler.precipAt(ws, at.x, at.z, dev).available).toBe(false);
+    const c = sampler.cloudsAt(ws, sampleTime(ws));
+    expect([c.available, c.timeMs, c.valleyCover]).toEqual([true, T, ws.sky?.valleyCover]);
     // busyness: daytime, from the page; the minutes held are the servers'
     expect(busyness(snap, ctx).liftSource).toBe('page');
     expect(shownBusyness(null, s, dev + 20_000, ctx, ALL).minute).toBe(Math.floor(T / MIN));
@@ -966,16 +993,45 @@ describe('live engine', () => {
     expect(look(two)).toEqual(before);
   });
 
+  test('two server times from one host never set the offset; one each from two hosts do', async () => {
+    // the resort's two pages answer back to back from one host; if it drops `Age` or runs a wrong clock, both are off
+    const t = DAY;
+    const off = -8 * MIN;
+    const facilities = await parseAnswer('facilities', makeResortHtml(LIFTS), t);
+    const parking = await parseAnswer('parking', makeResortHtml(PARKING), t);
+    expect(SOURCES.facilities.host).toBe(SOURCES.parking.host);
+    let s = applyAnswer(emptyLive(), facilities, t, t + off);
+    expect([s.serverCandidateMs, s.serverCandidateHost]).toEqual([off, SOURCES.facilities.host]);
+    s = applyAnswer(s, parking, t + 1000, t + 1000 + off);
+    expect([s.serverOffsetMs, s.serverCandidateMs]).toEqual([null, off]);
+    // ...nor a failure from that host after them
+    expect(reject(s, 'facilities', 'HTTP 500', t + 2000, t + 2000 + off).serverOffsetMs).toBeNull();
+    expect(snapshot(s, t + 2000, ALL).notices).toEqual([]);
+    // a page every 15 minutes, both off: never set
+    for (let k = 1; k <= 4; k++) {
+      s = applyAnswer(s, facilities, t + k * 15 * MIN, t + k * 15 * MIN + off);
+      s = applyAnswer(s, parking, t + k * 15 * MIN + 1000, t + k * 15 * MIN + 1000 + off);
+      expect(s.serverOffsetMs, `cycle ${k}`).toBeNull();
+    }
+    // one from another host that agrees sets it (an answer or, as the second, a failure's)
+    const radar = await parseAnswer('radar', radarBody(dryFrames(), t - 4 * MIN), t);
+    expect(applyAnswer(s, radar, t + 61 * MIN, t + 61 * MIN + off).serverOffsetMs).toBe(off);
+    expect(reject(s, 'radar', 'HTTP 503', t + 61 * MIN, t + 61 * MIN + off).serverOffsetMs).toBe(off);
+    // the candidate's host is saved with it
+    expect(restoreLive(saveLive(s)).serverCandidateHost).toBe(SOURCES.parking.host);
+  });
+
   test('a device clock near the limit does not make the notice flap', async () => {
     // the device clock about 5 minutes behind the servers: each answer's time a little more or less than the limit
     const t = DAY;
-    const parking = await parseAnswer('parking', makeResortHtml(PARKING), t);
+    // answers from two hosts in turn (a pair must come from two hosts)
+    const answers = [await parseAnswer('parking', makeResortHtml(PARKING), t), await parseAnswer('radar', radarBody(dryFrames(), t - 4 * MIN), t)];
     const notice = (s: LiveState, now: number): boolean => snapshot(s, now, ALL).notices.includes(NOTICES.clockDiffers);
     const run = (offsMin: number[]): boolean[] => {
       let s = emptyLive();
       return offsMin.map((d, i) => {
         const now = t + i * 15 * MIN;
-        s = applyAnswer(s, parking, now, now + d * MIN);
+        s = applyAnswer(s, answers[i % 2], now, now + d * MIN);
         return notice(s, now);
       });
     };
