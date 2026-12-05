@@ -67,7 +67,7 @@ for (let s = 0; s < SAMPLES; s++) {
         const d = ch.data;
         for (let k = 0; k < ch.count; k++) {
           const dx = d[k * 5] - cam.x, dz = d[k * 5 + 2] - cam.z;
-          if (Math.abs(dx) > REACH_M || Math.abs(dz) > REACH_M) { k += 0; continue; }
+          if (Math.abs(dx) > REACH_M || Math.abs(dz) > REACH_M) continue;
           const h = d[k * 5 + 3];
           const dyB = d[k * 5 + 1] - cam.y;
           const dyT = dyB + h;

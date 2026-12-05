@@ -7,10 +7,11 @@ dedication, https://creativecommons.org/publicdomain/zero/1.0/). No attribution 
 ## Packs
 
 1. "Stylized Nature MegaKit" (standard version), Quaternius,
-   https://opengameart.org/content/stylized-nature-megakit, zip sha256 298f6732…3d58c9.
+   https://opengameart.org/content/stylized-nature-megakit, zip sha256 298f6732b872e4cf7b30e6e7abf9641c7f6dc6b326df37ac089533ed7e3d58c9.
    **Used**: every file in this folder comes from it.
 2. "Textured Stylized Trees" (May 2020), Quaternius, https://opengameart.org/content/lowpoly-textured-trees,
-   zip sha256 79546973…bd132. **Not used**: the measurement in tools/models/measureTreeScreen.ts showed the MegaKit
+   zip sha256 795469732f7ce424c0f132ccb8e8f92a73b0b18d070c40f0928afe62c10bd132. **Considered, not used**: nothing from
+   it is in this folder or ships with the app. The measurement in tools/models/measureTreeScreen.ts showed the MegaKit
    meshes fit the triangle budgets (see the Task 6a report), and the impostors are baked from the same meshes.
 
 ## Files (sha256 of the files as committed)
