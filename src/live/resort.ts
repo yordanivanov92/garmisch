@@ -57,7 +57,8 @@ export type ResortResult =
   | { ok: true; items: StatusItem[]; counters: { area: Area; group: string; open: number; total: number }[] }
   | { ok: false; reason: string };
 
-const AREAS: readonly Area[] = ['zugspitze', 'garmisch-classic', 'wank'];
+/** The areas, in the order the pages list them. */
+export const AREAS: readonly Area[] = Object.freeze(['zugspitze', 'garmisch-classic', 'wank'] as Area[]);
 const FACILITY_GROUPS = ['lifts', 'slopes', 'infrastructure'] as const;
 const STATES: readonly State[] = ['open', 'limited', 'closed', 'unknown'];
 

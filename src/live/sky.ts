@@ -14,7 +14,7 @@
 import { DataError } from '../data/load';
 import { SUMMIT, VALLEY } from '../snow/params';
 import { sunAt } from '../snow/solar';
-import { type BrightSkyRow, rhFromDewPoint, trimRows } from '../snow/weather';
+import { type BrightSkyRow, lapse, rhFromDewPoint, trimRows } from '../snow/weather';
 
 const HOUR = 3_600_000;
 const DEG = Math.PI / 180;
@@ -528,15 +528,14 @@ export function skyAt(inp: SkyInputs, tMs: number): SkyState {
   };
 }
 
-/** Share of the way from the valley station to the summit station at `heightM`, held outside. */
-const heightShare = (heightM: number): number => clamp01((heightM - VALLEY.elev) / (SUMMIT.elev - VALLEY.elev));
+/** `heightM` held between the two stations: the wind and the drift are not extended beyond them (the snow model's
+ *  lapse, which interpolates every quantity between the stations, would extend them by up to 300 m). */
+export const betweenStations = (heightM: number): number => Math.min(SUMMIT.elev, Math.max(VALLEY.elev, heightM));
 
-/** The wind at `heightM` (m/s, world axes, towards): linear between the two stations, held below and above them. */
+/** The wind at `heightM` (m/s, world axes, towards): linear between the two stations (lapse), held below and above. */
 export function windAt(s: SkyState, heightM: number): { x: number; z: number } {
-  const f = heightShare(heightM);
-  if (f === 0) return { ...s.windValley };
-  if (f === 1) return { ...s.windSummit };
-  return lerpXZ(s.windValley, s.windSummit, f);
+  const h = betweenStations(heightM);
+  return { x: lapse(s.windValley.x, s.windSummit.x, h), z: lapse(s.windValley.z, s.windSummit.z, h) };
 }
 
 /**
@@ -557,8 +556,8 @@ export function driftAt(inp: SkyInputs, heightM: number, tMs: number): { x: numb
   };
   const dv = along(h.driftV, (s) => s.windValley);
   const ds = along(h.driftS, (s) => s.windSummit);
-  const f = heightShare(heightM);
-  return { x: lerp(dv.x, ds.x, f) + 0, z: lerp(dv.z, ds.z, f) + 0 };
+  const hh = betweenStations(heightM);
+  return { x: lapse(dv.x, ds.x, hh) + 0, z: lapse(dv.z, ds.z, hh) + 0 };
 }
 
 // ---------------------------------------------------------------------------------------------------- satellite

@@ -4,9 +4,10 @@
  * overwritten by the next call: read them at once, never keep them.
  */
 import { SUMMIT, VALLEY } from '../snow/params';
+import { lapse } from '../snow/weather';
 import { LIVE, type LiveSnapshot, type XZ } from './engine';
 import { RADAR_BOX, cellCol, cellRow, frameAt, inBox, inSpan, isForecast, rateInto, type RadarSeries, type RateQuery } from './radar';
-import { SKY, driftAt, matchLayers, skyAt, type CloudLayer, type SkyInputs, type SkyState } from './sky';
+import { SKY, betweenStations, driftAt, matchLayers, skyAt, type CloudLayer, type SkyInputs, type SkyState } from './sky';
 
 const HOUR = 3_600_000;
 
@@ -56,13 +57,12 @@ const MAX_SLOTS = SKY.maxLayersBetweenHours;
 const MAX_SKIES = 1 + LIVE.maxFadingSkies;
 /** Most layers cloudsAt gives. */
 export const CLOUD_SLOTS = MAX_SLOTS * MAX_SKIES;
-export const heightShare = (h: number): number => Math.min(1, Math.max(0, (h - VALLEY.elev) / (SUMMIT.elev - VALLEY.elev)));
 
-/** Drift at `heightM` from a CloudsNow, into `out` (returned). */
+/** Drift at `heightM` from a CloudsNow, into `out` (returned): as driftAt, between the stations and held beyond. */
 export function driftAtHeight(c: CloudsNow, heightM: number, out: XZ): XZ {
-  const f = heightShare(heightM);
-  out.x = c.driftValley.x + (c.driftSummit.x - c.driftValley.x) * f;
-  out.z = c.driftValley.z + (c.driftSummit.z - c.driftValley.z) * f;
+  const h = betweenStations(heightM);
+  out.x = lapse(c.driftValley.x, c.driftSummit.x, h);
+  out.z = lapse(c.driftValley.z, c.driftSummit.z, h);
   return out;
 }
 

@@ -3,14 +3,14 @@
  * (level, label and reasons together), held against flicker.
  */
 import { wetBulbAt } from '../snow/point';
-import { rhFromDewPoint } from '../snow/weather';
-import { estimate, type BusyEstimate, type BusyInputs, type LiftSource } from './busyness';
+import { lapse, rhFromDewPoint } from '../snow/weather';
+import { B, estimate, type BusyEstimate, type BusyInputs, type LiftSource } from './busyness';
 import { berlinParts } from './calendar';
 import { LIVE, isValidTime, snapshot, type LiveSnapshot, type LiveState, type ShowOptions } from './engine';
 import { lonLatToWorld } from './geo';
 import { precipKind } from './radar';
 import { normaliseName, type Area, type StatusItem } from './resort';
-import { createSampler, heightShare } from './sampler';
+import { createSampler } from './sampler';
 import { skyAt, type SkyRow } from './sky';
 
 const HOUR = 3_600_000;
@@ -100,10 +100,9 @@ export function busyInputs(snap: LiveSnapshot, ctx: AreaContext): BusyInputs & {
     }
   }
 
-  // weather at the area's middle height, now
+  // weather at the area's middle height, now: between the stations as the snow model has it (lapse)
   const place = AREA_PLACES[area];
   const h = place.midHeightM;
-  const share = heightShare(h);
   const sky = snap.sky;
   const valleyRows = snap.skyInputs?.valley ?? [], summitRows = snap.skyInputs?.summit ?? [];
   const tempAt = (rows: SkyRow[]): number => rowValueAt(rows, 'temperature', t);
@@ -112,8 +111,8 @@ export function busyInputs(snap: LiveSnapshot, ctx: AreaContext): BusyInputs & {
     if (Number.isFinite(rh)) return Math.min(1, Math.max(0, rh / 100));
     return rhFromDewPoint(tempAt(rows), rowValueAt(rows, 'dew_point', t));
   };
-  const tempC = sky ? tempAt(valleyRows) + (tempAt(summitRows) - tempAt(valleyRows)) * share : NaN;
-  const rh = sky ? rhAt(valleyRows) + (rhAt(summitRows) - rhAt(valleyRows)) * share : NaN;
+  const tempC = sky ? lapse(tempAt(valleyRows), tempAt(summitRows), h) : NaN;
+  const rh = sky ? lapse(rhAt(valleyRows), rhAt(summitRows), h) : NaN;
   const w = lonLatToWorld(place.lonDeg, place.latDeg);
   const precip = createSampler().precipAt(snap, w.x, w.z, t);
   let rainMmH = NaN, snowMmH = NaN;
@@ -121,16 +120,16 @@ export function busyInputs(snap: LiveSnapshot, ctx: AreaContext): BusyInputs & {
     const split = precipKind(precip.rateMmH, wetBulbAt(tempC, rh, h));
     rainMmH = split.rain; snowMmH = split.snow;
   }
-  const cloud = sky ? sky.valleyCover + (sky.summitCover - sky.valleyCover) * share : NaN;
+  const cloud = sky ? lapse(sky.valleyCover, sky.summitCover, h) : NaN;
   const windSummitMs = sky ? Math.hypot(sky.windSummit.x, sky.windSummit.z) : NaN;
 
-  // forecast hours with cover < 0.3 from now to 16:00 local
+  // forecast hours with cover under B.sunnyCover from now to B.forecastUntilMin (16:00) local
   let sunnyHoursAhead = NaN;
   if (snap.skyInputs && sky && Number.isFinite(minutes)) {
     sunnyHoursAhead = 0;
-    for (let k = 0; minutes + k * 60 < 16 * 60; k++) {
+    for (let k = 0; minutes + k * 60 < B.forecastUntilMin; k++) {
       const s = skyAt(snap.skyInputs, t + k * HOUR);
-      if (s.valleyCover + (s.summitCover - s.valleyCover) * share < 0.3) sunnyHoursAhead++;
+      if (lapse(s.valleyCover, s.summitCover, h) < B.sunnyCover) sunnyHoursAhead++;
     }
   }
 

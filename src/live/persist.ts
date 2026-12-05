@@ -1,11 +1,11 @@
 /**
  * Saving and restoring the live engine's state (engine.ts) as JSON text.
  */
-import { LIVE_VERSION, SOURCE_ORDER, base64ToBytes, buildSkyInputs, emptyLive, type LiveState, type SourceId, type SourceStatus,
+import { LIVE_VERSION, SOURCE_ORDER, buildSkyInputs, emptyLive, type LiveState, type SourceId, type SourceStatus,
   type StationRows, type XZ } from './engine';
-import { RADAR_BOX, type RadarSeries } from './radar';
-import type { StatusItem } from './resort';
-import { trimSkyRows, type SatHint } from './sky';
+import { RADAR_BOX, base64ToBytes, type RadarSeries } from './radar';
+import { AREAS, type Area, type StatusItem } from './resort';
+import { trimSkyRows, type SatHint, type SkyRow } from './sky';
 
 // ---------------------------------------------------------------------------------------------------- save / restore
 
@@ -24,14 +24,22 @@ function framesToBase64(f: Uint16Array): string {
 
 const finiteOrNull = (x: number): number | null => (Number.isFinite(x) ? x : null);
 
+/** The fields of a station row, in the order a saved row (an array) holds them: arrays without the names keep two
+ *  stations' rows to about half the text. */
+const ROW_KEYS = ['timestamp', 'temperature', 'dew_point', 'relative_humidity', 'precipitation', 'cloud_cover', 'solar', 'sunshine',
+  'wind_speed', 'visibility', 'wind_direction', 'condition'] as const;
+
 /**
- * The state as JSON text (under 200 KB with every source held): radar frames as base64, rows, items and the hint as
- * they are held. Not kept: the radar series and skies being faded out (a restored state starts with its fades complete), the raw
+ * The state as JSON text (under 200 KB with every source held: about 175 KB with the 37 frames of a full radar
+ * request, of which 134 KB are the frames): radar frames as base64, station rows as arrays of ROW_KEYS, items and the
+ * hint as they are held. Not kept: the radar series and skies being faded out (a restored state starts with its fades complete), the raw
  * pages (never held), the sky's inputs (rebuilt), requests in flight (a restored state has none).
  */
 export function saveLive(state: LiveState): string {
   const r = state.radar;
-  const station = (s: StationRows | null): unknown => s && { ...s, forecastFromMs: finiteOrNull(s.forecastFromMs) };
+  const station = (s: StationRows | null): unknown => s && {
+    rows: s.rows.map((r) => ROW_KEYS.map((k) => r[k] ?? null)), forecastFromMs: finiteOrNull(s.forecastFromMs), lastObservedMs: s.lastObservedMs,
+  };
   return JSON.stringify({
     version: LIVE_VERSION, revision: state.revision,
     sources: Object.fromEntries(SOURCE_ORDER.map((id) => [id, { ...state.sources[id], inFlightSinceMs: null }])),
@@ -57,7 +65,6 @@ const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object
 const numOrNull = (x: unknown): number | null => { need(x === null || isNum(x)); return x as number | null; };
 const xz = (x: unknown): XZ => { need(isObj(x) && isNum(x.x) && isNum(x.z)); const o = x as Record<string, number>; return { x: o.x, z: o.z }; };
 
-const AREAS: readonly string[] = ['zugspitze', 'garmisch-classic', 'wank'];
 const GROUPS: readonly string[] = ['lifts', 'slopes', 'infrastructure', 'parking'];
 const STATES: readonly string[] = ['open', 'limited', 'closed', 'unknown'];
 
@@ -67,7 +74,7 @@ function restoreItems(x: unknown): StatusItem[] | null {
   return (x as unknown[]).map((it) => {
     need(isObj(it));
     const o = it as Record<string, unknown>;
-    need(AREAS.includes(o.area as string) && GROUPS.includes(o.group as string) && STATES.includes(o.state as string));
+    need(AREAS.includes(o.area as Area) && GROUPS.includes(o.group as string) && STATES.includes(o.state as string));
     for (const k of ['name', 'type', 'hours', 'note', 'ref']) need(typeof o[k] === 'string');
     return { area: o.area, group: o.group, name: o.name, type: o.type, state: o.state, hours: o.hours, note: o.note, ref: o.ref } as StatusItem;
   });
@@ -77,7 +84,12 @@ function restoreStation(x: unknown): StationRows | null {
   if (x === null) return null;
   need(isObj(x));
   const o = x as Record<string, unknown>;
-  const { rows } = trimSkyRows({ weather: o.rows });     // throws on a wrong shape
+  need(Array.isArray(o.rows));
+  const weather = (o.rows as unknown[]).map((r) => {
+    need(Array.isArray(r) && r.length === ROW_KEYS.length);
+    return Object.fromEntries(ROW_KEYS.map((k, i) => [k, (r as unknown[])[i]])) as unknown as SkyRow;
+  });
+  const { rows } = trimSkyRows({ weather });               // throws on a wrong shape
   const forecastFromMs = o.forecastFromMs === null ? Infinity : o.forecastFromMs;
   need((isNum(forecastFromMs) || forecastFromMs === Infinity) && isNum(o.lastObservedMs));
   return { rows, forecastFromMs: forecastFromMs as number, lastObservedMs: o.lastObservedMs as number };

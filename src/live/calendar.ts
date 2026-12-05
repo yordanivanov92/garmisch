@@ -58,14 +58,16 @@ const WEEKDAYS: Readonly<Record<string, number>> = { Mon: 1, Tue: 2, Wed: 3, Thu
 
 /** Largest time a Date can hold, ms. */
 const MAX_TIME = 8.64e15;
-export const validTime = (tMs: number): boolean => Number.isFinite(tMs) && Math.abs(tMs) <= MAX_TIME;
+/** A time the live code can work with: finite and within the range of a Date. Anything else gives "not due", unknown
+ *  inputs and parts that are not shown, never an exception (berlinParts alone throws for it). */
+export const isValidTime = (tMs: number): boolean => Number.isFinite(tMs) && Math.abs(tMs) <= MAX_TIME;
 
 /**
  * Local date and time in Germany (Europe/Berlin, summer time included) at a UTC time. Weekday 1 = Monday … 7 = Sunday;
  * minutes since local midnight. Throws a RangeError for a time that is not a valid date (NaN, infinite).
  */
 export function berlinParts(tMs: number): { y: number; m: number; d: number; weekday: number; minutes: number } {
-  if (!validTime(tMs)) throw new RangeError(`not a valid time: ${tMs}`);
+  if (!isValidTime(tMs)) throw new RangeError(`not a valid time: ${tMs}`);
   const p: Record<string, string> = {};
   for (const part of BERLIN.formatToParts(tMs)) p[part.type] = part.value;
   return {

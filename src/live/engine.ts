@@ -36,9 +36,9 @@
 import { VALLEY, SUMMIT } from '../snow/params';
 import { sunAt } from '../snow/solar';
 import { brightSkyUrl } from '../snow/weather';
-import { berlinParts } from './calendar';
+import { berlinParts, isValidTime } from './calendar';
 import { lonLatToWorld } from './geo';
-import { RADAR_URL, decodeRadar, rateAt, type RadarSeries } from './radar';
+import { RADAR_URL, base64ToBytes, decodeRadar, rateAt, type RadarSeries } from './radar';
 import { FACILITIES_URL, PARKING_URL, STATUS_CREDIT, parseFacilities, parseParking, type StatusItem } from './resort';
 import {
   CLOUD_BASE_CREDIT, CLOUD_BASE_URL, SATELLITE_CREDIT, SKY, WEATHER_CREDIT, driftAt, parseCloudBaseCsv, satelliteHint,
@@ -100,11 +100,7 @@ export const NOTICES = Object.freeze({
   clockDiffers: "Device clock differs from the data's time",
 });
 
-/** Largest time a Date can hold (ms). */
-const MAX_TIME_MS = 8.64e15;
-/** A time the engine can work with: finite and within the range of a Date. Anything else gives "not due", unknown
- *  inputs and parts that are not shown, never an exception. */
-export const isValidTime = (tMs: number): boolean => Number.isFinite(tMs) && Math.abs(tMs) <= MAX_TIME_MS;
+export { isValidTime };
 
 
 // ---------------------------------------------------------------------------------------------------- sources
@@ -162,7 +158,7 @@ export const SOURCES: Readonly<Record<SourceId, { url: (nowMs: number) => string
 // ---------------------------------------------------------------------------------------------------- state
 
 /** Version of LiveState and of saveLive's text; restoreLive refuses any other. */
-export const LIVE_VERSION = 2;
+export const LIVE_VERSION = 3;
 
 export interface SourceStatus {
   /** Last answer that was accepted, last answer or error of any kind (null: none yet). */
@@ -381,13 +377,6 @@ export function buildSkyInputs(valley: StationRows | null, summit: StationRows |
   }
   observedUntilMs = Math.min(observedUntilMs, last + HOUR);
   return { valley: valley?.rows ?? [], summit: summit?.rows ?? [], observedUntilMs, ...(cloudBase ? { cloudBase } : {}) };
-}
-
-export function base64ToBytes(text: string): Uint8Array {
-  const bin = atob(text);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
 }
 
 /** The pixels of a satellite answer: base64 text, or an array of bytes. */

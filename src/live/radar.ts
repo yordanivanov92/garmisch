@@ -5,6 +5,13 @@
  * Between two frames the field is advected along the estimated motion rather than cross-faded, so a shower moves
  * across the map instead of fading out in one place and in at the next. At a frame time the value is that frame's,
  * whatever the motion, so the rate is continuous in time.
+ *
+ * WHAT A 0 MEANS. The DWD composite does not cover every cell, and Bright Sky's documentation says that cells outside
+ * its coverage always read 0: there is no separate "no data" value, so a cell without coverage reads, and is drawn,
+ * as dry. Over the Wetterstein the radar beams are also partly blocked by the mountains, so rain and snow there read
+ * low. A dry reading in the high mountains (above about 2000 m) is therefore weak evidence of no precipitation. The
+ * data gives no way to tell these cells apart, so the snapshot carries no coverage flag; `radarStationCheck` compares
+ * only the valley cell with its gauge.
  */
 import { snowShare } from '../snow/point';
 import { lonLatToWorld, radarToLonLat } from './geo';
@@ -112,7 +119,8 @@ function refuse(reason: string): RadarResult {
   return { ok: false, reason };
 }
 
-function base64Bytes(text: string): Uint8Array<ArrayBuffer> {
+/** The bytes of base64 text; throws on text that is not base64. */
+export function base64ToBytes(text: string): Uint8Array<ArrayBuffer> {
   const bin = atob(text);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
@@ -153,7 +161,7 @@ export async function decodeRadar(json: unknown): Promise<RadarResult> {
     if (typeof item.precipitation_5 !== 'string') return refuse(`frame ${i}: no "precipitation_5" text`);
     let bytes: Uint8Array;
     try {
-      bytes = await inflate(base64Bytes(item.precipitation_5));
+      bytes = await inflate(base64ToBytes(item.precipitation_5));
     } catch {
       return refuse(`frame ${i}: not base64 of zlib data`);
     }

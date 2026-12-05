@@ -17,7 +17,7 @@
  *
  * Pure: no clock, no network. Local time is Europe/Berlin through `Intl.DateTimeFormat`, whatever the device's zone.
  */
-import { berlinParts, calendarDay, deepFreeze, inWindow, validTime } from './calendar';
+import { berlinParts, calendarDay, deepFreeze, inWindow, isValidTime } from './calendar';
 import type { Area } from './resort';
 
 type Points = readonly (readonly [number, number])[];
@@ -56,6 +56,9 @@ interface AreaModel {
 const ON_PISTE_SHARE = 0.45;
 /** Minutes one run down takes. Judgment (a typical 2–3 km run with stops). */
 const RUN_MIN = 12;
+
+/** Cover below which a forecast hour counts as sunny. Judgment (brief). */
+const SUNNY_COVER = 0.3;
 
 /** Every tunable number of the model. Nearly all are judgment, not fitted to any count; each line says which. */
 export const B = deepFreeze({
@@ -101,11 +104,14 @@ export const B = deepFreeze({
   appealBase: 0.82,
   /** Appeal added by a clear sky (times the clear share): overcast 0.82, sunny 1.15. Judgment (review calibration). */
   sunAppeal: 0.33,
-  /** Clear share from which "sunny" is given as a reason; matches the forecast's "cover < 0.3". */
-  sunnyShare: 0.7,
+  /** A forecast hour is sunny below this cover (`sunnyHoursAhead`). */
+  sunnyCover: SUNNY_COVER,
+  /** Clear share from which "sunny" is given as a reason: 1 − sunnyCover, matching the forecast's sunny hours. */
+  sunnyShare: 1 - SUNNY_COVER,
   /** Weight of the forecast's sunny share against the sky now. Judgment: people pick their day by the forecast. */
   forecastWeight: 0.5,
-  /** Hours before 16:00 over which the forecast's weight fades out to 0 (the afternoon's sun changes little). */
+  /** Hours before forecastUntilMin over which the forecast's weight fades out to 0 (the afternoon's sun changes
+   *  little). */
   forecastFadeH: 2,
   /** End of the forecast window, local minutes: 16:00, as `sunnyHoursAhead` is defined. */
   forecastUntilMin: 960,
@@ -317,7 +323,7 @@ export function estimate(inp: BusyInputs): BusyEstimate {
   const missing = new Set<Missing>();
   const area = inp.area;
   const model: AreaModel | undefined = hasOwn(B.areas, area) ? B.areas[area] : undefined;
-  if (!validTime(inp.tMs)) missing.add('time');
+  if (!isValidTime(inp.tMs)) missing.add('time');
 
   // Status: an unknown total, or an open count that does not fit it, is "unknown", not "closed".
   const liftsTotal = amountOf(inp.liftsTotal), liftsOpen = amountOf(inp.liftsOpen);

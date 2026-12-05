@@ -744,10 +744,20 @@ describe('live engine', () => {
   test('save and restore', async () => {
     const t = DAY;
     const rand = rng(5);
-    // full data: a whole 2-hour nowcast of wet frames, both stations, cloud base, picture, both pages
-    const wet = Array.from({ length: 35 }, () => Uint16Array.from({ length: N }, () => 1 + Math.floor(rand() * 4000)));
-    let s = await must(emptyLive(), 'radar', radarBody(wet, t, 11), t);
-    s = await withWeather(s, t);
+    // full data: the most frames the radar request gives (an hour before the analysis and the 2-hour nowcast: 37) of
+    // wet noise, both stations with every field filled (more rows than the 24 + 48 hours asked for), cloud base,
+    // picture, both pages
+    const frames = LIVE.radarBeforeMs / STEP + 1 + LIVE.radarAfterMs / STEP;
+    expect(frames).toBe(37);
+    const wet = Array.from({ length: frames }, () => Uint16Array.from({ length: N }, () => 1 + Math.floor(rand() * 4000)));
+    let s = await must(emptyLive(), 'radar', radarBody(wet, t, 12), t);
+    expect(s.radar?.frames.length).toBe(37);
+    const filled = (rows: SkyRow[]): SkyRow[] => rows.map((r, i) => ({
+      ...r, temperature: -12.3 + i / 7, dew_point: -15.7 + i / 9, relative_humidity: 87, precipitation: 0.4, cloud_cover: 63,
+      solar: 0.123, sunshine: 17, wind_speed: 23.4, visibility: 12_345, wind_direction: 247, condition: 'snow',
+    }));
+    expect(WEATHER.valley.length).toBeGreaterThanOrEqual(LIVE.weatherBeforeH + LIVE.weatherAfterH + 1);
+    s = await withWeather(s, t, { ...WEATHER, valley: filled(WEATHER.valley), summit: filled(WEATHER.summit) });
     s = await must(s, 'cloud-base', CLOUD_BASE, t);
     s = await must(s, 'satellite', { ...SAT_DAY, timeMs: t - 5 * MIN }, t);
     const many: GroupSpec[] = ['zugspitze', 'garmisch-classic', 'wank'].flatMap((area) => (['lifts', 'slopes', 'infrastructure'] as const).map((group) => ({
@@ -775,8 +785,9 @@ describe('live engine', () => {
 
     const empty = saveLive(emptyLive());
     expect(restoreLive(empty)).toEqual(emptyLive());
-    for (const bad of ['', 'null', '{', '[]', '{"version":1}', empty.replace('"version":2', '"version":1'),
-      empty.replace('"version":2', '"version":3'), text.replace(/"refused":false/g, '"refused":"no"'),
+    for (const bad of ['', 'null', '{', '[]', '{"version":1}', empty.replace('"version":3', '"version":2'),
+      empty.replace('"version":3', '"version":4'), text.replace(/"rows":\[\["2026/, '"rows":[["x'),
+      text.replace(/"rows":\[\[("[^"]*",)/, '"rows":[[$1"cold",'), text.replace(/"rows":\[\[/, '"rows":[[1,'), text.replace(/"refused":false/g, '"refused":"no"'),
       text.replace('"failures":0', '"failures":"none"'), text.replace(/"frames":\["[A-Za-z0-9+/]{8}/, '"frames":["!!!!!!!!'),
       text.slice(0, text.length / 2)]) {
       expect(restoreLive(bad), bad.slice(0, 40)).toEqual(emptyLive());
