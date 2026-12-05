@@ -6,15 +6,24 @@
  * painted, for the features report's verdicts and for the masks bake, which reads the geometry from the extract:
  * road_major (motorway, trunk, primary and their links), road_minor (secondary, tertiary and links), railway (rail,
  * narrow_gauge, light_rail, funicular), lake (water polygons of at least 500 m² except water=river), river (water=river
- * polygons, waterway=riverbank, waterway=river lines not inside such a polygon), parking (polygons); each by OSM id
- * ascending. Tunnels and covered ways are not painted; neither is anything wholly off the map.
+ * polygons, waterway=riverbank, waterway=river lines not inside such a polygon), parking (polygons of at least 500 m²
+ * whose every piece on level 2's grid is at least 500 m² too, so none paints as scattered dots; the others keep their
+ * features.json marker but are not painted); each by OSM id ascending. Tunnels and covered ways are not painted;
+ * neither is anything wholly off the map.
  */
-import type { PaintEntry, PaintKind } from '../../../src/data/formats';
+import { levelSpacing, type PaintEntry, type PaintKind } from '../../../src/data/formats';
 import { linesOf, osmId, ringsOf, type OsmElement, type XZ } from '../lib/osm';
+import { MAP_BOX } from '../lib/world';
 import { clipLine, clipRing, cmpOsmId, insideRing, length2, longest, pointAt2, ringArea } from './common';
 import type { Verdicts } from './points';
 
 export const LAKE_PAINT_M2 = 500;
+export const PARKING_PAINT_M2 = 500;
+/** Level 2's pixel (formats.ts levelSpacing(2)): each piece of a painted parking polygon on it is PARKING_PAINT_M2 or more. */
+const FINE_PIXEL_M = levelSpacing(2);
+/** The masks' grid: pixel (i, j) of a level has its centre at (−HALF_W + (i + ½) s, −HALF_H + (j + ½) s). */
+const HALF_W = (MAP_BOX.east - MAP_BOX.west) / 2;
+const HALF_H = (MAP_BOX.north - MAP_BOX.south) / 2;
 const MAJOR = /^(motorway|trunk|primary)(_link)?$/;
 const MINOR = /^(secondary|tertiary)(_link)?$/;
 const RAILWAY = /^(rail|narrow_gauge|light_rail|funicular)$/;
@@ -28,6 +37,43 @@ const onMapPolygon = (e: OsmElement): boolean => polygons(e).outer.some((r) => c
 const polygonArea = (e: OsmElement): number => {
   const { outer, inner } = polygons(e);
   return outer.reduce((s, r) => s + ringArea(r), 0) - inner.reduce((s, r) => s + ringArea(r), 0);
+};
+/**
+ * The smallest 4-connected piece, in m², of the level-2 pixels whose centres lie inside the polygon (0 when there is
+ * none): a narrow or diagonal polygon, or a narrow arm of one, paints as separate dots there.
+ */
+const smallestPiece = (e: OsmElement): number => {
+  const { outer, inner } = polygons(e);
+  const s = FINE_PIXEL_M;
+  const xs = outer.flat().map((p) => p.x), zs = outer.flat().map((p) => p.z);
+  const i0 = Math.floor((Math.min(...xs) + HALF_W) / s), i1 = Math.floor((Math.max(...xs) + HALF_W) / s);
+  const j0 = Math.floor((Math.min(...zs) + HALF_H) / s), j1 = Math.floor((Math.max(...zs) + HALF_H) / s);
+  const w = i1 - i0 + 1;
+  const inside = new Set<number>();
+  for (let j = j0; j <= j1; j++) {
+    for (let i = i0; i <= i1; i++) {
+      const c = { x: -HALF_W + (i + 0.5) * s, z: -HALF_H + (j + 0.5) * s };
+      if (outer.some((r) => insideRing(c, r)) && !inner.some((r) => insideRing(c, r))) inside.add((j - j0) * w + (i - i0));
+    }
+  }
+  let smallest = Infinity;
+  const seen = new Set<number>();
+  for (const k0 of inside) {
+    if (seen.has(k0)) continue;
+    let n = 0;
+    const stack = [k0];
+    seen.add(k0);
+    while (stack.length) {
+      const k = stack.pop()!;
+      n++;
+      const i = k % w;
+      for (const nk of [i + 1 < w ? k + 1 : -1, i > 0 ? k - 1 : -1, k + w, k - w]) {
+        if (nk >= 0 && inside.has(nk) && !seen.has(nk)) { seen.add(nk); stack.push(nk); }
+      }
+    }
+    smallest = Math.min(smallest, n * s * s);
+  }
+  return Number.isFinite(smallest) ? smallest : 0;
 };
 const firstOnly = (es: OsmElement[]): OsmElement[] => {
   const seen = new Set<string>();
@@ -108,7 +154,10 @@ export function selectInfrastructure(infra: Infrastructure): { painted: InfraEle
     const v = verdicts.parking;
     if (polygons(e).outer.length === 0) v.set(osmId(e), { reason: 'unsupported_type', note: 'not a polygon' });
     else if (!onMapPolygon(e)) v.set(osmId(e), { reason: 'outside_map' });
-    else add('parking', e, v, true);
+    else if (polygonArea(e) < PARKING_PAINT_M2) v.set(osmId(e), { reason: 'too_small', note: `${Math.round(polygonArea(e))} m²` });
+    else if (smallestPiece(e) < PARKING_PAINT_M2) {
+      v.set(osmId(e), { reason: 'too_small', note: `${Math.round(polygonArea(e))} m², but it paints a ${smallestPiece(e)} m² piece at ${FINE_PIXEL_M} m` });
+    } else add('parking', e, v, true);
   }
   const painted = [...kinds.values()].flatMap((list) => list.sort((a, b) => cmpOsmId(osmId(a.element), osmId(b.element))));
   return { painted, verdicts };

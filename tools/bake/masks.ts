@@ -24,7 +24,9 @@ import {
 } from '../../src/data/formats';
 import { DATA_DIR, TERRAIN_REPORTS_DIR } from './lib/dataDir';
 import { selectInfrastructure, type InfraElement } from './features/paint';
-import { extractChoice, linesOf, readExtract, ringsOf, type OsmQueryName } from './lib/osm';
+import { extractChoice, linesOf, readExtract, ringsOf, type OsmElement, type OsmQueryName } from './lib/osm';
+import { pointAt2 } from './features/common';
+import { EASE_M, riverRibbons, taperedCapsule, type RibbonPiece, type RiverPolygon } from './features/riverWidth';
 import { MaskPainter, PAINT_ORDER, idReachM, type PaintShape, type Pt } from './lib/sdf';
 import { DETAIL_AREAS, LOGIC } from './lib/world';
 
@@ -85,17 +87,62 @@ export function paintShapes(features: MapFeatures, infra: InfraElement[]): Paint
     }
     throw new Error(`paint ${id}: kind ${p.kind} is not snow; the paint table holds snow entries only`);
   });
+  const riverPolygons: RiverPolygon[] = infra.filter((e) => e.kind === 'river' && e.polygon).map((e) => ringsOf(e.element));
   infra.forEach(({ kind, element, polygon }, k) => {
     const id = features.paint.length + k;
     if (kind === 'none' || kind === 'piste' || kind === 'nordic') throw new Error(`infrastructure ${k}: kind ${kind}`);
     if (polygon) {
       const { outer, inner } = ringsOf(element);
       shapes.push({ id, kind, rings: [...outer, ...inner] });
+    } else if (kind === 'river') {
+      shapes.push(...riverShapes(id, element, riverPolygons));
     } else {
       shapes.push({ id, kind, lines: linesOf(element), halfWidth: PAINT_WIDTH_M[kind]! / 2 });
     }
   });
   return shapes;
+}
+
+/**
+ * A river line's painted width: its `width` tag (metres) when it has one, but never under PAINT_MIN_WIDTH_M.river (the
+ * width the app's drawing threshold assumes); otherwise that width.
+ */
+export function riverWidthM(tags: Record<string, string>): number {
+  const tagged = Number.parseFloat((tags.width ?? '').replace(',', '.'));
+  return Math.max(PAINT_WIDTH_M.river!, Number.isFinite(tagged) ? tagged : 0);
+}
+
+/**
+ * The shapes of a river line (features/riverWidth.ts): outside the river polygons, ribbon pieces whose width eases to
+ * the polygons' where they meet. Stretches at the line's own width on the line are one ribbon; easing stretches are
+ * tapered capsules, one per step.
+ */
+function riverShapes(id: number, element: OsmElement, polys: RiverPolygon[]): PaintShape[] {
+  const own = riverWidthM(element.tags) / 2;
+  const out: PaintShape[] = [];
+  for (const line of linesOf(element)) {
+    for (const piece of riverRibbons(line, polys, 2 * own, EASE_M, PAINT_WIDTH_M.river!)) {
+      const plain = (i: number) => piece.halfWidth[i] === own && Math.abs(piece.centre[i].x - pointOn(line, piece, i).x) < 1e-9
+        && Math.abs(piece.centre[i].z - pointOn(line, piece, i).z) < 1e-9;
+      let run: Pt[] = [];
+      const flush = () => { if (run.length >= 2) out.push({ id, kind: 'river', lines: [run], halfWidth: own }); run = []; };
+      for (let i = 0; i + 1 < piece.centre.length; i++) {
+        if (plain(i) && plain(i + 1)) {
+          if (run.length === 0) run.push(piece.centre[i]);
+          run.push(piece.centre[i + 1]);
+        } else {
+          flush();
+          out.push({ id, kind: 'river', rings: [taperedCapsule(piece.centre[i], piece.halfWidth[i], piece.centre[i + 1], piece.halfWidth[i + 1])] });
+        }
+      }
+      flush();
+    }
+  }
+  return out;
+}
+/** The point of the line itself at a piece's i-th distance (a piece's centre leaves the line only while easing). */
+function pointOn(line: Pt[], piece: RibbonPiece, i: number): Pt {
+  return pointAt2(line, piece.s[i]);
 }
 
 /** Pixel (c, r) of a mask, c, r ∈ [−1, 256]: the byte offset. */

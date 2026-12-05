@@ -24,6 +24,7 @@ import { bakeCarParks, bakePeaks, bakePlaces, bakePois, bakeWaters, type Verdict
 import { DATA_DIR, TERRAIN_REPORTS_DIR } from './lib/dataDir';
 import { extractChoice, osmId, readExtract, type OsmElement, type OsmQueryName } from './lib/osm';
 import { FinestTerrain } from './lib/sampler';
+import { detailAreaAt } from './lib/world';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const CORRECTIONS = join(ROOT, 'tools/bake/corrections.json');
@@ -39,6 +40,8 @@ interface Corrections { tags: Record<string, Record<string, string | null>>; dro
 
 /** OSM ele tags further than this from the terrain go into the report's data notes. */
 const ELE_NOTE_M = 50;
+/** Peaks whose |terrain - OSM ele| exceeds this are listed as outliers in the report's peakElevations. */
+const PEAK_OUTLIER_M = 5;
 const sha256 = (data: string): string => createHash('sha256').update(data).digest('hex');
 function log(msg: string): void {
   const rss = process.memoryUsage().rss / 2 ** 20;
@@ -182,6 +185,21 @@ export function bakeFeatures(): void {
     ...peaks.peaks.filter((p) => p.ele !== null).map((p) => ({ id: p.id, name: p.name, ele: p.ele!, y: p.y })),
   ].filter((n) => Math.abs(n.y - n.ele) > ELE_NOTE_M).sort((a, b) => cmpOsmId(a.id.split(':')[1], b.id.split(':')[1]) || (a.id < b.id ? -1 : 1))
     .map((n) => ({ ...n, y: r1(n.y), note: `OSM ele ${n.ele} m, terrain ${r1(n.y)} m (${r1(n.ele - n.y)} m); the terrain height is used` }));
+  // Peaks with ele in the detail areas: terrain minus OSM ele, and whether the peak sits on Bavarian data (DGM5/DGM1;
+  // null when those tiles are not in .cache). The data test takes the median over the Bavarian ones.
+  const peakRows = peaks.peaks.filter((p) => p.ele !== null && detailAreaAt(p.x, p.z) !== null)
+    .map((p) => ({ id: p.id, name: p.name, ele: p.ele!, y: r1(p.y), diffM: r1(p.y - p.ele!), area: detailAreaAt(p.x, p.z),
+      bavarian: bavariaAt ? bavariaAt(p.x, p.z) : null }))
+    .sort((a, b) => cmpOsmId(a.id.split(':')[1], b.id.split(':')[1]) || (a.id < b.id ? -1 : 1));
+  const onBavarian = peakRows.filter((p) => p.bavarian === true).map((p) => Math.abs(p.diffM)).sort((a, b) => a - b);
+  const peakElevations = {
+    bavarianData: bavariaAt ? 'measured' : 'unknown',
+    medianBavarianM: onBavarian.length ? Math.round(100 * (onBavarian.length % 2 ? onBavarian[(onBavarian.length - 1) / 2]
+      : (onBavarian[onBavarian.length / 2 - 1] + onBavarian[onBavarian.length / 2]) / 2)) / 100 : null,
+    outliers: peakRows.filter((p) => Math.abs(p.diffM) > PEAK_OUTLIER_M)
+      .map((p) => `${p.id} ${p.name || '(unnamed)'}: OSM ele ${p.ele} m, terrain ${p.y} m (${p.diffM} m)${p.bavarian === false ? ', off Bavarian data' : ''}`),
+    peaks: peakRows,
+  };
   const liftTable = lifts.lifts.map((l) => {
     const [b, t] = l.stationIds.map((id) => stationById.get(id)!);
     return { id: l.id, name: l.name, ref: l.ref, type: l.type, lengthM: l.lengthM, riseM: l.riseM,
@@ -218,6 +236,7 @@ export function bakeFeatures(): void {
     shortPistes: { under200m: pisteTable.filter((p) => p.lengthM < 200).length,
       unnamedUnder300m: pisteTable.filter((p) => p.unnamed && p.lengthM < 300).map((p) => p.id) },
     dataNotes: eleNotes,
+    peakElevations,
     segmentFlags: pistes.flags,
     snapshotMismatches: lifts.mismatches,
     clipped: { pistes: pistes.clipped, nordic: nordic.clipped, lifts: lifts.clipped },

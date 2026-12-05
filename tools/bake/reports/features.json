@@ -1811,7 +1811,7 @@
     },
     "parking": {
       "extracted": 573,
-      "kept": 504,
+      "kept": 214,
       "dropped": [
         {
           "id": "n301614315",
@@ -2004,8 +2004,18 @@
           "note": "unnamed, capacity under 30 and no station within 300 m"
         },
         {
+          "id": "w30285533",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
           "id": "w33973269",
           "reason": "outside_map"
+        },
+        {
+          "id": "w36903610",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
         },
         {
           "id": "w38503288",
@@ -2020,6 +2030,21 @@
           "reason": "outside_map"
         },
         {
+          "id": "w41215381",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w41220614",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w41220615",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
           "id": "w51265513",
           "reason": "outside_map"
         },
@@ -2028,16 +2053,147 @@
           "reason": "outside_map"
         },
         {
+          "id": "w55983304",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w55985050",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w55985496",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w55991049",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w56072729",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
           "id": "w56206928",
           "reason": "outside_map"
+        },
+        {
+          "id": "w57390923",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w57737108",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w57852565",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w57852570",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w59000510",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w61328762",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w61331602",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w61414047",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w61414048",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w61414049",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w61594420",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
         },
         {
           "id": "w64589103",
           "reason": "outside_map"
         },
         {
+          "id": "w121096164",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
           "id": "w124737872",
           "reason": "outside_map"
+        },
+        {
+          "id": "w124969560",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w124970951",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w131584170",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w146527237",
+          "reason": "private"
+        },
+        {
+          "id": "w148789793",
+          "reason": "private"
+        },
+        {
+          "id": "w159211266",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w163460318",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w180824560",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w180824561",
+          "reason": "private"
+        },
+        {
+          "id": "w180824562",
+          "reason": "private"
         },
         {
           "id": "w198670685",
@@ -2052,6 +2208,237 @@
           "reason": "outside_map"
         },
         {
+          "id": "w227345324",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w227407305",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w227520869",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w230602399",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w230607342",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w234909041",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w243627318",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w250720630",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w255359069",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w255359070",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w255535508",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w255535509",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w256169975",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w265098811",
+          "reason": "private"
+        },
+        {
+          "id": "w268232745",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w268281426",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w268298466",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w268647287",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w268844812",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w269911297",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w270194877",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w270194975",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w291278398",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w291278417",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w291278418",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w291278423",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w291288725",
+          "reason": "private"
+        },
+        {
+          "id": "w303448663",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w303448665",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w303448667",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w303489445",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w303877908",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w314192413",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w316883315",
+          "reason": "private"
+        },
+        {
+          "id": "w321896222",
+          "reason": "private"
+        },
+        {
+          "id": "w339980751",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w339980752",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w339980807",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w340059919",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w349906278",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w399254199",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w399254200",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w399254201",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w399254202",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w399254203",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w399254204",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w399254205",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
           "id": "w405670920",
           "reason": "outside_map"
         },
@@ -2064,8 +2451,230 @@
           "reason": "outside_map"
         },
         {
+          "id": "w424921816",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w447433675",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w475843019",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w501215524",
+          "reason": "private"
+        },
+        {
+          "id": "w502125418",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w554089167",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w609323295",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w611340190",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w631092930",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w678827148",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w678827149",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w699696172",
+          "reason": "private"
+        },
+        {
+          "id": "w699705410",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w700791920",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w716771503",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w718087775",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w719661059",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
           "id": "w721985196",
           "reason": "outside_map"
+        },
+        {
+          "id": "w725210109",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w762571151",
+          "reason": "private"
+        },
+        {
+          "id": "w762571152",
+          "reason": "private"
+        },
+        {
+          "id": "w762571153",
+          "reason": "private"
+        },
+        {
+          "id": "w762571154",
+          "reason": "private"
+        },
+        {
+          "id": "w762571155",
+          "reason": "private"
+        },
+        {
+          "id": "w762571159",
+          "reason": "private"
+        },
+        {
+          "id": "w762571180",
+          "reason": "private"
+        },
+        {
+          "id": "w762571181",
+          "reason": "private"
+        },
+        {
+          "id": "w762948916",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w764364477",
+          "reason": "private"
+        },
+        {
+          "id": "w827449715",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w827451892",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w831919373",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w832349261",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w845056021",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w860875602",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w860875605",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w860875609",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w862814395",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w864951870",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w865692946",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w866389146",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w866389149",
+          "reason": "private"
+        },
+        {
+          "id": "w866389150",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w866389167",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w867112371",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w879973436",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w894184575",
+          "reason": "private"
+        },
+        {
+          "id": "w903915235",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
         },
         {
           "id": "w931762086",
@@ -2074,6 +2683,15 @@
         {
           "id": "w941578229",
           "reason": "outside_map"
+        },
+        {
+          "id": "w952796747",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w985445111",
+          "reason": "private"
         },
         {
           "id": "w992270084",
@@ -2096,6 +2714,19 @@
           "reason": "outside_map"
         },
         {
+          "id": "w1007073525",
+          "reason": "private"
+        },
+        {
+          "id": "w1022328567",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1079143590",
+          "reason": "private"
+        },
+        {
           "id": "w1086405968",
           "reason": "outside_map"
         },
@@ -2108,16 +2739,769 @@
           "reason": "outside_map"
         },
         {
+          "id": "w1115013606",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1115013607",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1122951001",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1128216635",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1144518454",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1144518455",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1144528574",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1151534952",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1193740212",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1201190463",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1214028527",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1214028528",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1217606477",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1217606478",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1223501996",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1240438664",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1250518994",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1265540594",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1282006855",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
           "id": "w1298873957",
           "reason": "outside_map"
+        },
+        {
+          "id": "w1306351696",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1346110980",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1347723210",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1348695441",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1348695442",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1348695455",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1348695456",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1348961802",
+          "reason": "private"
+        },
+        {
+          "id": "w1349559020",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1350838417",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1352271547",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1352271556",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1352271557",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1352271559",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1352343892",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1352343893",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1352343894",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1352343899",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1352343900",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1352343901",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1352343903",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1352474024",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1352474027",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1352474028",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1354136039",
+          "reason": "private"
+        },
+        {
+          "id": "w1354991077",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1355683788",
+          "reason": "private"
+        },
+        {
+          "id": "w1355970804",
+          "reason": "private"
+        },
+        {
+          "id": "w1356149955",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1360033078",
+          "reason": "private"
+        },
+        {
+          "id": "w1360135932",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1361735234",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1361735248",
+          "reason": "private"
+        },
+        {
+          "id": "w1361735262",
+          "reason": "private"
+        },
+        {
+          "id": "w1362255849",
+          "reason": "private"
+        },
+        {
+          "id": "w1362255854",
+          "reason": "private"
+        },
+        {
+          "id": "w1365463073",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1365463079",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1365674529",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1365674530",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1365674531",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1365674532",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1365702176",
+          "reason": "private"
+        },
+        {
+          "id": "w1367074420",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1367074421",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1367074422",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1367360741",
+          "reason": "private"
+        },
+        {
+          "id": "w1367360744",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1367623219",
+          "reason": "private"
+        },
+        {
+          "id": "w1367623222",
+          "reason": "private"
+        },
+        {
+          "id": "w1367623223",
+          "reason": "private"
+        },
+        {
+          "id": "w1367623224",
+          "reason": "private"
+        },
+        {
+          "id": "w1369868844",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1369868858",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1370247899",
+          "reason": "private"
+        },
+        {
+          "id": "w1374460010",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1374460011",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1374460036",
+          "reason": "private"
+        },
+        {
+          "id": "w1374796960",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1375029369",
+          "reason": "private"
+        },
+        {
+          "id": "w1375029370",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1375029371",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1375029372",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1375029373",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1375029379",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1375029382",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1375029384",
+          "reason": "private"
+        },
+        {
+          "id": "w1376512803",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1376647343",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1376647347",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1376647350",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1377149923",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1377149926",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1377149934",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1377149938",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1377189114",
+          "reason": "private"
+        },
+        {
+          "id": "w1381086307",
+          "reason": "private"
+        },
+        {
+          "id": "w1381086313",
+          "reason": "private"
+        },
+        {
+          "id": "w1381369969",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1381369971",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1381369972",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1382804448",
+          "reason": "private"
+        },
+        {
+          "id": "w1387133869",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1387133875",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1387731659",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1388932799",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1388949170",
+          "reason": "private"
+        },
+        {
+          "id": "w1388949173",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1389316676",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1389439134",
+          "reason": "private"
+        },
+        {
+          "id": "w1391096042",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1391096044",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1391096045",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1391209698",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
         },
         {
           "id": "w1392056224",
           "reason": "outside_map"
         },
         {
+          "id": "w1392699165",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1395023372",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1395023375",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1396737591",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1411954265",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1414000812",
+          "reason": "private"
+        },
+        {
+          "id": "w1415677064",
+          "reason": "private"
+        },
+        {
+          "id": "w1419199471",
+          "reason": "private"
+        },
+        {
+          "id": "w1419199489",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1420888432",
+          "reason": "private"
+        },
+        {
+          "id": "w1422422798",
+          "reason": "private"
+        },
+        {
+          "id": "w1422599304",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1424313913",
+          "reason": "private"
+        },
+        {
+          "id": "w1427337395",
+          "reason": "private"
+        },
+        {
+          "id": "w1433562983",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1435120049",
+          "reason": "private"
+        },
+        {
+          "id": "w1435120051",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1435120053",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1442021036",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1442021037",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1443027616",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1444644186",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1448267618",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1456431419",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1456431420",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1460207693",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1460207694",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1460611668",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1460611669",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1475066793",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1475066807",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1475066826",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1475066848",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1481288015",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1484084809",
+          "reason": "private"
+        },
+        {
+          "id": "w1484084813",
+          "reason": "private"
+        },
+        {
+          "id": "w1507439247",
+          "reason": "private"
+        },
+        {
+          "id": "w1523963112",
+          "reason": "private"
+        },
+        {
+          "id": "w1524528653",
+          "reason": "private"
+        },
+        {
+          "id": "w1525304859",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1526360665",
+          "reason": "private"
+        },
+        {
+          "id": "w1526360666",
+          "reason": "private"
+        },
+        {
+          "id": "w1526390592",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w1526412557",
+          "reason": "private"
+        },
+        {
+          "id": "w1529327125",
+          "reason": "private"
+        },
+        {
           "id": "w1530438018",
           "reason": "outside_map"
+        },
+        {
+          "id": "r5937142",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
         }
       ]
     },
@@ -9974,6 +11358,399 @@
       "note": "OSM ele 1865 m, terrain 1792.4 m (72.6 m); the terrain height is used"
     }
   ],
+  "peakElevations": {
+    "bavarianData": "measured",
+    "medianBavarianM": 3.05,
+    "outliers": [
+      "peak:n256042854 Südliche Wetterspitze: OSM ele 2746 m, terrain 2740.6 m (-5.4 m)",
+      "peak:n323258238 Mittlere Plattspitze: OSM ele 2680 m, terrain 2670.7 m (-9.3 m)",
+      "peak:n323896644 Zugspitzeck: OSM ele 2815 m, terrain 2806.8 m (-8.2 m)",
+      "peak:n508489623 Große Riffelwandspitze: OSM ele 2625 m, terrain 2617 m (-8 m)",
+      "peak:n508489627 Kleine Riffelwandspitze: OSM ele 2543 m, terrain 2530.6 m (-12.4 m)",
+      "peak:n508489631 Riffeltorkopf: OSM ele 2230 m, terrain 2200.6 m (-29.4 m)",
+      "peak:n704541084 Heuberg: OSM ele 999 m, terrain 1032.4 m (33.4 m)",
+      "peak:n983927675 Sonnspitzl: OSM ele 2556 m, terrain 2473.8 m (-82.2 m), off Bavarian data",
+      "peak:n983927678 Kaiserkopf: OSM ele 2389 m, terrain 2437.6 m (48.6 m), off Bavarian data",
+      "peak:n2445853408 Riffelköpfe: OSM ele 2389 m, terrain 2416.5 m (27.5 m)",
+      "peak:n5928695276 Westliche Plattspitze: OSM ele 2676 m, terrain 2670.9 m (-5.1 m)",
+      "peak:n6550931823 Nördliche Wetterspitze: OSM ele 2746 m, terrain 2739.7 m (-6.3 m)",
+      "peak:n6581492738 Kreuzjoch: OSM ele 1719 m, terrain 1702.5 m (-16.5 m)",
+      "peak:n8536811141 Sauwankl: OSM ele 1537 m, terrain 1547.1 m (10.1 m)",
+      "peak:n10978210261 Holzereck: OSM ele 2373 m, terrain 2353.1 m (-19.9 m), off Bavarian data",
+      "peak:n12817211594 Östliche Wetterspitze: OSM ele 2709 m, terrain 2697 m (-12 m)"
+    ],
+    "peaks": [
+      {
+        "id": "peak:n27384190",
+        "name": "Zugspitze",
+        "ele": 2962,
+        "y": 2960.9,
+        "diffM": -1.1,
+        "area": "zugspitze",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n256042768",
+        "name": "Schneefernerkopf",
+        "ele": 2874,
+        "y": 2869.7,
+        "diffM": -4.3,
+        "area": "zugspitze",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n256042854",
+        "name": "Südliche Wetterspitze",
+        "ele": 2746,
+        "y": 2740.6,
+        "diffM": -5.4,
+        "area": "zugspitze",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n259406948",
+        "name": "Osterfelderkopf",
+        "ele": 2060,
+        "y": 2055.5,
+        "diffM": -4.5,
+        "area": "classic",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n259486622",
+        "name": "Alpspitze",
+        "ele": 2628,
+        "y": 2627.6,
+        "diffM": -0.4,
+        "area": "classic",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n286790301",
+        "name": "Bernadeinkopf",
+        "ele": 2144,
+        "y": 2139.9,
+        "diffM": -4.1,
+        "area": "classic",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n323258238",
+        "name": "Mittlere Plattspitze",
+        "ele": 2680,
+        "y": 2670.7,
+        "diffM": -9.3,
+        "area": "zugspitze",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n323896644",
+        "name": "Zugspitzeck",
+        "ele": 2815,
+        "y": 2806.8,
+        "diffM": -8.2,
+        "area": "zugspitze",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n357496429",
+        "name": "Schwarzenkopf",
+        "ele": 1818,
+        "y": 1818.4,
+        "diffM": 0.4,
+        "area": "classic",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n508489606",
+        "name": "Südliche Riffelspitze",
+        "ele": 2262,
+        "y": 2261,
+        "diffM": -1,
+        "area": "zugspitze",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n508489623",
+        "name": "Große Riffelwandspitze",
+        "ele": 2625,
+        "y": 2617,
+        "diffM": -8,
+        "area": "zugspitze",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n508489627",
+        "name": "Kleine Riffelwandspitze",
+        "ele": 2543,
+        "y": 2530.6,
+        "diffM": -12.4,
+        "area": "zugspitze",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n508489631",
+        "name": "Riffeltorkopf",
+        "ele": 2230,
+        "y": 2200.6,
+        "diffM": -29.4,
+        "area": "zugspitze",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n508530564",
+        "name": "Östliche Plattspitze",
+        "ele": 2680,
+        "y": 2679.2,
+        "diffM": -0.8,
+        "area": "zugspitze",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n703831947",
+        "name": "Rabenkopf",
+        "ele": 1107,
+        "y": 1106.4,
+        "diffM": -0.6,
+        "area": "farchant",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n704541084",
+        "name": "Heuberg",
+        "ele": 999,
+        "y": 1032.4,
+        "diffM": 33.4,
+        "area": "farchant",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n715720542",
+        "name": "Schafkopf",
+        "ele": 1164,
+        "y": 1164.5,
+        "diffM": 0.5,
+        "area": "farchant",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n773235643",
+        "name": "Zirmerskopf",
+        "ele": 1108,
+        "y": 1109.6,
+        "diffM": 1.6,
+        "area": "zugspitze",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n773235653",
+        "name": "Oberleiten",
+        "ele": 1608,
+        "y": 1604,
+        "diffM": -4,
+        "area": "zugspitze",
+        "bavarian": false
+      },
+      {
+        "id": "peak:n773235655",
+        "name": "Hohes Egg",
+        "ele": 1626,
+        "y": 1627.4,
+        "diffM": 1.4,
+        "area": "zugspitze",
+        "bavarian": false
+      },
+      {
+        "id": "peak:n797461020",
+        "name": "Katzenstein",
+        "ele": 852,
+        "y": 856,
+        "diffM": 4,
+        "area": "classic",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n797461041",
+        "name": "Rießerkopf",
+        "ele": 1127,
+        "y": 1129.5,
+        "diffM": 2.5,
+        "area": "classic",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n797461064",
+        "name": "Rauhkopf",
+        "ele": 1621,
+        "y": 1618.8,
+        "diffM": -2.2,
+        "area": "classic",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n797515927",
+        "name": "Kochelberg",
+        "ele": 863,
+        "y": 864.7,
+        "diffM": 1.7,
+        "area": "classic",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n983927675",
+        "name": "Sonnspitzl",
+        "ele": 2556,
+        "y": 2473.8,
+        "diffM": -82.2,
+        "area": "zugspitze",
+        "bavarian": false
+      },
+      {
+        "id": "peak:n983927678",
+        "name": "Kaiserkopf",
+        "ele": 2389,
+        "y": 2437.6,
+        "diffM": 48.6,
+        "area": "zugspitze",
+        "bavarian": false
+      },
+      {
+        "id": "peak:n983927681",
+        "name": "Wetterwandeck",
+        "ele": 2698,
+        "y": 2695.3,
+        "diffM": -2.7,
+        "area": "zugspitze",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n2441923393",
+        "name": "Höllentorkopf",
+        "ele": 2150,
+        "y": 2147.3,
+        "diffM": -2.7,
+        "area": "classic",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n2445853408",
+        "name": "Riffelköpfe",
+        "ele": 2389,
+        "y": 2416.5,
+        "diffM": 27.5,
+        "area": "zugspitze",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n4102158244",
+        "name": "Auf der Lache",
+        "ele": 839,
+        "y": 839.1,
+        "diffM": 0.1,
+        "area": "classic",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n4202440718",
+        "name": "Eckenberg",
+        "ele": 1749,
+        "y": 1748.6,
+        "diffM": -0.4,
+        "area": "farchant",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n4218227955",
+        "name": "Westlicher Gatterlkopf",
+        "ele": 2489,
+        "y": 2486.4,
+        "diffM": -2.6,
+        "area": "zugspitze",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n4547463685",
+        "name": "Kreuzeck",
+        "ele": 1651,
+        "y": 1648.8,
+        "diffM": -2.2,
+        "area": "classic",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n5928695276",
+        "name": "Westliche Plattspitze",
+        "ele": 2676,
+        "y": 2670.9,
+        "diffM": -5.1,
+        "area": "zugspitze",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n5930135814",
+        "name": "Längenfelderkopf",
+        "ele": 1910,
+        "y": 1906.6,
+        "diffM": -3.4,
+        "area": "classic",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n6550931823",
+        "name": "Nördliche Wetterspitze",
+        "ele": 2746,
+        "y": 2739.7,
+        "diffM": -6.3,
+        "area": "zugspitze",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n6581492738",
+        "name": "Kreuzjoch",
+        "ele": 1719,
+        "y": 1702.5,
+        "diffM": -16.5,
+        "area": "classic",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n8536811141",
+        "name": "Sauwankl",
+        "ele": 1537,
+        "y": 1547.1,
+        "diffM": 10.1,
+        "area": "classic",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n10978210261",
+        "name": "Holzereck",
+        "ele": 2373,
+        "y": 2353.1,
+        "diffM": -19.9,
+        "area": "zugspitze",
+        "bavarian": false
+      },
+      {
+        "id": "peak:n12817211594",
+        "name": "Östliche Wetterspitze",
+        "ele": 2709,
+        "y": 2697,
+        "diffM": -12,
+        "area": "zugspitze",
+        "bavarian": true
+      },
+      {
+        "id": "peak:n13306536324",
+        "name": "Aschenköpfe",
+        "ele": 1973,
+        "y": 1975.5,
+        "diffM": 2.5,
+        "area": "classic",
+        "bavarian": true
+      }
+    ]
+  },
   "segmentFlags": {
     "segments": 216,
     "groomed": 209,
