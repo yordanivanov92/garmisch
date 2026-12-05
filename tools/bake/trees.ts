@@ -18,13 +18,14 @@
  * - treeline: 1 up to TREELINE_FULL_M, 0 at TREELINE_ZERO_M ± TREELINE_NOISE_M of value noise; slope: 1 below
  *   SLOPE_FULL_DEG, 0 at SLOPE_ZERO_DEG, measured on the finest terrain over ±1 sample (trees/placement.ts).
  *
- * Trees: one map-wide Poisson disc of radius POISSON_R_M, built chunk by chunk in row-major order with seed
- * tx · 1000 + tz; each chunk's sampler is given the points its four earlier neighbours placed near the shared borders,
- * so spacing holds and the pattern runs on across chunk borders. The candidates are ranked first (placement.ts
- * rankedSurvivors: evenOrder over the evenly spread candidates, with the chunk's seed); then each candidate (at its
- * stored, quantised position) is kept with probability = suitability (a hash of its position), and dropped where the
- * land cover cell's forest value is 0. The trees are written in their candidates' rank, so any prefix keeps the same
- * share of every part of the chunk (closed forest, thin forest) and is evenly spread within each. Height
+ * Trees: one Poisson disc of radius POISSON_R_M over the whole map (seed CANDIDATE_SEED), cut into chunks (a set drawn
+ * chunk by chunk left a thin row along every border; placement.ts poissonDisc). Each chunk's candidates are ranked in
+ * row-major order (placement.ts rankChunk, seed ORDER_SEED): the even passes run on across the borders, the earlier
+ * neighbours' ranked points fixed and the later neighbours' candidates taking part, so no prefix shows a row or a
+ * density step along a border. Then each candidate (at its stored, quantised position) is kept with probability =
+ * suitability (a hash of its position), and dropped where the land cover cell's forest value is 0. The trees are
+ * written in their candidates' rank, so any prefix keeps the same share of every part of the chunk (closed forest,
+ * thin forest) and is evenly spread within each. Height
  * (HEIGHT_BASE_M + HEIGHT_SPREAD_M · u)(HEIGHT_AT_TREELINE + (1 − HEIGHT_AT_TREELINE) · treeline), at least HEIGHT_MIN_M
  * (the format's floor), yaw uniform, trunk base on the finest terrain − TRUNK_SINK_M.
  *
@@ -49,7 +50,7 @@ import { LOGIC } from './lib/world';
 import {
   EDGE_FADE_M, EDGE_NOISE_M, EDGE_NOISE_SEED, EDGE_NOISE_WAVELENGTH_M, EDGE_START_M, EVEN_ORDER_SHARES, ForestCover, SLOPE_FULL_DEG,
   SLOPE_ZERO_DEG, TREELINE_FULL_M, TREELINE_NOISE_M, TREELINE_NOISE_SEED, TREELINE_NOISE_WAVELENGTH_M, TREELINE_ZERO_M, edgeFactor, hash01,
-  poissonDisc, rankedSurvivors, slopeFactor, treelineFactor, valueNoise, type ForestPolygon, type Pt,
+  EARLIER_NEIGHBOURS, LATER_NEIGHBOURS, RANK_MARGIN_PER_R, near, poissonDisc, rankChunk, slopeFactor, treelineFactor, valueNoise, type ForestPolygon, type PassPt, type Pt,
 } from './trees/placement';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -81,7 +82,9 @@ const HEIGHT_AT_TREELINE = 0.6;
 const HEIGHT_MIN_M = 10;
 /** The trunk base lies this far below the finest terrain. */
 const TRUNK_SINK_M = 0.5;
-/** Seeds of the positional hashes. */
+/** Seeds: the candidates' Poisson disc, their rank, and the positional hashes. */
+const CANDIDATE_SEED = 1;
+const ORDER_SEED = 14;
 const KEEP_SEED = 11;
 const HEIGHT_SEED = 12;
 const YAW_SEED = 13;
@@ -359,13 +362,23 @@ export function bakeTrees(): void {
 
   const lc = new Uint8Array(LOGIC.W * LOGIC.H * 2);
   const built = new Float64Array(LOGIC.W * LOGIC.H);
+  // The candidates: one Poisson disc over the map, cut into chunks.
   const candidates = new Map<string, Pt[]>();
+  let candidateCount = 0;
+  for (const p of poissonDisc(-HALF_W, -HALF_H, 2 * HALF_W, 2 * HALF_H, POISSON_R_M, CANDIDATE_SEED)) {
+    const k = tileKey(Math.floor((p.x + HALF_W) / CHUNK_SIZE), Math.floor((p.z + HALF_H) / CHUNK_SIZE));
+    const list = candidates.get(k);
+    if (list) list.push(p); else candidates.set(k, [p]);
+    candidateCount++;
+  }
+  log(`candidates: ${candidateCount}`);
+  const ranked = new Map<string, PassPt[]>();
   const index: TreeIndex = { format: 'garmisch-trees-1', total: 0, chunks: [] };
   const treeDir = join(DATA_DIR, 'trees');
   mkdirSync(treeDir, { recursive: true });
   const shaOut: Record<string, string> = {};
   const zero: Record<ZeroReason, number> = Object.fromEntries(ZERO_REASONS.map((r) => [r, 0])) as Record<ZeroReason, number>;
-  let candidateCount = 0, thinned = 0, droppedForestZero = 0, heightFloored = 0, treeBytes = 0;
+  let thinned = 0, droppedForestZero = 0, heightFloored = 0, treeBytes = 0;
   let fullCells = 0, treesInFullCells = 0;
   const heights: number[] = new Array(27).fill(0);
   const S = LOGIC.mPerPx / 4;
@@ -390,38 +403,34 @@ export function bakeTrees(): void {
           if (f === 255) fullCells++;
         }
       }
-      // Candidates: the Poisson disc, continued from the earlier neighbours.
-      const fixed: Pt[] = [];
-      for (const [dx, dz] of [[-1, 0], [-1, -1], [0, -1], [1, -1]]) {
-        for (const p of candidates.get(tileKey(tx + dx, tz + dz)) ?? []) {
-          if (p.x > x0 - 2 * POISSON_R_M && p.x < x0 + CHUNK_SIZE + 2 * POISSON_R_M && p.z > z0 - 2 * POISSON_R_M
-            && p.z < z0 + CHUNK_SIZE + 2 * POISSON_R_M) fixed.push(p);
-        }
-      }
-      const seed = tx * 1000 + tz;
-      const points = poissonDisc(x0, z0, CHUNK_SIZE, POISSON_R_M, seed, fixed);
-      candidates.set(tileKey(tx, tz), points);
-      candidates.delete(tileKey(tx - 1, tz - 1));   // its last neighbour, (tx, tz), is done
-      candidateCount += points.length;
-      // Ranked first, then thinned: the trees keep their candidates' rank (placement.ts rankedSurvivors).
-      const trees = !site.cover.anyForest ? [] : rankedSurvivors(points, POISSON_R_M, seed, (p): TreeRecord | null => {
+      // Ranked first, then thinned: the trees keep their candidates' rank.
+      const own = candidates.get(tileKey(tx, tz)) ?? [];
+      const m = RANK_MARGIN_PER_R * POISSON_R_M;
+      const fixed = EARLIER_NEIGHBOURS.flatMap(([dx, dz]) => near(ranked.get(tileKey(tx + dx, tz + dz)) ?? [], x0, z0, CHUNK_SIZE, m));
+      const later = LATER_NEIGHBOURS.flatMap(([dx, dz]) => near(candidates.get(tileKey(tx + dx, tz + dz)) ?? [], x0, z0, CHUNK_SIZE, m));
+      const order = rankChunk(own, later, fixed, POISSON_R_M, ORDER_SEED);
+      ranked.set(tileKey(tx, tz), order);
+      candidates.delete(tileKey(tx, tz));       // the chunks that read it as a later neighbour are done
+      ranked.delete(tileKey(tx - 1, tz - 1));   // its last later neighbour, (tx, tz), is done
+      const trees: TreeRecord[] = [];
+      for (const p of site.cover.anyForest ? order : []) {
         const qx = Math.min(CHUNK_SIZE * Q - 1, Math.round((p.x - x0) * Q));
         const qz = Math.min(CHUNK_SIZE * Q - 1, Math.round((p.z - z0) * Q));
         const s = site.at(x0 + qx / Q, z0 + qz / Q);
         if (s === 0) {
           zero[site.reason!]++;
-          return null;
+          continue;
         }
         const gx = tx * CHUNK_SIZE * Q + qx;
         const gz = tz * CHUNK_SIZE * Q + qz;
         if (hash01(gx, gz, KEEP_SEED) >= s) {
           thinned++;
-          return null;
+          continue;
         }
         const cell = Math.floor(qz / Q / 10) * CELLS + Math.floor(qx / Q / 10);
         if (forestCell[cell] === 0) {
           droppedForestZero++;
-          return null;
+          continue;
         }
         if (forestCell[cell] === 255) treesInFullCells++;
         const height = (HEIGHT_BASE_M + HEIGHT_SPREAD_M * hash01(gx, gz, HEIGHT_SEED))
@@ -429,8 +438,8 @@ export function bakeTrees(): void {
         if (height < HEIGHT_MIN_M) heightFloored++;
         const h = Math.min(255, Math.max(0, Math.round((height - HEIGHT_MIN_M) * 10)));
         heights[Math.floor(h / 10)]++;
-        return { qx, qz, y: site.ground - TRUNK_SINK_M, h, yaw: Math.floor(hash01(gx, gz, YAW_SEED) * 256) };
-      });
+        trees.push({ qx, qz, y: site.ground - TRUNK_SINK_M, h, yaw: Math.floor(hash01(gx, gz, YAW_SEED) * 256) });
+      }
       const rel = `trees/${tileKey(tx, tz)}.bin`;
       if (trees.length > 0) {
         const bytes = encodeTrees(tx, tz, trees);
@@ -493,8 +502,8 @@ export function bakeTrees(): void {
       slope: { fullDeg: SLOPE_FULL_DEG, zeroDeg: SLOPE_ZERO_DEG },
       height: { baseM: HEIGHT_BASE_M, spreadM: HEIGHT_SPREAD_M, atTreeline: HEIGHT_AT_TREELINE, minM: HEIGHT_MIN_M },
       trunkSinkM: TRUNK_SINK_M,
-      seeds: { chunk: 'tx * 1000 + tz', keep: KEEP_SEED, height: HEIGHT_SEED, yaw: YAW_SEED },
-      order: { rule: 'candidates ranked by evenOrder, then thinned; trees keep their rank', evenOrderShares: EVEN_ORDER_SHARES },
+      seeds: { candidates: CANDIDATE_SEED, order: ORDER_SEED, keep: KEEP_SEED, height: HEIGHT_SEED, yaw: YAW_SEED },
+      order: { rule: 'one Poisson set over the map, cut into chunks; ranked by even passes across the chunk borders (rankChunk), then thinned; trees keep their rank', evenOrderShares: EVEN_ORDER_SHARES },
     },
     forestPolygons: inputs.forest.length,
     total: index.total,

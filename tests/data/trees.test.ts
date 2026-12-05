@@ -265,7 +265,9 @@ test('no crown over painted snow: trunks keep the snow margin the report states'
   expect(report.parameters.snowMarginM).toBeGreaterThanOrEqual(report.parameters.crownRadiusM + 1);
   let worst = -Infinity;
   for (const tree of allTrees()) worst = Math.max(worst, maskAt(tree.x, tree.z).snowM);
-  expect(worst).toBeLessThanOrEqual(-report.parameters.snowMarginM);
+  // 1e-6 m of rounding: the bake keeps a trunk whose bilinear distance is exactly −snowMarginM (it clears above it), and
+  // this test computes the same bilinear weights in another order of operations (from the tile corner, not the chunk's).
+  expect(worst).toBeLessThanOrEqual(-report.parameters.snowMarginM + 1e-6);
 });
 
 test('trees only in forest', () => {
@@ -394,6 +396,42 @@ test('a prefix keeps the same share of closed forest in every chunk and across c
     }
   }
   expect(steps).toEqual([]);
+});
+
+test('no row and no density step along the chunk borders, at full density and in the 5 % and 10 % prefixes', () => {
+  // Tree density in 4 m bands by signed distance to an interior chunk border (negative: in the chunk west or north of
+  // it), within 12 m of it, relative to the bands 20–40 m from it on both sides (the same forest, away from the
+  // border). Trees within 40 m of a border of the other direction are left out (corners); the map's outer edges are
+  // no chunk border (a Poisson set packs a little against its own boundary there). Measured on this bake, bands from
+  // −12 to +12 m: full 1.003 0.997 1.001 0.997 1.006 0.995; 10 % 1.016 0.988 0.985 1.002 1.011 0.969; 5 % 1.015 0.984
+  // 1.001 1.000 1.001 0.971 (about 22,000, 2,200 and 1,100 trees per band). The bake before it, candidates drawn chunk
+  // by chunk, had 1.66 and 0.50 in the 2 m bands either side of the border at full density.
+  const COLS = (2 * HALF_W) / CHUNK_SIZE;
+  const ROWS = (2 * HALF_H) / CHUNK_SIZE;
+  const W = 4, REACH = 12;
+  const lines: string[] = [];
+  const all: number[] = [];
+  for (const f of [1, 0.1, 0.05]) {
+    const bands = new Array(2 * (REACH / W)).fill(0);
+    let ref = 0;
+    for (const c of baked().chunks) {
+      for (const t of c.trees.slice(0, Math.ceil(f * c.count))) {
+        const lx = t.x - (c.tx * CHUNK_SIZE - HALF_W), lz = t.z - (c.tz * CHUNK_SIZE - HALF_H);
+        // [distance along the normal, signed; distance to the borders of the other direction], for each direction.
+        for (const [a, b, first, last] of [[lx, lz, c.tx === 0, c.tx === COLS - 1], [lz, lx, c.tz === 0, c.tz === ROWS - 1]] as const) {
+          if (Math.min(b, CHUNK_SIZE - b) < 40) continue;
+          const s = a < CHUNK_SIZE / 2 ? (first ? Infinity : a) : (last ? Infinity : a - CHUNK_SIZE);
+          if (Math.abs(s) < REACH) bands[Math.floor((s + REACH) / W)]++;
+          else if (Math.abs(s) >= 20 && Math.abs(s) < 40) ref++;
+        }
+      }
+    }
+    const rel = bands.map((n) => n / (ref / ((2 * 20) / W)));
+    lines.push(`${f}: ${rel.map((v) => v.toFixed(3)).join(' ')} (${Math.round(ref / 10)} per band)`);
+    all.push(...rel.map((v) => (f === 1 ? (v - 1) / 0.05 : (v - 1) / 0.1)));
+  }
+  // Full density within ±5 %; the prefixes (fewer trees per band) within ±10 %.
+  expect(Math.max(...all.map(Math.abs)), lines.join('\n')).toBeLessThanOrEqual(1);
 });
 
 test('prefixes are even thinnings', () => {

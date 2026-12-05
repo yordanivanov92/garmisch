@@ -90,78 +90,85 @@ export function valueNoise(x: number, z: number, wavelength: number, seed: numbe
   return top + sv * (bottom - top);
 }
 
-/** Fisher–Yates in place with seededRandom(seed); returns the array. */
-export function shuffle<T>(items: T[], seed: number): T[] {
-  const rnd = seededRandom(seed);
-  for (let i = items.length - 1; i > 0; i--) {
-    const j = Math.floor(rnd() * (i + 1));
-    const t = items[i];
-    items[i] = items[j];
-    items[j] = t;
-  }
-  return items;
+/** The prefix shares (of a maximal r-disc set) that the ranking passes aim at. */
+export const EVEN_ORDER_SHARES = [0.05, 0.1, 0.2, 0.4];
+/** How far around a chunk its neighbours' points take part in its ranking: twice the first pass's radius, per metre of r. */
+export const RANK_MARGIN_PER_R = 2 / Math.sqrt(EVEN_ORDER_SHARES[0]);
+
+/** A ranked point: the pass (index into EVEN_ORDER_SHARES, or its length for the rest) that took it. */
+export interface PassPt extends Pt { pass: number }
+
+/** Chunks processed before (tx, tz) in row-major order that touch it (W, NW, N, NE), and those processed after (E, SW, S, SE). */
+export const EARLIER_NEIGHBOURS: readonly [number, number][] = [[-1, 0], [-1, -1], [0, -1], [1, -1]];
+export const LATER_NEIGHBOURS: readonly [number, number][] = [[1, 0], [-1, 1], [0, 1], [1, 1]];
+
+/** The points within m of the square [x0, x0 + size)². */
+export function near<T extends Pt>(points: readonly T[], x0: number, z0: number, size: number, m: number): T[] {
+  return points.filter((p) => p.x > x0 - m && p.x < x0 + size + m && p.z > z0 - m && p.z < z0 + size + m);
 }
 
-/** The prefix shares (of a dense, maximal r-disc set) that evenOrder's passes aim at. */
-export const EVEN_ORDER_SHARES = [0.05, 0.1, 0.2, 0.4];
-
 /**
- * An order of an evenly spread point set (a chunk's Poisson candidates) in which every prefix is evenly spread too:
- * Fisher–Yates with the seed, then passes that take, in that order, each point with no point taken so far within
- * r / √share (EVEN_ORDER_SHARES; a disc set of radius R holds about (r / R)² of a maximal r-disc set), then the rest.
- * Each prefix is thus a disc set of growing density (no clumps, no holes) plus a uniform random part of the next.
- * Apply it to evenly spread points only: on a set of mixed density its first passes favour the sparse parts.
- * Returns the points in that order.
+ * Greedy disc passes: for each share in EVEN_ORDER_SHARES, in order of rising share, every point not yet taken is taken
+ * by that pass when no point taken so far (by an earlier pass, earlier in this pass, or a fixed point of this pass or
+ * before) lies within r / √share; points are visited by rising priority. A disc set of radius R holds about (r / R)²
+ * of a maximal r-disc set, so after each pass about that share is taken, evenly spread. Returns each point's pass
+ * (EVEN_ORDER_SHARES.length for the points no pass took).
  */
-export function evenOrder<T extends Pt>(points: T[], r: number, seed: number): T[] {
-  const order = shuffle([...points], seed);
-  const taken = new Uint8Array(order.length);
-  const out: T[] = [];
-  for (const share of EVEN_ORDER_SHARES) {
-    const R = r / Math.sqrt(share);
-    const cell = R / Math.SQRT2;   // at most one taken point per cell: they are at least R apart
-    const grid = new Map<number, number>();
-    const key = (i: number, j: number) => i * 1_000_003 + j;
-    for (let k = 0; k < out.length; k++) grid.set(key(Math.floor(out[k].x / cell), Math.floor(out[k].z / cell)), k);
+export function evenPasses(points: readonly Pt[], priority: ArrayLike<number>, r: number, fixed: readonly PassPt[] = []): Uint8Array {
+  const K = EVEN_ORDER_SHARES.length;
+  const pass = new Uint8Array(points.length).fill(K);
+  const order = points.map((_, i) => i).sort((a, b) => priority[a] - priority[b] || a - b);
+  const taken: Pt[] = [];
+  for (let k = 0; k < K; k++) {
+    const R = r / Math.sqrt(EVEN_ORDER_SHARES[k]);
     const R2 = R * R;
-    for (let n = 0; n < order.length; n++) {
-      if (taken[n]) continue;
-      const p = order[n];
-      const i = Math.floor(p.x / cell);
-      const j = Math.floor(p.z / cell);
+    const grid = new Map<number, Pt[]>();
+    const key = (i: number, j: number) => i * 1_000_003 + j;
+    const put = (p: Pt) => {
+      const g = key(Math.floor(p.x / R), Math.floor(p.z / R));
+      const list = grid.get(g);
+      if (list) list.push(p); else grid.set(g, [p]);
+    };
+    for (const p of taken) put(p);
+    for (const p of fixed) if (p.pass <= k) put(p);
+    for (const n of order) {
+      if (pass[n] !== K) continue;
+      const p = points[n];
+      const i = Math.floor(p.x / R);
+      const j = Math.floor(p.z / R);
       let free = true;
-      for (let dj = -2; dj <= 2 && free; dj++) {
-        for (let di = -2; di <= 2; di++) {
-          const k = grid.get(key(i + di, j + dj));
-          if (k !== undefined && (out[k].x - p.x) ** 2 + (out[k].z - p.z) ** 2 < R2) {
-            free = false;
-            break;
+      for (let dj = -1; dj <= 1 && free; dj++) {
+        for (let di = -1; di <= 1 && free; di++) {
+          for (const q of grid.get(key(i + di, j + dj)) ?? []) {
+            if ((q.x - p.x) ** 2 + (q.z - p.z) ** 2 < R2) {
+              free = false;
+              break;
+            }
           }
         }
       }
       if (!free) continue;
-      taken[n] = 1;
-      grid.set(key(i, j), out.length);
-      out.push(p);
+      pass[n] = k;
+      taken.push(p);
+      put(p);
     }
   }
-  for (let n = 0; n < order.length; n++) if (!taken[n]) out.push(order[n]);
-  return out;
+  return pass;
 }
 
 /**
- * The trees of a chunk in prefix order: its evenly spread candidates are ranked with evenOrder, then thinned, and the
- * survivors keep their rank. `keep` returns a candidate's tree, or null to drop it. Since the rank does not depend on
- * which candidates survive, any prefix keeps about the same share of every part of the chunk, closed forest and thin
- * forest alike, and stays evenly spread within each.
+ * A chunk's candidates in prefix order: by pass of evenPasses, then by priority (a hash of the position with the seed,
+ * the same for a point wherever it is ranked). `fixed`: the ranked points of the chunks ranked before (EARLIER_NEIGHBOURS),
+ * near the chunk; `later`: the candidates of the chunks ranked after (LATER_NEIGHBOURS), near the chunk. Those take
+ * part as if the ranking ran on, so the passes form one disc set across the chunk borders: no row along a border and no
+ * density step across it in any prefix. Every prefix of the result is an even thinning of the chunk.
  */
-export function rankedSurvivors<T>(candidates: readonly Pt[], r: number, seed: number, keep: (p: Pt) => T | null): T[] {
-  const out: T[] = [];
-  for (const p of evenOrder([...candidates], r, seed)) {
-    const tree = keep(p);
-    if (tree !== null) out.push(tree);
-  }
-  return out;
+export function rankChunk(own: readonly Pt[], later: readonly Pt[], fixed: readonly PassPt[], r: number, seed: number): PassPt[] {
+  const all = [...own, ...later];
+  const priority = all.map((p) => hash01(Math.round(p.x * 50), Math.round(p.z * 50), seed));
+  const pass = evenPasses(all, priority, r, fixed);
+  return own.map((_, i) => i).sort((a, b) => pass[a] - pass[b] || priority[a] - priority[b] || a - b)
+    .map((i) => ({ x: own[i].x, z: own[i].z, pass: pass[i] }));
 }
 
 // ------------------------------------------------------------------------------------------------ Poisson disc
@@ -169,39 +176,34 @@ export function rankedSurvivors<T>(candidates: readonly Pt[], r: number, seed: n
 const ATTEMPTS = 30;
 
 /**
- * Bridson's Poisson disc sampling of the square [x0, x0 + size) × [z0, z0 + size): points at least r apart, none
- * farther than 2r from its nearest neighbour, from seededRandom(seed). `fixed`: points already placed around the square
- * (by neighbouring chunks); the new points keep r from them too, and the sampler grows from them as well as from its
- * own first point, so the pattern runs on across the border without a gap or a doubling. Candidates are drawn by
- * rejection in the annulus [r, 2r] (no trigonometry, so the points are the same on every platform). Returns only the
- * new points, in the order they were placed.
+ * Bridson's Poisson disc sampling of the rectangle [x0, x0 + w) × [z0, z0 + h): points at least r apart, none farther
+ * than 2r from its nearest neighbour, from seededRandom(seed). The bake draws one set for the whole map and only then
+ * cuts it into chunks: a set drawn chunk by chunk, each continued from its earlier neighbours' points, meets the
+ * neighbours' pattern along a straight line and leaves a thin row there (measured: a third fewer points in the 2 m just
+ * past each border). Candidates are drawn by rejection in the annulus [r, 2r] (no trigonometry, so the points are the
+ * same on every platform). Returns the points in the order they were placed.
  */
-export function poissonDisc(x0: number, z0: number, size: number, r: number, seed: number, fixed: readonly Pt[] = []): Pt[] {
+export function poissonDisc(x0: number, z0: number, w: number, h: number, r: number, seed: number): Pt[] {
   const rnd = seededRandom(seed);
   const cell = r / Math.SQRT2;
-  const gx0 = x0 - 2 * r;
-  const gz0 = z0 - 2 * r;
-  const n = Math.ceil((size + 4 * r) / cell);
-  const grid = new Int32Array(n * n).fill(-1);
+  const nx = Math.ceil(w / cell);
+  const nz = Math.ceil(h / cell);
+  const grid = new Int32Array(nx * nz).fill(-1);
   const xs: number[] = [];
   const zs: number[] = [];
   const active: number[] = [];
   const r2 = r * r;
-  const cellOf = (x: number, z: number): number => {
-    const i = Math.floor((x - gx0) / cell);
-    const j = Math.floor((z - gz0) / cell);
-    return i < 0 || j < 0 || i >= n || j >= n ? -1 : j * n + i;
-  };
+  const inside = (x: number, z: number): boolean => x >= x0 && x < x0 + w && z >= z0 && z < z0 + h;
   const free = (x: number, z: number): boolean => {
-    const i = Math.floor((x - gx0) / cell);
-    const j = Math.floor((z - gz0) / cell);
+    const i = Math.floor((x - x0) / cell);
+    const j = Math.floor((z - z0) / cell);
     for (let dj = -2; dj <= 2; dj++) {
       const jj = j + dj;
-      if (jj < 0 || jj >= n) continue;
+      if (jj < 0 || jj >= nz) continue;
       for (let di = -2; di <= 2; di++) {
         const ii = i + di;
-        if (ii < 0 || ii >= n) continue;
-        const k = grid[jj * n + ii];
+        if (ii < 0 || ii >= nx) continue;
+        const k = grid[jj * nx + ii];
         if (k >= 0 && (xs[k] - x) ** 2 + (zs[k] - z) ** 2 < r2) return false;
       }
     }
@@ -211,22 +213,11 @@ export function poissonDisc(x0: number, z0: number, size: number, r: number, see
     const k = xs.length;
     xs.push(x);
     zs.push(z);
-    const c = cellOf(x, z);
-    if (c >= 0) grid[c] = k;
+    grid[Math.floor((z - z0) / cell) * nx + Math.floor((x - x0) / cell)] = k;
     active.push(k);
   };
-  const own = (x: number, z: number): boolean => x >= x0 && x < x0 + size && z >= z0 && z < z0 + size;
 
-  for (const p of fixed) if (cellOf(p.x, p.z) >= 0) add(p.x, p.z);
-  const nFixed = xs.length;
-  for (let k = 0; k < ATTEMPTS; k++) {
-    const x = x0 + rnd() * size;
-    const z = z0 + rnd() * size;
-    if (free(x, z)) {
-      add(x, z);
-      break;
-    }
-  }
+  add(x0 + rnd() * w, z0 + rnd() * h);
   while (active.length > 0) {
     const a = Math.floor(rnd() * active.length);
     const p = active[a];
@@ -238,7 +229,7 @@ export function poissonDisc(x0: number, z0: number, size: number, r: number, see
       if (d2 < r2 || d2 > 4 * r2) continue;
       const x = xs[p] + dx;
       const z = zs[p] + dz;
-      if (!own(x, z) || !free(x, z)) continue;
+      if (!inside(x, z) || !free(x, z)) continue;
       add(x, z);
       placed = true;
       break;
@@ -248,8 +239,8 @@ export function poissonDisc(x0: number, z0: number, size: number, r: number, see
       active.pop();
     }
   }
-  const out: Pt[] = [];
-  for (let k = nFixed; k < xs.length; k++) out.push({ x: xs[k], z: zs[k] });
+  const out: Pt[] = new Array(xs.length);
+  for (let k = 0; k < xs.length; k++) out[k] = { x: xs[k], z: zs[k] };
   return out;
 }
 

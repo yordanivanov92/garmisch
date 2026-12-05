@@ -3,7 +3,8 @@
 // a window (union of polygons, exact inside test, distance to the union's edge).
 import { describe, expect, test } from 'vitest';
 import {
-  ForestCover, edgeFactor, hash01, poissonDisc, rankedSurvivors, shuffle, slopeFactor, treelineFactor, valueNoise, type Pt,
+  EARLIER_NEIGHBOURS, EVEN_ORDER_SHARES, ForestCover, LATER_NEIGHBOURS, RANK_MARGIN_PER_R, edgeFactor, hash01, near, poissonDisc, rankChunk,
+  slopeFactor, treelineFactor, valueNoise, type PassPt, type Pt,
 } from '../../tools/bake/trees/placement';
 
 const minDistance = (a: Pt[], b: Pt[] = a): number => {
@@ -100,46 +101,26 @@ test('forest edge fade: zero at the edge, full 10 m inside, the noise moves it',
 
 describe('poisson disc', () => {
   test('poisson spacing and determinism', () => {
-    const a = poissonDisc(0, 0, 1280, 7.5, 6008);
+    const a = poissonDisc(0, 0, 1280, 1280, 7.5, 6008);
     expect(a.length).toBeGreaterThan(15_000);
     expect(minDistance(a)).toBeGreaterThanOrEqual(7.5);
     for (const p of a) {
       expect(p.x >= 0 && p.x < 1280 && p.z >= 0 && p.z < 1280).toBe(true);
     }
-    expect(poissonDisc(0, 0, 1280, 7.5, 6008)).toEqual(a);
-    const b = poissonDisc(0, 0, 1280, 7.5, 6009);
+    expect(poissonDisc(0, 0, 1280, 1280, 7.5, 6008)).toEqual(a);
+    const b = poissonDisc(0, 0, 1280, 1280, 7.5, 6009);
     expect(b).not.toEqual(a);
     // Maximal: no gap wider than the 2r annulus Bridson draws from.
     expect(largestGap(a, 0, 0, 1280)).toBeLessThanOrEqual(15);
   });
 
-  test('spacing holds across chunk borders when the neighbours are given', () => {
-    const size = 320;
-    const r = 7.5;
-    // Four chunks in row-major order, each given the points its earlier neighbours placed.
-    const chunks = new Map<string, Pt[]>();
-    for (let tz = 0; tz < 2; tz++) {
-      for (let tx = 0; tx < 2; tx++) {
-        const fixed = [[-1, 0], [-1, -1], [0, -1], [1, -1]].flatMap(([dx, dz]) => chunks.get(`${tx + dx},${tz + dz}`) ?? []);
-        chunks.set(`${tx},${tz}`, poissonDisc(tx * size, tz * size, size, r, tx * 1000 + tz, fixed));
-      }
-    }
-    const all = [...chunks.values()].flat();
-    expect(minDistance(all)).toBeGreaterThanOrEqual(r);
-    // No seam: the union is maximal everywhere, including along the borders.
-    expect(largestGap(all, 0, 0, 2 * size)).toBeLessThanOrEqual(2 * r);
-    // Without the neighbours, the borders break the spacing (what the fixed points prevent).
-    const blind = [0, 1].flatMap((tx) => poissonDisc(tx * size, 0, size, r, tx * 1000));
-    expect(minDistance(blind)).toBeLessThan(r);
+  test('a rectangle: points inside it, filled to its sides', () => {
+    const a = poissonDisc(100, -50, 600, 200, 6, 3);
+    for (const p of a) expect(p.x >= 100 && p.x < 700 && p.z >= -50 && p.z < 150).toBe(true);
+    expect(minDistance(a)).toBeGreaterThanOrEqual(6);
+    expect(largestGap(a, 100, -50, 200)).toBeLessThanOrEqual(12);
+    expect(largestGap(a, 500, -50, 200)).toBeLessThanOrEqual(12);
   });
-});
-
-test('shuffle is Fisher-Yates with a seed', () => {
-  const items = Array.from({ length: 100 }, (_, i) => i);
-  const a = shuffle([...items], 42);
-  expect(shuffle([...items], 42)).toEqual(a);
-  expect(a).not.toEqual(items);
-  expect([...a].sort((p, q) => p - q)).toEqual(items);
 });
 
 describe('prefix order: the candidates are ranked, then thinned', () => {
@@ -147,16 +128,19 @@ describe('prefix order: the candidates are ranked, then thinned', () => {
   // half thin (a fifth kept, by a positional hash, as the bake thins by suitability).
   const r = 6;
   const size = 640;
-  const candidates = poissonDisc(0, 0, size, r, 31);
-  const thin = (p: Pt): Pt | null => (p.x < size / 2 || hash01(Math.round(p.x * 50), Math.round(p.z * 50), 5) < 0.2 ? p : null);
-  const trees = rankedSurvivors(candidates, r, 77, thin);
+  const candidates = poissonDisc(0, 0, size, size, r, 31);
+  const thin = (p: Pt): boolean => p.x < size / 2 || hash01(Math.round(p.x * 50), Math.round(p.z * 50), 5) < 0.2;
+  const ranked = rankChunk(candidates, [], [], r, 77);
+  const trees = ranked.filter(thin);
   const dense = (p: Pt) => p.x < size / 2;
 
-  test('deterministic; the survivors, each once', () => {
-    expect(rankedSurvivors(candidates, r, 77, thin)).toEqual(trees);
-    expect(rankedSurvivors(candidates, r, 78, thin)).not.toEqual(trees);
+  test('deterministic; every candidate once', () => {
+    expect(rankChunk(candidates, [], [], r, 77)).toEqual(ranked);
+    expect(rankChunk(candidates, [], [], r, 78)).not.toEqual(ranked);
     const key = (p: Pt) => `${p.x},${p.z}`;
-    expect(trees.map(key).sort()).toEqual(candidates.filter((p) => thin(p) !== null).map(key).sort());
+    expect(ranked.map(key).sort()).toEqual(candidates.map(key).sort());
+    // Passes in order.
+    for (let i = 1; i < ranked.length; i++) expect(ranked[i].pass).toBeGreaterThanOrEqual(ranked[i - 1].pass);
     // The thin half really is thin: about a fifth of the dense half's count.
     const ratio = trees.filter((p) => !dense(p)).length / trees.filter(dense).length;
     expect(ratio).toBeGreaterThan(0.15);
@@ -180,14 +164,97 @@ describe('prefix order: the candidates are ranked, then thinned', () => {
   test('no holes: a prefix of an even stretch leaves no empty circle wider than 1.7 r / √f', () => {
     // The ideal spacing of a share f of an r-disc set is about r / √f. Measured on two candidate sets (r = 6 m, 640 m):
     // the ranked order leaves 1.12–1.54 r / √f at f = 0.05–0.5 (widest at 0.5, which cuts through a random part of
-    // the last pass); a plain Fisher–Yates shuffle leaves 1.97–2.19.
-    const all = rankedSurvivors(candidates, r, 77, (p) => p);
-    expect(minDistance(all.slice(0, Math.floor(0.05 * all.length)))).toBeGreaterThanOrEqual(r / Math.sqrt(0.05));
+    // the last pass); a plain random order leaves 1.97–2.19.
+    expect(minDistance(ranked.filter((p) => p.pass === 0))).toBeGreaterThanOrEqual(r / Math.sqrt(EVEN_ORDER_SHARES[0]));
     for (const f of [0.05, 0.1, 0.25, 0.5]) {
-      const prefix = all.slice(0, Math.round(f * all.length));
+      const prefix = ranked.slice(0, Math.round(f * ranked.length));
       // Inside the square only, 30 m from its sides (a prefix does not see the points beyond them).
       const gap = largestGap(prefix, 30, 30, size - 60, 30);
       expect(gap, `${f} prefix`).toBeLessThanOrEqual((1.7 * r) / Math.sqrt(f));
+    }
+  });
+});
+
+describe('chunk borders: no row and no density step, at full density and in prefixes', () => {
+  // An 8 × 8 grid of 320 m chunks at r = 6 m, baked as the bake does: the candidates are one Poisson set, cut into
+  // chunks; then the chunks are ranked one by one in row-major order, each given its earlier neighbours' ranked points
+  // and its later neighbours' candidates. Two such maps (seeds), pooled, so a 4 m band of a 5 % prefix holds about 200
+  // points. (Candidates drawn chunk by chunk, each continued from its earlier neighbours, measured 0.67 in the 2 m past
+  // each border, averaged over six maps: the first test fails on them.)
+  const r = 6;
+  const size = 320;
+  const n = 8;
+  const keyOf = (tx: number, tz: number) => `${tx},${tz}`;
+  const maps = [1, 2].map((seed) => {
+    const candidates = new Map<string, Pt[]>();
+    for (const p of poissonDisc(0, 0, n * size, n * size, r, seed)) {
+      const k = keyOf(Math.floor(p.x / size), Math.floor(p.z / size));
+      const list = candidates.get(k);
+      if (list) list.push(p); else candidates.set(k, [p]);
+    }
+    const ranked = new Map<string, PassPt[]>();
+    const m = RANK_MARGIN_PER_R * r;
+    for (let tz = 0; tz < n; tz++) {
+      for (let tx = 0; tx < n; tx++) {
+        const [x0, z0] = [tx * size, tz * size];
+        const fixed = EARLIER_NEIGHBOURS.flatMap(([dx, dz]) => near(ranked.get(keyOf(tx + dx, tz + dz)) ?? [], x0, z0, size, m));
+        const later = LATER_NEIGHBOURS.flatMap(([dx, dz]) => near(candidates.get(keyOf(tx + dx, tz + dz)) ?? [], x0, z0, size, m));
+        ranked.set(keyOf(tx, tz), rankChunk(candidates.get(keyOf(tx, tz))!, later, fixed, r, 9 + seed));
+      }
+    }
+    return { candidates, ranked };
+  });
+
+  /**
+   * Point density in bands of width w by signed distance to the nearest interior chunk border (negative: in the chunk
+   * before it, west or north), relative to the mean of the bands 20–30 m from it on both sides. Points within 30 m of a
+   * border of the other direction are left out (corners).
+   */
+  function profile(maps: Map<string, Pt[]>[], w: number, reach: number): number[] {
+    const bands = new Array(2 * Math.round(reach / w)).fill(0);
+    const ref = { count: 0, bands: 0 };
+    const signed = (v: number) => {
+      const k = Math.round(v / size);   // nearest grid line
+      return k > 0 && k < n ? v - k * size : Infinity;
+    };
+    for (const pts of maps.flatMap((chunks) => [...chunks.values()])) {
+      for (const p of pts) {
+        for (const [a, b] of [[p.x, p.z], [p.z, p.x]]) {
+          if (Math.abs(signed(b)) < 30) continue;
+          const s = signed(a);
+          if (Math.abs(s) < reach) bands[Math.floor((s + reach) / w)]++;
+          if (Math.abs(s) >= 20 && Math.abs(s) < 30) ref.count++;
+        }
+      }
+    }
+    ref.bands = (2 * 10) / w;
+    return bands.map((c) => c / (ref.count / ref.bands));
+  }
+
+  test('candidates: the density within 10 m of a border stays within ±20 % of the density beside it', () => {
+    const p = profile(maps.map((m) => m.candidates), 2, 10);
+    for (const v of p) {
+      expect(v, p.map((x) => x.toFixed(2)).join(' ')).toBeGreaterThan(0.8);
+      expect(v, p.map((x) => x.toFixed(2)).join(' ')).toBeLessThan(1.2);
+    }
+  });
+
+  test('prefixes of 5 % and 10 %: the density within 16 m of a border stays within ±30 % of the density beside it', () => {
+    for (const f of [0.05, 0.1]) {
+      const prefixes = maps.map(({ ranked }) => new Map([...ranked].map(([k, pts]) => [k, pts.slice(0, Math.ceil(f * pts.length))])));
+      const p = profile(prefixes, 4, 16);
+      for (const v of p) {
+        expect(v, `${f}: ${p.map((x) => x.toFixed(2)).join(' ')}`).toBeGreaterThan(0.7);
+        expect(v, `${f}: ${p.map((x) => x.toFixed(2)).join(' ')}`).toBeLessThan(1.3);
+      }
+    }
+  });
+
+  test('spacing holds across the borders: r for all, r / √0.05 for the first pass', () => {
+    for (const { ranked } of maps) {
+      const all = [...ranked.values()].flat();
+      expect(minDistance(all)).toBeGreaterThanOrEqual(r);
+      expect(minDistance(all.filter((p) => p.pass === 0))).toBeGreaterThanOrEqual(r / Math.sqrt(EVEN_ORDER_SHARES[0]));
     }
   });
 });
