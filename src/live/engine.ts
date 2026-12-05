@@ -13,13 +13,13 @@
  * questions), busy.ts (the busyness estimate's inputs and the shown level), persist.ts (save and restore).
  *
  * Calls and their cost:
- *   - `due`, `started`, `accept`, `reject`, `snapshot`, `busyness`: when something arrives, or about once a second. They
- *     allocate. Call `snapshot` at least once a second while the map is shown: the cross-fades after a new radar
- *     series and after new weather (LIVE.fadeMs) advance with the snapshot's `nowMs`.
+ *   - `due`, `started`, `accept`, `reject`, `snapshot`, `shownBusyness`: when something arrives, or about once a
+ *     second. They allocate. Call `snapshot` at least once a second while the map is shown: the cross-fades after a
+ *     new radar series and after new weather (LIVE.fadeMs) advance with the snapshot's `nowMs`.
  *   - A `LiveSampler` (createSampler) for every frame: `precipAt`, `precipFrame`, `cloudsAt`, `driftAtHeight`. They do
  *     not allocate in steady state. `precipAt` and `cloudsAt` return objects OWNED BY THE SAMPLER and overwritten by
  *     the next call: read them at once, never keep them. `cloudsAt` works out the two whole hours around `tMs` once per
- *     hour (that allocates, once).
+ *     hour and sky (that allocates, once).
  *
  * Honest by construction: a part that is too old is null ("gone"); an old part is kept with a notice ("stale"); lift
  * and parking states older than their stale limit are shown as `unknown`, never as the last known `open`; radar rain
