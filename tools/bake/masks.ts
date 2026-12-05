@@ -7,6 +7,7 @@
  *
  * Painted shapes: piste lines widthM wide, piste areas their outline; nordic tracks 4 m; road_major 9 m; road_minor
  * 6.5 m; railways 4 m; river lines 14 m; lakes, river polygons and parking their outline (lib/sdf.ts paints them).
+ * The infrastructure union is closed per level: gaps between its shapes under 1.5 pixels fill (lib/sdf.ts closingRadiusM).
  * A tile gets a file iff any pixel, apron included, has a code in either channel; terrain/index.json's hasMask flags are rewritten
  * to match and stale mask files removed, so the bake runs again on a fresh pyramid. Writes tools/bake/reports/masks.json
  * and mask-classic.png (or, with GARMISCH_DATA_DIR=<dir>, into <dir> and <dir>/../reports).
@@ -27,7 +28,7 @@ import { selectInfrastructure, type InfraElement } from './features/paint';
 import { extractChoice, linesOf, readExtract, ringsOf, type OsmElement, type OsmQueryName } from './lib/osm';
 import { pointAt2 } from './features/common';
 import { EASE_M, riverRibbons, taperedCapsule, type RiverPolygon } from './features/riverWidth';
-import { MaskPainter, PAINT_ORDER, idReachM, type PaintShape, type Pt } from './lib/sdf';
+import { MaskPainter, PAINT_ORDER, closingRadiusM, idReachM, type PaintShape, type Pt } from './lib/sdf';
 import { DETAIL_AREAS, LOGIC } from './lib/world';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -387,6 +388,8 @@ export function bakeMasks(): void {
     // How far outside a shape of each kind pixels carry its id, and where the app paints it (formats.ts), per level.
     idReachM: Object.fromEntries(PAINT_ORDER.map((k) => [k, [0, 1, 2].map((l) => r2(idReachM(k, levelSpacing(l))))])),
     paintThresholdM: Object.fromEntries(PAINT_ORDER.map((k) => [k, [0, 1, 2].map((l) => r2(paintThresholdM(k, levelSpacing(l))))])),
+    // The infrastructure union is closed per level with a disc of this radius: gaps under twice it fill (lib/sdf.ts).
+    infraClosingRadiusM: [0, 1, 2].map((l) => r2(closingRadiusM(levelSpacing(l)))),
     // Snow: the paint table's entries (mask snowId); infrastructure: the elements painted, by kind (mask infraKind).
     paint: { entries: features.paint.length, byKind: kinds, infrastructureElements: infraKinds, infraKindCodes: INFRA_KINDS },
     unionEdgeSegments: { snow: snowEdges, infrastructure: infraEdges },

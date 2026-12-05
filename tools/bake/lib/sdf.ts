@@ -7,13 +7,15 @@
  * The two layers, snow (piste, nordic) and infrastructure (everything else), each get the signed distance to the
  * edge of the union of their shapes: an edge of one shape that lies inside another is no edge, so overlapping and
  * touching shapes make one surface without seams. Ribbons enter the union as polygons whose round ends have chords
- * at most CHORD_SAG_M inside the true circle.
+ * at most CHORD_SAG_M inside the true circle. The infrastructure union is then closed at each level (closingRadiusM):
+ * gaps between its shapes narrower than CLOSE_GAP_PX pixels are filled, and a shape alone keeps its exact distances.
  *
  * Each layer has its own code at a pixel, assigned independently (formats.ts): snow stores the paint id of the snow entry
  * on top, infrastructure the INFRA_KINDS code of the kind on top. Within a layer the candidates are the shapes the drawing
  * rule (paintThresholdM) paints at the pixel centre, or if none, those whose own signed distance there exceeds
  * −idReachM(kind) (so every fragment the drawing rule paints finds a code at its nearest pixel); of them first the kind
- * (PAINT_ORDER), then the largest signed distance (deepest inside), then the lowest code. Distances are exact, brute
+ * (PAINT_ORDER), then the largest signed distance (deepest inside), then the lowest code. Where the closing raised an
+ * infrastructure pixel, its shapes reach that much further (so fragments in a filled gap find a code). Distances are exact, brute
  * force over the edges within SDF_RANGE_M of a pixel. Speckle is then removed per layer: a pixel whose code none of its
  * eight neighbours shares takes the candidate its neighbours carry most, which may be of another kind of the same layer
  * (but a code drawn at the pixel centre only gives way to one the rule also draws there; see Candidates.resolve). Pistes mapped
@@ -42,6 +44,14 @@ export function idReachM(kind: PaintKind, pixelM: number): number {
 const MAX_SNOW_CODE = 4095;
 /** Largest gap between a ribbon's polygon and its true round end. */
 export const CHORD_SAG_M = 0.02;
+/**
+ * Gaps in the infrastructure union narrower than this many pixels of a level are closed at that level (a morphological
+ * closing with a disc of radius CLOSE_GAP_PX / 2 pixels): bilinear sampling cannot hold a negative ridge thinner than
+ * a pixel, and the app would draw it as specks.
+ */
+export const CLOSE_GAP_PX = 1.5;
+/** The closing radius at a level of pixel size s, in metres. */
+export const closingRadiusM = (pixelM: number): number => (CLOSE_GAP_PX / 2) * pixelM;
 
 export interface PaintShape {
   id: number;
@@ -271,6 +281,8 @@ function unionEdge(polys: Poly[]): Float64Array {
 interface Feature { id: number; kind: PaintKind; channel: 0 | 1; value: number; rank: number; area: boolean; r: number; segs: Float64Array; poly: Poly | null;
   x0: number; z0: number; x1: number; z1: number }
 interface Layer { polys: Poly[]; edge: Float64Array; edgeBuckets: Buckets; seen: Int32Array }
+/** The edge of the infrastructure union grown by a closing radius (its dilation), for one pixel size. */
+interface Dilation { rho: number; edge: Float64Array; edgeBuckets: Buckets; seen: Int32Array }
 
 const N = MASK_SAMPLES;
 /** Passes of the speckle cleanup; each looks two pixels further beyond the mask, so that aprons still equal their neighbours. */
@@ -289,6 +301,10 @@ export class MaskPainter {
   private readonly featureBuckets = new Buckets(BUCKET_M * 4);
   private readonly featureSeen: Int32Array;
   private readonly layers: Layer[];
+  /** What the infrastructure union is made of, for its dilations: area polygons, and ribbon segments [ax, az, bx, bz, r]. */
+  private readonly infraAreas: Poly[] = [];
+  private readonly infraSegs: number[] = [];
+  private readonly dilations = new Map<number, Dilation>();
   private stamp = 0;
   /** Core pixels whose snow id resp. infrastructure kind the last paint() changed to remove single-pixel speckle. */
   cleaned = 0;
@@ -306,6 +322,7 @@ export class MaskPainter {
         const poly = polyOf(s.rings);
         if (!poly) continue;
         polys[layer].push(poly);
+        if (layer === 1) this.infraAreas.push(poly);
         const segs: number[] = [];
         for (const r of poly.rings) for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) segs.push(r[j], r[j + 1], r[i], r[i + 1]);
         this.features.push({ id: s.id, kind: s.kind, channel: layer, value, rank, area: true, r: 0, segs: Float64Array.from(segs), poly, x0: poly.x0, z0: poly.z0, x1: poly.x1, z1: poly.z1 });
@@ -321,6 +338,7 @@ export class MaskPainter {
         let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
         for (let i = 0; i < segs.length; i += 4) {
           polys[layer].push(capsule(segs[i], segs[i + 1], segs[i + 2], segs[i + 3], r));
+          if (layer === 1) this.infraSegs.push(segs[i], segs[i + 1], segs[i + 2], segs[i + 3], r);
           x0 = Math.min(x0, segs[i], segs[i + 2]); x1 = Math.max(x1, segs[i], segs[i + 2]);
           z0 = Math.min(z0, segs[i + 1], segs[i + 3]); z1 = Math.max(z1, segs[i + 1], segs[i + 3]);
         }
@@ -340,6 +358,32 @@ export class MaskPainter {
     });
   }
 
+  /**
+   * The infrastructure union dilated by the closing radius of pixel size s (each area with a capsule of that radius
+   * round every edge, each ribbon segment with its radius grown by it), as union-edge segments; built once per size.
+   */
+  private dilation(s: number): Dilation {
+    let d = this.dilations.get(s);
+    if (!d) {
+      const rho = closingRadiusM(s);
+      const polys: Poly[] = [];
+      for (const a of this.infraAreas) {
+        polys.push(a);
+        for (const r of a.rings) for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) polys.push(capsule(r[j], r[j + 1], r[i], r[i + 1], rho));
+      }
+      const g = this.infraSegs;
+      for (let i = 0; i < g.length; i += 5) polys.push(capsule(g[i], g[i + 1], g[i + 2], g[i + 3], g[i + 4] + rho));
+      const edge = unionEdge(polys);
+      const edgeBuckets = new Buckets(BUCKET_M);
+      for (let i = 0; i < edge.length; i += 4) {
+        edgeBuckets.add(i / 4, Math.min(edge[i], edge[i + 2]), Math.min(edge[i + 1], edge[i + 3]), Math.max(edge[i], edge[i + 2]), Math.max(edge[i + 1], edge[i + 3]));
+      }
+      d = { rho, edge, edgeBuckets, seen: new Int32Array(edge.length / 4).fill(-1) };
+      this.dilations.set(s, d);
+    }
+    return d;
+  }
+
   /** Number of union-edge segments per layer [snow, infrastructure]. */
   get edgeCounts(): [number, number] {
     return [this.layers[0].edge.length / 4, this.layers[1].edge.length / 4];
@@ -353,10 +397,10 @@ export class MaskPainter {
   paint(x0: number, z0: number, s: number, cover?: (c: number, r: number, id: number, sd: number) => void): Uint8Array {
     const out = new Uint8Array(N * N * 4);
 
-    // Signed distance to the edge of each layer's union.
-    this.layers.forEach((layer, li) => {
-      const g = MASK_GRID;
-      const R = SDF_RANGE_M;
+    // Signed distance to the edge of each layer's union (snow on the mask's pixels; infrastructure on the code grid,
+    // which the closing below needs).
+    const R = SDF_RANGE_M;
+    const unionSdf = (layer: Layer, g: Grid): Float64Array => {
       const ext = extent(g, x0, z0, s, R);
       const d2 = new Float64Array(g.w * g.w).fill(Infinity);
       for (const k of layer.edgeBuckets.query(ext.x0, ext.z0, ext.x1, ext.z1, layer.seen, this.stamp++)) {
@@ -369,11 +413,37 @@ export class MaskPainter {
         if (poly.x1 < box.x0 || poly.x0 > box.x1 || poly.z1 < box.z0 || poly.z0 > box.z1) continue;
         fill(g, inside, poly, x0, z0, s, null);
       }
-      for (let i = 0; i < N * N; i++) {
-        const d = Math.sqrt(d2[i]);
-        out[4 * i + 2 + li] = sdfByte(inside[i] ? d : -d);
-      }
-    });
+      const sd = new Float64Array(g.w * g.w);
+      for (let i = 0; i < sd.length; i++) sd[i] = inside[i] ? Math.sqrt(d2[i]) : -Math.sqrt(d2[i]);
+      return sd;
+    };
+    const snowSd = unionSdf(this.layers[0], MASK_GRID);
+    for (let i = 0; i < N * N; i++) out[4 * i + 2] = sdfByte(snowSd[i]);
+
+    // Infrastructure: the union closed with a disc of radius rho (closingRadiusM). With U the union and D its dilation
+    // by rho, the closing C is the set of points farther than rho from outside D, so inside D its signed distance is
+    // dist(p, edge of D) − rho (exact inside C; outside C an upper bound, exact along the normals of the filled arcs);
+    // outside D (U's distance −rho or less) it is U's own: no point of C lies nearer there than U. A shape alone is
+    // thus unchanged (its dilation's edge lies rho further out), and only gaps under 2 rho fill.
+    const gI = ID_GRID;
+    const PI = gI.w * gI.w;
+    const infraU = unionSdf(this.layers[1], gI);
+    const dil = this.dilation(s);
+    const rho = dil.rho;
+    const dExt = extent(gI, x0, z0, s, R + rho);
+    const dD2 = new Float64Array(PI).fill(Infinity);
+    for (const k of dil.edgeBuckets.query(dExt.x0, dExt.z0, dExt.x1, dExt.z1, dil.seen, this.stamp++)) {
+      const e = dil.edge;
+      splat(gI, dD2, e[4 * k], e[4 * k + 1], e[4 * k + 2], e[4 * k + 3], R + rho, x0, z0, s, null);
+    }
+    const infraC = new Float64Array(PI);
+    // C contains U, so its distance is never below U's; the max keeps the dilation's chords (CHORD_SAG_M) from lowering it.
+    for (let i = 0; i < PI; i++) infraC[i] = infraU[i] > -rho ? Math.max(infraU[i], Math.sqrt(dD2[i]) - rho) : infraU[i];
+    for (let r = -1; r <= N - 2; r++) {
+      for (let c = -1; c <= N - 2; c++) out[4 * ((r + 1) * N + c + 1) + 3] = sdfByte(infraC[(r + gI.o) * gI.w + c + gI.o]);
+    }
+    /** How far the closing raised a pixel of the code grid (at most rho counts): the extra reach of infrastructure codes there. */
+    const lift = (i: number): number => (infraC[i] > infraU[i] ? Math.min(rho, infraC[i] - infraU[i]) : 0);
 
     // The codes, one per channel (snow: the paint id; infrastructure: the kind's INFRA_KINDS code), assigned independently:
     // among the shapes of the channel the drawing rule paints at the pixel centre if any, else those reaching it, the kind
@@ -382,14 +452,14 @@ export class MaskPainter {
     const P = g.w * g.w;
     const channels = [new Candidates(P), new Candidates(P)];
     const reachOf = PAINT_ORDER.map((k) => idReachM(k, s));   // by rank
-    const maxReach = Math.max(...reachOf);
+    const maxReach = Math.max(...reachOf) + rho;
     const thresholdOf = PAINT_ORDER.map((k) => paintThresholdM(k, s));   // by rank
     const d2 = new Float64Array(P);
     const inside = new Uint8Array(P);
     const ext = extent(g, x0, z0, s, maxReach);
     for (const fi of this.featureBuckets.query(ext.x0, ext.z0, ext.x1, ext.z1, this.featureSeen, this.stamp++)) {
       const f = this.features[fi];
-      const reach = reachOf[f.rank];
+      const reach = reachOf[f.rank] + (f.channel === 1 ? rho : 0);   // infrastructure: up to rho more where the closing filled
       const ch = channels[f.channel];
       // The window of pixels the feature may reach.
       const win = {
@@ -410,7 +480,7 @@ export class MaskPainter {
           const d = Math.sqrt(d2[i]);
           let sd = f.area ? (inside[i] ? d : -d) : f.r - d;
           if (sd > SDF_RANGE_M) sd = SDF_RANGE_M;
-          if (!(sd > -reach)) continue;
+          if (!(sd > -(reachOf[f.rank] + (f.channel === 1 ? lift(i) : 0)))) continue;
           if (f.channel === 0 && sd > 0 && cover && c >= -1 && c <= N - 2 && r >= -1 && r <= N - 2) cover(c, r, f.id, sd);
           // Paint drawn at the pixel centre (above the drawing threshold) before paint that only reaches it, then kind order.
           ch.add(i, f.value, sd, (sd > thresholdOf[f.rank] ? 0 : PAINT_ORDER.length) + f.rank);

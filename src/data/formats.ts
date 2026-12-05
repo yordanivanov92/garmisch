@@ -42,7 +42,9 @@ export interface DetailArea { name: DetailAreaName; l2: [number, number, number,
 //   c, r ∈ [−1, 256], at index (r+1)*MASK_SAMPLES + (c+1), is the square of side s = levelSpacing(level) centred at
 //   x = x0 + (c + 0.5)*s, z likewise (x0, z0 = the tile's north-west corner). Bytes [b0, b1, sdfSnow, sdfInfra];
 //   sdf = clamp(round(d / SDF_UNIT) + SDF_ZERO, 0, 255), d = signed distance in metres from the pixel centre to the edge of the
-//   union of snow paint (kinds piste, nordic) resp. infrastructure paint (INFRA_KINDS), positive inside.
+//   union of snow paint (kinds piste, nordic) resp. infrastructure paint (INFRA_KINDS), positive inside. The
+//   infrastructure union is first closed per level (a disc of radius 0.75*s), so gaps between its shapes narrower than
+//   1.5 pixels of that level are inside (sdfInfra > 0 across them) and nothing else grows.
 //   Each channel has its own code in b0, b1, assigned independently (snow never displaces an infrastructure code, nor the
 //   reverse): snowId = maskSnowId(b0, b1), an index into MapFeatures.paint (0 = none), is the snow entry on top at the
 //   pixel (pistes over nordic tracks, paint the rule draws at the pixel centre over paint that only reaches it, then the

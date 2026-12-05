@@ -153,8 +153,9 @@ describe('painting a tile', () => {
     expect(at(220, 200)[1]).toBe(RAILWAY);               // railway over the lake
     expect(at(260, 250)).toEqual([0, LAKE, 0, 255]);     // 40 m from the lake's shore
     expect(at(290, 250)).toEqual([0, LAKE, 0, sdfByte(10)]);
-    // The railway's edges inside the lake are not edges of the infrastructure union.
-    expect(at(225, 250)[3]).toBe(sdfByte(Math.min(225 - 205, 300 - 250)));
+    // The railway's edges inside the lake are not edges of the infrastructure union, and the 0.5 m gap between the
+    // major road (edge x = 204.5) and the lake (x = 205) is closed: the nearest edge is the road's far side.
+    expect(at(225, 250)[3]).toBe(sdfByte(Math.min(225 - 195.5, 300 - 250)));
   });
 
   test('a loipe beside a road keeps its snow id on the pixels the road is drawn on', () => {
@@ -213,5 +214,78 @@ describe('painting a tile', () => {
       }
     }
     expect(inside).toBeGreaterThan(50);
+  });
+});
+
+describe('closing gaps in the infrastructure union', () => {
+  const area = (id: number, kind: PaintShape['kind'], rings: Pt[][]): PaintShape => ({ id, kind, rings });
+  const ribbon = (id: number, kind: PaintShape['kind'], line: Pt[], widthM: number): PaintShape => ({ id, kind, lines: [line], halfWidth: widthM / 2 });
+  /** Metres of a sdf byte. */
+  const metres = (b: number) => (b - SDF_ZERO) * SDF_UNIT;
+  /** Where the bilinear sdf along row r crosses zero between pixels c and c + 1 (pixel centres at x0 + (c + 0.5) s). */
+  const crossing = (m: Uint8Array, c: number, r: number, x0: number, s: number) => {
+    const a = metres(pixel(m, c, r)[3]), b = metres(pixel(m, c + 1, r)[3]);
+    return x0 + (c + 0.5) * s + (s * a) / (a - b);
+  };
+
+  test('two parallel bars 0.8 px apart: no negative sample between them', () => {
+    // Level 2 (5 m pixels): car parks x ∈ [0, 100.5] and [104.5, 300]; pixel 20 is centred at x = 102.5, in the gap.
+    const m = new MaskPainter([area(1, 'parking', [square(0, 0, 100.5, 400)]), area(2, 'parking', [square(104.5, 0, 300, 400)])]).paint(0, 0, S);
+    for (let r = 5; r < 75; r++) {
+      for (let c = 15; c < 26; c++) expect(metres(pixel(m, c, r)[3]), `pixel (${c}, ${r})`).toBeGreaterThan(0);
+      expect(pixel(m, 20, r)[1], `row ${r}`).toBe(PARKING);
+    }
+  });
+
+  test('two parallel bars 2.5 px apart: the gap stays, at its true width within half a pixel', () => {
+    for (const s of [5, 10, 20]) {
+      const gap = 2.5 * s;
+      const m = new MaskPainter([area(1, 'parking', [square(-500, 0, 100, 4000)]), area(2, 'parking', [square(100 + gap, 0, 2000, 4000)])]).paint(0, 0, s);
+      const r = Math.round(1000 / s);
+      // The pixels in the gap keep their exact distances (to the nearer bar).
+      for (let c = 0; c < 256; c++) {
+        const x = (c + 0.5) * s;
+        if (x <= 100 || x >= 100 + gap) continue;
+        expect(metres(pixel(m, c, r)[3]), `s ${s}, pixel ${c}`).toBeCloseTo(-Math.min(x - 100, 100 + gap - x), 1);
+      }
+      const left = Math.floor(100 / s - 0.5), right = Math.floor((100 + gap) / s - 0.5);
+      const width = crossing(m, right, r, 0, s) - crossing(m, left, r, 0, s);
+      expect(Math.abs(width - gap), `s ${s}`).toBeLessThanOrEqual(s / 2);
+    }
+  });
+
+  test('an isolated bar and road keep their edges (moved by less than 0.1 px)', () => {
+    for (const s of [5, 10, 20]) {
+      const bar = new MaskPainter([area(1, 'parking', [square(103.3, -100, 403.3, 5000)])]).paint(0, 0, s);
+      const road = new MaskPainter([ribbon(2, 'road_minor', [P(-100, 251.7), P(5000, 251.7)], 6.5)]).paint(0, 0, s);
+      const r = Math.round(1000 / s);
+      for (let c = 0; c < 256; c++) {
+        const x = (c + 0.5) * s;
+        // Every sample is the exact distance to the bar (to the byte).
+        expect(pixel(bar, c, r)[3], `s ${s}, bar pixel ${c}`).toBe(sdfByte(Math.min(x - 103.3, 403.3 - x)));
+        const z = (c + 0.5) * s;
+        expect(pixel(road, r, c)[3], `s ${s}, road pixel ${c}`).toBe(sdfByte(3.25 - Math.abs(z - 251.7)));
+      }
+      const c0 = Math.floor(103.3 / s - 0.5);
+      expect(Math.abs(crossing(bar, c0, r, 0, s) - 103.3), `s ${s}`).toBeLessThan(0.1 * s);
+    }
+  });
+
+  test('a concave corner is filled no further than the closing radius implies', () => {
+    // An L of two car parks at level 0 (20 m pixels, closing radius 15 m); its concave corner at (100, 100) opens to
+    // +x, +z. The closing fills the corner up to the arc of radius 15 m about c = (115, 115): on the diagonal up to
+    // 15(√2 − 1) = 6.2 m from the corner. Tile origin (−8, −8): pixel (5, 5) is centred at (102, 102), 2.83 m out on
+    // the diagonal; pixel (6, 6) at (122, 122), 22 m from the L.
+    const L = [area(1, 'parking', [square(-1000, -1000, 200, 100)]), area(2, 'parking', [square(-1000, -1000, 100, 200)])];
+    const m = new MaskPainter(L).paint(-8, -8, 20);
+    const rho = 15;
+    expect(metres(pixel(m, 5, 5)[3])).toBeCloseTo(rho * Math.SQRT2 - Math.hypot(2, 2) - rho, 0);   // filled: +3.4 m
+    expect(pixel(m, 5, 5)[1]).toBe(PARKING);
+    expect(pixel(m, 6, 6)[3]).toBe(sdfByte(-22));                                                  // beyond: untouched
+    // At level 2 (closing radius 3.75 m), pixel (20, 20) centred at (102.5, 102.5) lies 3.54 m out on the diagonal,
+    // beyond 15(√2 − 1)/4 = 1.55 m: not filled; its distance is to the arc about (103.75, 103.75): −(3.75 − 1.77) m.
+    const fine = new MaskPainter(L).paint(0, 0, S);
+    expect(metres(pixel(fine, 20, 20)[3])).toBeCloseTo(-(3.75 - Math.hypot(1.25, 1.25)), 0);
+    expect(metres(pixel(fine, 21, 21)[3])).toBeCloseTo(-7.5, 1);
   });
 });

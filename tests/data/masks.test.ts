@@ -834,6 +834,85 @@ describe('ground-paint masks', () => {
     expect(odd.slice(0, 20), `${odd.length} pixels of a look no neighbour shares`).toEqual([]);
   });
 
+  test('no infrastructure gap thinner than 1.5 pixels stays open', () => {
+    // At every level the infrastructure union is closed (a disc of radius rho = 0.75 px) before distances are taken, so
+    // a gap narrower than 1.5 px is inside. Candidates: pixels outside the paint with paint on both sides of them within
+    // 1.5 px (horizontally, vertically or diagonally), which the app would draw as a hole or a speck. That count is not
+    // zero by the rule: a gap 1.5 to 2.8 px wide (2√2 on a diagonal) stays open and still has such pixels, and so does the
+    // neck between a round end and an edge, beside whose narrowest point a disc of radius rho still fits. So each
+    // candidate is checked against the shapes themselves: it must lie in a disc of radius rho clear of every
+    // infrastructure shape (the closing's own definition of outside), searched on a grid of disc centres of step rho/16
+    // within rho of the pixel centre, each at most that step nearer to a shape than rho.
+    const DIRS = [[1, 0], [0, 1], [1, 1], [1, -1]];
+    // Every infrastructure shape as segments with a radius (area edges 0, ribbons their half width); areas also whole.
+    const shapes = paintShapes(features(), infrastructure()).filter((sh) => !SNOW.includes(sh.kind));
+    const segs: number[] = [];
+    for (const sh of shapes) {
+      const lines = sh.rings ? sh.rings.map((r) => [...r, r[0]]) : sh.lines!;
+      for (const l of lines) for (let i = 0; i + 1 < l.length; i++) segs.push(l[i].x, l[i].z, l[i + 1].x, l[i + 1].z, sh.rings ? 0 : sh.halfWidth!);
+    }
+    const areas = shapes.filter((sh) => sh.rings).map((sh) => {
+      const pts = sh.rings!.flat();
+      return { sh, x0: Math.min(...pts.map((q) => q.x)), x1: Math.max(...pts.map((q) => q.x)), z0: Math.min(...pts.map((q) => q.z)), z1: Math.max(...pts.map((q) => q.z)) };
+    });
+    const CELL = 100;
+    const grid = new Map<string, number[]>();
+    for (let k = 0; k < segs.length; k += 5) {
+      const pad = segs[k + 4];
+      for (let gx = Math.floor((Math.min(segs[k], segs[k + 2]) - pad) / CELL); gx <= Math.floor((Math.max(segs[k], segs[k + 2]) + pad) / CELL); gx++) {
+        for (let gz = Math.floor((Math.min(segs[k + 1], segs[k + 3]) - pad) / CELL); gz <= Math.floor((Math.max(segs[k + 1], segs[k + 3]) + pad) / CELL); gz++) {
+          const key = `${gx},${gz}`;
+          if (!grid.has(key)) grid.set(key, []);
+          grid.get(key)!.push(k);
+        }
+      }
+    }
+    const segDist = (x: number, z: number, k: number): number => {
+      const ax = segs[k], az = segs[k + 1], dx = segs[k + 2] - ax, dz = segs[k + 3] - az;
+      const L = dx * dx + dz * dz;
+      const t = L > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / L)) : 0;
+      return Math.hypot(x - ax - t * dx, z - az - t * dz) - segs[k + 4];
+    };
+    /** Is the pixel centre (x, z) in a disc of radius rho that no infrastructure shape enters (up to the search step)? */
+    const open = (x: number, z: number, rho: number): boolean => {
+      if (areas.some((a) => x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1 && polygonDistance({ x, z }, a.sh.rings![0], a.sh.rings!.slice(1)) > 0)) return false;
+      const reach = 2 * rho + 8;   // a disc centre lies within rho of (x, z); widest ribbon half width 7 m
+      const near = new Set<number>();
+      for (let gx = Math.floor((x - reach) / CELL); gx <= Math.floor((x + reach) / CELL); gx++) {
+        for (let gz = Math.floor((z - reach) / CELL); gz <= Math.floor((z + reach) / CELL); gz++) for (const k of grid.get(`${gx},${gz}`) ?? []) near.add(k);
+      }
+      const ks = [...near].filter((k) => segDist(x, z, k) < 2 * rho);
+      const h = rho / 16;
+      for (let a = -16; a <= 16; a++) {
+        for (let b = -16; b <= 16; b++) {
+          if (a * a + b * b > 256) continue;
+          const qx = x + a * h, qz = z + b * h;
+          if (ks.every((k) => segDist(qx, qz, k) >= rho - h)) return true;
+        }
+      }
+      return false;
+    };
+    const hits = [0, 0, 0];
+    const closedButOpen: string[] = [];
+    for (const [level, tx, tz, , , hasMask] of index().tiles) {
+      if (!hasMask || level >= MASK_LEVELS) continue;
+      const m = mask(level, tx, tz)!;
+      const s = levelSpacing(level);
+      for (let r = 0; r < TILE_CELLS; r++) {
+        for (let c = 0; c < TILE_CELLS; c++) {
+          const k = offset(c, r);
+          if (m[k + 3] >= SDF_ZERO) continue;
+          if (!DIRS.some(([dc, dr]) => m[offset(c + dc, r + dr) + 3] > SDF_ZERO && m[offset(c - dc, r - dr) + 3] > SDF_ZERO)) continue;
+          hits[level]++;
+          const x = -HALF_W + tx * tileSize(level) + (c + 0.5) * s;
+          const z = -HALF_H + tz * tileSize(level) + (r + 0.5) * s;
+          if (!open(x, z, 0.75 * s)) closedButOpen.push(`level ${level} ${tx}_${tz} (${c}, ${r}) at (${x}, ${z}): sdfInfra ${m[k + 3]}`);
+        }
+      }
+    }
+    expect(closedButOpen.slice(0, 20), `${closedButOpen.length} of ${hits.join(' / ')} candidates (levels 0 / 1 / 2) lie in no clear disc`).toEqual([]);
+  });
+
   test('size', () => {
     let bytes = 0;
     for (const [level, tx, tz, , , hasMask] of index().tiles) if (hasMask) bytes += statSync(maskPath(level, tx, tz)).size;
