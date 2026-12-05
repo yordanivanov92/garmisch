@@ -84,6 +84,11 @@ export function lonLatToWorld(lonDeg: number, latDeg: number): { x: number; z: n
   return { x: u.e - WORLD_E, z: WORLD_N - u.n };
 }
 
+/** UTM 32N easting and northing (m) to world metres (x east, z south). */
+export function utmToWorld(e: number, n: number): { x: number; z: number } {
+  return { x: e - WORLD_E, z: WORLD_N - n };
+}
+
 /** World metres to lon/lat in degrees. */
 export function worldToLonLat(x: number, z: number): { lonDeg: number; latDeg: number } {
   return fromUtm(x + WORLD_E, WORLD_N - z);
