@@ -12,8 +12,9 @@
  *                                follows from the frozen data; nothing reads the clock.
  *
  * Options (bake): --map <dir> (default public/data), --sources <dir> (default tools/bake/sources/snow), --out <dir>
- * (default <map>/snow), --report <file> (default tools/bake/reports/snow.json when baking the default map; none
- * otherwise), --picture <file.png> (the start frame drawn white over a hillshade, pistes outlined; none by default).
+ * (default <map>/snow; named snow, and empty or holding an earlier bake's start.json), --report <file> (default
+ * tools/bake/reports/snow.json when baking the default map; none otherwise), --picture <file.png> (the start frame drawn
+ * white over a hillshade, pistes outlined; none by default).
  * Option (freeze): --sources <dir>.
  * A third command, `cut --from <iso> --forecast-hours <n> --sources <dir> --out <dir>`, cuts frozen sources to a
  * shorter window (the fixture's sources in tests/fixtures/snow/start were cut from a real freeze this way).
@@ -31,7 +32,8 @@ import {
   MASK_SAMPLES, SDF_ZERO, TILE_CELLS, levelSpacing, maskSnowId, tileSize, type MapFeatures, type MapMeta,
 } from '../../src/data/formats';
 import {
-  DataError, fetchMaskTile, loadCore, loadFeatures, loadLandcover, type Fetcher, type SnowStartMeta, type StartRows,
+  DataError, checkSnowStartMeta, fetchMaskTile, loadCore, loadFeatures, loadLandcover, type Fetcher, type SnowStartMeta,
+  type StartRows,
 } from '../../src/data/load';
 import { coverShare } from '../../src/snow/cover';
 import { SnowEngine, type SnowFields, type SnowStatus } from '../../src/snow/engine';
@@ -252,19 +254,45 @@ async function stationReadings(id: string, bytes: Uint8Array): Promise<Reading[]
   return STATIONS[id].kind === 'daily' ? parseDailyZip(bytes, id) : parsePoiCsv(new TextDecoder('latin1').decode(bytes), id);
 }
 
+/** An index file this tool writes into a directory it owns, recognised by its content, not its name alone. */
+interface OwnIndex { file: string; check: (path: string, value: unknown) => unknown }
+const SOURCES_INDEX: OwnIndex = { file: MANIFEST, check: (path, v) => checkSourcesFormat(path, v) };
+const START_INDEX: OwnIndex = { file: 'start.json', check: checkSnowStartMeta };
+
+function checkSourcesFormat(path: string, v: unknown): void {
+  const format = v !== null && typeof v === 'object' ? (v as { format?: unknown }).format : undefined;
+  if (format !== 'garmisch-snow-sources-1') throw new DataError(`${path}: format is ${JSON.stringify(format)}, not garmisch-snow-sources-1`);
+}
+
+/** Whether `dir` holds `own.file` and it parses as this tool's own (unreadable or other content: no). */
+function holdsOwnIndex(dir: string, own: OwnIndex): boolean {
+  const path = join(dir, own.file);
+  try {
+    own.check(path, JSON.parse(readFileSync(path, 'utf8')));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Throws unless the tool may clear `dir`: it does not exist, is empty, is named `snow`, or holds `ownFile`, the file
- * the tool itself writes there. So `--out public/data` or `--sources src` refuses instead of wiping what is there.
+ * Throws unless the tool may clear `dir`: it does not exist yet, is empty, or already holds the tool's own index file
+ * (snow output: a start.json that load.ts accepts; frozen sources: a manifest.json of format garmisch-snow-sources-1),
+ * judged by its content, so another tool's manifest.json or a broken one refuses. With `name`, `dir` must also be named
+ * so, whatever it holds: the snow output must be a directory named snow. So `--out public/data`, `--out src/snow`,
+ * `--sources src` or `--sources tools/bake/sources/osm` refuses instead of wiping what is there.
  */
-export function checkClearable(dir: string, ownFile: string): void {
-  if (!existsSync(dir) || basename(dir) === 'snow' || existsSync(join(dir, ownFile))) return;
-  if (readdirSync(dir).length === 0) return;
-  throw new Error(`snow bake: refusing to clear ${dir}: it is not empty, not named "snow" and holds no ${ownFile}`);
+export function checkClearable(dir: string, own: OwnIndex, name: string | null = null): void {
+  if (name !== null && basename(dir) !== name) {
+    throw new Error(`snow bake: refusing to write ${dir}: the directory must be named "${name}"`);
+  }
+  if (!existsSync(dir) || readdirSync(dir).length === 0 || holdsOwnIndex(dir, own)) return;
+  throw new Error(`snow bake: refusing to clear ${dir}: it is not empty and holds no ${own.file} of this tool`);
 }
 
 /** Writes `files` into `dir` (each through a .part file and a rename), removes other frozen files, then the manifest. */
 function writeSources(dir: string, files: Map<string, Uint8Array | string>, manifest: SourceManifest): void {
-  checkClearable(dir, MANIFEST);
+  checkClearable(dir, SOURCES_INDEX);
   mkdirSync(dir, { recursive: true });
   for (const [name, content] of files) {
     writeFileSync(join(dir, `${name}.part`), content);
@@ -325,9 +353,9 @@ export async function freezeSources(dir: string, now = new Date()): Promise<Sour
 function readManifest(dir: string): SourceManifest {
   const path = join(dir, MANIFEST);
   if (!existsSync(path)) throw new DataError(`${path}: no frozen snow sources here (run npm run bake:snow-freeze)`);
-  const m = JSON.parse(readFileSync(path, 'utf8')) as SourceManifest;
-  if (m.format !== 'garmisch-snow-sources-1') throw new DataError(`${path}: format is ${JSON.stringify(m.format)}`);
-  return m;
+  const m = JSON.parse(readFileSync(path, 'utf8')) as unknown;
+  checkSourcesFormat(path, m);
+  return m as SourceManifest;
 }
 
 /** A frozen file's bytes, checked against the manifest's size and SHA-256. */
@@ -551,7 +579,7 @@ export async function bakeSnow(mapDir: string, sourcesDir: string): Promise<Snow
 
 /** Replaces `outDir` with the bake's files (written beside it first, then swapped in); see checkClearable. */
 export function writeSnowDir(outDir: string, files: Record<string, Uint8Array>): void {
-  checkClearable(outDir, 'start.json');
+  checkClearable(outDir, START_INDEX, 'snow');
   const tmp = `${outDir}.tmp-${process.pid}`;
   rmSync(tmp, { recursive: true, force: true });
   for (const [rel, bytes] of Object.entries(files)) {

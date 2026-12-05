@@ -20,7 +20,7 @@ import { deflateSync } from 'node:zlib';
 import type { CameraState } from '../../src/camera/mapCamera';
 import {
   CABLE_SAG, CHUNK_SIZE, INFRA_KINDS, MASK_LEVELS, MASK_SAMPLES, SDF_UNIT, SDF_ZERO, TERRAIN_LEVELS, TILE_CELLS, TILE_SAMPLES,
-  levelSpacing, paintThresholdM, tileKey, tileSize,
+  levelSpacing, maskInfraKind, maskSnowId, paintThresholdM, tileKey, tileSize,
   type Attribution, type BuildingIndex, type CarPark, type Difficulty, type Lift, type LiftType, type MapFeatures,
   type MapMeta, type NordicTrack, type PaintEntry, type PaintKind, type Peak, type Piste, type PisteSegment, type Place,
   type Poi, type Station, type Support, type TerrainIndex, type TerrainTileEntry, type TreeIndex, type WaterLabel,
@@ -659,7 +659,9 @@ export function makeFixtureMap(dir: string = resolve(ROOT, FIXTURE.dir)): void {
             const from = ((tz * TILE_CELLS + r + 1) * stride + tx * TILE_CELLS) * 4;
             out.set(m.bytes.subarray(from, from + MASK_SAMPLES * 4), (r + 1) * MASK_SAMPLES * 4);
           }
-          for (let p = 0; p < out.length && !hasMask; p += 4) if (out[p] | out[p + 1]) hasMask = 1;
+          for (let p = 0; p < out.length && !hasMask; p += 4) {
+            if (maskSnowId(out[p], out[p + 1]) !== 0 || maskInfraKind(out[p + 1]) !== 0) hasMask = 1;
+          }
           if (hasMask) write(`terrain/${level}/${tileKey(tx, tz)}.mask.zl`, deflateSync(out, { level: 9 }));
         }
         tiles.push([level, tx, tz, lo, hi, hasMask]);
@@ -740,7 +742,8 @@ export function makeFixtureMap(dir: string = resolve(ROOT, FIXTURE.dir)): void {
     const r = clamp(Math.floor((z + HALF) / 5), 0, mask2.n - 1);
     const k = ((r + 1) * (mask2.n + 2) + c + 1) * 4;
     const px = mask2.bytes;
-    if (px[k] | px[k + 1] || px[k + 2] > sdfLimit || px[k + 3] > sdfLimit) return false;
+    if (maskSnowId(px[k], px[k + 1]) !== 0 || maskInfraKind(px[k + 1]) !== 0) return false;
+    if (px[k + 2] > sdfLimit || px[k + 3] > sdfLimit) return false;
     if (ground.slopeDeg(x, z) >= 35) return false;
     if (insideHouse(x, z, 3)) return false;
     if (liftLines.some((line) => polylineDistance(x, z, line) < 12)) return false;
