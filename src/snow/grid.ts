@@ -6,7 +6,7 @@
  * Snow cell (c, r) covers SNOW_CELL × SNOW_CELL logic cells; like the logic grid it is row-major from the north-west and
  * spans x ∈ [c·cell − w·cell/2, +cell), z likewise (x east, z south, north is −z).
  */
-import { MASK_SAMPLES, TILE_CELLS, levelSpacing, tileSize, type MapFeatures, type MapMeta } from '../data/formats';
+import { MASK_SAMPLES, SDF_ZERO, TILE_CELLS, levelSpacing, tileSize, type MapFeatures, type MapMeta } from '../data/formats';
 import { DataError } from '../data/load';
 import { P } from './params';
 
@@ -14,6 +14,8 @@ import { P } from './params';
 export const SNOW_CELL = 4;
 /** Horizon directions, k·22.5° clockwise from north. */
 export const SECTORS = 16;
+/** Cell size (m) of a weather station's site (flatPoint): one snow cell of the real map, whose logic cells are 10 m. */
+export const STATION_CELL_M = SNOW_CELL * 10;
 
 export interface SnowGrid {
   w: number; h: number;
@@ -33,7 +35,7 @@ export interface SnowGrid {
   piste: Float32Array;
   /** Share of the cell that is piste with snowmaking, 0..1. */
   snowmaking: Float32Array;
-  /** Share of the sky seen, 0..1. */
+  /** Share of the sky seen, 0..1: the mean over sectors of cos²(horizon). */
   skyView: Float32Array;
   /** w·h·SECTORS (cell-major): elevation angle of the horizon in each direction, radians ≥ 0. */
   horizon: Float32Array;
@@ -176,20 +178,25 @@ function searchHorizons(g: SnowGrid): void {
   }
 }
 
-/** Sky view: the mean over sectors of cos²(horizon), × (1 + cos(slope)) / 2 for the slope's own tilt. */
+/**
+ * Sky view: the mean over sectors of cos²(horizon). The horizons already hold the slope's own tilt (the ground rising
+ * uphill), so a 30° plane gets (1 + cos 30°)/2 from them alone.
+ */
 function computeSkyView(g: SnowGrid): void {
   const n = g.w * g.h;
   for (let i = 0; i < n; i++) {
     let sum = 0;
     for (let k = 0; k < SECTORS; k++) sum += Math.cos(g.horizon[i * SECTORS + k]) ** 2;
-    g.skyView[i] = (sum / SECTORS) * (1 + Math.cos(g.slope[i])) / 2;
+    g.skyView[i] = sum / SECTORS;
   }
 }
 
 /**
  * Piste and snowmaking share of every snow cell, counted over the level-2 mask's 5 m pixels (core pixels only): a pixel
- * counts as piste when its paint entry is of kind 'piste', and for snowmaking when the piste that entry's segment
- * ("seg:{index}") belongs to has snowmaking. `level2Mask` gives a level-2 mask tile, or null where none exists.
+ * counts as piste when it lies inside the snow paint (sdfSnow ≥ SDF_ZERO; the paint id alone also reaches up to 0.75
+ * pixel beyond an edge) and its paint entry is of kind 'piste'; for snowmaking when, in addition, the piste that entry's
+ * segment ("seg:{index}") belongs to has snowmaking. `level2Mask` gives a level-2 mask tile, or null where none exists.
+ * Throws DataError for a paint id or a piste entry's reference that the features do not hold.
  */
 export function pisteShares(meta: MapMeta, features: MapFeatures, level2Mask: (tx: number, tz: number) => Uint8Array | null):
   { pisteShare: Float32Array; snowmakingShare: Float32Array } {
@@ -205,7 +212,11 @@ export function pisteShares(meta: MapMeta, features: MapFeatures, level2Mask: (t
     if (entry.kind !== 'piste') return;
     const m = entry.ref === null ? null : /^seg:(\d+)$/.exec(entry.ref);
     const segment = m ? features.segments[Number(m[1])] : undefined;
-    flag[id] = segment && pisteById.get(segment.pisteId)?.snowmaking ? 2 : 1;
+    const piste = segment ? pisteById.get(segment.pisteId) : undefined;
+    if (!piste) {
+      throw new DataError(`features.json: piste paint entry ${id} refers to ${JSON.stringify(entry.ref)}, not a segment of a known piste`);
+    }
+    flag[id] = piste.snowmaking ? 2 : 1;
   });
 
   const pxW = w * per;
@@ -234,7 +245,7 @@ export function pisteShares(meta: MapMeta, features: MapFeatures, level2Mask: (t
             throw new DataError(`terrain/2/${tx}_${tz}.mask.zl: pixel (${c}, ${r}) has paint id ${id}, past ${flag.length} entries`);
           }
           const f = flag[id];
-          if (f === 0) continue;
+          if (f === 0 || mask[k + 2] < SDF_ZERO) continue;
           const i = rowBase + Math.floor(gc / per);
           piste[i]++;
           if (f === 2) snowmaking[i]++;
@@ -263,10 +274,14 @@ const HEADER = 32;
 const PER_CELL = 2 + 3 + 3 + SECTORS;
 const HALF_DEG = Math.PI / 360;
 
-/** The snow grid as shipped ('GSNW', version 1). */
+/** The snow grid as shipped ('GSNW', version 1); throws RangeError, naming the cell, for what unpack would refuse. */
 export function packSnowGrid(g: SnowGrid): Uint8Array {
   const n = g.w * g.h;
-  if (g.w > 0xffff || g.h > 0xffff) throw new RangeError(`snow grid ${g.w} × ${g.h} is too large to pack`);
+  if (!(g.w >= 1 && g.w <= 0xffff && g.h >= 1 && g.h <= 0xffff)) throw new RangeError(`snow grid ${g.w} × ${g.h} cannot be packed`);
+  if (!(g.cell > 0) || !Number.isFinite(g.originE) || !Number.isFinite(g.originN)) {
+    throw new RangeError(`snow grid: cell ${g.cell} m at origin ${g.originE}, ${g.originN} cannot be packed`);
+  }
+  const bad = (i: number, what: string, v: number) => new RangeError(`snow grid cell ${i}: ${what} ${v} cannot be packed`);
   const out = new Uint8Array(HEADER + PER_CELL * n);
   const dv = new DataView(out.buffer);
   for (let k = 0; k < 4; k++) out[k] = MAGIC.charCodeAt(k);
@@ -280,14 +295,28 @@ export function packSnowGrid(g: SnowGrid): Uint8Array {
   let o = HEADER;
   for (let i = 0; i < n; i++, o += 2) {
     const dm = Math.round(g.elev[i] * 10);
-    if (!(dm >= 0 && dm <= 0xffff)) throw new RangeError(`snow grid cell ${i}: height ${g.elev[i]} m cannot be packed`);
+    if (!(dm >= 0 && dm <= 0xffff)) throw bad(i, 'height (m)', g.elev[i]);
     dv.setUint16(o, dm, true);
   }
-  for (const a of [g.nx, g.ny, g.nz]) for (let i = 0; i < n; i++) dv.setInt8(o++, Math.round(a[i] * 127));
-  for (const a of [g.forest, g.piste, g.snowmaking]) {
-    for (let i = 0; i < n; i++) out[o++] = Math.round(Math.min(1, Math.max(0, a[i])) * 255);
+  for (const [name, a] of [['nx', g.nx], ['ny', g.ny], ['nz', g.nz]] as const) {
+    for (let i = 0; i < n; i++) {
+      const q = Math.round(a[i] * 127);
+      if (!(q >= -127 && q <= 127)) throw bad(i, name, a[i]);
+      if (name === 'ny' && q <= 0) throw bad(i, 'ny (must stay above 0 after quantisation)', a[i]);
+      dv.setInt8(o++, q);
+    }
   }
-  for (let i = 0; i < n * SECTORS; i++) out[o++] = Math.min(180, Math.round(Math.max(0, g.horizon[i]) / HALF_DEG));
+  for (const [name, a] of [['forest', g.forest], ['piste', g.piste], ['snowmaking', g.snowmaking]] as const) {
+    for (let i = 0; i < n; i++) {
+      if (!(a[i] >= 0 && a[i] <= 1)) throw bad(i, name, a[i]);
+      out[o++] = Math.round(a[i] * 255);
+    }
+  }
+  for (let i = 0; i < n * SECTORS; i++) {
+    const q = Math.round(g.horizon[i] / HALF_DEG);
+    if (!(q >= 0 && q <= 180)) throw bad(Math.floor(i / SECTORS), `horizon (rad) in sector ${i % SECTORS}`, g.horizon[i]);
+    out[o++] = q;
+  }
   return out;
 }
 
@@ -344,9 +373,12 @@ export function cellAt(g: SnowGrid, x: number, z: number): number {
   return c >= 0 && c < g.w && r >= 0 && r < g.h ? r * g.w + c : -1;
 }
 
-/** A 1 × 1 grid at height `elev`: flat, open, no forest, no piste, no horizon — a weather station's site. */
-export function flatPoint(elev: number): SnowGrid {
-  const g = emptyGrid(1, 1, SNOW_CELL * 10, 0, 0);   // 40 m, as on the real map; world (0, 0) is the cell's centre
+/**
+ * A 1 × 1 grid at height `elev`: flat, open, no forest, no piste, no horizon — a weather station's site. World (0, 0) is
+ * the cell's centre.
+ */
+export function flatPoint(elev: number, cellM = STATION_CELL_M): SnowGrid {
+  const g = emptyGrid(1, 1, cellM, 0, 0);
   g.elev[0] = elev;
   g.ny[0] = 1;
   g.skyView[0] = 1;

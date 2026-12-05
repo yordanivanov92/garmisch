@@ -51,8 +51,8 @@ export const P = Object.freeze({
   diffuseShareB: 1.6,
   /** lo in the line above: the diffuse share under a clear sky. */
   diffuseShareMin: 0.15,
-  /** Smallest sin(sun elevation) the slope gain n·s / sin(elevation) divides by, so low sun on steep slopes stays bounded. Plan, Task 2. */
-  slopeGainMinSin: 0.1,
+  /** Largest gain n·s / sin(sun elevation) of direct light on a slope over flat ground, so low sun on steep slopes stays bounded. Plan, Task 2. */
+  slopeGainMax: 10,
   /** Largest all-sky share of clear-sky light (broken cloud can brighten a little above clear sky). Plan, Task 2. */
   skyFactorMax: 1.1,
   /** Lowest sun elevation (rad) at which the summit's measured light is used rather than its cloud cover: 5°. Plan, Task 2. */

@@ -46,7 +46,8 @@ export function cloudFactor(cloud: number): number {
  * Light (W/m²) reaching cell i in the open, k being the all-sky share of clear-sky light (0..1.1). Of the all-sky light,
  * the share d = clamp(1.4 − 1.6·k, 0.15, 1) is diffuse and reaches the cell × its sky view; the rest is direct and
  * reaches it only with the sun above the cell's horizon in its direction (linear between sectors) and in front of the
- * slope, gaining n·s / max(sin(elevation), 0.1). Exactly 0 with the sun at or below the true horizon.
+ * slope, gaining min(n·s / sin(elevation), 10): flat ground gets exactly the horizontal direct light. Exactly 0 with the
+ * sun at or below the true horizon.
  */
 export function lightOnCell(g: SnowGrid, i: number, sun: Sun, k: number): number {
   if (!(sun.elevation > 0)) return 0;
@@ -63,7 +64,7 @@ export function lightOnCell(g: SnowGrid, i: number, sun: Sun, k: number): number
   const horizon = g.horizon[i * SECTORS + k0] * (1 - f) + g.horizon[i * SECTORS + k1] * f;
   if (sun.elevation > horizon) {
     const facing = g.nx[i] * sun.x + g.ny[i] * sun.y + g.nz[i] * sun.z;
-    if (facing > 0) light += ((1 - d) * global * facing) / Math.max(Math.sin(sun.elevation), P.slopeGainMinSin);
+    if (facing > 0) light += (1 - d) * global * Math.min(facing / Math.sin(sun.elevation), P.slopeGainMax);
   }
   return light;
 }

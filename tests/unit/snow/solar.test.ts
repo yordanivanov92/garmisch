@@ -1,8 +1,9 @@
 import { expect, test } from 'vitest';
 import { GARMISCH, direction, sunPosition } from '../../../src/sky/sun';
-import { SECTORS, flatPoint, type SnowGrid } from '../../../src/snow/grid';
+import { SECTORS, buildSnowGrid, cellAt, flatPoint, type SnowGrid } from '../../../src/snow/grid';
 import { SUMMIT, VALLEY } from '../../../src/snow/params';
 import { clearSky, cloudFactor, lightOnCell, skyFactor, sunAt, type Sun } from '../../../src/snow/solar';
+import { synthetic } from './synthetic';
 
 const DEG = Math.PI / 180;
 const HOUR = 3_600_000;
@@ -118,6 +119,18 @@ test('slopes facing the sun get more', () => {
   const overcast = 0.2;
   const ratio = lightOnCell(south, 0, sun, overcast) / lightOnCell(flat, 0, sun, overcast);
   expect(ratio).toBeLessThan(1.05);
+  // Flat open ground gets exactly the horizontal clear-sky light × k, however low the sun.
+  for (const el of [2, 5, 30]) {
+    const low = sunAtAngles(150, el);
+    const { direct, diffuse } = clearSky(low.elevation, 1200);
+    expect(lightOnCell(flat, 0, low, 1)).toBeCloseTo(direct + diffuse, 9);
+    expect(lightOnCell(flat, 0, low, 0.7)).toBeCloseTo(0.7 * (direct + diffuse), 9);
+  }
+  // A slope facing a very low sun gains at most 10 × the horizontal direct light.
+  const facingLow = slopeCell(1200, 60, 150);
+  const grazing = sunAtAngles(150, 0.5);
+  const clearLow = clearSky(grazing.elevation, 1200);
+  expect(lightOnCell(facingLow, 0, grazing, 1)).toBeLessThanOrEqual(0.85 * 1.12 * clearLow.direct * 10 + clearLow.direct);
   // More light with a clearer sky.
   expect(lightOnCell(flat, 0, sun, 1)).toBeGreaterThan(lightOnCell(flat, 0, sun, 0.5));
 });
@@ -146,4 +159,39 @@ test('measured light wins at the summit', () => {
   // A measurement above clear sky is held at 1.1; zero gives zero.
   expect(skyFactor(10 * half, 0, 0, sun, SUMMIT.elev)).toBeCloseTo(1.1, 10);
   expect(skyFactor(0, 0, 0, sun, SUMMIT.elev)).toBe(0);
+});
+
+test('built horizons shade the right cells at the right time', () => {
+  // A 500 m high east–west ridge 1000–1400 m south of a valley cell: it hides the low winter sun at noon, not the June sun.
+  const ridge = buildSnowGrid(synthetic(400, 400, (_x, z) => (z >= -200 && z < 200 ? 1500 : 1000)));
+  const valley = cellAt(ridge, 0, -1180);
+  expect(ridge.elev[valley]).toBe(1000);
+  const winterNoon = sunAt(Date.UTC(2026, 11, 21, 11));
+  const summerNoon = sunAt(Date.UTC(2026, 5, 21, 11));
+  const valleyCell = flatPoint(1000);
+  const atValley = (sun: Sun) => {
+    const { direct, diffuse } = clearSky(sun.elevation, 1000);
+    return { open: lightOnCell(valleyCell, 0, sun, 1), diffuse: 0.15 * (direct + diffuse) * ridge.skyView[valley] };
+  };
+  expect(lightOnCell(ridge, valley, winterNoon, 1)).toBeCloseTo(atValley(winterNoon).diffuse, 6);
+  expect(lightOnCell(ridge, valley, summerNoon, 1)).toBeGreaterThan(atValley(summerNoon).diffuse + 500);
+  // North of the ridge's top nothing is hidden: the same winter sun reaches a cell on the far (south) side of the map.
+  const south = cellAt(ridge, 0, 1500);
+  expect(lightOnCell(ridge, south, winterNoon, 1)).toBeGreaterThan(atValley(winterNoon).open * 0.9);
+
+  // Built 30° slopes facing east and west: on 21 March the east slope is lit at 08:30 UTC and shaded by its own hill at
+  // 14:30 UTC, the west slope the other way round; flat ground gets about the same at both times.
+  const tan30 = Math.tan(30 * DEG);
+  const east = buildSnowGrid(synthetic(128, 128, (x) => 1500 - tan30 * x));
+  const west = buildSnowGrid(synthetic(128, 128, (x) => 1500 + tan30 * x));
+  const mid = cellAt(east, 0, 0);
+  expect(east.nx[mid]).toBeCloseTo(Math.sin(30 * DEG), 3);
+  const morning = sunAt(Date.UTC(2026, 2, 21, 8));
+  const afternoon = sunAt(Date.UTC(2026, 2, 21, 14));
+  expect(morning.azimuth).toBeLessThan(Math.PI);
+  expect(afternoon.azimuth).toBeGreaterThan(Math.PI);
+  expect(lightOnCell(east, mid, morning, 1)).toBeGreaterThan(1.5 * lightOnCell(east, mid, afternoon, 1));
+  expect(lightOnCell(west, mid, afternoon, 1)).toBeGreaterThan(1.5 * lightOnCell(west, mid, morning, 1));
+  const flatRatio = lightOnCell(flatPoint(1500), 0, morning, 1) / lightOnCell(flatPoint(1500), 0, afternoon, 1);
+  expect(Math.abs(flatRatio - 1)).toBeLessThan(0.15);
 });

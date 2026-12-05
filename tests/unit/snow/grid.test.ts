@@ -1,12 +1,12 @@
 import { expect, test } from 'vitest';
-import { levelSpacing, type MapFeatures, type MapMeta } from '../../../src/data/formats';
+import { levelSpacing, type MapFeatures } from '../../../src/data/formats';
 import { DataError, fetchMaskTile, loadCore, loadFeatures, loadLandcover } from '../../../src/data/load';
 import {
   SECTORS, SNOW_CELL, buildSnowGrid, cellAt, flatPoint, packSnowGrid, pisteShares, unpackSnowGrid, type SnowGrid,
-  type SnowGridInputs,
 } from '../../../src/snow/grid';
 import { FIXTURE } from '../../fixtures/makeFixtures';
 import { FIXTURE_BASE, readFileFetcher } from '../../fixtures/serve';
+import { synthetic } from './synthetic';
 
 const DEG = Math.PI / 180;
 
@@ -33,29 +33,6 @@ function centreOf(g: SnowGrid, i: number): [number, number] {
   const c = i % g.w;
   const r = Math.floor(i / g.w);
   return [(c + 0.5) * g.cell - (g.w * g.cell) / 2, (r + 0.5) * g.cell - (g.h * g.cell) / 2];
-}
-
-// ---------------------------------------------------------------------------------------------- synthetic maps
-
-function syntheticMeta(W: number, H: number): MapMeta {
-  return { format: 'garmisch-map-2', W, H, mPerPx: 10, originE: 650000, originN: 5260000, utmZone: 32, minElev: 0, maxElev: 4000,
-    source: 'synthetic' };
-}
-
-/** Inputs for a synthetic map whose logic cells hold height(x, z) at their centres; no forest, no pistes. */
-function synthetic(W: number, H: number, height: (x: number, z: number) => number): SnowGridInputs {
-  const meta = syntheticMeta(W, H);
-  const logic = new Uint16Array(W * H);
-  for (let j = 0; j < H; j++) {
-    for (let i = 0; i < W; i++) {
-      const x = (i + 0.5) * meta.mPerPx - (W * meta.mPerPx) / 2;
-      const z = (j + 0.5) * meta.mPerPx - (H * meta.mPerPx) / 2;
-      logic[j * W + i] = Math.round(height(x, z) * 10);
-    }
-  }
-  const cells = (W / SNOW_CELL) * (H / SNOW_CELL);
-  return { meta, logic, landcover: new Uint8Array(W * H * 2), pisteShare: new Float32Array(cells),
-    snowmakingShare: new Float32Array(cells) };
 }
 
 // ---------------------------------------------------------------------------------------------- tests
@@ -124,6 +101,14 @@ test('normals point up and downhill', () => {
     expect(Math.abs(plane.slope[i] - 30 * DEG)).toBeLessThan(0.05 * DEG);
   }
 
+  // Its sky view is that of a 30° plane, (1 + cos 30°)/2, from the horizons alone (cells with room uphill and aside).
+  const wide = buildSnowGrid(synthetic(128, 128, (_x, z) => 1500 - tan30 * z));
+  for (let r = 20; r <= 30; r++) {
+    for (let c = 10; c <= 21; c++) {
+      expect(Math.abs(wide.skyView[r * wide.w + c] - (1 + Math.cos(30 * DEG)) / 2)).toBeLessThanOrEqual(0.01);
+    }
+  }
+
   // A plane rising to the east leans west.
   const east = buildSnowGrid(synthetic(64, 64, (x) => 1500 + 0.2 * x));
   const mid = 8 * east.w + 8;
@@ -148,7 +133,7 @@ test('horizons on a synthetic wall', () => {
   let sum = 0;
   for (let k = 0; k < SECTORS; k++) sum += Math.cos(hz(foot, k)) ** 2;
   expect(g.slope[foot]).toBeLessThan(0.01 * DEG);
-  expect(g.skyView[foot]).toBeCloseTo((sum / SECTORS) * (1 + Math.cos(g.slope[foot])) / 2, 6);
+  expect(g.skyView[foot]).toBeCloseTo(sum / SECTORS, 6);
   expect(g.skyView[foot]).toBeLessThan(0.96);                                         // ≈ 0.952 with this wall
 
   // On the plateau, far from its edge, nothing rises above the cell: open sky.
@@ -179,7 +164,14 @@ test('piste shares come from the masks', () => {
     if (x - h >= 1050 && x + h <= 1350 && z - h >= 125 && z + h <= 275) inside.push(i);
   }
   expect(inside.length).toBe(12);
-  for (const i of inside) expect(g.piste[i]).toBeGreaterThanOrEqual(0.9);
+  for (const i of inside) expect(g.piste[i]).toBe(1);
+  // Cells across its edges get the painted share, not the fringe the paint id reaches beyond the edge:
+  // cell x ∈ [1240, 1280], z ∈ [120, 160] is painted from z = 125 (35 of 40 m, 7 of 8 pixel rows);
+  // cell x ∈ [1320, 1360], z ∈ [160, 200] up to x = 1350 (30 of 40 m, 6 of 8 pixel columns); their corner cell 6 × 7.
+  expect(g.piste[cellAt(g, 1260, 140)]).toBe(7 / 8);
+  expect(g.piste[cellAt(g, 1340, 180)]).toBe(6 / 8);
+  expect(g.piste[cellAt(g, 1340, 140)]).toBe(42 / 64);
+  expect(g.piste[cellAt(g, 1260, 100)]).toBe(0);
 
   // Off the pistes: open ground, the lake (paint, but not piste) and the Fixture Loipe (nordic does not count).
   for (const [x, z] of [[-2400, 2400], [2400, -2400], [-1500, 1500], [-1200, -2000], [-700, -2000]]) {
@@ -208,8 +200,9 @@ test('piste shares come from the masks', () => {
   const sm = pisteShares(core.meta, withSnowmaking('piste:fixture-red-area'), level2Mask);
   for (const i of inside) {
     const [x] = centreOf(g, i);
-    if (x - g.cell / 2 >= 1240) expect(sm.snowmakingShare[i]).toBeGreaterThanOrEqual(0.9);
+    if (x - g.cell / 2 >= 1240) expect(sm.snowmakingShare[i]).toBe(1);
   }
+  expect(sm.snowmakingShare[cellAt(g, 1260, 140)]).toBe(7 / 8);
   for (let i = 0; i < g.w * g.h; i++) {
     expect(sm.snowmakingShare[i]).toBeLessThanOrEqual(sm.pisteShare[i]);
     const [x, z] = centreOf(g, i);
@@ -222,6 +215,14 @@ test('piste shares come from the masks', () => {
   bad[(1 * 258 + 1) * 4] = 255;
   bad[(1 * 258 + 1) * 4 + 1] = 255;
   expect(() => pisteShares(core.meta, features, () => bad)).toThrow(DataError);
+  // A piste paint entry must name a segment of a known piste.
+  const pisteEntry = features.paint.findIndex((e) => e.kind === 'piste');
+  for (const ref of ['seg:999', 'w104', 'seg:-1', 'seg:1x', null]) {
+    const paint = features.paint.map((e, id) => (id === pisteEntry ? { ...e, ref } : e));
+    expect(() => pisteShares(core.meta, { ...features, paint }, level2Mask), String(ref)).toThrow(DataError);
+  }
+  const orphan = features.segments.map((sg, k) => (k === 0 ? { ...sg, pisteId: 'piste:nowhere' } : sg));
+  expect(() => pisteShares(core.meta, { ...features, segments: orphan }, level2Mask)).toThrow(DataError);
 });
 
 test('pack and unpack', () => {
@@ -252,6 +253,29 @@ test('pack and unpack', () => {
   expect(station.elev[0]).toBeCloseTo(2956, 1);
   expect([station.nx[0], station.ny[0], station.nz[0], station.skyView[0]]).toEqual([0, 1, 0, 1]);
 
+  // Pack refuses what unpack would refuse or what it cannot hold, naming the cell.
+  const spoiled = (change: (s: SnowGrid) => void) => {
+    const s = flatPoint(1000);
+    change(s);
+    return () => packSnowGrid(s);
+  };
+  for (const change of [
+    (s: SnowGrid) => { s.elev[0] = Number.NaN; },
+    (s: SnowGrid) => { s.elev[0] = -5; },
+    (s: SnowGrid) => { s.nx[0] = Number.NaN; },
+    (s: SnowGrid) => { s.ny[0] = -1; },
+    (s: SnowGrid) => { s.nx[0] = 1; s.ny[0] = 0.001; },            // ny quantises to 0
+    (s: SnowGrid) => { s.forest[0] = Number.NaN; },
+    (s: SnowGrid) => { s.piste[0] = 1.5; },
+    (s: SnowGrid) => { s.snowmaking[0] = -0.1; },
+    (s: SnowGrid) => { s.horizon[3] = 100 * DEG; },
+    (s: SnowGrid) => { s.horizon[3] = -1 * DEG; },
+    (s: SnowGrid) => { s.horizon[3] = Number.NaN; },
+  ]) {
+    expect(spoiled(change)).toThrow(RangeError);
+    expect(spoiled(change)).toThrow(/cell 0/);
+  }
+
   const wrongMagic = bytes.slice();
   wrongMagic[0] = 'X'.charCodeAt(0);
   const wrongVersion = bytes.slice();
@@ -279,4 +303,6 @@ test('cells by position and a flat point', () => {
   expect(p.horizon.length).toBe(SECTORS);
   expect(p.horizon.every((v) => v === 0)).toBe(true);
   expect(cellAt(p, 0, 0)).toBe(0);
+  expect(p.cell).toBe(SNOW_CELL * 10);
+  expect(flatPoint(719, 25).cell).toBe(25);
 });
