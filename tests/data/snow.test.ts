@@ -54,7 +54,7 @@ const VARIANTS: Variant[] = [
     name: 'real map', mapDir: realDir, sourcesDir: resolve(ROOT, 'tools/bake/sources/snow'),
     w: 512, h: 640, cell: 40,
     peak: { ...latLonToWorld(47.42111, 10.98528), ele: 2960.9 },   // Zugspitze
-    highM: 2000, lowM: 900, maxBytes: 20 << 20,
+    highM: 2000, lowM: 900, maxBytes: 30 << 20,   // until measured (3b ruling)
     skip: existsSync(join(realDir, 'snow/start.json')) ? null
       : 'public/data/snow/start.json is not baked on this branch yet (needs the real map: npm run bake:snow)',
   },
