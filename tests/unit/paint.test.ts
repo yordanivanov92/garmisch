@@ -195,7 +195,12 @@ describe('where two infrastructure kinds meet', () => {
   });
   test('the shader decides the same way, blending only the two kinds\' colours where they meet', () => {
     expect(PAINT_FRAGMENT).toMatch(/L\.infraBase = mix\(PAINT_INFRA\[ks\], PAINT_INFRA\[kt\], blend\)/);
-    expect(PAINT_FRAGMENT).toMatch(/vec2 sh = paintKindShare\(b, t, kt, ks, m\.w, dpx, dpy\)/);
+    expect(PAINT_FRAGMENT).toMatch(/vec2 sh = paintKindShare\(b, k, t, kt, ks, m\.w, dpx, dpy\)/);
+  });
+  test('the share reads twelve more pixels: the four nearest are not fetched again', () => {
+    const body = PAINT_FRAGMENT.slice(PAINT_FRAGMENT.indexOf('vec2 paintKindShare('), PAINT_FRAGMENT.indexOf('PaintLevel paintLevel('));
+    expect(body).toMatch(/int kind = inner \? k\[\(j - 1\) \* 2 \+ \(i - 1\)\]/);
+    expect(body.match(/paintTexel\(/g)).toHaveLength(1);
   });
 });
 
@@ -212,6 +217,32 @@ describe('freeride dashes are measured along the edge', () => {
     expect(data[12]).toBeCloseTo(100 - 2 * h, 4);
     expect(data[13]).toBeCloseTo(100 + 2 * h, 4);
     expect(FREERIDE_MAX_SEGMENTS).toBeGreaterThanOrEqual(64);
+  });
+  test('past the segment cap there are no dashes at all, and the band is an even 60 % everywhere', () => {
+    const piste = (n: number) => ({ ...features.segments[0], difficulty: 'freeride' as const, area: false, widthM: 20.0,
+      line: Array.from({ length: n + 1 }, (_, i) => [10 * i, 0, 0]).flat() });
+    const atCap = freerideDashLines({ ...features, segments: [piste(FREERIDE_MAX_SEGMENTS)] });
+    expect([atCap.count, atCap.overCap]).toEqual([FREERIDE_MAX_SEGMENTS, false]);
+    const over = freerideDashLines({ ...features, segments: [piste(FREERIDE_MAX_SEGMENTS - 10), piste(11)] });
+    expect([over.count, over.overCap]).toEqual([0, true]);
+    // The shader finds no segment then, and draws the even band.
+    expect(PAINT_FRAGMENT).toMatch(/if \(bi < 0 \|\| best > 60\.0\) return 0\.6;/);
+  });
+});
+
+describe('paint on steep ground', () => {
+  const cos = (deg: number) => Math.cos((deg * Math.PI) / 180);
+  const f5 = (v: number) => (+v.toFixed(5)).toString();
+  test('infrastructure fades from 50 to 65 degrees; snow paint ends inside 65 to 75, by the steepest slope one cell around', () => {
+    expect(PAINT_FRAGMENT).toContain(`float steep = smoothstep(${f5(cos(65))}, ${f5(cos(50))}, slopeN.y);`);
+    // An edge at the fade's middle, softened over a pixel and never past the fade's ends.
+    const mid = f5((+cos(65).toFixed(5) + +cos(75).toFixed(5)) / 2);
+    const half = f5((+cos(65).toFixed(5) - +cos(75).toFixed(5)) / 2);
+    expect(PAINT_FRAGMENT).toContain(`float halfFade = clamp(slopeAa, 1e-4, ${half});`);
+    expect(PAINT_FRAGMENT).toMatch(new RegExp(`strengthSnow = presence \\* smoothstep\\(${mid} - halfFade, ${mid} \\+ halfFade,\\s+`
+      + 'min\\(slopeN\\.y, terrainSlopeYAround\\(dpx, dpy\\)\\)\\);'));
+    expect(+mid - +half).toBeCloseTo(cos(75), 4);
+    expect(+mid + +half).toBeCloseTo(cos(65), 4);
   });
 });
 

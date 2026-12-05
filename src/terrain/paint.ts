@@ -34,15 +34,19 @@
  *   than it (pixelPull), so a railway beside a road at the coarse levels is not lost.
  *   Elsewhere paint drawn from a coarser mask is drawn wider by its lower threshold, and roads and railways paler by as
  *   much.
- * - Paint fades out on steep ground by the logic grid's slope (smooth), not by the drawn normals' detail.
- * - Fine detail (corduroy, cracks, bays, the grain of tracks and ballast) is drawn only where a pixel is small enough to
+ * - Paint fades out on steep ground by the logic grid's slope (smooth), not by the drawn normals' detail: infrastructure
+ *   from 50° to 65°, snow paint (no piste or track is that steep) only from 65° to 75°, by the steepest slope here and
+ *   one logic cell around (terrainSlopeYAround), so a piste mapped over a cliff's lip stops at the lip.
+ * - Fine detail (corduroy, cracks, the grain of tracks and ballast) is drawn only where a pixel is small enough to
  *   show it and d can be trusted, and not at all at quality low. Tracks and railways (4 m) are narrower than a mask pixel
  *   at every level, so nothing inside them is placed by d: no grooves, no skating lane, no rails, only an even grain.
  *
  * Texture fetches per fragment of a node with a mask: one filtered fetch per mask level sampled (one, or two where the
- * morph blends two levels); where paint can be drawn, also four integer fetches of the nearest pixels per level and
- * one paint-info fetch per distinct snow id among them (usually one); where two infrastructure kinds meet, sixteen
- * integer fetches for the kind's share (paintKindShare); on a freeride piste close enough for dashes, one fetch per
+ * morph blends two levels); where paint can be drawn, also four filtered fetches of the logic grid's slope around
+ * (terrainSlopeYAround), four integer fetches of the nearest pixels per level and
+ * one paint-info fetch per distinct snow id among them (usually one); where two infrastructure kinds meet, twelve more
+ * integer fetches for the kind's share (paintKindShare: the 4 x 4 nearest, of which the four nearest are read already);
+ * on a freeride piste close enough for dashes, one fetch per
  * freeride segment (at most FREERIDE_MAX_SEGMENTS) and one more for the nearest.
  */
 import { Color } from 'three';
@@ -259,13 +263,17 @@ export function infraKindAt(kinds: readonly number[], t: readonly [number, numbe
  * (ax, az, bx, bz) and (u on the left, u on the right, 0, 0), where u is the length along that edge (the centreline
  * offset by half the piste's width, mitred at the bends) at the segment's start, measured as the projection onto the
  * segment, so it runs on without a jump round a bend. Left is the side where cross(b - a, p - a) > 0 (x east, z south).
- * At most FREERIDE_MAX_SEGMENTS segments.
+ * A map with more than FREERIDE_MAX_SEGMENTS segments gets none (count 0, overCap): every freeride band is then an even
+ * 60 %, as far away, rather than dashes on some pistes measured along a neighbour's line. The caller says so at load.
+ * The map today has 14.
  */
-export function freerideDashLines(f: MapFeatures): { count: number; data: Float32Array } {
+export function freerideDashLines(f: MapFeatures): { count: number; data: Float32Array; overCap: boolean } {
+  const freeride = f.segments.filter((seg) => seg.difficulty === 'freeride' && !seg.area);
+  const total = freeride.reduce((n, seg) => n + Math.max(0, Math.floor(seg.line.length / 3) - 1), 0);
+  if (total > FREERIDE_MAX_SEGMENTS) return { count: 0, data: new Float32Array(8), overCap: true };
   const out: number[] = [];
   let count = 0;
-  for (const seg of f.segments) {
-    if (seg.difficulty !== 'freeride' || seg.area) continue;
+  for (const seg of freeride) {
     const pts: [number, number][] = [];
     for (let i = 0; i + 2 < seg.line.length; i += 3) pts.push([seg.line[i], seg.line[i + 2]]);
     const h = Math.max(0, seg.widthM / 2 - EDGE_BAND_M / 2);
@@ -282,7 +290,7 @@ export function freerideDashLines(f: MapFeatures): { count: number; data: Float3
     // A turn towards +cross (left, as defined) shortens the left edge at the bend and lengthens the right one.
     const ext = (i: number, side: number) => -side * h * Math.tan(Math.max(-1.2, Math.min(1.2, turn[i] / 2)));
     const u = [0, 0];
-    for (let i = 0; i + 1 < pts.length && count < FREERIDE_MAX_SEGMENTS; i++, count++) {
+    for (let i = 0; i + 1 < pts.length; i++, count++) {
       const [a, b] = [pts[i], pts[i + 1]];
       const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
       const start = [ext(i, 1), ext(i, -1)];
@@ -291,7 +299,7 @@ export function freerideDashLines(f: MapFeatures): { count: number; data: Float3
       for (const side of [0, 1]) u[side] += len + start[side] + end[side];
     }
   }
-  return { count, data: new Float32Array(out.length ? out : [0, 0, 0, 0, 0, 0, 0, 0]) };
+  return { count, data: new Float32Array(out.length ? out : [0, 0, 0, 0, 0, 0, 0, 0]), overCap: false };
 }
 
 // ---------------------------------------------------------------------------------------------- shader
@@ -331,11 +339,28 @@ const FINEST_MASK_PIXEL_M = tileSize(MASK_LEVELS - 1) / (MASK_SAMPLES - 2);
 /** The freeride band's dashes: DASH_ON_M on, the rest of DASH_PERIOD_M off, along the edge (freerideDashLines). */
 const DASH_ON_M = 6;
 const DASH_PERIOD_M = 10;
-/** The most freeride centreline segments the dashes are measured along; beyond them the band is an even 60 %. */
+/** The most freeride centreline segments the dashes are measured along (freerideDashLines: past it, no dashes at all). */
 export const FREERIDE_MAX_SEGMENTS = 128;
-/** Paint fades out on drawn slopes from 50° to 65°: a mask is flat, and on a cliff its edge would run down the face. */
+/**
+ * Paint fades out on steep slopes of the logic grid: a mask is flat, and on a cliff its edge would run down the face.
+ * Roads, railways, water and car parks from 50° to 65°. Snow paint (pistes and cross-country tracks) only from 65° to
+ * 75°: no piste or track is that steep, so where the ground under one reads 50° or more the ground model is coarser
+ * than the piste, and fading there left rock showing through pistes and pale stretches of their outline at rock edges.
+ * Snow paint reads the steepest slope here and one logic cell (10 m) to each side: the grid's cells blur a cliff's lip
+ * to 60 to 70°, and a piste mapped over the lip was drawn down the face as a pale patch with its outline under it.
+ */
 const STEEP_FROM_DEG = 50;
 const STEEP_TO_DEG = 65;
+const SNOW_STEEP_FROM_DEG = 65;
+const SNOW_STEEP_TO_DEG = 75;
+/** cos of a slope angle in degrees, as the shader compares it with the slope normal's y. */
+const cosDeg = (deg: number): number => +Math.cos((deg * Math.PI) / 180).toFixed(5);
+/** The snow paint's fade as the slope normal's y: its middle, and half its width. */
+const SNOW_FADE_MID = +((cosDeg(SNOW_STEEP_FROM_DEG) + cosDeg(SNOW_STEEP_TO_DEG)) / 2).toFixed(5);
+const SNOW_FADE_HALF = +((cosDeg(SNOW_STEEP_FROM_DEG) - cosDeg(SNOW_STEEP_TO_DEG)) / 2).toFixed(5);
+/** A car park's rim: this wide (m), darker by this share. */
+const PARKING_RIM_M = 1.5;
+const PARKING_RIM_DARKEN = 0.08;
 
 const glslFloat = (v: number) => (Number.isInteger(v) ? `${v}.0` : `${v}`);
 const linear = (hex: string) => {
@@ -382,7 +407,7 @@ uniform highp sampler2D uPaintInfo;
 // The freeride centrelines (freerideDashLines): two texels per segment, and how many segments.
 uniform highp sampler2D uFreeride;
 uniform int uFreerideCount;
-// 1: fine detail (corduroy, cracks, bays, grain); 0 at quality low.
+// 1: fine detail (corduroy, cracks, grain); 0 at quality low.
 uniform float uPaintDetail;
 // A node's fine and coarse mask: texture layer (-1: no paint), the tile's west x and north z, its pixel size (m).
 flat varying vec4 vMaskF;
@@ -425,7 +450,6 @@ const vec3 PAINT_SNOW_BANK = ${linear('#dfe6ee')};
 const vec3 PAINT_RAIL = ${linear('#2a2a2c')};
 const vec3 PAINT_FROST = ${linear('#b8cad6')};
 const vec3 PAINT_DRIFT = ${linear('#eef4fa')};
-const vec3 PAINT_BAY_LINE = ${linear('#d8dde2')};
 ${MASK_CODE_GLSL}
 
 // paintThresholdM of formats.ts for a kind of narrowest half width halfMin, and for a kind code, at mask pixel size s.
@@ -558,7 +582,7 @@ float paintPull(int kind, float s) {
 
 // Kind kt's share against kind ks among the 4 x 4 pixels nearest a point (b: the first of its four nearest, t: where it
 // lies between them), with cubic B-spline weights, and how much the share changes over a screen pixel (s: the pixel size).
-vec2 paintKindShare(ivec3 b, vec2 t, int kt, int ks, float s, vec2 dpx, vec2 dpy) {
+vec2 paintKindShare(ivec3 b, ivec4 k, vec2 t, int kt, int ks, float s, vec2 dpx, vec2 dpy) {
   float pT = paintPull(kt, s);
   float pS = paintPull(ks, s);
   vec2 u = 1.0 - t;
@@ -572,8 +596,10 @@ vec2 paintKindShare(ivec3 b, vec2 t, int kt, int ks, float s, vec2 dpx, vec2 dpy
   vec2 gT = vec2(0.0), gS = vec2(0.0);
   for (int j = 0; j < 4; j++) {
     for (int i = 0; i < 4; i++) {
-      ivec3 q = ivec3(clamp(b.xy + ivec2(i - 1, j - 1), ivec2(0), ivec2(${MASK_SAMPLES - 1})), b.z);
-      int kind = paintInfraKind(paintTexel(q));
+      // The four nearest (k) are read already: twelve more fetches, not sixteen.
+      bool inner = (i == 1 || i == 2) && (j == 1 || j == 2);
+      int kind = inner ? k[(j - 1) * 2 + (i - 1)]
+        : paintInfraKind(paintTexel(ivec3(clamp(b.xy + ivec2(i - 1, j - 1), ivec2(0), ivec2(${MASK_SAMPLES - 1})), b.z)));
       float w = wx[i] * wy[j];
       vec2 g = vec2(gx[i] * wy[j], wx[i] * gy[j]);
       if (kind == kt) { wT += pT * w; gT += pT * g; }
@@ -664,7 +690,7 @@ PaintLevel paintLevel(vec4 m, float d, float fw, float pxm, vec2 dpx, vec2 dpy) 
     if (ks != kt) {
       // The two kinds' shares, from the 4 x 4 nearest pixels with cubic B-spline weights: bilinear weights put the line
       // where they meet on arcs that bulge at every pixel; these bend it smoothly. The heavier kind wins.
-      vec2 sh = paintKindShare(b, t, kt, ks, m.w, dpx, dpy);
+      vec2 sh = paintKindShare(b, k, t, kt, ks, m.w, dpx, dpy);
       if (sh.x < 0.5) { int swap = kt; kt = ks; ks = swap; sh.x = 1.0 - sh.x; }
       share = sh.x;
       blend = smoothstep(0.5 - sh.y, 0.5 + sh.y, share);
@@ -709,24 +735,6 @@ float paintBand(float d, float width, float fw, float floorStrength) {
   float wide = max(width, 1.25 * fw);
   float strength = mix(floorStrength, 1.0, width / wide);
   return strength * (1.0 - smoothstep(wide - 0.5 * fw, wide + 0.5 * fw, d));
-}
-
-// A line of half width h at distance x from its middle, seen at fw metres per pixel: never thinner than 1.5 pixels; a
-// thinner one is widened and dimmed in proportion, so it does not break into beads.
-float paintLine(float x, float h, float fw) {
-  float hw = max(h, 0.75 * fw);
-  return (h / hw) * (1.0 - smoothstep(hw - 0.5 * fw, hw + 0.5 * fw, x));
-}
-
-// A coordinate along an edge, from the edge's direction (the gradient of its distance) rounded to 10 degrees, so that
-// it is straight wherever the edge is (a coordinate that turned with the edge would race at kilometres from the
-// origin); it jumps where the rounded direction changes, so it suits straight edges only (a car park's). Returns the
-// coordinate, and the footprint of a pixel along it.
-vec2 paintAlong(vec2 grad, vec2 dpx, vec2 dpy) {
-  float a = (dot(grad, grad) > 1e-8 ? atan(grad.y, grad.x) : 0.0) + 1.5707963;
-  a = floor(a / 0.17453293 + 0.5) * 0.17453293;
-  vec2 t = vec2(cos(a), sin(a));
-  return vec2(dot(vTerrainPos.xz, t), abs(dot(dpx, t)) + abs(dot(dpy, t)));
 }
 
 // How far the bilinear distance d can be trusted as the distance to the true edge: its gradient has length 1 there. On
@@ -832,13 +840,9 @@ vec3 paintInfraLook(int kind, vec3 base, float d, float fw, float s, vec2 grad, 
       c *= 1.0 - 0.12 * cracks;
     }
   } else if (kind == PAINT_KIND_PARKING) {
-    // Faint bays: a row along each edge, 5 m deep, 2.5 m wide.
-    if (fine && fw < 0.4) {
-      vec2 along = paintAlong(grad, dpx, dpy);
-      float x = abs(fract(along.x / 2.5) - 0.5) * 2.5;
-      float lines = max(paintLine(abs(d - 5.0), 0.06, fw), paintLine(1.25 - x, 0.06, max(along.y, 1e-3)) * step(d, 5.0));
-      c = mix(c, PAINT_BAY_LINE, 0.35 * lines * (1.0 - smoothstep(0.2, 0.4, fw)) * paintTrust(grad));
-    }
+    // An even cleared surface with a slightly darker rim, ${PARKING_RIM_M} m wide (no bays: laid along an edge's rounded
+    // direction they broke and doubled where the direction stepped).
+    c *= 1.0 - ${glslFloat(PARKING_RIM_DARKEN)} * paintBand(d, ${glslFloat(PARKING_RIM_M)}, fw, 0.0);
   }
   return c;
 }
@@ -861,7 +865,8 @@ float paintEdgeWidth(float fw, vec2 grad, vec2 dpx, vec2 dpy) {
 }
 
 // The paint stage: snow paint over infrastructure paint over the ground's colour (albedo); slopeN is the logic grid's
-// slope normal (terrainSlopeNormal), smooth at every level: the drawn normals' detail would fade paint in specks.
+// slope normal (terrainSlopeNormal), smooth at every level: the drawn normals' detail would fade paint in specks. The
+// program defines terrainSlopeYAround(dpx, dpy): the least slope normal y one logic cell to each side.
 vec3 terrainPaint(vec3 albedo, vec3 slopeN) {
   vec2 dpx = dFdx(vTerrainPos.xz);
   vec2 dpy = dFdy(vTerrainPos.xz);
@@ -878,11 +883,20 @@ vec3 terrainPaint(vec3 albedo, vec3 slopeN) {
   vec2 dC = useC ? paintDistances(vMaskC) : dF;
   vec2 d = mix(dF, dC, toCoarse);
   vec2 w = max(fwidth(d), vec2(1e-3));
-  float steep = smoothstep(${glslFloat(+Math.cos((STEEP_TO_DEG * Math.PI) / 180).toFixed(5))}, ${glslFloat(+Math.cos((STEEP_FROM_DEG * Math.PI) / 180).toFixed(5))}, slopeN.y);
+  float steep = smoothstep(${glslFloat(cosDeg(STEEP_TO_DEG))}, ${glslFloat(cosDeg(STEEP_FROM_DEG))}, slopeN.y);
+  float steepSnow = smoothstep(${glslFloat(cosDeg(SNOW_STEEP_TO_DEG))}, ${glslFloat(cosDeg(SNOW_STEEP_FROM_DEG))}, slopeN.y);
+  float slopeAa = fwidth(slopeN.y);
   float reachS = min(paintReachSnow(vMaskF.w), paintReachSnow(vMaskC.w)) - w.x;
   float reachI = min(paintReachInfra(vMaskF.w), paintReachInfra(vMaskC.w)) - w.y;
   float strength = presence * steep;
-  if (strength <= 0.0 || (d.x <= reachS && d.y <= reachI)) return albedo;
+  float strengthSnow = presence * steepSnow;
+  if (strengthSnow <= 0.0 || (d.x <= reachS && d.y <= reachI)) return albedo;
+  // Snow paint by the steepest slope one cell around too, and as an edge: it ends where that slope reaches the middle of
+  // the fade, softened over a pixel (over the whole fade where a pixel spans it), so a piste mapped over a cliff's lip
+  // ends at the lip and is not drawn down the face half see-through.
+  float halfFade = clamp(slopeAa, 1e-4, ${glslFloat(SNOW_FADE_HALF)});
+  strengthSnow = presence * smoothstep(${glslFloat(SNOW_FADE_MID)} - halfFade, ${glslFloat(SNOW_FADE_MID)} + halfFade,
+    min(slopeN.y, terrainSlopeYAround(dpx, dpy)));
 
   float pxm = 0.5 * (length(dpx) + length(dpy));
   PaintLevel F = paintLevel(useF ? vMaskF : vec4(-1.0), d.x, w.x, pxm, dpx, dpy);
@@ -923,7 +937,7 @@ vec3 terrainPaint(vec3 albedo, vec3 slopeN) {
     vec2 grad = mix(F.snowGrad, C.snowGrad, k);
     float thr = mix(F.snowThr, C.snowThr, k);
     float aa = paintEdgeWidth(w.x, grad, dpx, dpy);
-    paintSnowCover = smoothstep(-aa, aa, d.x - thr) * strength;
+    paintSnowCover = smoothstep(-aa, aa, d.x - thr) * strengthSnow;
     // The pistes' colour and amounts, weighted by their share at each level.
     float pF = (1.0 - k) * F.edge.a;
     float pC = k * C.edge.a;

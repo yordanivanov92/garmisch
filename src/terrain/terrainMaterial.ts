@@ -119,6 +119,20 @@ vec3 terrainSlopeNormal() {
   return cdlodDecodeNormal(texture2D(uMapNormal, terrainMapUv()).rg);
 }
 
+// The least slope normal y (the steepest slope) of the logic grid one cell east, west, north and south of here, for the
+// paint stage (paint.ts). dpx, dpy: the screen derivatives of the map position, as this may run in non-uniform flow.
+float terrainSlopeYAround(vec2 dpx, vec2 dpy) {
+  vec2 uv = terrainMapUv();
+  vec2 t = 1.0 / vec2(textureSize(uMapNormal, 0));
+  vec2 gx = dpx * uMapRect.zw;
+  vec2 gy = dpy * uMapRect.zw;
+  float e = cdlodDecodeNormal(textureGrad(uMapNormal, uv + vec2(t.x, 0.0), gx, gy).rg).y;
+  float w = cdlodDecodeNormal(textureGrad(uMapNormal, uv - vec2(t.x, 0.0), gx, gy).rg).y;
+  float s = cdlodDecodeNormal(textureGrad(uMapNormal, uv + vec2(0.0, t.y), gx, gy).rg).y;
+  float n = cdlodDecodeNormal(textureGrad(uMapNormal, uv - vec2(0.0, t.y), gx, gy).rg).y;
+  return min(min(e, w), min(s, n));
+}
+
 // The normal the terrain is lit with: the drawn tiles' normals, blended across the morph as the heights are.
 vec3 terrainLitNormal() {
   if (vWall > 0.5) return vWallNormal;

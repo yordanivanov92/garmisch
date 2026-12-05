@@ -59,7 +59,7 @@ async function coloursAt(page: Page, points: [number, number][], r = 0, darkest 
 
 test('pistes are painted', async ({ page }) => {
   await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
-  // The Kandahar's first segment, (700, −450) to (300, 200), 25 m wide, from 250 m (the camera's closest; 150 m asked).
+  // The Kandahar's first segment, (700, −450) to (300, 200), 25 m wide, from 250 m, the camera's closest.
   // The edge band, 1.6 m wide as drawn, starts at the drawn edge, 0.5 m outside the true one: its middle is 0.3 m inside.
   const a = [700, -450];
   const b = [300, 200];
@@ -67,7 +67,7 @@ test('pistes are painted', async ({ page }) => {
   const along = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
   const across = [-along[1], along[0]];
   const at = (t: number) => [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
-  await look(page, { tx: at(0.25)[0], tz: at(0.25)[1], distance: 150, azimuth: 180 * DEG, tilt: 70 * DEG });
+  await look(page, { tx: at(0.25)[0], tz: at(0.25)[1], distance: 250, azimuth: 180 * DEG, tilt: 70 * DEG });
   const centre: [number, number][] = [];
   const edge: [number, number][] = [];
   for (const t of [0.24, 0.25, 0.26]) {
@@ -76,8 +76,13 @@ test('pistes are painted', async ({ page }) => {
     for (const side of [-1, 1]) edge.push([c[0] + side * (12.5 - 0.3) * across[0], c[1] + side * (12.5 - 0.3) * across[1]]);
   }
   for (const c of await coloursAt(page, centre, 1)) expect(luma(c)).toBeGreaterThan(215);
-  // Close up the band is soft, at most 0.8 of the difficulty colour: dark, but not black.
-  for (const c of await coloursAt(page, edge, 1)) expect(luma(c)).toBeLessThan(130);
+  // The band as drawn here: 1.6 m across is about 10 pixels upright (915 px tall) and 4.5 on its side (412 px). From 6
+  // pixels the band turns soft (at most 0.8 of the black: about 95 to 110 measured), under it hard (about 20 to 50).
+  const [b0, b1] = [await screenAt(page, edge[0][0], edge[0][1]),
+    await screenAt(page, edge[0][0] - 1.6 * across[0], edge[0][1] - 1.6 * across[1])];
+  const bandPx = Math.hypot(b1.x - b0.x, b1.y - b0.y);
+  const soft = bandPx >= 6;
+  for (const c of await coloursAt(page, edge, 1)) expect(luma(c)).toBeLessThan(soft ? 130 : 70);
 
   // The Red Area, seen from the north: its north edge (z = 125), 0.3 m inside, clear of the Fixture Blue.
   await look(page, { tx: 1250, tz: 180, distance: 450, azimuth: 180 * DEG, tilt: 40 * DEG });

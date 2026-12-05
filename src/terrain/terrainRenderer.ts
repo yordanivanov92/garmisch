@@ -33,7 +33,7 @@ import {
   selectNodes, type NodeSel, type Selection, type TileRef,
 } from './cdlod';
 import { CDLOD_INSTANCE_ATTRIBUTES } from './cdlodShader';
-import { PAINT_INSTANCE_ATTRIBUTES, freerideDashLines, paintInfo } from './paint';
+import { FREERIDE_MAX_SEGMENTS, PAINT_INSTANCE_ATTRIBUTES, freerideDashLines, paintInfo } from './paint';
 import {
   buildMapTextures, createTerrainDepthMaterial, createTerrainMaterial, type CdlodUniforms, type ForestTint, type PaintUniforms,
 } from './terrainMaterial';
@@ -434,7 +434,8 @@ export class TerrainRenderer {
     const paint = opts.paint ?? null;
     const info = paint ? paintInfo(paint) : { width: 1, height: 1, data: new Uint8Array(4) };
     this.paintInfoTexture = makePaintInfoTexture(info);
-    const freeride = paint ? freerideDashLines(paint) : { count: 0, data: new Float32Array(8) };
+    const freeride = paint ? freerideDashLines(paint) : { count: 0, data: new Float32Array(8), overCap: false };
+    if (freeride.overCap) console.warn(`freeride pistes exceed ${FREERIDE_MAX_SEGMENTS} segments: their bands are drawn even, without dashes`);
     this.freerideTexture = makeFreerideTexture(freeride.data);
     this.masks = makeMaskArray(paint ? QUALITY[quality].maskLayers : 1);
     if (paint) {

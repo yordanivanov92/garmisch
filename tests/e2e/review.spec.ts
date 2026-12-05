@@ -347,3 +347,48 @@ test.describe('paint at phone density, round 2', () => {
     });
   }
 });
+
+/**
+ * Fix round 3 (fix3-), at phone density, held upright: piste paint on steep ground (fading only from 65° to 75°): the
+ * Classic preset (the gorge on the Hochalmweg) and its 1 km zoom (a piste crossing a rock edge), the gorge close up, the
+ * Kandahar's steepest pitch, and real cliffs beside the Osterfelder-Abfahrt (Alpspitze side) and the Neue Welt
+ * (Zugspitzplatt rim); and the car parks at the Kreuzeck, the Hausberg and in town, cleared without bays, at 250 and
+ * 600 m, at noon and with a low sun.
+ */
+const FIX3: Record<string, { tx: number; tz: number; distance: number; azimuthDeg: number; tiltDeg: number }> = {
+  'fix3-gorge-400m': { tx: -751, tz: 3261, distance: 400, azimuthDeg: 180, tiltDeg: 45 },
+  'fix3-kandahar-steep-400m': { tx: 488, tz: 2030, distance: 400, azimuthDeg: 180, tiltDeg: 45 },
+  'fix3-cliff-osterfelder-500m': { tx: -1650, tz: 3800, distance: 500, azimuthDeg: 180, tiltDeg: 40 },
+  'fix3-cliff-neuewelt-600m': { tx: -7717, tz: 7000, distance: 600, azimuthDeg: 180, tiltDeg: 40 },
+  ...Object.fromEntries((['250', '600'] as const).flatMap((m) => [
+    [`fix3-parking-kreuzeck-${m}m`, { tx: -850, tz: 115, distance: +m, azimuthDeg: 180, tiltDeg: 45 }],
+    [`fix3-parking-hausberg-${m}m`, { tx: 1530, tz: -1060, distance: +m, azimuthDeg: 180, tiltDeg: 45 }],
+    [`fix3-parking-town-${m}m`, { tx: 1850, tz: -2150, distance: +m, azimuthDeg: 170, tiltDeg: 45 }],
+  ])),
+};
+test.describe('paint at phone density, round 3', () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  test('review screenshot fix3-classic', async ({ page }, info) => {
+    test.skip(info.project.name !== 'portrait', 'the phone held upright');
+    await open(page, { still: '1', quality: 'medium', time: PAINT_TIMES.noon, view: 'classic' });
+    await page.screenshot({ path: `${dir}/fix3-classic-dsf2.625-${info.project.name}.png` });
+    await page.evaluate(() => {
+      const c = window.__garmisch.getCamera();
+      window.__garmisch.setCamera({ ...c, distance: 1000, tilt: 35 * Math.PI / 180 });
+      return window.__garmisch.settle();
+    });
+    await page.screenshot({ path: `${dir}/fix3-classic-zoom-1000m-dsf2.625-${info.project.name}.png` });
+  });
+  for (const [name, v] of Object.entries(FIX3)) {
+    const times = name.includes('parking') ? Object.entries(PAINT_TIMES) : [['noon', PAINT_TIMES.noon]];
+    for (const [when, time] of times) {
+      test(`review screenshot ${name} ${when}`, async ({ page }, info) => {
+        test.skip(info.project.name !== 'portrait', 'the phone held upright');
+        await open(page, { still: '1', quality: 'medium', time });
+        const s = { tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG };
+        await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, s);
+        await page.screenshot({ path: `${dir}/${name}-${when}-dsf2.625-${info.project.name}.png` });
+      });
+    }
+  }
+});
