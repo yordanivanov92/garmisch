@@ -25,4 +25,36 @@ export const P = Object.freeze({
   lapseExtendM: 300,
   /** Temperature change with height (K/m) when the two stations never overlap: ICAO standard atmosphere. */
   lapseStdKPerM: -0.0065,
+  /** How far (m) the horizon of a snow cell is searched. Plan, Task 2. */
+  horizonRangeM: 12_000,
+  /** Height (m) above a cell's mean height that its horizon is seen from, so the cell does not shade itself. Plan, Task 2. */
+  horizonEyeM: 2,
+  /** Solar constant (W/m²). Kopp & Lean 2011. */
+  solarConstant: 1361,
+  /** Clear-sky direct normal light 1361·((1 − a·h)·b^(m^c) + a·h), h in km, m the air mass (Meinel & Meinel; Laue 1970): a. */
+  clearSkyHeightGain: 0.14,
+  /** b in the line above: clear-sky transmittance per air mass. */
+  clearSkyTransmittance: 0.7,
+  /** c in the line above: air-mass exponent. */
+  clearSkyAirMassExp: 0.678,
+  /** Lowest sun elevation (rad) the air mass m = 1/sin(elevation) is taken at: 1°. Plan, Task 2. */
+  airMassMinElevation: Math.PI / 180,
+  /** Clear-sky diffuse light on a horizontal surface as a share of the direct horizontal. Plan, Task 2. */
+  clearSkyDiffuseShare: 0.12,
+  /** Kasten–Czeplak (1980) cloud factor 1 − a·cloud^b: a. */
+  cloudFactorA: 0.75,
+  /** b in the line above. */
+  cloudFactorB: 3.4,
+  /** Diffuse share of all-sky light d = clamp(a − b·k, lo, 1), k the all-sky share of clear-sky light: a. Plan, Task 2. */
+  diffuseShareA: 1.4,
+  /** b in the line above. */
+  diffuseShareB: 1.6,
+  /** lo in the line above: the diffuse share under a clear sky. */
+  diffuseShareMin: 0.15,
+  /** Smallest sin(sun elevation) the slope gain n·s / sin(elevation) divides by, so low sun on steep slopes stays bounded. Plan, Task 2. */
+  slopeGainMinSin: 0.1,
+  /** Largest all-sky share of clear-sky light (broken cloud can brighten a little above clear sky). Plan, Task 2. */
+  skyFactorMax: 1.1,
+  /** Lowest sun elevation (rad) at which the summit's measured light is used rather than its cloud cover: 5°. Plan, Task 2. */
+  measuredLightMinElevation: (5 * Math.PI) / 180,
 });
