@@ -91,10 +91,14 @@ export interface BuildingIndex {         // public/data/buildings/index.json
 }
 // buildings/{tx}_{tz}.bin: header 36 bytes: 'GBLD', u16 version = 1, u16 buildingCount, f32 x0, f32 z0, f32 y0,
 //   u32 nearVertices, u32 nearIndices, u32 farVertices, u32 farIndices; then near vertices, near indices (u32), far vertices,
-//   far indices (u32), then buildingCount x 8 bytes: u16 flags (bit 0 highlighted, bit 1 flat roof), u16 0, u32 CRC-32 of gml:id.
+//   far indices (u32), then buildingCount x 8 bytes: u16 flags (bit 0 highlighted, bit 1 flat roof, bit 2 bridge = BUILDING_FLAG_BRIDGE;
+//   other bits 0 and ignored by readers), u16 0, u32 CRC-32 of gml:id.
 //   Vertex, 12 bytes: u16 qx, qy, qz (x = x0 − 384 + qx/32, y = y0 + qy/32, z = z0 − 384 + qz/32), i8 nx, ny, nz (unit normal
 //   x 127), u8 part (0 wall, 1 roof), u16 building. x0, z0: chunk north-west corner; y0: lowest vertex y in the chunk.
 //   Triangles are counter-clockwise seen from outside; vertices are not shared between faces of different normal.
+/** Building flags bit 2: a bridge (LoD2 function code 53001_1800). Its deck and sides are drawn in a neutral concrete
+ *  grey rather than the roof and wall colours; it stands as modelled, open underneath. */
+export const BUILDING_FLAG_BRIDGE = 1 << 2;
 export interface TreeIndex { format: 'garmisch-trees-1'; total: number; chunks: [number, number, number][] }   // [tx, tz, count]
 // trees/{tx}_{tz}.bin: header 24 bytes: 'GTRE', u16 version = 1, u16 0, u32 count, f32 x0, f32 z0, f32 y0; then count x 8 bytes:
 //   u16 qx, qz (x = x0 + qx/50, z = z0 + qz/50), u16 qy (trunk base y = y0 + qy/20), u8 h (height = 10 + h/10 m),
