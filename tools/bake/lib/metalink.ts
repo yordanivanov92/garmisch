@@ -36,5 +36,7 @@ export function parseMetalink(xml: string): { published: string; files: Metalink
     if (urls.length === 0) throw new Error(`metalink: ${name} has no <url>`);
     return { name, size, sha256, urls };
   });
-  return { published: textOf(root.published), files };
+  const published = textOf(root.published);
+  if (!published) throw new Error('metalink: no <published> date');
+  return { published, files };
 }

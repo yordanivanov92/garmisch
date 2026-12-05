@@ -252,7 +252,10 @@ body.settings-open #hud > * { pointer-events: none; }
 }
 
 .attribution { margin: 24px 0 0; font-size: 12px; line-height: 16px; color: var(--ink-soft); }
-.attribution .keep { white-space: nowrap; }
+.attribution .group-title { margin-bottom: 4px; }
+.attribution p { margin: 0 0 6px; }
+.attribution ul { margin: 0 0 6px; padding-left: 16px; }
+.attribution li { margin: 0 0 2px; }
 
 /* Landscape on a phone: the sheet comes in from the side and takes the full height. */
 @media (orientation: landscape) and (max-height: 600px) {

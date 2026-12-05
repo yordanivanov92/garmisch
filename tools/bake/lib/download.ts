@@ -5,7 +5,7 @@
  */
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export interface DownloadSpec {
@@ -50,15 +50,30 @@ function withLocalNoProxy(value: string | undefined): string {
   return value ? `${value},${LOCAL_HOSTS}` : LOCAL_HOSTS;
 }
 
-/** Runs curl asynchronously (the caller's event loop keeps running, so a local test server can answer). */
+const EXCERPT_CHARS = 200;
+
+/** The end of an error body as one line of text (markup dropped): servers put the reason last. Empty when there is none. */
+function bodyExcerpt(part: string): string {
+  if (!existsSync(part)) return '';
+  const text = readFileSync(part).subarray(-16384).toString('utf8').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  return text.length > EXCERPT_CHARS ? `…${text.slice(-EXCERPT_CHARS)}` : text;
+}
+
+/**
+ * Runs curl asynchronously (the caller's event loop keeps running, so a local test server can answer). An HTTP error
+ * status fails the attempt; the message then ends with what the server said.
+ */
 function curl(spec: DownloadSpec, part: string): Promise<void> {
-  const args = ['--silent', '--show-error', '--fail', '--location', '--max-time', '600', '--output', part];
+  const args = ['--silent', '--show-error', '--fail-with-body', '--location', '--max-time', '600', '--output', part];
   if (spec.post !== undefined) args.push('--data-urlencode', spec.post);
   args.push(spec.url);
   const env = { ...process.env, NO_PROXY: withLocalNoProxy(process.env.NO_PROXY), no_proxy: withLocalNoProxy(process.env.no_proxy) };
   return new Promise((resolve, reject) => {
     execFile('curl', args, { env, maxBuffer: 1 << 20 }, (err, _stdout, stderr) => {
-      if (err) reject(new Error(`curl: ${stderr.trim() || err.message}`));
+      if (err) {
+        const body = bodyExcerpt(part);
+        reject(new Error(`curl: ${stderr.trim() || err.message}${body ? `; server said: ${body}` : ''}`));
+      }
       else resolve();
     });
   });
@@ -66,10 +81,14 @@ function curl(spec: DownloadSpec, part: string): Promise<void> {
 
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
-export async function download(
-  spec: DownloadSpec,
-  opts: { attempts?: number; backoffMs?: number[] } = {},
-): Promise<'cached' | 'downloaded'> {
+export interface DownloadOptions {
+  attempts?: number;
+  backoffMs?: number[];
+  /** Called after each failed attempt (1-based), before the back-off; lets a caller count retries. */
+  onFailedAttempt?: (attempt: number, error: unknown) => void;
+}
+
+export async function download(spec: DownloadSpec, opts: DownloadOptions = {}): Promise<'cached' | 'downloaded'> {
   const attempts = Math.max(1, opts.attempts ?? DEFAULT_ATTEMPTS);
   const backoff = opts.backoffMs ?? DEFAULT_BACKOFF_MS;
   const part = `${spec.dest}.part`;
@@ -78,8 +97,9 @@ export async function download(
     try {
       await check(spec, spec.dest);
       return 'cached';
-    } catch {
-      rmSync(spec.dest, { force: true });   // stale or damaged: fetch again
+    } catch (err) {
+      console.warn(`cached ${spec.dest} fails its checks (${err instanceof Error ? err.message : String(err)}), fetching again`);
+      rmSync(spec.dest, { force: true });
     }
   }
   mkdirSync(dirname(spec.dest), { recursive: true });
@@ -96,6 +116,7 @@ export async function download(
     } catch (err) {
       lastError = err;
       rmSync(part, { force: true });
+      opts.onFailedAttempt?.(attempt + 1, err);
     }
   }
   const reason = lastError instanceof Error ? lastError.message : String(lastError);

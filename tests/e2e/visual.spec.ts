@@ -37,6 +37,20 @@ for (const v of ['overview', 'classic', 'zugspitze', 'farchant'])
   test(`look ${v}`, async ({ page }) => { await open(page, { still: '1', quality: 'medium', view: v, time: '2026-12-21T12:30:00Z', ...forced });
     await page.evaluate(() => window.__garmisch.frame()); await expect(page).toHaveScreenshot(`${v}.png`, LOOK); });
 
+test.describe('at a phone\'s pixel density', () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  test('the overview at device scale 2.625 looks as at scale 1: no trees, only the tint', async ({ page }, info) => {
+    test.skip(info.project.name !== 'portrait', 'the phone held upright');
+    await open(page, { still: '1', quality: 'medium', view: 'overview', time: '2026-12-21T12:30:00Z' });
+    await page.evaluate(() => window.__garmisch.frame());
+    const s = await page.evaluate(() => window.__garmisch.stats());
+    expect(s.trees).toBe(0);
+    expect(s.pixels).toBeGreaterThan(412 * 915 * 2); // really drawn at the phone's density
+    // Compared at CSS size, so the baseline stays small.
+    await expect(page).toHaveScreenshot('overview-dsf2.625.png', { ...LOOK, scale: 'css' });
+  });
+});
+
 test('night is readable', async ({ page }) => {
   await open(page, { still: '1', quality: 'medium', view: 'classic', time: '2026-12-21T22:00:00Z', ...forced });
   const png = PNG.sync.read(await page.locator('canvas').screenshot());
