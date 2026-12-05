@@ -103,7 +103,13 @@ export const SKY = Object.freeze({
    * 19, 23, 23 %) made a thin layer come and go every hour.
    */
   betweenValleyCoverStay: 0.1,
-  /** ...a low layer base + thickness, at most topMax, while the base is below aboveSummitsM. Brief. */
+  /**
+   * ...a low layer base + thickness, at most topMax, while the base is below aboveSummitsM. Brief. Changed: with a
+   * valley cover of at least seaValleyCoverMin the deck is the same valley stratus as a sea of fog and gets the
+   * sea-of-fog top (and kind fog when rule 1 says fog): whether rule 3 or 5 applies depends on the summit's cover and
+   * sunshine, which describe the sky above the summit, and moved the deck's top by 250 m while the valley's reports
+   * did not change (6 November 2026 11:00–14:00: 1282, 1594, 1344, 1594 m).
+   */
   betweenThicknessM: 700, betweenTopMaxM: 2800, aboveSummitsM: 2700,
   /** ...otherwise mid cloud from max(base, midBaseMin), midThickness thick. Brief. */
   midBaseMinM: 3300, midThicknessM: 600,
@@ -124,6 +130,12 @@ export const SKY = Object.freeze({
   crossfadeJumpM: 400,
   /** Whole hours have at most 2 layers (rules 3–5 give one, rule 6 one); while both fade into new ones, 4. */
   maxLayersBetweenHours: 4,
+  /**
+   * The hysteresis (summitCloudRhStay, betweenValleyCoverStay) looks back at most this many hours: the state of hour i
+   * is worked out from hour i − hysteresisHours on, starting with no cloud remembered, so a time t depends only on the
+   * rows from t − hysteresisHours on, wherever the rows given start.
+   */
+  hysteresisHours: 12,
   /** Values used when a station never reported a field at all. */
   fallbackTemperatureC: 0, fallbackSpreadK: 5, fallbackVisibilityM: 50_000,
   /** The satellite hint: only used by day, the sun above this (rad). Brief (10°). */
@@ -136,12 +148,21 @@ export const SKY = Object.freeze({
   satCloud: Object.freeze([255, 255, 255]), satLand: Object.freeze([0, 192, 0]), satWater: Object.freeze([0, 0, 255]),
   /** Cover map with a hint: cover + gain · (hint − mean hint), then shifted back to the layer's cover. Brief. */
   satGain: 0.6,
-  /** The hint is used only for layers with a base below this (m). Brief. */
+  /**
+   * The hint is used only for layers with a base below this (m). Brief. And (changed) only for layers reaching above
+   * the summit station: the mask's 3 × 4.6 km pixels cannot see fog or valley stratus (4 December 2026 11:00: the
+   * valley pixel clear while the valley reported 100 % at 60 m), so for those it would push the cloud out of the valley.
+   */
   satMaxBaseM: 4000,
 });
 
 // ---------------------------------------------------------------------------------------------------- types
 
+/**
+ * A cloud layer. While one layer cross-fades into another (between two hours, see SkyState.layers) the two covers are
+ * complementary weights of one deck that add up: draw them additively in density (a 100 % deck fading into another
+ * 100 % deck is 50 % + 50 % mid-hour and must look like 100 %), not as independent opacities (which would show 75 %).
+ */
 export interface CloudLayer { baseM: number; topM: number; cover: number; kind: 'fog' | 'low' | 'mid' | 'high' }
 export interface SkyState {
   timeMs: number;
@@ -158,7 +179,11 @@ export interface SkyState {
 }
 /** A Bright Sky /weather row with the fields the sky needs beyond the snow model's (`trimRows` drops them). */
 export type SkyRow = BrightSkyRow & { visibility?: number | null; wind_direction?: number | null; condition?: string | null };
-/** Station rows (inputs are treated as immutable: the hourly states are worked out once per inputs object). */
+/**
+ * Station rows (inputs are treated as immutable: the hourly states are worked out once per inputs object). Give at
+ * least SKY.hysteresisHours (12) hours of rows before the earliest time asked for: from then on the answer does not
+ * depend on where the rows start.
+ */
 export interface SkyInputs { valley: SkyRow[]; summit: SkyRow[]; observedUntilMs: number;
   cloudBase?: { timeMs: number; aboveStationM: number }[] }
 export interface SatHint { cols: number; rows: number; cover: Float32Array; timeMs: number } // north-up over the WMS bbox
@@ -317,8 +342,11 @@ function measuredBase(readings: { timeMs: number; aboveStationM: number }[], tMs
   return value;
 }
 
+/** Top of a valley deck (sea of fog) from its base. */
+const seaTop = (base: number): number => Math.max(Math.min(base + SKY.seaThicknessM, SKY.seaTopMaxM), base + SKY.seaThicknessMinM);
+
 /** The rules for one whole hour i, given the state of the hour before (hysteresis), if any. */
-function hourState(v: Station, s: Station, i: number, tMs: number, readings: { timeMs: number; aboveStationM: number }[],
+function hourState(v: Station, s: Station, i: number, tMs: number, measured: number, day: boolean,
   before: HourState | undefined): HourState {
   const wasInCloud = before?.summitInCloud ?? false;
   const hadValleyLayer = before?.layers.some((l) => l.kind !== 'high') ?? false;
@@ -327,7 +355,6 @@ function hourState(v: Station, s: Station, i: number, tMs: number, readings: { t
   const spreadV = Math.max(v.t[i] - v.td[i], 0);
 
   // 1. the base seen from the valley
-  const measured = measuredBase(readings, tMs);
   let base = Number.isNaN(measured)
     ? Math.min(SKY.baseMaxM, Math.max(valley + SKY.baseMinAboveValleyM, valley + SKY.baseMPerK * spreadV))
     : Math.min(SKY.baseMaxM, valley + measured);
@@ -335,7 +362,6 @@ function hourState(v: Station, s: Station, i: number, tMs: number, readings: { t
   if (fog) base = valley;
 
   // 2. the summit in cloud
-  const day = sunAt(tMs).elevation > SKY.dayMinSunRad;
   const sunS = s.sunshine[i];
   const humid = againstIce(s.rh[i], s.t[i]) * 100 >= (wasInCloud ? SKY.summitCloudRhStay : SKY.summitCloudRh);
   const summitInCloud = humid && (s.vis[i] < SKY.summitCloudVisibilityM || (covS >= SKY.summitCloudCover && (!day || sunS === 0)));
@@ -345,14 +371,15 @@ function hourState(v: Station, s: Station, i: number, tMs: number, readings: { t
 
   const layers: CloudLayer[] = [];
   if (seaOfFog) {
-    const top = Math.max(Math.min(base + SKY.seaThicknessM, SKY.seaTopMaxM), base + SKY.seaThicknessMinM);
-    layers.push({ kind: fog ? 'fog' : 'low', baseM: base, topM: top, cover: covV });
+    layers.push({ kind: fog ? 'fog' : 'low', baseM: base, topM: seaTop(base), cover: covV });
   } else if (summitInCloud) {
     // 4. one layer through the summit
     layers.push({ kind: 'low', baseM: Math.min(base, SKY.summitLayerBaseMaxM), topM: SKY.summitLayerTopM, cover: Math.max(covV, covS) });
   } else if (covV >= (hadValleyLayer ? SKY.betweenValleyCoverStay : SKY.betweenValleyCoverMin)) {
     // 5. cloud between the stations, or above the summits
-    if (base < SKY.aboveSummitsM) {
+    if (base < SKY.aboveSummitsM && covV >= SKY.seaValleyCoverMin) {
+      layers.push({ kind: fog ? 'fog' : 'low', baseM: base, topM: seaTop(base), cover: covV });   // valley stratus, as rule 3
+    } else if (base < SKY.aboveSummitsM) {
       layers.push({ kind: 'low', baseM: base, topM: Math.min(base + SKY.betweenThicknessM, SKY.betweenTopMaxM), cover: covV });
     } else {
       const b = Math.max(base, SKY.midBaseMinM);
@@ -399,8 +426,15 @@ function hourly(inp: SkyInputs): Hourly {
   const v = station(inp.valley, t0, n);
   const s = station(inp.summit, t0, n);
   const readings = inp.cloudBase ?? [];
+  const measured = Array.from({ length: n }, (_, i) => measuredBase(readings, t0 + i * HOUR));
+  const day = Array.from({ length: n }, (_, i) => sunAt(t0 + i * HOUR).elevation > SKY.dayMinSunRad);
+  // each hour from a bounded look-back (SKY.hysteresisHours), so its state does not depend on where the rows start
   const hours: HourState[] = [];
-  for (let i = 0; i < n; i++) hours.push(hourState(v, s, i, t0 + i * HOUR, readings, hours[i - 1]));
+  for (let i = 0; i < n; i++) {
+    let state: HourState | undefined;
+    for (let j = Math.max(0, i - SKY.hysteresisHours); j <= i; j++) state = hourState(v, s, j, t0 + j * HOUR, measured[j], day[j], state);
+    hours.push(state!);
+  }
   const integrate = (pick: (h: HourState) => { x: number; z: number }): { x: number; z: number }[] => {
     const out = [{ x: 0, z: 0 }];
     for (let i = 1; i < n; i++) {
@@ -420,26 +454,33 @@ function locate(h: Hourly, tMs: number): { i: number; a: number } {
   if (!(x > 0)) return { i: 0, a: 0 };
   if (x >= h.hours.length - 1) return { i: h.hours.length - 1, a: 0 };
   const i = Math.floor(x);
-  return { i, a: x - i };
+  // the fraction from the hour itself, so it is the same number whichever hour the rows start at
+  return { i, a: (tMs - (h.t0 + i * HOUR)) / HOUR };
 }
 
 const lerpXZ = (p: { x: number; z: number }, q: { x: number; z: number }, a: number): { x: number; z: number } =>
   ({ x: lerp(p.x, q.x, a), z: lerp(p.z, q.z, a) });
+
+/** Fog lifting into stratus (or stratus settling into fog) is one deck that slides, kind from the nearer hour. */
+const sameDeck = (a: CloudLayer['kind'], b: CloudLayer['kind']): boolean =>
+  a === b || (a === 'fog' && b === 'low') || (a === 'low' && b === 'fog');
 
 /** The layers between two whole hours: matching layers interpolated, the others faded out (A) and in (B). */
 function blendLayers(la: CloudLayer[], lb: CloudLayer[], a: number): CloudLayer[] {
   const out: CloudLayer[] = [];
   const used = new Set<number>();
   for (const p of la) {
-    const j = lb.findIndex((q, k) => !used.has(k) && q.kind === p.kind
-      && Math.abs(q.baseM - p.baseM) <= SKY.crossfadeJumpM && Math.abs(q.topM - p.topM) <= SKY.crossfadeJumpM);
+    const close = (q: CloudLayer): boolean =>
+      Math.abs(q.baseM - p.baseM) <= SKY.crossfadeJumpM && Math.abs(q.topM - p.topM) <= SKY.crossfadeJumpM;
+    let j = lb.findIndex((q, k) => !used.has(k) && q.kind === p.kind && close(q));
+    if (j < 0) j = lb.findIndex((q, k) => !used.has(k) && sameDeck(p.kind, q.kind) && close(q));
     if (j < 0) {
       out.push({ ...p, cover: p.cover * (1 - a) });
       continue;
     }
     used.add(j);
     const q = lb[j];
-    out.push({ kind: p.kind, baseM: lerp(p.baseM, q.baseM, a), topM: lerp(p.topM, q.topM, a), cover: lerp(p.cover, q.cover, a) });
+    out.push({ kind: a < 0.5 ? p.kind : q.kind, baseM: lerp(p.baseM, q.baseM, a), topM: lerp(p.topM, q.topM, a), cover: lerp(p.cover, q.cover, a) });
   }
   lb.forEach((q, k) => { if (!used.has(k)) out.push({ ...q, cover: q.cover * a }); });
   return out.filter((l) => l.cover > 0).sort((p, q) => p.baseM - q.baseM || p.topM - q.topM);
@@ -536,7 +577,8 @@ export function satelliteHint(rgba: Uint8Array | Uint8ClampedArray, cols: number
 
 /**
  * The cover of layer `layer` over a cols × rows grid north-up over the satellite box (SAT), into `out`: its mean is the
- * layer's cover. Uniform without a hint or for a layer based at SKY.satMaxBaseM or higher; with a hint, the layer's
+ * layer's cover. Uniform without a hint, for a layer that stays below the summit station (fog, valley stratus: the mask
+ * cannot see them) and for one based at SKY.satMaxBaseM or higher; otherwise, with a hint, the layer's
  * cover + SKY.satGain · (hint − mean hint), within 0..1, shifted so the mean is the layer's cover. 0 for a missing layer.
  */
 export function coverMap(state: SkyState, layer: number, hint: SatHint | null, cols: number, rows: number, out: Float32Array): void {
@@ -544,7 +586,8 @@ export function coverMap(state: SkyState, layer: number, hint: SatHint | null, c
   const l = state.layers[layer];
   if (!l) { out.fill(0, 0, n); return; }
   const cover = clamp01(l.cover);
-  if (!hint || l.baseM >= SKY.satMaxBaseM || cover <= 0 || cover >= 1) { out.fill(cover, 0, n); return; }
+  const placeable = l.topM > SUMMIT.elev && l.baseM < SKY.satMaxBaseM;   // not fog or valley stratus, not high cloud
+  if (!hint || !placeable || cover <= 0 || cover >= 1) { out.fill(cover, 0, n); return; }
   // the hint resampled bilinearly, cell centres aligned
   const at = (c: number, r: number): number => hint.cover[Math.min(hint.rows - 1, Math.max(0, r)) * hint.cols + Math.min(hint.cols - 1, Math.max(0, c))];
   let mean = 0;

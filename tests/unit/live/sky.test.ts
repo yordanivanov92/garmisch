@@ -211,7 +211,7 @@ describe('sky state', () => {
       valley: Array.from({ length: n }, (_, i) => mk(i, 12)),
       summit: Array.from({ length: n }, (_, i) => mk(i, 2)),
       observedUntilMs: t0 + 100 * HOUR,
-      cloudBase: Array.from({ length: 60 }, (_, i) => ({ timeMs: t0 + Math.floor(rand() * n) * HOUR, aboveStationM: 3000 * rand() ** 2 + i * 0 })),
+      cloudBase: Array.from({ length: 60 }, () => ({ timeMs: t0 + Math.floor(rand() * n) * HOUR, aboveStationM: 3000 * rand() ** 2 })),
     };
     for (let i = 0; i < n; i++) {
       const s = skyAt(inp, t0 + i * HOUR);
@@ -257,31 +257,103 @@ describe('sky state', () => {
     expect(mid.find((l) => l.kind === 'low')).toEqual({ kind: 'low', baseM: 719, topM: 3600, cover: 0.5 });
   });
 
+  /** Every 2 minutes from `from` to `to`: no layer jumps in cover, height or kind, and the station covers glide. */
+  function expectSmooth(inp: SkyInputs, from: number, to: number, label: string): void {
+    const step = 2 * MIN;
+    const slack = SKY.crossfadeJumpM / 30 + 1e-6;
+    const deck = (a: string, b: string): boolean => a === b || (a !== 'mid' && a !== 'high' && b !== 'mid' && b !== 'high');
+    let prev = skyAt(inp, from);
+    for (let t = from + step; t <= to; t += step) {
+      const s = skyAt(inp, t);
+      // every layer continues one of the step before (fog may become low), or is (dis)appearing at almost no cover
+      for (const [a, b] of [[prev.layers, s.layers], [s.layers, prev.layers]]) {
+        const used = new Set<number>();
+        for (const l of a) {
+          const j = b.findIndex((m, k) => !used.has(k) && deck(m.kind, l.kind)
+            && Math.abs(m.baseM - l.baseM) <= slack && Math.abs(m.topM - l.topM) <= slack && Math.abs(m.cover - l.cover) <= 0.04);
+          if (j >= 0) used.add(j);
+          else expect(l.cover, `${label} ${new Date(t).toISOString()} ${l.kind}`).toBeLessThanOrEqual(0.04);
+        }
+      }
+      for (const k of ['valleyCover', 'summitCover'] as const) expect(Math.abs(s[k] - prev[k])).toBeLessThanOrEqual(0.04);
+      prev = s;
+    }
+  }
+
   test('no jumps between hours', () => {
     const names = fixtureNames('weather-', '.json');
     expect(names.length).toBeGreaterThan(0);
-    const step = 2 * MIN;
     for (const name of names) {
       const f = loadWeather(name);
-      const inp: SkyInputs = { valley: f.valley, summit: f.summit, observedUntilMs: f.observedUntilMs };
       const hours = hoursOf(f);
-      let prev = skyAt(inp, hours[0]);
-      for (let t = hours[0] + step; t <= hours[hours.length - 1]; t += step) {
-        const s = skyAt(inp, t);
-        // every layer continues one of the step before, or is (dis)appearing at almost no cover
-        for (const [a, b] of [[prev.layers, s.layers], [s.layers, prev.layers]]) {
-          const used = new Set<number>();
-          for (const l of a) {
-            const j = b.findIndex((m, k) => !used.has(k) && m.kind === l.kind
-              && Math.abs(m.baseM - l.baseM) <= SKY.crossfadeJumpM / 30 + 1e-6
-              && Math.abs(m.topM - l.topM) <= SKY.crossfadeJumpM / 30 + 1e-6
-              && Math.abs(m.cover - l.cover) <= 0.04);
-            if (j >= 0) used.add(j);
-            else expect(l.cover, `${name} ${new Date(t).toISOString()} ${l.kind}`).toBeLessThanOrEqual(0.04);
-          }
+      const first = hours[0], last = hours[hours.length - 1];
+      expectSmooth({ valley: f.valley, summit: f.summit, observedUntilMs: f.observedUntilMs }, first, last, name);
+      // with gaps: every 7th hour missing (not the same hours at both stations) and fields nulled here and there
+      const holes = (rows: SkyRow[], offset: number): SkyRow[] => rows
+        .filter((_, i) => (i + offset) % 7 !== 3)
+        .map((r, i) => ({
+          ...r,
+          visibility: i % 5 === 1 ? null : r.visibility, cloud_cover: i % 6 === 2 ? null : r.cloud_cover,
+          relative_humidity: i % 4 === 0 ? null : r.relative_humidity, dew_point: i % 9 === 4 ? null : r.dew_point,
+          sunshine: i % 8 === 5 ? null : r.sunshine, wind_direction: i % 10 === 7 ? null : r.wind_direction,
+        }));
+      expectSmooth({ valley: holes(f.valley, 0), summit: holes(f.summit, 4), observedUntilMs: f.observedUntilMs }, first, last, `${name} with gaps`);
+    }
+    // with the measured cloud base
+    const now = fixtureNames('weather-20261205', '.json')[0];
+    const csv = fixtureNames('cloudbase-20261205', '.csv')[0];
+    if (now && csv) {
+      const f = loadWeather(now);
+      const hours = hoursOf(f);
+      const cloudBase = parseCloudBaseCsv(readFileSync(join(FIXTURES, csv), 'latin1'));
+      expect(cloudBase.length).toBeGreaterThan(0);
+      expectSmooth({ valley: f.valley, summit: f.summit, observedUntilMs: f.observedUntilMs, cloudBase },
+        hours[0], hours[hours.length - 1], `${now} with cloud base`);
+    }
+  });
+
+  test('the answer does not depend on where the rows start, given 12 hours before', () => {
+    const csv = fixtureNames('cloudbase-20261205', '.csv')[0];
+    const cloudBase = csv ? parseCloudBaseCsv(readFileSync(join(FIXTURES, csv), 'latin1')) : undefined;
+    for (const name of fixtureNames('weather-', '.json')) {
+      const f = loadWeather(name);
+      const hours = hoursOf(f);
+      const from = (k: number): SkyInputs => {
+        const keep = (r: SkyRow): boolean => Date.parse(r.timestamp) >= hours[k];
+        return { valley: f.valley.filter(keep), summit: f.summit.filter(keep), observedUntilMs: f.observedUntilMs, cloudBase };
+      };
+      const full = from(0);
+      // every later start, over the 12 hours from the earliest time it promises an answer for
+      for (let k = 1; k + 12 < hours.length; k++) {
+        const cut = from(k);
+        const t0 = hours[k] + 12 * HOUR;                                  // the documented look-back
+        for (let t = t0; t <= Math.min(t0 + 12 * HOUR, hours[hours.length - 1]); t += 15 * MIN) {
+          expect(skyAt(cut, t), `${name} from ${new Date(hours[k]).toISOString()} at ${new Date(t).toISOString()}`).toEqual(skyAt(full, t));
         }
-        for (const k of ['valleyCover', 'summitCover'] as const) expect(Math.abs(s[k] - prev[k])).toBeLessThanOrEqual(0.04);
-        prev = s;
+      }
+    }
+    // a summit that stays in the hysteresis band (about 95 % against ice) for a day after two hours in cloud
+    const t0 = NIGHT - 40 * HOUR;
+    const band: SkyInputs = {
+      valley: Array.from({ length: 34 }, (_, i) => row(t0 + i * HOUR, { cloud_cover: 100, temperature: 1, dew_point: 0 })),
+      summit: Array.from({ length: 34 }, (_, i) => row(t0 + i * HOUR,
+        { cloud_cover: 100, temperature: -8, dew_point: -12, relative_humidity: i < 2 ? 92 : 87.5, visibility: 500 })),
+      observedUntilMs: t0 + 34 * HOUR,
+    };
+    const later = { ...band, valley: band.valley.slice(5), summit: band.summit.slice(5) };
+    for (let h = 17; h < 34; h++) expect(skyAt(later, t0 + h * HOUR), `hour ${h}`).toEqual(skyAt(band, t0 + h * HOUR));
+    expect(skyAt(band, t0 + 5 * HOUR).summitInCloud).toBe(true);    // remembered within the look-back
+    // 19 November: rows from 04:00 (the summit then just below the entry threshold) or from 00:00 give the same
+    // answer from 16:00 on; before the look-back is over they may differ (the reviewer's case: 05:00–06:30)
+    const front = fixtureNames('weather-20261119', '.json')[0];
+    if (front) {
+      const f = loadWeather(front);
+      const full: SkyInputs = { valley: f.valley, summit: f.summit, observedUntilMs: f.observedUntilMs };
+      const cut = (r: SkyRow): boolean => Date.parse(r.timestamp) >= Date.UTC(2026, 10, 19, 4);
+      const late: SkyInputs = { valley: f.valley.filter(cut), summit: f.summit.filter(cut), observedUntilMs: f.observedUntilMs };
+      for (let t = Date.UTC(2026, 10, 19, 16); t <= Date.UTC(2026, 10, 20, 23); t += 30 * MIN) {
+        expect(skyAt(late, t)).toEqual(skyAt(full, t));
+        expect(skyAt(full, t).summitInCloud).toBe(true);
       }
     }
   });
@@ -320,6 +392,47 @@ describe('sky state', () => {
       expect(s.layers).toEqual([{ kind: 'low', baseM: 759, topM: 1209, cover: 1 }]);
       expect(skyAt(inp, Date.UTC(2026, 11, 6, 12)).amountSource).toBe('forecast');
     }
+  });
+
+  test('the valley deck keeps its top whatever the summit sees', () => {
+    // the same valley stratus under a clear summit (sea of fog) and under a half-covered one
+    const valley = { cloud_cover: 100, temperature: 2.8, dew_point: 1.4, visibility: 30_000 };
+    const clearAbove = skyAt(steady(DAY, valley, { cloud_cover: 0, dew_point: -10, sunshine: 60 }), DAY);
+    const cloudAbove = skyAt(steady(DAY, valley, { cloud_cover: 50, dew_point: -10, sunshine: 60 }), DAY);
+    expect(clearAbove.seaOfFog).toBe(true);
+    expect(cloudAbove.seaOfFog).toBe(false);
+    expect(cloudAbove.layers[0]).toEqual(clearAbove.layers[0]);
+    // 6 November 2026: valley overcast all day, cloud arriving above the summit from 12:00
+    const name = fixtureNames('weather-20261105', '.json')[0];
+    if (name) {
+      const f = loadWeather(name);
+      const inp: SkyInputs = { valley: f.valley, summit: f.summit, observedUntilMs: f.observedUntilMs };
+      const top = (h: number): number => skyAt(inp, Date.UTC(2026, 10, 6, h)).layers[0].topM;
+      const tops = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20].map(top);
+      // 12:00–20:00 the valley reports hardly change (100 %, T − Td 1.2–1.4 K, 26–37 km): the top within 60 m
+      expect(Math.max(...tops.slice(3)) - Math.min(...tops.slice(3))).toBeLessThanOrEqual(60);
+      // from 09:00 the fog lifts into stratus: the top rises, never by more than 100 m in an hour
+      for (let i = 1; i < tops.length; i++) expect(Math.abs(tops[i] - tops[i - 1])).toBeLessThanOrEqual(100);
+    }
+  });
+
+  test('fog lifting into stratus slides as one deck', () => {
+    const name = fixtureNames('weather-20261105', '.json')[0];
+    if (!name) return;
+    const f = loadWeather(name);
+    const inp: SkyInputs = { valley: f.valley, summit: f.summit, observedUntilMs: f.observedUntilMs };
+    // 09:00 fog 719–1169 m, 10:00 stratus 819–1269 m (visibility 910 m → 2.9 km)
+    expect(skyAt(inp, Date.UTC(2026, 10, 6, 9)).layers).toEqual([{ kind: 'fog', baseM: 719, topM: 1169, cover: 1 }]);
+    expect(skyAt(inp, Date.UTC(2026, 10, 6, 10)).layers[0].kind).toBe('low');
+    const early = skyAt(inp, Date.UTC(2026, 10, 6, 9, 20)).layers;
+    const late = skyAt(inp, Date.UTC(2026, 10, 6, 9, 40)).layers;
+    expect(early).toHaveLength(1);
+    expect(late).toHaveLength(1);
+    expect(early[0].kind).toBe('fog');
+    expect(late[0].kind).toBe('low');
+    expect(early[0].cover).toBe(1);
+    expect(early[0].baseM).toBeCloseTo(719 + 100 / 3, 6);
+    expect(late[0].topM).toBeCloseTo(1169 + 200 / 3, 6);
   });
 
   test('wind points where the air goes', () => {
@@ -417,8 +530,9 @@ describe('sky state', () => {
 
   test('cover map keeps the amount', () => {
     const { cols, rows } = SAT;
-    const state = (cover: number, baseM = 1000): SkyState => ({
-      ...skyAt(steady(NIGHT, {}, {}), NIGHT), layers: [{ kind: 'low', baseM, topM: baseM + 500, cover }],
+    // a deep layer through the summit: the picture places it
+    const state = (cover: number, baseM = 1000, topM = 3600): SkyState => ({
+      ...skyAt(steady(NIGHT, {}, {}), NIGHT), layers: [{ kind: 'low', baseM, topM, cover }],
     });
     const hintPic = new Uint8Array(cols * rows * 4);
     for (let i = 0; i < cols * rows; i++) hintPic.set(i % cols < 6 ? [255, 255, 255, 255] : [0, 192, 0, 255], i * 4);
@@ -436,10 +550,41 @@ describe('sky state', () => {
       }
     }
     const out = new Float32Array(18 * 14);
-    coverMap(state(0.5, 5000), 0, hint, 18, 14, out);                       // high cloud: the picture is not used
+    coverMap(state(0.5, 5000, 5600), 0, hint, 18, 14, out);                 // high cloud: the picture is not used
     expect(out.every((v) => v === 0.5)).toBe(true);
     coverMap(state(0.5), 3, hint, 18, 14, out);                             // no such layer
     expect(out.every((v) => v === 0)).toBe(true);
+  });
+
+  test('the satellite picture places only cloud that reaches above the summit', () => {
+    const { cols, rows } = SAT;
+    const base = skyAt(steady(NIGHT, {}, {}), NIGHT);
+    const out = new Float32Array(cols * rows);
+    const uniform = (l: CloudLayer, hint: Parameters<typeof coverMap>[2]): boolean => {
+      coverMap({ ...base, layers: [l] }, 0, hint, cols, rows, out);
+      return out.every((v) => Math.abs(v - l.cover) < 1e-6);
+    };
+    // synthetic: cloud in the western third of the picture
+    const pic = new Uint8Array(cols * rows * 4);
+    for (let i = 0; i < cols * rows; i++) pic.set(i % cols < 6 ? [255, 255, 255, 255] : [0, 192, 0, 255], i * 4);
+    const west = satelliteHint(pic, cols, rows, DAY, 0.4)!;
+    expect(uniform({ kind: 'fog', baseM: 719, topM: 1169, cover: 0.5 }, west)).toBe(true);
+    expect(uniform({ kind: 'low', baseM: 900, topM: 1600, cover: 0.5 }, west)).toBe(true);           // valley stratus
+    expect(uniform({ kind: 'low', baseM: 900, topM: 3600, cover: 0.5 }, west)).toBe(false);          // through the summit
+    expect(uniform({ kind: 'mid', baseM: 3300, topM: 3900, cover: 0.5 }, west)).toBe(false);
+    expect(uniform({ kind: 'high', baseM: 6000, topM: 6800, cover: 0.5 }, west)).toBe(true);
+    // recorded: 4 December 11:00, the valley pixel clear while the valley station reported 100 % stratus 60 m above it
+    const name = fixtureNames('satellite-20261204T1100', '.json')[0];
+    if (name) {
+      const f = JSON.parse(readFileSync(join(FIXTURES, name), 'utf8')) as { timeMs: number; cols: number; rows: number; rgba: string };
+      const real = satelliteHint(Buffer.from(f.rgba, 'base64'), f.cols, f.rows, f.timeMs, sunAt(f.timeMs - HOUR / 2).elevation);
+      expect(real).not.toBeNull();
+      const valleyPixel = 6 * cols + 8;                                   // Garmisch: column 8.5, row 6.7
+      expect(real!.cover[valleyPixel]).toBe(0);
+      expect(uniform({ kind: 'low', baseM: 779, topM: 1229, cover: 0.5 }, real)).toBe(true);
+      expect(out[valleyPixel]).toBe(0.5);                                 // not pushed out of the valley
+      expect(uniform({ kind: 'low', baseM: 779, topM: 3600, cover: 0.5 }, real)).toBe(false);
+    }
   });
 
   test('recorded rows trim and keep what the sky needs', () => {
