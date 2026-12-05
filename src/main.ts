@@ -1,13 +1,20 @@
-// Boot: read the URL parameters, build the app, show it or explain why it cannot be shown.
+// Boot: read the URL parameters, build the app and its controls, show them or explain why they cannot be shown.
 import { App, DataError, NoWebGL2Error } from './app';
+import { attachGestures } from './camera/gestures';
 import { PRESETS, presetState, type PresetName } from './camera/mapCamera';
 import type { Quality } from './quality';
 import { createTestApi } from './testApi';
+import { createBackStack } from './ui/back';
+import { createDiagnostics } from './ui/diagnostics';
+import { createHud } from './ui/hud';
+import { createSettings } from './ui/settings';
+import './ui/styles.css';
 
 const MESSAGES = {
   data: 'Map data could not be loaded.',
   webgl: 'This phone cannot show the 3D map (WebGL 2 is missing).',
   other: 'The 3D map could not start.',
+  stopped: 'The 3D map stopped. Close and reopen the app.',
 };
 
 const params = new URLSearchParams(location.search);
@@ -37,25 +44,56 @@ const qualityParam = params.get('quality');
 const stored = storedQuality();
 const quality: Quality = isQuality(qualityParam) ? qualityParam : isQuality(stored) ? stored : 'medium';
 
+const time = startTime();
+// For tests: post=copy or post=target forces how post-processing gets the scene.
+const postParam = params.get('post');
+const postPath = postParam === 'copy' || postParam === 'target' ? postParam : 'auto';
 const loading = document.getElementById('loading')!;
 const errorBox = document.getElementById('error')!;
 
+function showError(message: string): void {
+  loading.hidden = true;
+  errorBox.textContent = message;
+  errorBox.hidden = false;
+}
+
+/** The controls over the map: touch navigation, the HUD, the settings sheet and diagnostics. */
+function startControls(app: App): void {
+  const diag = params.get('diag') === '1';
+  attachGestures(app.canvas, app);
+  const diagnostics = createDiagnostics(app, diag);
+  const settings = createSettings(app, { time, diag, onDiag: (on) => diagnostics.show(on) });
+  createHud(app, { openSettings: () => settings.open() });
+  // Android Back: close the settings sheet if it is open; otherwise leave Back to the system.
+  const back = createBackStack();
+  back.add(() => {
+    if (!settings.isOpen()) return false;
+    settings.close();
+    return true;
+  });
+  window.garmischBack = () => back.handle();
+}
+
 async function boot(): Promise<App> {
   try {
-    const app = await App.create(document.getElementById('map')!, { quality, still: params.get('still') === '1', time: startTime() });
+    const app = await App.create(document.getElementById('map')!, { quality, still: params.get('still') === '1', time, postPath });
     app.setCamera(presetState(view, app.hf));
     app.onContextChange((lost) => { loading.hidden = !lost; });
     await app.frame();
     loading.hidden = true;
+    // From here on a frame that throws stops the loop: say so rather than leave a frozen map.
+    app.onFailure(() => showError(MESSAGES.stopped));
+    startControls(app);
     return app;
   } catch (e) {
-    loading.hidden = true;
-    errorBox.textContent = e instanceof DataError ? MESSAGES.data : e instanceof NoWebGL2Error ? MESSAGES.webgl : MESSAGES.other;
-    errorBox.hidden = false;
+    showError(e instanceof DataError ? MESSAGES.data : e instanceof NoWebGL2Error ? MESSAGES.webgl : MESSAGES.other);
     if (!(e instanceof DataError) && !(e instanceof NoWebGL2Error)) console.error(e);
     throw e;
   }
 }
+
+// A long press would open the browser's menu over the map.
+document.addEventListener('contextmenu', (e) => e.preventDefault());
 
 window.__garmisch = createTestApi(boot());
 // A failed start is shown on the page; keep it from also surfacing as an unhandled rejection.

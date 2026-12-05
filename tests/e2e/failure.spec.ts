@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { consoleErrors, distinctCanvasColours, open } from './helpers';
+import { activeIntervals, consoleErrors, distinctCanvasColours, open, setHidden, watchTimers } from './helpers';
 
 const DATA_ERROR = 'Map data could not be loaded.';
 
@@ -85,4 +85,36 @@ test('in the live loop, a frame that throws stops the loop: the error is reporte
   await page.waitForTimeout(1000);
   expect(await draws()).toBe(first);
   expect(errors).toHaveLength(1);
+});
+
+test('a frame that throws after start-up says the map stopped, instead of freezing silently', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.addInitScript(() => {
+    const w = window as unknown as { failDraws: boolean };
+    w.failDraws = false;
+    const draw = WebGL2RenderingContext.prototype.drawElements;
+    WebGL2RenderingContext.prototype.drawElements = function (this: WebGL2RenderingContext, ...a: Parameters<typeof draw>) {
+      if (w.failDraws) throw new Error('draw failed');
+      return draw.apply(this, a);
+    };
+  });
+  await watchTimers(page);
+  await page.setViewportSize({ width: 360, height: 480 });
+  await page.goto('/?diag=1');
+  await page.evaluate(() => window.__garmisch.ready);
+  await expect(page.locator('#error')).toBeHidden();
+  expect(await activeIntervals(page)).toEqual([500, 10_000]);
+  await page.evaluate(() => { (window as unknown as { failDraws: boolean }).failDraws = true; });
+  await expect(page.locator('#error')).toHaveText('The 3D map stopped. Close and reopen the app.');
+  await expect(page.locator('#error')).toBeVisible();
+  await expect(page.locator('#loading')).toBeHidden();
+  // Nothing keeps ticking once the map has stopped, not even after the app is hidden and shown.
+  expect(await activeIntervals(page)).toEqual([]);
+  await setHidden(page, true);
+  await setHidden(page, false);
+  expect(await activeIntervals(page)).toEqual([]);
+  await page.waitForTimeout(1000);
+  expect(errors).toEqual(['draw failed']);
 });

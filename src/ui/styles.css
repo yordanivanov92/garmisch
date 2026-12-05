@@ -1,0 +1,302 @@
+/*
+ * Controls over the map: frosted, quiet, thumb-sized. Spacing on an 8 px grid, touch targets at
+ * least 44 px, clear of the display cut-out and the system bars (env(safe-area-inset-*)).
+ */
+:root {
+  --ink: #1d2a3a;
+  --ink-soft: rgba(29, 42, 58, 0.64);
+  --accent: #2b62c4;
+  --panel: rgba(255, 255, 255, 0.76);
+  --panel-strong: rgba(248, 251, 255, 0.9);
+  --panel-edge: rgba(255, 255, 255, 0.6);
+  --hover: rgba(29, 42, 58, 0.07);
+  --press: rgba(29, 42, 58, 0.13);
+  --shadow: 0 1px 2px rgba(16, 32, 56, 0.1), 0 6px 20px rgba(16, 32, 56, 0.16);
+  --frost: blur(18px) saturate(160%);
+  --inset-top: env(safe-area-inset-top, 0px);
+  --inset-right: env(safe-area-inset-right, 0px);
+  --inset-bottom: env(safe-area-inset-bottom, 0px);
+  --inset-left: env(safe-area-inset-left, 0px);
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* A map, not a page: no selection, no long-press menu, no pull-to-refresh, no double-tap zoom. */
+html, body {
+  overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+:focus { outline: none; }
+:focus-visible { outline: 3px solid rgba(43, 98, 196, 0.55); outline-offset: 2px; }
+
+.frosted, .round, .presets, #diag {
+  background: var(--panel);
+  -webkit-backdrop-filter: var(--frost);
+  backdrop-filter: var(--frost);
+  box-shadow: var(--shadow), inset 0 0 0 1px var(--panel-edge);
+}
+
+/* ---- HUD ---- */
+
+#hud { position: fixed; inset: 0; z-index: 1; pointer-events: none; transition: opacity 200ms var(--ease); }
+#hud > * { pointer-events: auto; }
+/* The settings sheet takes over: the controls make way rather than peek out from under it. */
+body.settings-open #hud { opacity: 0; }
+body.settings-open #hud > * { pointer-events: none; }
+
+.hud-corner {
+  position: absolute;
+  top: calc(16px + var(--inset-top));
+  right: calc(16px + var(--inset-right));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.round {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--ink);
+  transition: transform 120ms var(--ease), background-color 120ms;
+}
+.round:active { transform: scale(0.92); background-color: rgba(236, 241, 248, 0.92); }
+.round svg { display: block; }
+
+/* Segmented buttons: a 48 px hit area around a 40 px chip that shows the state. */
+.presets, .segmented { display: flex; border-radius: 24px; }
+.presets {
+  position: absolute;
+  left: 50%;
+  bottom: calc(16px + var(--inset-bottom));
+  transform: translateX(-50%);
+  max-width: calc(100% - 32px - var(--inset-left) - var(--inset-right));
+}
+.presets button, .segmented button {
+  height: 48px;
+  min-width: 48px;
+  padding: 4px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.presets button span, .segmented button span {
+  display: block;
+  height: 40px;
+  line-height: 40px;
+  padding: 0 14px;
+  border-radius: 20px;
+  transition: background-color 150ms, color 150ms, transform 120ms var(--ease);
+}
+.presets button:active span, .segmented button:active span { background: var(--press); transform: scale(0.95); }
+.presets button[aria-pressed='true'] span, .segmented button[aria-pressed='true'] span {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 1px 3px rgba(20, 50, 110, 0.3);
+}
+
+/* ---- Settings sheet ---- */
+
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  background: rgba(12, 22, 38, 0.28);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 200ms var(--ease), visibility 0s linear 200ms;
+}
+.scrim.open { opacity: 1; visibility: visible; transition: opacity 200ms var(--ease), visibility 0s; }
+
+.sheet {
+  position: fixed;
+  z-index: 3;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  box-sizing: border-box;
+  max-width: 560px;
+  max-height: calc(100% - 48px - var(--inset-top));
+  margin: 0 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px calc(24px + var(--inset-right)) calc(24px + var(--inset-bottom)) calc(24px + var(--inset-left));
+  border-radius: 24px 24px 0 0;
+  background: var(--panel-strong);
+  -webkit-backdrop-filter: var(--frost);
+  backdrop-filter: var(--frost);
+  box-shadow: 0 -2px 8px rgba(16, 32, 56, 0.08), 0 -12px 40px rgba(16, 32, 56, 0.18);
+  color: var(--ink);
+  transform: translateY(100%);
+  visibility: hidden;
+  transition: transform 200ms var(--ease), visibility 0s linear 200ms;
+}
+.sheet.open { transform: none; visibility: visible; transition: transform 200ms var(--ease), visibility 0s; }
+
+.sheet-head { display: flex; align-items: center; justify-content: space-between; min-height: 48px; }
+.sheet-head h2 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: 0.005em; }
+.icon-button {
+  width: 44px;
+  height: 44px;
+  margin-right: -6px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--hover);
+  color: var(--ink-soft);
+  transition: transform 120ms var(--ease), background-color 120ms;
+}
+.icon-button:active { transform: scale(0.92); background: var(--press); }
+
+.group { margin-top: 16px; }
+.group-title {
+  margin: 0 0 8px;
+  font-size: 14px;
+  line-height: 16px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--ink-soft);
+}
+
+.segmented { background: rgba(29, 42, 58, 0.06); }
+.segmented button { flex: 1; }
+
+.row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 48px; cursor: pointer; }
+
+/* Switch: the real checkbox lies over the drawn one, so taps and the keyboard reach it. */
+.switch { position: relative; flex: none; width: 52px; height: 32px; }
+.switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.switch .track {
+  position: absolute;
+  inset: 0;
+  border-radius: 16px;
+  background: rgba(29, 42, 58, 0.18);
+  transition: background-color 200ms var(--ease);
+  pointer-events: none;
+}
+.switch .track::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(16, 32, 56, 0.3);
+  transition: transform 200ms var(--ease);
+}
+.switch input:checked + .track { background: var(--accent); }
+.switch input:checked + .track::after { transform: translateX(20px); }
+.switch input:active + .track::after { width: 28px; }
+.switch input:checked:active + .track::after { transform: translateX(16px); }
+.switch input:focus-visible + .track { outline: 3px solid rgba(43, 98, 196, 0.55); outline-offset: 2px; }
+
+.slider-row { cursor: default; }
+#time-slider {
+  --fill: 50%;
+  flex: 1;
+  height: 48px;
+  margin: 0;
+  background: transparent;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+#time-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--accent) var(--fill), rgba(29, 42, 58, 0.18) var(--fill));
+}
+#time-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 28px;
+  height: 28px;
+  margin-top: -12px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(16, 32, 56, 0.35), inset 0 0 0 1px rgba(29, 42, 58, 0.08);
+  transition: transform 120ms var(--ease);
+}
+#time-slider:active::-webkit-slider-thumb { transform: scale(1.1); }
+#time-slider::-moz-range-track { height: 4px; border-radius: 2px; background: rgba(29, 42, 58, 0.18); }
+#time-slider::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--accent); }
+#time-slider::-moz-range-thumb { width: 28px; height: 28px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(16, 32, 56, 0.35); }
+#time-slider:focus-visible { outline: none; }
+#time-slider:focus-visible::-webkit-slider-thumb { outline: 3px solid rgba(43, 98, 196, 0.55); outline-offset: 2px; }
+
+#time-label {
+  min-width: 56px;
+  text-align: right;
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.attribution { margin: 24px 0 0; font-size: 12px; line-height: 16px; color: var(--ink-soft); }
+.attribution .group-title { margin-bottom: 4px; }
+.attribution p { margin: 0 0 6px; }
+.attribution ul { margin: 0 0 6px; padding-left: 16px; }
+.attribution li { margin: 0 0 2px; }
+
+/* Landscape on a phone: the sheet comes in from the side and takes the full height. */
+@media (orientation: landscape) and (max-height: 600px) {
+  .sheet {
+    left: auto;
+    top: 0;
+    width: 360px;
+    max-width: calc(100% - 48px);
+    max-height: none;
+    margin: 0;
+    padding: calc(16px + var(--inset-top)) calc(24px + var(--inset-right)) calc(16px + var(--inset-bottom)) 24px;
+    border-radius: 24px 0 0 24px;
+    box-shadow: -2px 0 8px rgba(16, 32, 56, 0.08), -12px 0 40px rgba(16, 32, 56, 0.18);
+    transform: translateX(100%);
+  }
+  .group { margin-top: 8px; }
+  .attribution { margin-top: 16px; }
+}
+
+/* ---- Diagnostics ---- */
+
+#diag {
+  position: fixed;
+  z-index: 1;
+  top: calc(16px + var(--inset-top));
+  left: calc(16px + var(--inset-left));
+  box-sizing: border-box;
+  max-width: min(320px, calc(100% - 96px - var(--inset-left) - var(--inset-right)));
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  pointer-events: none;
+}
+#diag dl { display: grid; grid-template-columns: auto 1fr; gap: 0 16px; margin: 0; }
+#diag dt { color: var(--ink-soft); }
+#diag dd { margin: 0; text-align: right; font-weight: 600; }
+#diag p { margin: 4px 0 0; color: var(--ink-soft); overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: reduce) {
+  #hud, .sheet, .sheet.open, .scrim, .scrim.open, .round, .switch .track, .switch .track::after { transition-duration: 0s; }
+}

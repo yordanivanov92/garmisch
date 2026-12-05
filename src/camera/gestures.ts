@@ -1,0 +1,250 @@
+/**
+ * Touch and mouse navigation on the map canvas, with Pointer Events. One finger pans; two fingers
+ * zoom by their change in spacing (about their midpoint), turn by their change in angle and tilt
+ * by the vertical movement of their midpoint, all at once. A mouse drag pans, the wheel zooms
+ * about the pointer, a right-button drag turns and tilts.
+ *
+ * Input is applied once per frame: pointer moves only record where the fingers are, and the
+ * gesture is worked out from the last applied positions on the next frame (or at once when a
+ * finger lands or lifts, so every change in the number of fingers starts from where they are
+ * and nothing jumps). A pan or pinch that ends while moving glides on briefly (not in still mode).
+ *
+ * A flight started while fingers are on the map (a preset tapped with another finger) wins: from
+ * then on that gesture's movement is ignored, during the flight and after it has landed, until
+ * every finger has lifted, and lifting them does not glide (which would stop the flight). On a
+ * slow device the flight can land before the last move of the gesture is applied; that move
+ * must not pan the camera off the place it flew to. The next touch starts afresh.
+ */
+import type { App } from '../app';
+import { animate, flightsStarted, isMoving, stopMotion } from './flyTo';
+import { pan, rotate, tiltBy, zoomAt, type CameraState } from './mapCamera';
+
+/** Below this spacing, in pixels, two fingers are too close to measure a zoom or a turn from. */
+const MIN_SPACING = 16;
+/** Glide: speed falls by e every GLIDE_TAU seconds, and the glide ends after GLIDE_END seconds. */
+const GLIDE_TAU = 0.1;
+const GLIDE_END = 0.4;
+/** Release speed is measured over the last VELOCITY_WINDOW milliseconds of movement. */
+const VELOCITY_WINDOW = 100;
+/** Slowest release that glides, and the fastest a glide starts at: pixels per second for a pan, e-folds per second for a zoom. */
+const MIN_PAN_SPEED = 60;
+const MAX_PAN_SPEED = 4000;
+const MIN_ZOOM_RATE = 0.25;
+const MAX_ZOOM_RATE = 3;
+/** Mouse wheel: e-folds of zoom per pixel of wheel travel. */
+const WHEEL_ZOOM = 0.002;
+
+interface Finger { x: number; y: number; ax: number; ay: number }
+/** Movement applied in one go, from time t0 to t1 (event times, ms): pan pixels and zoom e-folds. */
+interface Sample { t0: number; t1: number; dx: number; dy: number; dz: number }
+
+/** Spacing, angle and midpoint of a pair of points. */
+function pair(ax: number, ay: number, bx: number, by: number) {
+  return { spacing: Math.hypot(bx - ax, by - ay), angle: Math.atan2(by - ay, bx - ax), mx: (ax + bx) / 2, my: (ay + by) / 2 };
+}
+
+/** Signed difference between two angles, in (-π, π]. */
+function turn(from: number, to: number): number {
+  let d = to - from;
+  while (d > Math.PI) d -= 2 * Math.PI;
+  while (d <= -Math.PI) d += 2 * Math.PI;
+  return d;
+}
+
+const clampAbs = (v: number, max: number) => Math.max(-max, Math.min(max, v));
+
+/** Starts touch and mouse navigation on el, the element that shows the map. Returns a function that ends it. */
+export function attachGestures(el: HTMLElement, app: App): () => void {
+  const fingers = new Map<number, Finger>();
+  let orbit = false; // mouse right-button drag: turn and tilt
+  let pending = false; // fingers moved since the gesture was last applied
+  let raf = 0;
+  let appliedTime = 0; // event time of the last movement applied
+  let eventTime = 0; // event time of the latest movement
+  let samples: Sample[] = [];
+  let pinchCentre = { ox: 0, oy: 0 };
+  let flightsSeen = 0; // flights started on the app, as of the last time the fingers were applied
+  let flewDuringGesture = false;
+  const glideOwner = {}; // marks this gesture's glides, so detaching stops them and nothing else
+
+  const reanchor = () => { for (const f of fingers.values()) { f.ax = f.x; f.ay = f.y; } };
+
+  /**
+   * True, after dropping the fingers' movement so far, if a flight has started or is flying, or
+   * has flown since this gesture began.
+   */
+  function yieldToFlight(): boolean {
+    const started = flightsStarted(app);
+    if (!flewDuringGesture && started === flightsSeen && !isMoving(app)) return false;
+    flightsSeen = started;
+    flewDuringGesture = true;
+    pending = false;
+    samples = [];
+    reanchor();
+    return true;
+  }
+
+  const local = (e: { clientX: number; clientY: number }) => {
+    const r = el.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+
+  /** Applies the movement since the last call to the camera. */
+  function apply(): void {
+    if (raf !== 0) { cancelAnimationFrame(raf); raf = 0; }
+    if (fingers.size > 0 && yieldToFlight()) return;
+    if (!pending) return;
+    pending = false;
+    const w = el.clientWidth;
+    const h = el.clientHeight;
+    const hf = app.hf;
+    const [a, b] = fingers.values();
+    let s: CameraState = app.camera;
+    const sample: Sample = { t0: appliedTime, t1: eventTime, dx: 0, dy: 0, dz: 0 };
+    if (a && !b) {
+      const dx = a.x - a.ax;
+      const dy = a.y - a.ay;
+      if (orbit) {
+        s = tiltBy(rotate(s, (-dx / w) * Math.PI, hf), dy, h, hf);
+      } else {
+        s = pan(s, dx, dy, h, hf);
+        sample.dx = dx;
+        sample.dy = dy;
+      }
+    } else if (a && b) {
+      const before = pair(a.ax, a.ay, b.ax, b.ay);
+      const after = pair(a.x, a.y, b.x, b.y);
+      if (before.spacing >= MIN_SPACING && after.spacing >= MIN_SPACING) {
+        const scale = after.spacing / before.spacing;
+        pinchCentre = { ox: after.mx - w / 2, oy: after.my - h / 2 };
+        s = zoomAt(s, scale, pinchCentre.ox, pinchCentre.oy, h, hf);
+        // The map turns with the fingers: a clockwise twist turns the view anticlockwise.
+        s = rotate(s, -turn(before.angle, after.angle), hf);
+        sample.dz = Math.log(scale);
+      }
+      s = tiltBy(s, after.my - before.my, h, hf);
+    }
+    reanchor();
+    appliedTime = eventTime;
+    samples = samples.filter((x) => x.t1 > eventTime - VELOCITY_WINDOW);
+    samples.push(sample);
+    app.setCamera(s);
+  }
+
+  /** Starts a glide at the speed the fingers had when they lifted at time t (event time, ms). */
+  function glide(t: number): void {
+    const start = t - VELOCITY_WINDOW;
+    let dx = 0, dy = 0, dz = 0, from = t;
+    for (const x of samples) {
+      if (x.t1 <= start) continue;
+      // Only the part of a sample inside the window counts, as if it moved evenly.
+      const share = x.t0 >= start || x.t1 <= x.t0 ? 1 : (x.t1 - start) / (x.t1 - x.t0);
+      dx += x.dx * share; dy += x.dy * share; dz += x.dz * share;
+      from = Math.min(from, Math.max(x.t0, start));
+    }
+    samples = [];
+    const span = Math.max(t - from, 8) / 1000;
+    const speed = Math.hypot(dx, dy) / span;
+    // Capped in size, keeping its direction.
+    const panShare = speed < MIN_PAN_SPEED ? 0 : Math.min(speed, MAX_PAN_SPEED) / speed;
+    const vx = (dx / span) * panShare;
+    const vy = (dy / span) * panShare;
+    let vz = clampAbs(dz / span, MAX_ZOOM_RATE);
+    if (Math.abs(vz) < MIN_ZOOM_RATE) vz = 0;
+    if (app.still || (vx === 0 && vy === 0 && vz === 0)) return;
+    const { ox, oy } = pinchCentre;
+    let elapsed = 0;
+    void animate(app, (dt) => {
+      const next = Math.min(elapsed + dt, GLIDE_END);
+      // Distance covered between elapsed and next at a speed decaying as exp(-time / GLIDE_TAU).
+      const k = GLIDE_TAU * (Math.exp(-elapsed / GLIDE_TAU) - Math.exp(-next / GLIDE_TAU));
+      elapsed = next;
+      const h = el.clientHeight;
+      let s = app.camera;
+      if (vx !== 0 || vy !== 0) s = pan(s, vx * k, vy * k, h, app.hf);
+      if (vz !== 0) s = zoomAt(s, Math.exp(vz * k), ox, oy, h, app.hf);
+      app.setCamera(s);
+      return elapsed < GLIDE_END;
+    }, glideOwner);
+  }
+
+  function onDown(e: PointerEvent): void {
+    const mouse = e.pointerType === 'mouse';
+    if (mouse && (fingers.size > 0 || (e.button !== 0 && e.button !== 2))) return;
+    e.preventDefault();
+    stopMotion(app);
+    apply();
+    if (fingers.size === 0) {
+      samples = [];
+      flightsSeen = flightsStarted(app);
+      flewDuringGesture = false;
+    }
+    orbit = mouse && e.button === 2;
+    const p = local(e);
+    fingers.set(e.pointerId, { x: p.x, y: p.y, ax: p.x, ay: p.y });
+    appliedTime = eventTime = e.timeStamp;
+    try { el.setPointerCapture(e.pointerId); } catch { /* the pointer is already gone */ }
+  }
+
+  function onMove(e: PointerEvent): void {
+    const f = fingers.get(e.pointerId);
+    if (!f) return;
+    const p = local(e);
+    if (p.x === f.x && p.y === f.y) return;
+    f.x = p.x;
+    f.y = p.y;
+    eventTime = e.timeStamp;
+    pending = true;
+    if (raf === 0) raf = requestAnimationFrame(() => { raf = 0; apply(); });
+  }
+
+  /**
+   * A finger lifts, or is cancelled (which never glides). Movement comes from pointer moves only:
+   * the position a lifting finger reports is not always where it last was.
+   */
+  function onEnd(e: PointerEvent, cancelled: boolean): void {
+    if (!fingers.has(e.pointerId)) return;
+    apply();
+    fingers.delete(e.pointerId);
+    if (fingers.size > 0) return;
+    orbit = false;
+    if (cancelled || flewDuringGesture) samples = [];
+    else glide(e.timeStamp);
+  }
+
+  function onWheel(e: WheelEvent): void {
+    e.preventDefault();
+    stopMotion(app);
+    const px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientHeight : 1);
+    const p = local(e);
+    const h = el.clientHeight;
+    app.setCamera(zoomAt(app.camera, Math.exp(-px * WHEEL_ZOOM), p.x - el.clientWidth / 2, p.y - h / 2, h, app.hf));
+  }
+
+  const onUp = (e: PointerEvent) => onEnd(e, false);
+  const onCancel = (e: PointerEvent) => onEnd(e, true);
+  const noMenu = (e: Event) => e.preventDefault();
+  el.addEventListener('pointerdown', onDown);
+  el.addEventListener('pointermove', onMove);
+  el.addEventListener('pointerup', onUp);
+  el.addEventListener('pointercancel', onCancel);
+  // Capture lost without a pointerup (taken by the system, or the element went away): end cleanly.
+  el.addEventListener('lostpointercapture', onCancel);
+  el.addEventListener('wheel', onWheel, { passive: false });
+  el.addEventListener('contextmenu', noMenu);
+  const stopFrames = app.onFrame(() => apply());
+
+  return () => {
+    el.removeEventListener('pointerdown', onDown);
+    el.removeEventListener('pointermove', onMove);
+    el.removeEventListener('pointerup', onUp);
+    el.removeEventListener('pointercancel', onCancel);
+    el.removeEventListener('lostpointercapture', onCancel);
+    el.removeEventListener('wheel', onWheel);
+    el.removeEventListener('contextmenu', noMenu);
+    stopFrames();
+    if (raf !== 0) cancelAnimationFrame(raf);
+    fingers.clear();
+    stopMotion(app, glideOwner);
+  };
+}

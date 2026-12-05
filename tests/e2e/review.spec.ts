@@ -38,3 +38,80 @@ for (const [name, v] of Object.entries(CLOSE)) {
     await page.screenshot({ path: `${dir}/${name}-${info.project.name}.png` });
   });
 }
+
+/**
+ * The map's edge, where free navigation can take you: looking across the west edge and along the
+ * south edge (through the mountains), each from inside the map and from outside it. In world
+ * metres from the map's centre; x is east and z is south.
+ */
+const hx = hf.proj.sizeX / 2;
+const hz = hf.proj.sizeZ / 2;
+const EDGE = {
+  'edge-across-inside': { tx: -hx + 300, tz: hz * 0.5, distance: 4000, azimuthDeg: 270, tiltDeg: 30 },
+  'edge-across-outside': { tx: -hx + 200, tz: hz * 0.4, distance: 8000, azimuthDeg: 90, tiltDeg: 14 },
+  'edge-along-inside': { tx: -hx * 0.3, tz: hz - 600, distance: 5000, azimuthDeg: 260, tiltDeg: 25 },
+  'edge-along-outside': { tx: -hx + 2000, tz: hz - 300, distance: 9000, azimuthDeg: 80, tiltDeg: 20 },
+};
+
+for (const [name, v] of Object.entries(EDGE)) {
+  test(`review screenshot ${name}`, async ({ page }, info) => {
+    await open(page, { still: '1', quality: 'medium', time: TIME });
+    const s = { tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG };
+    await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.frame(); }, s);
+    await page.screenshot({ path: `${dir}/${name}-${info.project.name}.png` });
+  });
+}
+
+// The controls at twice the pixel density, as on a phone: the HUD over a sunny valley, over snow
+// at dusk and at night; the settings sheet open; diagnostics on.
+test.describe('controls', () => {
+  test.use({ deviceScaleFactor: 2 });
+  const settle = (page: import('@playwright/test').Page) =>
+    page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished)));
+
+  const HUD: Record<string, Record<string, string>> = {
+    'hud': { view: 'classic', time: TIME },
+    'hud-snow': { view: 'zugspitze', time: TIME },
+    'hud-night': { view: 'classic', time: '2026-12-21T21:00:00Z' },
+    // Dusk either side of the sun-to-moon hand-over at -2 degrees: -1.3 and -2.7 degrees.
+    'hud-dusk': { view: 'classic', time: '2026-12-21T15:30:00Z' },
+    'hud-dusk-moon': { view: 'classic', time: '2026-12-21T15:40:00Z' },
+  };
+  for (const [name, params] of Object.entries(HUD)) {
+    test(`review screenshot ${name}`, async ({ page }, info) => {
+      await open(page, { still: '1', quality: 'medium', ...params });
+      await page.screenshot({ path: `${dir}/${name}-${info.project.name}.png` });
+    });
+  }
+
+  test('review screenshot settings', async ({ page }, info) => {
+    await open(page, { still: '1', quality: 'medium', time: TIME, view: 'classic' });
+    await page.locator('#open-settings').click();
+    await settle(page);
+    await page.screenshot({ path: `${dir}/settings-${info.project.name}.png` });
+  });
+
+  test('review screenshot settings credits', async ({ page }, info) => {
+    await open(page, { still: '1', quality: 'medium', time: TIME, view: 'classic' });
+    await page.locator('#open-settings').click();
+    await settle(page);
+    await page.locator('#settings .credits').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${dir}/settings-credits-${info.project.name}.png` });
+  });
+
+  test('review screenshot diagnostics', async ({ page }, info) => {
+    await open(page, { still: '1', quality: 'medium', time: TIME, view: 'classic', diag: '1' });
+    await page.evaluate(() => window.__garmisch.frame());
+    await page.waitForTimeout(600); // the overlay refreshes twice a second
+    await page.screenshot({ path: `${dir}/diagnostics-${info.project.name}.png` });
+  });
+});
+
+// The overview as a phone draws it: 2.625 device pixels per CSS pixel.
+test.describe('phone density', () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  test('review screenshot overview at device scale 2.625', async ({ page }, info) => {
+    await open(page, { still: '1', quality: 'medium', time: TIME, view: 'overview' });
+    await page.screenshot({ path: `${dir}/overview-dsf2.625-${info.project.name}.png` });
+  });
+});

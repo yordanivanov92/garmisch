@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
-import { buildTileGeometry, lodFor, makeTiles, MAX_LOD, sampleX, sampleZ, surfaceAt, TILE_CELLS, type Tile } from '../../src/terrain/tiles';
+import { buildTileGeometry, cutsNorthWest, lodFor, makeTiles, MAX_LOD, sampleX, sampleZ, surfaceAt, TILE_CELLS, type Tile } from '../../src/terrain/tiles';
+import { Heightfield } from '../../src/geo/heightfield';
 import { hf, meta } from './terrain';
 
 const tiles = makeTiles(hf);
@@ -151,14 +152,69 @@ test('normals come from the full-resolution heightfield, the same at every lod',
   }
 });
 
-test('the first grid triangle faces up', () => {
-  const g = buildTileGeometry(hf, tiles[0], 0);
-  const pos = g.getAttribute('position');
-  const [a, b, c] = [0, 1, 2].map((k) => g.index!.getX(k));
-  const ux = pos.getX(b) - pos.getX(a); const uz = pos.getZ(b) - pos.getZ(a);
-  const vx = pos.getX(c) - pos.getX(a); const vz = pos.getZ(c) - pos.getZ(a);
-  // y component of the geometric normal (b - a) x (c - a)
-  expect(uz * vx - ux * vz).toBeGreaterThan(0);
+test('every grid triangle faces up, whichever way its quad is cut', () => {
+  for (const lod of [0, 2]) {
+    const n = TILE_CELLS >> lod;
+    const g = buildTileGeometry(hf, tileAt(2, 2), lod);
+    const pos = g.getAttribute('position');
+    for (let t = 0; t < 2 * n * n; t++) {
+      const [a, b, c] = [0, 1, 2].map((k) => g.index!.getX(3 * t + k));
+      const ux = pos.getX(b) - pos.getX(a); const uz = pos.getZ(b) - pos.getZ(a);
+      const vx = pos.getX(c) - pos.getX(a); const vz = pos.getZ(c) - pos.getZ(a);
+      // y component of the geometric normal (b - a) x (c - a)
+      expect(uz * vx - ux * vz).toBeGreaterThan(0);
+    }
+  }
+});
+
+/** A 256 x 256 field at 50 m, 0 m everywhere except a one-sample-wide 1000 m ridge where onRidge(i, j). */
+function ridgeField(onRidge: (i: number, j: number) => boolean): Heightfield {
+  const data = new Uint16Array(256 * 256);
+  for (let j = 0; j < 256; j++) for (let i = 0; i < 256; i++) if (onRidge(i, j)) data[j * 256 + i] = 10_000;
+  return new Heightfield({ W: 256, H: 256, lonW: 10.9, lonE: 11.07, latN: 47.55, latS: 47.435,
+    mPerPx: 50, minElev: 0, maxElev: 1000, source: 'synthetic' }, data);
+}
+
+/** Grid vertices of the quad at column c, row r, and the two triangles buildTileGeometry made for it. */
+function quadTriangles(g: ReturnType<typeof buildTileGeometry>, n: number, c: number, r: number) {
+  const side = n + 1;
+  const corner = { a: r * side + c, e: r * side + c + 1, b: (r + 1) * side + c, d: (r + 1) * side + c + 1 };
+  const q = 6 * (r * n + c);
+  const tris = [0, 1].map((t) => [0, 1, 2].map((k) => g.index!.getX(q + 3 * t + k)));
+  return { corner, tris };
+}
+
+test('a one-sample-wide ridge running north-west to south-east is drawn along its crest, not as a zig-zag', () => {
+  const field = ridgeField((i, j) => i === j);
+  const tile = makeTiles(field)[0];
+  for (const lod of [0, 1, 2]) {
+    const n = TILE_CELLS >> lod;
+    const g = buildTileGeometry(field, tile, lod);
+    for (let k = 1; k < n - 1; k++) {
+      // The quad the crest runs through, from its north-west to its south-east corner: both
+      // triangles hold that diagonal, so the crest is one straight edge.
+      const { corner, tris } = quadTriangles(g, n, k, k);
+      for (const t of tris) expect(t, `lod ${lod} quad ${k}`).toEqual(expect.arrayContaining([corner.a, corner.d]));
+      expect(cutsNorthWest(field, k << lod, k << lod, 1 << lod)).toBe(true);
+    }
+  }
+});
+
+test('the same ridge running north-east to south-west keeps the other diagonal', () => {
+  const field = ridgeField((i, j) => i + j === 256);
+  const tile = makeTiles(field)[0];
+  for (const lod of [0, 1]) {
+    const n = TILE_CELLS >> lod;
+    const g = buildTileGeometry(field, tile, lod);
+    let checked = 0;
+    for (let k = 1; k < n - 1; k++) {
+      // The quad whose north-east and south-west corners are on the crest.
+      const { corner, tris } = quadTriangles(g, n, n - 1 - k, k);
+      for (const t of tris) expect(t).toEqual(expect.arrayContaining([corner.e, corner.b]));
+      checked++;
+    }
+    expect(checked).toBe(n - 2);
+  }
 });
 
 test('skirts drop 60 m per lod doubling below every edge vertex', () => {
@@ -194,6 +250,37 @@ test('skirt triangles face out of the tile', () => {
       expect(nx * ox + nz * oz).toBeGreaterThan(0);
     }
   });
+});
+
+test('skirts between tiles stop one cell short of the map border; skirts on the border run its full length', () => {
+  const [x0, x1, z0, z1] = [sampleX(hf, 0), sampleX(hf, meta.W), sampleZ(hf, 0), sampleZ(hf, meta.H)].map(Math.fround); // as stored
+  let inner = 0, border = 0, collapsed = 0;
+  for (const lod of [0, 2]) {
+    const n = TILE_CELLS >> lod;
+    for (const tile of tiles) {
+      const g = buildTileGeometry(hf, tile, lod);
+      const pos = g.getAttribute('position');
+      for (let t = 2 * n * n; t < g.index!.count / 3; t++) {
+        const v = [0, 1, 2].map((k) => g.index!.getX(3 * t + k));
+        if (v[0] === v[1] && v[1] === v[2]) { collapsed++; continue; }
+        const xs = v.map((q) => pos.getX(q));
+        const zs = v.map((q) => pos.getZ(q));
+        const alongX = zs.every((z) => z === zs[0]); // an east-west skirt
+        const line = alongX ? zs[0] : xs[0];
+        const onBorder = alongX ? line === z0 || line === z1 : line === x0 || line === x1;
+        if (onBorder) { border++; continue; }
+        inner++;
+        const across = alongX ? xs : zs;
+        const [lo, hi] = alongX ? [x0, x1] : [z0, z1];
+        for (const a of across) { expect(a).toBeGreaterThan(lo); expect(a).toBeLessThan(hi); }
+      }
+    }
+  }
+  // Each tile edge between two tiles that meets the border loses one cell: 2 per such edge end.
+  // 6 x 7 tiles: 5 inner column lines x 2 ends + 6 inner row lines x 2 ends, each seen by 2 tiles.
+  expect(collapsed).toBe(2 * 2 * (5 * 2 + 6 * 2) * 2);
+  expect(inner).toBeGreaterThan(0);
+  expect(border).toBeGreaterThan(0);
 });
 
 test('surfaceAt follows the triangles of the tile geometry at each level of detail', () => {

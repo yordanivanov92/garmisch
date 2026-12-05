@@ -1,7 +1,7 @@
 import { InstancedMesh, Matrix4, Vector3 } from 'three';
 import { expect, test, vi } from 'vitest';
 import { presetState } from '../../src/camera/mapCamera';
-import { buildTreeGeometry, FADE_SHARE, ForestView, TREE_TRIANGLES, TREES_FULL_MPP, TREES_NONE_MPP, TREES_RAMP_S, treesWithin } from '../../src/forest/forestView';
+import { buildTreeGeometry, FADE_SHARE, ForestView, TREE_RIM_RADIUS, TREE_TRIANGLES, TREES_FULL_MPP, TREES_NONE_MPP, TREES_RAMP_S, treesWithin } from '../../src/forest/forestView';
 import { buildDensityMap, placeTrees } from '../../src/forest/placement';
 import { QUALITY } from '../../src/quality';
 import { makeTiles, surfaceAt } from '../../src/terrain/tiles';
@@ -22,8 +22,8 @@ const surfaceReads = vi.mocked(surfaceAt);
 
 const density = buildDensityMap(hf);
 const tiles = makeTiles(hf);
-const classic = presetState('classic', hf);
-const centre = { x: classic.tx, z: classic.tz };
+/** A thickly wooded basin under the Kreuzeck (where the classic preset looked before it was re-framed). */
+const centre = hf.proj.toWorld(47.456, 11.064);
 /** Ground metres per pixel at the target: close enough for every tree to be drawn. */
 const MPP = 2;
 
@@ -68,7 +68,7 @@ test('never more trees than the cap, thinned evenly over the tiles', () => {
     const f = new ForestView(hf, density, q);
     const frame = settle(f, centre, MPP, () => 1);
     expect(frame.trees).toBeLessThanOrEqual(QUALITY[q].treeCap);
-    // The classic view is wooded enough to reach the cap; the cap is kept with some room to spare
+    // The basin is wooded enough to reach the cap; the cap is kept with some room to spare
     // (see CAP_GRID_M), so the forest is thinned to a little under it.
     expect(frame.trees).toBeGreaterThan(QUALITY[q].treeCap * 0.8);
     expect(frame.triangles).toBe(frame.trees * TREE_TRIANGLES);
@@ -137,7 +137,7 @@ test('trees stand on the drawn terrain: sunk just below their lowest rim corner,
         let lowest = Infinity;
         for (let c = 0; c < 6; c++) {
           const a = (c * Math.PI) / 3;
-          const p = new Vector3(0.2 * Math.cos(a), 0, 0.2 * Math.sin(a)).applyMatrix4(m);
+          const p = new Vector3(TREE_RIM_RADIUS * Math.cos(a), 0, TREE_RIM_RADIUS * Math.sin(a)).applyMatrix4(m);
           const ground = surfaceAt(hf, tile, lod, p.x, p.z).y;
           expect(p.y).toBeLessThanOrEqual(ground + 1e-3);
           lowest = Math.min(lowest, ground);
@@ -174,7 +174,7 @@ test('as trees shrink on screen the forest thins to none, and the tint takes ove
   expect(f.share.value).toBeGreaterThan(0);
   expect(f.share.value).toBeLessThan(1);
   const far = settle(f, centre, TREES_NONE_MPP, () => 2);
-  expect(far).toEqual({ meshes: 0, trees: 0, triangles: 0, casters: 0, shadowTriangles: 0, pending: false });
+  expect(far).toEqual({ meshes: 0, trees: 0, triangles: 0, casters: 0, shadowTriangles: 0, pending: false, fading: false });
   expect(f.share.value).toBe(0);
   expect(meshesOf(f)).toHaveLength(0);
 });
@@ -220,7 +220,7 @@ test('trees too small to see: no tile is placed, nothing is drawn, the tint carr
   placed.mockClear();
   const f = new ForestView(hf, density, 'high');
   for (const mpp of [TREES_NONE_MPP, 40, 400]) {
-    expect(f.update(centre, mpp, () => 4)).toEqual({ meshes: 0, trees: 0, triangles: 0, casters: 0, shadowTriangles: 0, pending: false });
+    expect(f.update(centre, mpp, () => 4)).toEqual({ meshes: 0, trees: 0, triangles: 0, casters: 0, shadowTriangles: 0, pending: false, fading: false });
     expect(f.share.value).toBe(0);
   }
   expect(placed).not.toHaveBeenCalled();
@@ -375,4 +375,21 @@ test('in live mode a pan stays smooth: the share drawn changes a little at a tim
     expect(Math.abs(f.share.value - last)).toBeLessThan(0.025);
     last = f.share.value;
   }
+});
+
+test('a live frame says while the trees are still fading in, and stops saying so once they are all there', () => {
+  const f = new ForestView(hf, density, 'medium');
+  const centre = hf.proj.toWorld(47.456, 11.064);
+  // Place everything first (still frames), then jump out of sight and come back with live frames.
+  for (let k = 0; k < 400 && f.update(centre, 1, () => 0).pending; k++);
+  f.update({ x: centre.x + 50_000, z: centre.z }, 1, () => 0, Infinity, 0.016);
+  const steps: boolean[] = [];
+  for (let k = 0; k < 200; k++) {
+    const frame = f.update(centre, 1, () => 0, Infinity, 0.016);
+    if (frame.pending) continue;
+    steps.push(frame.fading);
+    if (!frame.fading) break;
+  }
+  expect(steps[0]).toBe(true);
+  expect(steps.at(-1)).toBe(false);
 });

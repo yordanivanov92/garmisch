@@ -52,11 +52,15 @@ const DAY: Look = { sunColor: 0xffe0b8, sunIntensity: 3.1, hemiSky: 0xc6dcff, he
 /** Sun on the horizon: warm orange light, pink-orange horizon. */
 const LOW_SUN: Look = { sunColor: 0xff9a5c, sunIntensity: 1.7, hemiSky: 0xe0b8c8, hemiGround: 0x8a7f9a, hemiIntensity: 1.25,
   skyTop: 0x4a6fb0, skyHorizon: 0xffb48a, fogColor: 0xe8b8a8 };
-/** Sun-to-moon hand-over: the direct light is at its dimmest here. */
-const DUSK: Look = { sunColor: 0xc09aa8, sunIntensity: 0.6, hemiSky: 0x8f8fbf, hemiGround: 0x5a5a7a, hemiIntensity: 0.75,
+/**
+ * Sun-to-moon hand-over: the direct light is out here, already in the moon's cool colour,
+ * so the switch to the moon's direction does not show. The sky light keeps the scene brighter
+ * than the moonlit night that follows.
+ */
+const DUSK: Look = { sunColor: 0xa4b0ec, sunIntensity: 0, hemiSky: 0x8f8fbf, hemiGround: 0x5a5a7a, hemiIntensity: 1.6,
   skyTop: 0x2c3f78, skyHorizon: 0xc08a98, fogColor: 0x8c86a8 };
 /** Moonlit night: cool blue light, deep-blue sky that is dark but not black. */
-const NIGHT: Look = { sunColor: 0x9fb8ff, sunIntensity: 0.8, hemiSky: 0x5f78b8, hemiGround: 0x3a4670, hemiIntensity: 0.7,
+const NIGHT: Look = { sunColor: 0x9fb8ff, sunIntensity: 0.7, hemiSky: 0x6680c0, hemiGround: 0x46547e, hemiIntensity: 0.9,
   skyTop: 0x0d1a3f, skyHorizon: 0x2a3f72, fogColor: 0x24365f };
 
 /** Looks by sun elevation (degrees), highest first; constant beyond either end, linear in between. */
@@ -107,8 +111,9 @@ export function direction(azimuthRad: number, elevationRad: number): { x: number
 /**
  * Lighting for a sun position. Full day at elevation >= 6°, warm low sun down to the horizon,
  * fading to its dimmest at -2°, where the direct light hands over to a fixed moon from the
- * south-east; the moonlit night look is complete by -6°. Every value except isNight and the
- * light direction changes continuously with elevation.
+ * south-east; the moon brightens to the moonlit night look, complete by -6°, while the sky light
+ * fades so the scene as a whole only ever darkens. Every value except isNight and the light
+ * direction changes continuously with elevation.
  */
 export function lightingFor(azimuthRad: number, elevationRad: number): LightingParams {
   const elevDeg = elevationRad / DEG;

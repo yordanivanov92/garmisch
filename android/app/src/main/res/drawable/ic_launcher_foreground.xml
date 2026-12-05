@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher icon foreground: a white mountain silhouette, two peaks, inside the adaptive-icon safe zone
+     (the 66 dp circle in the middle of the 108 dp canvas). Also used as the monochrome layer and the splash icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M26,67 L40,45 L46,53 L58,31 L82,67 Z" />
+</vector>
