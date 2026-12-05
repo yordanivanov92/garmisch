@@ -293,6 +293,96 @@ describe('radar', () => {
     }
   });
 
+  test('a noisy stationary shower on a corner of the box does not move', async () => {
+    // A shower centred on a corner, its intensity wobbling by ±40 % per cell and frame. Cut by two edges, its best
+    // shift away from zero gains a little by chance (up to 0.028 in these seeds) and must stay below MIN_GAIN.
+    const corners = [[0, 0], [COLS - 1, 0], [0, ROWS - 1], [COLS - 1, ROWS - 1]];
+    for (const [k, [c, r]] of corners.entries()) {
+      for (let seed = 1; seed <= 8; seed++) {
+        const rand = rng(100 * k + seed);
+        const frames = Array.from({ length: 8 }, () => blob(c, r, 250, 5).map((x) => Math.round(x * (0.6 + 0.8 * rand()))));
+        const s = await decodeOk(response(frames));
+        expect(Array.from(s.motion), `corner (${c}, ${r}) seed ${seed}`).toEqual(Array(14).fill(0));
+      }
+    }
+  });
+
+  test('a shower that stops is reported still, not carried on', async () => {
+    const rand = rng(5);
+    const frames = Array.from({ length: 10 }, (_, k) => {
+      const at = Math.min(k, 4);
+      return blob(6 + 2.4 * at, 8 + 1.2 * at, 200).map((x) => Math.round(x * (0.8 + 0.4 * rand())));
+    });
+    const s = await decodeOk(response(frames));
+    for (let i = 5; i < 9; i++) expect(motionOf(s, i)).toEqual([0, 0]);
+  });
+
+  test('a whole-cell shift is found exactly', async () => {
+    // A shower and a widespread textured field, both moving (3, −1) cells per 5 minutes.
+    const shower = Array.from({ length: 5 }, (_, k) => blob(8 + 3 * k, 25 - k, 200));
+    const rand = rng(21);
+    const bumps = Array.from({ length: 400 }, () => ({
+      x: -30 + 94 * rand(), y: -30 + 100 * rand(), a: 20 + 60 * rand(), s: 1.5 + 2.5 * rand(),
+    }));
+    const field = (x: number, y: number): number => {
+      let v = 0;
+      for (const b of bumps) {
+        const d = (x - b.x) ** 2 + (y - b.y) ** 2;
+        if (d < 50 * b.s * b.s) v += b.a * Math.exp(-d / (2 * b.s * b.s));
+      }
+      return Math.max(0, Math.round(v - 55));
+    };
+    const wide = Array.from({ length: 5 }, (_, k) => {
+      const f = new Uint16Array(N);
+      for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) f[r * COLS + c] = field(c - 3 * k, r + k);
+      return f;
+    });
+    for (const frames of [shower, wide]) {
+      const s = await decodeOk(response(frames));
+      for (let i = 0; i < 4; i++) {
+        const [dc, dr] = motionOf(s, i);
+        expect(Math.abs(dc - 3)).toBeLessThan(0.01);
+        expect(Math.abs(dr + 1)).toBeLessThan(0.01);
+      }
+    }
+  });
+
+  test('the sub-cell refinement does not fit through a shift left out of the comparison', async () => {
+    // Rain entering the box from the west, 6 columns wide, then 9 columns wide: a shift of 3 columns. The shift of 4
+    // compares too little of the rain (11 of 15 columns) and is left out; a parabola through its score of 0 would pull
+    // the estimate to 2.57.
+    const front = (cols: number): Uint16Array => {
+      const f = new Uint16Array(N);
+      for (let r = 0; r < ROWS; r++) for (let c = 0; c < cols; c++) f[r * COLS + c] = 60;
+      return f;
+    };
+    const s = await decodeOk(response([front(6), front(9)]));
+    expect(motionOf(s, 0)).toEqual([3, 0]);
+  });
+
+  test('isolated clutter spikes are removed when decoding', async () => {
+    const f = new Uint16Array(N);
+    const at = (c: number, r: number): number => r * COLS + c;
+    f[at(5, 5)] = 420;                                   // 50 mm/h, all 8 neighbours dry: clutter
+    f[at(20, 0)] = 400;                                  // on the north edge, its 5 neighbours in the box dry: clutter
+    f[at(12, 30)] = 420; f[at(13, 30)] = 30;             // 50 mm/h with a wet neighbour: kept
+    f[at(25, 15)] = 300;                                 // 36 mm/h alone: below the clutter rate, kept
+    f[at(30, 35)] = 420; f[at(31, 36)] = 3;              // a neighbour with a trace that is not wet: still clutter
+    const s = await decodeOk(response([f, f]));
+    const out = new Float32Array(N);
+    frameAt(s, T0, out);
+    expect(out[at(5, 5)]).toBe(0);
+    expect(out[at(20, 0)]).toBe(0);
+    expect(out[at(30, 35)]).toBe(0);
+    expect(out[at(12, 30)]).toBeCloseTo(420 * MM_PER_H, 4);
+    expect(out[at(13, 30)]).toBeCloseTo(30 * MM_PER_H, 4);
+    expect(out[at(25, 15)]).toBeCloseTo(300 * MM_PER_H, 4);
+    expect(s.maxRate).toBeCloseTo(420 * MM_PER_H, 9);
+    const only = new Uint16Array(N);
+    only[at(5, 5)] = 420;
+    expect((await decodeOk(response([only, only]))).maxRate).toBe(0);
+  });
+
   test('dry, short and out-of-range', async () => {
     const dry = await decodeOk(response(Array.from({ length: 5 }, () => new Uint16Array(N))));
     expect(dry.maxRate).toBe(0);

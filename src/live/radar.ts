@@ -12,8 +12,19 @@ import { lonLatToWorld, radarToLonLat } from './geo';
 /** The part of the DWD composite (full-grid rows/columns, inclusive) over the map. */
 export const RADAR_BOX = { top: 996, left: 614, bottom: 1035, right: 647, rows: 40, cols: 34 } as const;
 export const RADAR_URL = 'https://api.brightsky.dev/radar?bbox=996,614,1035,647&format=compressed';
-/** A raw value is 0.01 mm per 5 minutes. */
+/**
+ * SCALE AND ORIENTATION live here and nowhere else: a raw value is 0.01 mm per 5 minutes (MM_PER_H), and a frame is
+ * row-major with the north row (RADAR_BOX.top) first and the west column first (decodeRadar, worldToCell). Both are
+ * taken from Bright Sky's and DWD's documentation: the recordings so far were dry, so neither has been seen against
+ * real rain. The engine compares the radar with the valley station's rain gauge as a check (radarStationMismatch).
+ */
 export const MM_PER_H = 0.12;
+/**
+ * Ground clutter: a cell of at least this rate (mm/h) whose neighbours in the box are all below WET_VALUE is treated
+ * as dry when decoding. The real composite carries single-cell spikes of 41–53 mm/h with nothing around them; real
+ * rain that heavy is never a lone 1 km cell.
+ */
+export const CLUTTER_MM_H = 40;
 
 export interface RadarSeries {
   timesMs: Float64Array;          // ascending, normally 5 min apart
@@ -135,10 +146,9 @@ export async function decodeRadar(json: unknown): Promise<RadarResult> {
     if (bytes.length !== CELLS * 2) return refuse(`frame ${i}: ${bytes.length} bytes, expected ${CELLS * 2}`);
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const f = new Uint16Array(CELLS);
-    for (let k = 0; k < CELLS; k++) {
-      f[k] = view.getUint16(2 * k, true);
-      if (f[k] > maxValue) maxValue = f[k];
-    }
+    for (let k = 0; k < CELLS; k++) f[k] = view.getUint16(2 * k, true);
+    despeckle(f);
+    for (let k = 0; k < CELLS; k++) if (f[k] > maxValue) maxValue = f[k];
     frames.push(f);
   }
   // Without a readable analysis time only the first frame counts as measured: the label errs towards "forecast".
@@ -147,6 +157,35 @@ export async function decodeRadar(json: unknown): Promise<RadarResult> {
     ok: true,
     series: { timesMs, frames, analysisMs, motion: estimateMotion(frames, timesMs), maxRate: maxValue * MM_PER_H },
   };
+}
+
+/** Raw value from which a lone cell is clutter (CLUTTER_MM_H). */
+const CLUTTER_VALUE = Math.ceil(CLUTTER_MM_H / MM_PER_H);
+
+/**
+ * Sets to 0 every cell of at least CLUTTER_VALUE whose neighbours (8, or fewer on the box's edge: what lies outside
+ * the box is not known and not counted) are all below WET_VALUE. Decided on the frame as decoded, so the result does
+ * not depend on the order of the scan.
+ */
+function despeckle(f: Uint16Array): void {
+  const lone: number[] = [];
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (f[r * COLS + c] < CLUTTER_VALUE) continue;
+      let wet = false;
+      for (let dr = -1; dr <= 1 && !wet; dr++) {
+        const rr = r + dr;
+        if (rr < 0 || rr >= ROWS) continue;
+        for (let dc = -1; dc <= 1; dc++) {
+          const cc = c + dc;
+          if ((dr === 0 && dc === 0) || cc < 0 || cc >= COLS) continue;
+          if (f[rr * COLS + cc] >= WET_VALUE) { wet = true; break; }
+        }
+      }
+      if (!wet) lone.push(r * COLS + c);
+    }
+  }
+  for (const k of lone) f[k] = 0;
 }
 
 // ---------------------------------------------------------------- motion
@@ -161,8 +200,12 @@ const MIN_WET_CELLS = 12;     // in both frames
  * the raw sum then pulls the estimate towards zero by as much as the true shift gains (tests: 1.1 instead of 1.5).
  * For a shower inside the box both sums are the frames' whole mass, so the share is the raw Σmin scaled.
  */
-/** A shift is not considered when the compared cells hold less than this share of the two frames' rain. */
-const MIN_COMPARED = 0.5;
+/**
+ * A shift is not considered when the compared cells hold less than this share of the two frames' rain. Raised from 0.5:
+ * with half the rain left out, a shower straddling the box's edge or corner could match better on the part that is
+ * left than on the whole. Whole-cell shifts of showers and of widespread rain are still found to 0.01 cell (tests).
+ */
+const MIN_COMPARED = 0.75;
 /**
  * Least score of the best shift. A shower that moved keeps most of its rain aligned (0.7–1); scattered specks only
  * line up by chance (about 0.1), and such a match is no motion at all.
@@ -171,10 +214,12 @@ const MIN_MATCH = 0.4;
 /**
  * Least gain of the best shift's score over the zero shift's. Widespread rain overlaps itself well even unmoved, so its
  * true shift gains little (raw best/zero 1.05–1.28 for 1.5–5 cells per 5 min in tests; the brief's ratio rule of
- * 1.3 × zero left it cross-fading). Stationary rain with independent noise per frame has its best at zero shift in
- * every case tried, and specks are already stopped by MIN_MATCH.
+ * 1.3 × zero left it cross-fading). Stationary rain with independent noise per frame has its best at zero shift away
+ * from the box's edges; a noisy shower cut by a corner of the box gains up to 0.028 at a false shift of one cell
+ * (32 cases in tests), so the bar is 0.04, still well below the 0.09–0.1 that widespread rain moving 1–1.5 cells gains. Specks
+ * are already stopped by MIN_MATCH.
  */
-const MIN_GAIN = 0.015;
+const MIN_GAIN = 0.04;
 
 /** Σ min(F₀(p), F₁(p + d)) over the cells where both exist. */
 function overlap(f0: Uint16Array, f1: Uint16Array, dc: number, dr: number): number {
@@ -208,10 +253,14 @@ function rectSum(t: Float64Array, r0: number, r1: number, c0: number, c1: number
   return t[r1 * w + c1] - t[r0 * w + c1] - t[r1 * w + c0] + t[r0 * w + c0];
 }
 
-/** Peak offset (−0.5..0.5) of a parabola through three scores; 0 when they do not form a peak. */
+/**
+ * Peak offset (−0.5..0.5) of a parabola through three scores; 0 when they do not form a peak, and when a neighbour
+ * was left out of the comparison (NaN): a score of 0 there is not a measurement, and fitting through it would pull
+ * the estimate away from that side by up to half a cell.
+ */
 function parabolaPeak(sm: number, s0: number, sp: number): number {
   const den = sm - 2 * s0 + sp;
-  if (!(den < 0)) return 0;
+  if (!(den < 0)) return 0;                     // also when sm or sp is NaN
   return Math.max(-0.5, Math.min(0.5, (0.5 * (sm - sp)) / den));
 }
 
@@ -238,7 +287,7 @@ function pairShift(f0: Uint16Array, f1: Uint16Array): [number, number] | null {
       const r0 = Math.max(0, -dr), r1 = Math.min(ROWS, ROWS - dr);
       const c0 = Math.max(0, -dc), c1 = Math.min(COLS, COLS - dc);
       const compared = rectSum(t0, r0, r1, c0, c1) + rectSum(t1, r0 + dr, r1 + dr, c0 + dc, c1 + dc);
-      const s = compared >= MIN_COMPARED * (a.mass + b.mass) ? (2 * overlap(f0, f1, dc, dr)) / compared : 0;
+      const s = compared >= MIN_COMPARED * (a.mass + b.mass) ? (2 * overlap(f0, f1, dc, dr)) / compared : NaN;
       score[(dr + MAX_SHIFT) * size + dc + MAX_SHIFT] = s;
       const dist = dc * dc + dr * dr;
       // On a tie the shorter shift wins, so the result does not depend on the search order.
@@ -246,7 +295,10 @@ function pairShift(f0: Uint16Array, f1: Uint16Array): [number, number] | null {
     }
   }
   if (best < MIN_MATCH) return null;
-  if ((bc !== 0 || br !== 0) && best - at(0, 0) < MIN_GAIN) return null;
+  // A best at zero shift is no motion: refining it would only turn the noise of stationary rain into a sub-cell
+  // jitter (up to half a cell in tests), and a drift of less than half a cell per 5 minutes looks the same cross-faded.
+  if (bc === 0 && br === 0) return [0, 0];
+  if (best - at(0, 0) < MIN_GAIN) return null;
   const fc = Math.abs(bc) < MAX_SHIFT ? parabolaPeak(at(bc - 1, br), best, at(bc + 1, br)) : 0;
   const fr = Math.abs(br) < MAX_SHIFT ? parabolaPeak(at(bc, br - 1), best, at(bc, br + 1)) : 0;
   return [bc + fc, br + fr];
