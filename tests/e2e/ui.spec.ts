@@ -238,28 +238,45 @@ test('hooks draw nothing yet', async ({ page }) => {
   expect((await page.locator('canvas').screenshot()).equals(picture)).toBe(true);
 });
 
+const WEATHER_CREDIT = 'Weather and snow data: Deutscher Wetterdienst (DWD), CC BY 4.0, via Bright Sky';
+const BUILT_IN_CREDITS = {
+  bvv: 'Terrain and buildings: Bayerische Vermessungsverwaltung – www.geodaten.bayern.de (CC BY 4.0)',
+  osm: 'Map data: © OpenStreetMap contributors (ODbL)',
+  copernicus: 'Terrain outside Bavaria produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space '
+    + 'GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.',
+};
+
 test('attribution', async ({ page }) => {
   const attribution = JSON.parse(readFileSync(`${FIXTURE_DIR}/attribution.json`, 'utf8')) as Attribution;
   await open(page, { still: '1' }, { fixture: true });
   await openSettings(page);
-  await expect(page.locator('#attribution p')).toHaveText(attribution.lines.map((l) => l.text));
+  // The file's lines, then the weather service's credit, which the app always adds.
+  await expect(page.locator('#attribution p')).toHaveText([...attribution.lines.map((l) => l.text), WEATHER_CREDIT]);
   await expect(page.locator('#settings')).not.toContainText('Mapzen');
 });
 
-test('attribution: the built-in credit lines when attribution.json cannot be loaded', async ({ page }) => {
+const brokenFiles: { name: string; body: string; contentType: string; want: string[] }[] = [
   // What the preview server answers for a file it does not have: the app's page, not JSON.
-  await page.route('**/data/attribution.json', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><html></html>' }));
-  const info: string[] = [];
-  page.on('console', (m) => { if (m.type() === 'info') info.push(m.text()); });
-  await open(page, { still: '1' });
-  // Once the load has failed (said once, as information, not as an error) the built-in lines stay.
-  await expect.poll(() => info.length).toBe(1);
-  await openSettings(page);
-  await expect(page.locator('#attribution p')).toHaveText([
-    'Terrain and buildings: Bayerische Vermessungsverwaltung – www.geodaten.bayern.de (CC BY 4.0)',
-    'Map data: © OpenStreetMap contributors (ODbL)',
-    'Terrain outside Bavaria: Copernicus DEM © ESA / European Union',
-  ]);
-  await expect(page.locator('#settings')).not.toContainText('Mapzen');
-  expect(info).toHaveLength(1);
-});
+  { name: 'cannot be loaded', contentType: 'text/html', body: '<!doctype html><html></html>',
+    want: [BUILT_IN_CREDITS.bvv, BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, WEATHER_CREDIT] },
+  { name: 'is malformed', contentType: 'application/json', body: JSON.stringify({ format: 'garmisch-attribution-1', lines: 'none' }),
+    want: [BUILT_IN_CREDITS.bvv, BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, WEATHER_CREDIT] },
+  { name: 'lacks required credits', contentType: 'application/json',
+    body: JSON.stringify({ format: 'garmisch-attribution-1', lines: [{ id: 'bvv', text: 'BVV from the file', url: 'https://www.geodaten.bayern.de' }] }),
+    want: ['BVV from the file', BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, WEATHER_CREDIT] },
+];
+
+for (const file of brokenFiles) {
+  test(`attribution: every required credit is shown when attribution.json ${file.name}`, async ({ page }) => {
+    await page.route('**/data/attribution.json', (r) => r.fulfill({ status: 200, contentType: file.contentType, body: file.body }));
+    const info: string[] = [];
+    page.on('console', (m) => { if (m.type() === 'info') info.push(m.text()); });
+    await open(page, { still: '1' });
+    // Once the file has been read (said once, as information, not as an error) the lines stay as they are.
+    await expect.poll(() => info.length).toBe(1);
+    await openSettings(page);
+    await expect(page.locator('#attribution p')).toHaveText(file.want);
+    await expect(page.locator('#settings')).not.toContainText('Mapzen');
+    expect(info).toHaveLength(1);
+  });
+}

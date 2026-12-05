@@ -3,12 +3,16 @@
  * stores it; nothing is drawn from it yet.
  *
  * - set copies what it stores (the live client reuses its objects every second) and either stores all of it or, when it
- *   throws, nothing: a non-finite number, an invalid Date or a value of the wrong kind is a TypeError.
- * - Fractions are clamped to [0, 1], rainfall and queues to ≥ 0. null in a weather cell means unknown and stays null;
- *   cloudBaseM is stored as null where cloudCover is 0.
+ *   throws, nothing (the previous value stays): a non-finite number, an invalid Date or a value of the wrong kind is a
+ *   TypeError; a value out of range, or a degenerate cloud, is a RangeError.
+ * - Fractions within FRACTION_SLACK of [0, 1] are clamped into it, rainfall and queues down to −NEGATIVE_SLACK are
+ *   clamped to 0; anything further out throws, so a "missing" marker such as −1 or −999 never reads as dry or clear.
+ *   null in a weather cell means unknown and stays null; cloudBaseM is stored as null where cloudCover is 0.
+ * - Where a square appears more than once in cells, the last entry wins (in the place of the first).
  * - Squares outside the map, and ids the map's features do not have, are dropped, with one console.warn listing them
- *   (once per distinct list: the same drop every second is reported once). Without features (not loaded) the ids
- *   cannot be checked: everything given is stored and no id is dropped.
+ *   (once per distinct list: the same drop every second is reported once; the memory of lists already reported is
+ *   cleared at WARNED_LISTS, so it stays small). Without features (not loaded) the ids cannot be checked: everything
+ *   given is stored and no id is dropped.
  * - get hands out frozen data and a fresh Date, so nothing it returns can change what is stored.
  */
 import type { MapFeatures, MapMeta } from '../data/formats';
@@ -23,6 +27,12 @@ export type OverlayFeatures = Pick<MapFeatures, 'pistes' | 'lifts' | 'carParks'>
 interface Squares { e0: number; e1: number; n0: number; n1: number }
 
 const STATUSES: ReadonlySet<string> = new Set<CarParkStatus>(['free', 'occupied', 'unknown']);
+/** How far outside [0, 1] a fraction may be and still be clamped (rounding in the source), rather than rejected. */
+const FRACTION_SLACK = 0.02;
+/** How far below 0 rainfall and queues may be and still be clamped to 0, rather than rejected. */
+const NEGATIVE_SLACK = 0.05;
+/** The distinct lists of drops remembered as already reported; the memory is cleared when it is full. */
+const WARNED_LISTS = 100;
 
 function squaresOf(meta: MapMeta): Squares {
   const halfE = (meta.W * meta.mPerPx) / 2;
@@ -39,8 +49,17 @@ function finite(v: unknown, what: string): number {
   return v;
 }
 
-const fraction = (v: unknown, what: string): number => Math.min(1, Math.max(0, finite(v, what)));
-const atLeastZero = (v: unknown, what: string): number => Math.max(0, finite(v, what));
+function fraction(v: unknown, what: string): number {
+  const f = finite(v, what);
+  if (f < -FRACTION_SLACK || f > 1 + FRACTION_SLACK) throw new RangeError(`${what} is not a fraction 0..1: ${f}`);
+  return Math.min(1, Math.max(0, f));
+}
+
+function atLeastZero(v: unknown, what: string): number {
+  const f = finite(v, what);
+  if (f < -NEGATIVE_SLACK) throw new RangeError(`${what} is below 0: ${f}`);
+  return Math.max(0, f);
+}
 
 function orNull(v: unknown, what: string, check: (v: unknown, what: string) => number): number | null {
   return v === null ? null : check(v, what);
@@ -70,6 +89,7 @@ class DropWarnings {
     if (dropped.length === 0) return;
     const message = `Overlays: dropped (outside the map or unknown id): ${dropped.join(', ')}`;
     if (this.seen.has(message)) return;
+    if (this.seen.size >= WARNED_LISTS) this.seen.clear();
     this.seen.add(message);
     console.warn(message);
   }
@@ -94,8 +114,16 @@ function idMap(v: unknown, what: string, known: ReadonlySet<string> | null, chec
 class WeatherStore implements WeatherLayer {
   private validAt = 0;
   private state: Omit<WeatherState, 'validAt'> | null = null;
+  /** Per square of the map: the set call (generation) that last placed it, and where in that call's cells it went. */
+  private readonly placedIn: Uint32Array;
+  private readonly placedAt: Uint32Array;
+  private generation = 0;
 
-  constructor(private readonly squares: Squares, private readonly warnings: DropWarnings) {}
+  constructor(private readonly squares: Squares, private readonly warnings: DropWarnings) {
+    const count = (squares.e1 - squares.e0 + 1) * (squares.n1 - squares.n0 + 1);
+    this.placedIn = new Uint32Array(count);
+    this.placedAt = new Uint32Array(count);
+  }
 
   set(state: WeatherState | null): void {
     if (state === null) {
@@ -107,6 +135,7 @@ class WeatherStore implements WeatherLayer {
     if (!Array.isArray(s.cells)) throw new TypeError('weather.cells is not an array');
     if (!Array.isArray(s.clouds)) throw new TypeError('weather.clouds is not an array');
     const { e0, e1, n0, n1 } = this.squares;
+    const generation = this.generation = (this.generation + 1) >>> 0 || 1;
     const dropped: string[] = [];
     const cells: WeatherCell[] = [];
     for (let i = 0; i < s.cells.length; i++) {
@@ -123,16 +152,27 @@ class WeatherStore implements WeatherLayer {
         continue;
       }
       // No cloud, no base.
-      cells.push(Object.freeze({ eKm, nKm, precipMmH, snowFraction, cloudCover, cloudBaseM: cloudCover === 0 ? null : cloudBaseM }));
+      const stored = Object.freeze({ eKm, nKm, precipMmH, snowFraction, cloudCover, cloudBaseM: cloudCover === 0 ? null : cloudBaseM });
+      const square = (n1 - nKm) * (e1 - e0 + 1) + (eKm - e0);
+      if (this.placedIn[square] === generation) {
+        cells[this.placedAt[square]] = stored; // a repeated square: the last entry wins
+      } else {
+        this.placedIn[square] = generation;
+        this.placedAt[square] = cells.length;
+        cells.push(stored);
+      }
     }
     const clouds = s.clouds.map((v, i): CloudVolume => {
       const what = `weather.clouds[${i}]`;
       const c = object<CloudVolume>(v, what);
-      return Object.freeze({
+      const cloud = Object.freeze({
         x: finite(c.x, `${what}.x`), z: finite(c.z, `${what}.z`), baseY: finite(c.baseY, `${what}.baseY`),
         topY: finite(c.topY, `${what}.topY`), radiusM: finite(c.radiusM, `${what}.radiusM`),
         density: fraction(c.density, `${what}.density`),
       });
+      if (cloud.topY < cloud.baseY) throw new RangeError(`${what}: top ${cloud.topY} is below base ${cloud.baseY}`);
+      if (cloud.radiusM <= 0) throw new RangeError(`${what}: radius ${cloud.radiusM} is not above 0`);
+      return cloud;
     });
     const next = Object.freeze({
       cells: Object.freeze(cells) as WeatherCell[], clouds: Object.freeze(clouds) as CloudVolume[],

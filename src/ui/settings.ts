@@ -6,6 +6,7 @@
 import type { App } from '../app';
 import { loadAttribution } from '../data/load';
 import type { Quality } from '../quality';
+import { creditLines } from './attribution';
 
 const ZONE = 'Europe/Berlin';
 const MINUTES_PER_DAY = 1440;
@@ -55,12 +56,6 @@ const LEVELS: { q: Quality; label: string }[] = [
   { q: 'low', label: 'Low' },
   { q: 'medium', label: 'Medium' },
   { q: 'high', label: 'High' },
-];
-/** Credit lines shown until attribution.json is in, and in its place when it cannot be loaded: the sources this map uses. */
-const DEFAULT_ATTRIBUTION = [
-  'Terrain and buildings: Bayerische Vermessungsverwaltung – www.geodaten.bayern.de (CC BY 4.0)',
-  'Map data: © OpenStreetMap contributors (ODbL)',
-  'Terrain outside Bavaria: Copernicus DEM © ESA / European Union',
 ];
 /** With "Now" on, the clock is read this often (ms); the sun moves on each new minute. */
 const CLOCK_MS = 10_000;
@@ -188,19 +183,20 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
   showMinutes(berlinMinutes(opts.time ?? new Date()));
   syncClock();
 
-  // Attribution: the lines of attribution.json, or the built-in ones if it cannot be loaded.
+  // Attribution: the lines of attribution.json, a built-in line for each required credit it does not give (all of
+  // them until it is in, or if it cannot be loaded), and the weather credit.
   const attribution = $('#attribution');
   const showAttribution = (lines: string[]) => attribution.replaceChildren(...lines.map((text) => {
     const line = document.createElement('p');
     line.textContent = text;
     return line;
   }));
-  showAttribution(DEFAULT_ATTRIBUTION);
+  showAttribution(creditLines(null).lines);
   loadAttribution().then((a) => {
-    const lines = Array.isArray(a.lines) ? a.lines.map((l) => l?.text) : [];
-    if (lines.length === 0 || lines.some((t) => typeof t !== 'string' || t === '')) throw new Error('attribution.json: no lines');
-    showAttribution(lines as string[]);
-  }).catch((e: unknown) => console.info(`Showing the built-in credit lines: ${(e as Error).message}`));
+    const credits = creditLines(a);
+    showAttribution(credits.lines);
+    if (credits.builtIn.length > 0) console.info(`attribution.json gives no line for ${credits.builtIn.join(', ')}: showing the built-in ones`);
+  }, (e: unknown) => console.info(`Showing the built-in credit lines: ${(e as Error).message}`));
 
   // Diagnostics.
   diag.checked = opts.diag;

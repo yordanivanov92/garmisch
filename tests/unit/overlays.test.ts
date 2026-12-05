@@ -119,14 +119,14 @@ test('unknown ids dropped, fractions clamped, NaN throws', () => {
   expect(o.weatherCells()).toHaveLength(36);
   const w = weather({
     cells: [
-      { eKm: 653, nKm: 5260, precipMmH: -2, snowFraction: 1.4, cloudCover: -0.1, cloudBaseM: 2000 },
+      { eKm: 653, nKm: 5260, precipMmH: -0.05, snowFraction: 1.02, cloudCover: -0.02, cloudBaseM: 2000 },
       { eKm: 652, nKm: 5260, precipMmH: 1, snowFraction: 0, cloudCover: 1, cloudBaseM: 900 },   // west of the map
-      { eKm: 658, nKm: 5255, precipMmH: 3, snowFraction: 0.5, cloudCover: 7, cloudBaseM: 1200 },
+      { eKm: 658, nKm: 5255, precipMmH: 3, snowFraction: 0.5, cloudCover: 1.01, cloudBaseM: 1200 },
       { eKm: 658, nKm: 5261, precipMmH: 1, snowFraction: 0, cloudCover: 1, cloudBaseM: 900 },   // north of the map
       { eKm: 655.5, nKm: 5258, precipMmH: 1, snowFraction: 0, cloudCover: 1, cloudBaseM: 900 }, // not a square
     ],
-    clouds: [{ x: 0, z: 0, baseY: 1500, topY: 2000, radiusM: 500, density: 3 }],
-    haze: -1, sunScale: 2,
+    clouds: [{ x: 0, z: 0, baseY: 1500, topY: 2000, radiusM: 500, density: 1.02 }],
+    haze: -0.01, sunScale: 1.02,
   });
   o.weather.set(w);
   const got = o.weather.get()!;
@@ -141,16 +141,16 @@ test('unknown ids dropped, fractions clamped, NaN throws', () => {
   expect(warn).toHaveBeenCalledTimes(1);
   const message = String(warn.mock.calls[0][0]);
   for (const cell of ['652/5260', '658/5261', '655.5/5258']) expect(message).toContain(cell);
-  // The live client sets once a second: the same drop is reported once, a different one again.
+  // The live client sets once a second: the same drop is reported once.
   o.weather.set(w);
   expect(warn).toHaveBeenCalledTimes(1);
 
   const pisteId = features.pistes[0].id;
   const liftId = features.lifts[0].id;
   o.busyness.set(busyness({
-    pistes: { [pisteId]: 1.7, 'piste:nowhere': 0.5 },
-    lifts: { [liftId]: -0.3, 'lift:nowhere': 0.5 },
-    queues: { [liftId]: -4, 'lift:gone': 3 },
+    pistes: { [pisteId]: 1.02, 'piste:nowhere': 0.5 },
+    lifts: { [liftId]: -0.02, 'lift:nowhere': 0.5 },
+    queues: { [liftId]: -0.05, 'lift:gone': 3 },
   }));
   expect(o.busyness.get()).toMatchObject({ pistes: { [pisteId]: 1 }, lifts: { [liftId]: 0 }, queues: { [liftId]: 0 } });
   expect(Object.keys(o.busyness.get()!.pistes)).toEqual([pisteId]);
@@ -189,10 +189,121 @@ test('unknown ids dropped, fractions clamped, NaN throws', () => {
   expect(warn).toHaveBeenCalledTimes(3);
 });
 
+test('a marker value never becomes dry or clear: small deviations clamp, larger ones throw RangeError and reject the update', () => {
+  const o = createOverlays(fixtureMeta, features);
+  const cell = { eKm: 655, nKm: 5258, precipMmH: 1, snowFraction: 0.5, cloudCover: 0.5, cloudBaseM: 1000 };
+  const liftId = features.lifts[0].id;
+  o.weather.set(weather());
+  o.busyness.set(busyness());
+  const weatherBefore = o.weather.get();
+  const busynessBefore = o.busyness.get();
+  for (const bad of [
+    weather({ cells: [cell, { ...cell, eKm: 656, precipMmH: -1 }] }),     // a "missing" marker
+    weather({ cells: [{ ...cell, precipMmH: -0.051 }] }),
+    weather({ cells: [{ ...cell, precipMmH: -999 }] }),
+    weather({ cells: [{ ...cell, snowFraction: 1.021 }] }),
+    weather({ cells: [{ ...cell, snowFraction: -0.021 }] }),
+    weather({ cells: [{ ...cell, cloudCover: -1 }] }),
+    weather({ cells: [{ ...cell, cloudCover: 100 }] }),                   // a percentage, not a fraction
+    weather({ haze: -0.5 }),
+    weather({ sunScale: 1.5 }),
+    weather({ clouds: [{ x: 0, z: 0, baseY: 1000, topY: 2000, radiusM: 100, density: -1 }] }),
+  ]) {
+    expect(() => o.weather.set(bad)).toThrow(RangeError);
+  }
+  for (const bad of [
+    busyness({ pistes: { [features.pistes[0].id]: -1 } }),
+    busyness({ lifts: { [liftId]: 1.5 } }),
+    busyness({ queues: { [liftId]: -1 } }),
+  ]) {
+    expect(() => o.busyness.set(bad)).toThrow(RangeError);
+  }
+  // Rejected as a whole: what was there before stays.
+  expect(o.weather.get()).toEqual(weatherBefore);
+  expect(o.busyness.get()).toEqual(busynessBefore);
+});
+
+test('duplicate squares: the last entry wins', () => {
+  const o = createOverlays(fixtureMeta, features);
+  const a = { eKm: 655, nKm: 5258, precipMmH: 1, snowFraction: 0.5, cloudCover: 0.5, cloudBaseM: 1000 };
+  const b = { eKm: 656, nKm: 5258, precipMmH: 2, snowFraction: 0.5, cloudCover: 0.5, cloudBaseM: 1000 };
+  o.weather.set(weather({ cells: [a, b, { ...a, precipMmH: 4 }, { ...a, precipMmH: null }] }));
+  expect(o.weather.get()!.cells).toEqual([{ ...a, precipMmH: null }, b]);
+});
+
+test('a replace with fewer squares leaves no old square behind', () => {
+  const o = createOverlays(fixtureMeta, features);
+  o.weather.set(weather());
+  expect(o.weather.get()!.cells).toHaveLength(3);
+  const only = { eKm: 654, nKm: 5256, precipMmH: 0.2, snowFraction: 1, cloudCover: 0.9, cloudBaseM: 1400 };
+  o.weather.set(weather({ cells: [only] }));
+  expect(o.weather.get()!.cells).toEqual([only]);
+  o.weather.set(weather({ cells: [] }));
+  expect(o.weather.get()!.cells).toEqual([]);
+});
+
+test('an unknown cover keeps its cloud base', () => {
+  const o = createOverlays(fixtureMeta, features);
+  const c = { eKm: 655, nKm: 5258, precipMmH: 0, snowFraction: null, cloudCover: null, cloudBaseM: 1500 };
+  o.weather.set(weather({ cells: [c] }));
+  expect(o.weather.get()!.cells).toEqual([c]);
+});
+
+test('values of the wrong kind throw TypeError', () => {
+  const o = createOverlays(fixtureMeta, features);
+  const cell = { eKm: 655, nKm: 5258, precipMmH: 1, snowFraction: 0.5, cloudCover: 0.5, cloudBaseM: 1000 };
+  const loose = (v: unknown) => v as never;
+  for (const bad of [
+    weather({ cells: [{ ...cell, precipMmH: loose('1') }] }),
+    weather({ cells: [{ ...cell, cloudBaseM: loose(undefined) }] }),
+    weather({ haze: loose('0.5') }),
+    weather({ approximate: loose('yes') }),
+    weather({ cells: loose({ 0: cell }) }),
+    weather({ clouds: loose(null) }),
+    weather({ validAt: loose('2026-12-05T10:00:00Z') }),
+  ]) {
+    expect(() => o.weather.set(bad)).toThrow(TypeError);
+  }
+  expect(() => o.busyness.set(busyness({ estimate: loose(1) }))).toThrow(TypeError);
+  expect(() => o.busyness.set(busyness({ lifts: loose(null) }))).toThrow(TypeError);
+  expect(() => o.carParks.set({ [features.carParks[0].id]: loose('full') })).toThrow(TypeError);
+  expect(o.weather.get()).toBeNull();
+  expect(o.busyness.get()).toBeNull();
+  expect(o.carParks.get()).toBeNull();
+});
+
+test('degenerate clouds throw: top below base, radius not above zero', () => {
+  const o = createOverlays(fixtureMeta, features);
+  const cloud = { x: 0, z: 0, baseY: 1500, topY: 2000, radiusM: 500, density: 0.5 };
+  for (const bad of [{ ...cloud, topY: 1400 }, { ...cloud, radiusM: 0 }, { ...cloud, radiusM: -10 }]) {
+    expect(() => o.weather.set(weather({ clouds: [bad] }))).toThrow(RangeError);
+  }
+  expect(o.weather.get()).toBeNull();
+  o.weather.set(weather({ clouds: [{ ...cloud, topY: 1500 }] }));
+  expect(o.weather.get()!.clouds).toHaveLength(1);
+});
+
+test('a new list of drops warns again, and the warn-once memory does not grow without limit', () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const o = createOverlays(fixtureMeta, features);
+  const outside = (eKm: number) => weather({ cells: [{ eKm, nKm: 5000, precipMmH: 0, snowFraction: 0, cloudCover: 0, cloudBaseM: null }] });
+  o.weather.set(outside(1));
+  o.weather.set(outside(1));
+  expect(warn).toHaveBeenCalledTimes(1);
+  o.weather.set(outside(2));
+  expect(warn).toHaveBeenCalledTimes(2);
+  expect(String(warn.mock.calls[1][0])).toContain('2/5000');
+  // Many distinct lists: the memory is cleared rather than kept growing, so the first list is reported again.
+  for (let e = 3; e <= 300; e++) o.weather.set(outside(e));
+  expect(warn).toHaveBeenCalledTimes(300);
+  o.weather.set(outside(1));
+  expect(warn).toHaveBeenCalledTimes(301);
+});
+
 test('without features the ids cannot be checked: everything given is stored, clamped, nothing dropped', () => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const o = createOverlays(fixtureMeta);
-  o.busyness.set(busyness({ pistes: { 'piste:any': 2 }, lifts: { 'lift:any': 0.5 }, queues: { 'lift:any': -1 } }));
+  o.busyness.set(busyness({ pistes: { 'piste:any': 1.01 }, lifts: { 'lift:any': 0.5 }, queues: { 'lift:any': -0.01 } }));
   expect(o.busyness.get()).toMatchObject({ pistes: { 'piste:any': 1 }, lifts: { 'lift:any': 0.5 }, queues: { 'lift:any': 0 } });
   o.carParks.set({ 'parking:any': 'unknown' });
   expect(o.carParks.get()).toEqual({ 'parking:any': 'unknown' });
