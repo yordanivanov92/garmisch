@@ -644,6 +644,25 @@ test('forecast does not touch the state', () => {
   expect(() => engine.forecast(cut(season.forcing, CU + DAY, end), [CU + 2 * DAY])).toThrow(DataError);
 }, SEASON_TIMEOUT);
 
+test('a snowfall the model missed is added as new snow, at the model\'s snowfall density', () => {
+  // Garmisch reads 0 cm one morning and 12 cm the next, while the model rained through the night (+3 °C): the rise is
+  // all new snow, and its water is what 12 cm of new snow holds by the model's snowfall rule (about 12 mm), not 12 cm
+  // at the repair density P.correctAddRho (30 mm).
+  const t0 = at('2026-12-08T00:00:00Z');
+  const f = synthetic(t0, 36, (k) => (k >= 18 && k < 30 ? { tV: 3, tS: 3, rhV: 0.95, rhS: 0.95, precipV: 1.5 } : { tV: -1, tS: -1 }));
+  const g = row([719]);
+  const readings = [reading('01550', '2026-12-08T06:00:00Z', 0), reading('01550', '2026-12-09T06:00:00Z', 12)];
+  const e = new SnowEngine(g, t0);
+  e.update(f, readings.slice(0, 1), at('2026-12-09T05:00:00Z'));
+  const before = e.fieldsNow().sweMm[0];
+  expect(before).toBe(0);                                                            // the model has no snow
+  const status = e.update(f, readings, at('2026-12-09T06:00:00Z'));
+  expect(status.correctedAt).toBe(at('2026-12-09T06:00:00Z'));
+  const after = e.fieldsNow();
+  expect(after.depthMm[0]).toBeCloseTo(120, -1);
+  expect(Math.abs(after.sweMm[0] - before - 12)).toBeLessThanOrEqual(0.3 * 12);
+});
+
 test('forecastEach gives what forecast gives and allocates one fields object', () => {
   const g = row([900, 1500, 2400]);
   g.piste[1] = 1;

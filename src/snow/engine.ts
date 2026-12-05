@@ -35,7 +35,7 @@
  * throws leaves the engine as it was. All state is in typed arrays and fields of the engine.
  */
 import { DataError } from '../data/load';
-import { applyCorrection, correctionFor, replayHorizonH } from './calibrate';
+import { applyCorrection, correctionFor, newSnowRhoFrom, replayHorizonH } from './calibrate';
 import { cellAt, flatPoint, type SnowGrid } from './grid';
 import { advance, cloneState, newState, type SnowState } from './model';
 import { STATIONS, type Reading } from './observations';
@@ -131,7 +131,7 @@ const SNAPSHOT_HOUR = 6 * HOUR;
 const SNAPSHOT_REACH = P.correctMaxAgeDailyH * HOUR;
 /** The station points' depths before correction are kept this far back: the hourly replay horizon. */
 const RECORD_REACH = P.correctMaxAgeHourlyH * HOUR;
-/** How far before a reading its station's previous reading may be and still give the rise (calibrate.ts correctionFor). */
+/** How far before a reading its station's earlier readings may be and still give the rise (calibrate.ts correctionFor). */
 const RISE_REACH = Math.max(P.correctRiseGapDailyH, P.correctRiseGapHourlyH) * HOUR;
 
 /** One point per station, in STATIONS order. */
@@ -584,7 +584,7 @@ export class SnowEngine {
     }
     for (const hour of hours) {
       this.advanceTo(w, forcing, hour, target);
-      this.correctAt(w, hour, readings, skipped);
+      this.correctAt(w, forcing, hour, readings, skipped);
       c.doneThrough = hour;
     }
     this.advanceTo(w, forcing, target, target);
@@ -630,7 +630,7 @@ export class SnowEngine {
   }
 
   /** The correction at `hour` (the state is there) by each station's newest reading of the hour ending then; see the module comment. */
-  private correctAt(w: Work, hour: number, readings: Reading[], skipped: Set<string>): void {
+  private correctAt(w: Work, forcing: Forcing, hour: number, readings: Reading[], skipped: Set<string>): void {
     const c = w.core;
     const newest = new Map<string, Reading>();
     for (let k = firstAfter(readings, hour - HOUR); k < readings.length && readings[k].at <= hour; k++) {
@@ -666,7 +666,7 @@ export class SnowEngine {
       const r = readings[k];
       if (movingIds.has(r.station) && !skipped.has(keyOf(r))) own.push(r);
     }
-    const found = correctionFor([...own, ...anchored], cellOf, hour);
+    const found = correctionFor([...own, ...anchored], cellOf, hour, newSnowRhoFrom(forcing, hour));
     if (!found) return;
     const corr = { at: found.at,
       points: found.points.map((p) => (anchors.has(p.station) ? { ...p, factor: 1, addMm: 0, newMm: 0 } : p)) };

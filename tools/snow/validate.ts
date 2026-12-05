@@ -15,7 +15,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { applyCorrection, correctionAt, correctionFor } from '../../src/snow/calibrate';
+import { applyCorrection, correctionAt, correctionFor, newSnowRhoFrom } from '../../src/snow/calibrate';
 import { SnowEngine } from '../../src/snow/engine';
 import { SECTORS, flatPoint, type SnowGrid } from '../../src/snow/grid';
 import { advance, newState, precipFactor, type SnowState } from '../../src/snow/model';
@@ -308,7 +308,7 @@ export function correctionProfile(season: RecordedSeason, at: number, elevs: num
   const c = correctionFor(season.readings.filter((r) => r.at <= at), (id) => {
     const p = points.get(id);
     return p ? { swe: p.s.swe[0], rho: p.s.rho[0], albedo: p.s.albedo[0] } : null;
-  }, at);
+  }, at, newSnowRhoFrom(season.forcing, at));
   if (!c) return null;
   applyCorrection(g, s, c);
   return {
