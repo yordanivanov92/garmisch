@@ -65,6 +65,8 @@ const CREST_RISE_M = 10;
  * patches and show as flat brown puddles among the trees.
  */
 const SLOPE_SPAN = 2;
+/** The snow paint's slope (snowPaintSlope) is stored as degrees over this, from 0 to 255: about 0.35° a step. */
+export const SNOW_SLOPE_FULL_DEG = 90;
 /** Share of the openness darkening kept on steep faces (see the material's colour step). */
 const STEEP_OPENNESS = 0.35;
 
@@ -113,25 +115,15 @@ float terrainFbm(vec2 p) {
 
 vec2 terrainMapUv() { return (vTerrainPos.xz - uMapRect.xy) * uMapRect.zw; }
 
-// The logic grid's slope here, as a unit normal with non-negative east and south components (only its steepness is
-// read): snow and rock are told apart by it, the same at every level of detail.
-vec3 terrainSlopeNormal() {
-  return cdlodDecodeNormal(texture2D(uMapNormal, terrainMapUv()).rg);
+// The logic grid's slope here (mapSlope: uMapNormal at this point), as a unit normal with a non-negative east and a
+// zero south component (only its steepness is read): snow and rock are told apart by it, the same at every level of
+// detail. The south component is decoded from 128 as it was stored before the green channel held the snow paint's slope.
+vec3 terrainSlopeNormal(vec2 mapSlope) {
+  return cdlodDecodeNormal(vec2(mapSlope.r, 128.0 / 255.0));
 }
 
-// The least slope normal y (the steepest slope) of the logic grid one cell east, west, north and south of here, for the
-// paint stage (paint.ts). dpx, dpy: the screen derivatives of the map position, as this may run in non-uniform flow.
-float terrainSlopeYAround(vec2 dpx, vec2 dpy) {
-  vec2 uv = terrainMapUv();
-  vec2 t = 1.0 / vec2(textureSize(uMapNormal, 0));
-  vec2 gx = dpx * uMapRect.zw;
-  vec2 gy = dpy * uMapRect.zw;
-  float e = cdlodDecodeNormal(textureGrad(uMapNormal, uv + vec2(t.x, 0.0), gx, gy).rg).y;
-  float w = cdlodDecodeNormal(textureGrad(uMapNormal, uv - vec2(t.x, 0.0), gx, gy).rg).y;
-  float s = cdlodDecodeNormal(textureGrad(uMapNormal, uv + vec2(0.0, t.y), gx, gy).rg).y;
-  float n = cdlodDecodeNormal(textureGrad(uMapNormal, uv - vec2(0.0, t.y), gx, gy).rg).y;
-  return min(min(e, w), min(s, n));
-}
+// The slope snow paint ends by (snowPaintSlope), in degrees, from the same fetch (mapSlope).
+float terrainSnowSlopeDeg(vec2 mapSlope) { return mapSlope.g * ${SNOW_SLOPE_FULL_DEG.toFixed(1)}; }
 
 // The normal the terrain is lit with: the drawn tiles' normals, blended across the morph as the heights are.
 vec3 terrainLitNormal() {
@@ -326,9 +318,38 @@ export function classificationSteepness(hf: Heightfield): Float32Array {
 }
 
 /**
- * Whole-map textures on the logic grid, one texel per cell. normal: the steepness of the ground, as the east and south
- * components of a unit normal, mapped from [-1, 1] to [0, 255]; the up component is rebuilt in the shader. It holds
- * classificationSteepness as the east component alone (unsigned, so filtering never cancels it), the south one 0.
+ * The slope snow paint ends by (paint.ts), per logic cell, in degrees: the steepest classificationSteepness within one
+ * cell (the 3 x 3 cells round it, 10 m to each side), then smoothed with a 3 x 3 binomial blur. The grid's cells blur
+ * a cliff's lip, so a piste mapped over the lip must end by the steepest slope near it, not the slope here; taken as
+ * the least of a few shifted samples, the line it ends on met at the grid's corners and showed a stair. Smoothed, the
+ * line runs as the lip does. The blur reaches no further than the steepest was taken from, so the value is never less
+ * than the slope here, nor more than the steepest within two cells.
+ */
+export function snowPaintSlope(steep: Float32Array, W: number, H: number): Float32Array {
+  const deg = (k: number) => (Math.atan(steep[k]) * 180) / Math.PI;
+  // Separable: the steepest along x, then along z; then the blur [1 2 1] / 4 along x, then along z. Edges clamped.
+  const pass = (src: Float32Array, dx: number, dz: number, f: (a: number, b: number, c: number) => number) => {
+    const out = new Float32Array(W * H);
+    for (let j = 0; j < H; j++) {
+      for (let i = 0; i < W; i++) {
+        const at = (o: number) => src[Math.min(Math.max(j + o * dz, 0), H - 1) * W + Math.min(Math.max(i + o * dx, 0), W - 1)];
+        out[j * W + i] = f(at(-1), at(0), at(1));
+      }
+    }
+    return out;
+  };
+  const here = new Float32Array(W * H);
+  for (let k = 0; k < W * H; k++) here[k] = deg(k);
+  const most = (a: number, b: number, c: number) => Math.max(a, b, c);
+  const blur = (a: number, b: number, c: number) => 0.25 * a + 0.5 * b + 0.25 * c;
+  return pass(pass(pass(pass(here, 1, 0, most), 0, 1, most), 1, 0, blur), 0, 1, blur);
+}
+
+/**
+ * Whole-map textures on the logic grid, one texel per cell. normal: red is the steepness of the ground as the east
+ * component of a unit normal, mapped from [-1, 1] to [0, 255] (classificationSteepness; unsigned, so filtering never
+ * cancels it); the shader rebuilds the up component with the south one 0. Green is the slope snow paint ends by
+ * (snowPaintSlope), as degrees over SNOW_SLOPE_FULL_DEG: the paint reads it with the same fetch.
  * cover: red is how
  * open the ground is to the sky, 255 for ridges and plains, darker in gullies and narrow valleys (how far the cell lies
  * below the mean of its surroundings ~100 m and ~400 m out; it darkens only the sky light); green and blue are left for
@@ -339,6 +360,7 @@ export function buildMapTextures(hf: Heightfield): { normal: DataTexture; cover:
   const near = localMean(hf, 8);
   const wide = localMean(hf, 32);
   const steep = classificationSteepness(hf);
+  const snowSlope = snowPaintSlope(steep, W, H);
   const normal = new Uint8Array(W * H * 2);
   const cover = new Uint8Array(W * H * 4);
   for (let j = 0; j < H; j++) {
@@ -348,7 +370,7 @@ export function buildMapTextures(hf: Heightfield): { normal: DataTexture; cover:
       const len = Math.hypot(steep[k], 1);
       const open = 1 - 0.008 * Math.max(near[k] - h, 0) - 0.0015 * Math.max(wide[k] - h, 0);
       normal[k * 2] = Math.round((-steep[k] / len * 0.5 + 0.5) * 255);
-      normal[k * 2 + 1] = 128;
+      normal[k * 2 + 1] = Math.round((Math.min(snowSlope[k], SNOW_SLOPE_FULL_DEG) / SNOW_SLOPE_FULL_DEG) * 255);
       cover[k * 4] = Math.round(Math.min(Math.max(open, MIN_OPENNESS), 1) * 255);
       cover[k * 4 + 3] = 255;
     }
@@ -450,7 +472,8 @@ float terrainOpen = 1.0;
 if (vWall > 0.5) {
   diffuseColor.rgb *= terrainWallColour();
 } else {
-  vec3 slopeN = terrainSlopeNormal();
+  vec2 mapSlope = texture2D(uMapNormal, terrainMapUv()).rg;
+  vec3 slopeN = terrainSlopeNormal(mapSlope);
   terrainCover = forestCover(slopeN);
   // Openness comes from the 10 m logic grid; on a steep face one of its cells spans tens of metres of height, and its
   // gully darkening would run down the face as smears. There the drawn normals carry the relief: keep a third of it.
@@ -458,7 +481,7 @@ if (vWall > 0.5) {
   terrainOpen = mix(1.0, texture2D(uMapCover, terrainMapUv()).r, 1.0 - ${(1 - STEEP_OPENNESS).toFixed(3)} * steep);
   // Stages: the terrain's albedo, then the paint on it; the lighting follows.
   vec3 terrainAlbedo = forestTint(terrainColour(slopeN, terrainN), terrainCover);
-  terrainAlbedo = terrainPaint(terrainAlbedo, slopeN);
+  terrainAlbedo = terrainPaint(terrainAlbedo, slopeN, terrainSnowSlopeDeg(mapSlope));
   float paintCover = max(paintSnowCover, paintInfraCover);
   terrainForestShade *= 1.0 - paintCover;
   terrainCover *= 1.0 - paintCover;

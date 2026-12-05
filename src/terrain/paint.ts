@@ -35,15 +35,15 @@
  *   Elsewhere paint drawn from a coarser mask is drawn wider by its lower threshold, and roads and railways paler by as
  *   much.
  * - Paint fades out on steep ground by the logic grid's slope (smooth), not by the drawn normals' detail: infrastructure
- *   from 50° to 65°, snow paint (no piste or track is that steep) only from 65° to 75°, by the steepest slope here and
- *   one logic cell around (terrainSlopeYAround), so a piste mapped over a cliff's lip stops at the lip.
+ *   from 50° to 65°; snow paint (no piste or track is that steep) is gone at 68° (softened over a few pixels, never from
+ *   below 65°) of the steepest slope within 10 m, smoothed (terrainMaterial.ts snowPaintSlope), so a piste mapped over a
+ *   cliff's lip ends at the lip on a smooth line.
  * - Fine detail (corduroy, cracks, the grain of tracks and ballast) is drawn only where a pixel is small enough to
  *   show it and d can be trusted, and not at all at quality low. Tracks and railways (4 m) are narrower than a mask pixel
  *   at every level, so nothing inside them is placed by d: no grooves, no skating lane, no rails, only an even grain.
  *
  * Texture fetches per fragment of a node with a mask: one filtered fetch per mask level sampled (one, or two where the
- * morph blends two levels); where paint can be drawn, also four filtered fetches of the logic grid's slope around
- * (terrainSlopeYAround), four integer fetches of the nearest pixels per level and
+ * morph blends two levels); where paint can be drawn, also four integer fetches of the nearest pixels per level and
  * one paint-info fetch per distinct snow id among them (usually one); where two infrastructure kinds meet, twelve more
  * integer fetches for the kind's share (paintKindShare: the 4 x 4 nearest, of which the four nearest are read already);
  * on a freeride piste close enough for dashes, one fetch per
@@ -190,11 +190,13 @@ export function maskBlend(pFine: number, pCoarse: number, morph: number): { pres
 /**
  * How strongly a piste's difficulty colour lies at distance d (m) from its true edge, as the shader draws it
  * (paintPisteAmount): halfW its own id's half width, fw how much d changes over a screen pixel, pxm the metres a screen
- * pixel spans, s the mask pixel. The band runs from the drawn edge inward, EDGE_BAND_M wide (wider, and paler, where that
- * is under 1.25 pixels), but stops short of the ribbon's middle, where d dips between mask pixels; close up it is soft.
- * A ribbon under about 3 pixels wide is filled evenly with the band's colour (FILL_FULL_PX, FILL_NONE_PX).
+ * pixel spans on the map, s the mask pixel, viewPx the metres a screen pixel spans at that distance, square on (the
+ * shader's paintViewPixel). The band runs from the drawn edge inward, EDGE_BAND_M wide (wider where that is under 1.25
+ * pixels, and paler where the screen pixel is wider than it), but stops short of the ribbon's middle, where d dips between
+ * mask pixels; close up it is soft. A ribbon under about 3 pixels wide is filled evenly with the band's colour
+ * (FILL_FULL_PX, FILL_NONE_PX).
  */
-export function pisteAmount(halfW: number, d: number, fw: number, pxm: number, s: number): number {
+export function pisteAmount(halfW: number, d: number, fw: number, pxm: number, s: number, viewPx = pxm): number {
   const smooth = (e0: number, e1: number, x: number) => {
     const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
     return t * t * (3 - 2 * t);
@@ -204,11 +206,12 @@ export function pisteAmount(halfW: number, d: number, fw: number, pxm: number, s
   const wide = Math.max(EDGE_BAND_M, 1.25 * fw);
   const d0 = thr * (1 - smooth(0.5, 1, (1.25 * pxm) / EDGE_BAND_M));
   const top = Math.min(d0 + wide, halfW - 0.5 * s - 0.5 * pxm);
-  const hard = strengthAt(fw) * (1 - smooth(top - 0.5 * fw, top + 0.5 * fw, d));
+  const hard = strengthAt(pxm) * (1 - smooth(top - 0.5 * fw, top + 0.5 * fw, d));
   const f = EDGE_BAND_M / 3;
   const x = d - d0;
   const soft = BAND_SOFT_PEAK * smooth(0, f, x) * (1 - smooth(EDGE_BAND_M - f, EDGE_BAND_M, x));
-  const band = hard + (soft - hard) * smooth(BAND_SOFT_FROM_PX, BAND_SOFT_TO_PX, EDGE_BAND_M / pxm);
+  const softPx = EDGE_BAND_M / Math.max(pxm, BAND_SOFT_VIEW_SHARE * viewPx);
+  const band = hard + (soft - hard) * smooth(BAND_SOFT_FROM_PX, BAND_SOFT_TO_PX, softPx);
   const fill = 1 - smooth(FILL_FULL_PX, FILL_NONE_PX, (2 * (halfW - thr)) / pxm);
   return Math.max(band, strengthAt(pxm) * fill);
 }
@@ -304,7 +307,7 @@ export function freerideDashLines(f: MapFeatures): { count: number; data: Float3
 
 // ---------------------------------------------------------------------------------------------- shader
 
-/** Strength of the difficulty band where it is widened in screen space (see paintBand). */
+/** Strength of the difficulty band where the screen pixel is much wider than it (paintPisteAmount). */
 const FAR_BAND_STRENGTH = 0.62;
 /**
  * A piste whose whole ribbon, as drawn, is under about 3 screen pixels wide is filled with its band's colour, evenly:
@@ -314,11 +317,16 @@ export const FILL_FULL_PX = 2.5;
 export const FILL_NONE_PX = 3.5;
 /**
  * Close up, where the band spans over BAND_SOFT_FROM_PX to BAND_SOFT_TO_PX screen pixels (about 1 km to 600 m from a
- * phone), it becomes soft: both edges feathered over a third of it, BAND_SOFT_PEAK strong at most.
+ * phone), it becomes soft: both edges feathered over a third of it, BAND_SOFT_PEAK strong at most. Measured in pixels
+ * on the map, but never smaller than BAND_SOFT_VIEW_SHARE times the pixel at that distance square on (paintViewPixel;
+ * about the footprint on level ground at the presets' 35° tilt, 1.7 times): by the footprint alone, a slope turned
+ * towards the camera (a rock edge 800 m away) read as close up, and its stretch of the outline turned soft and pale
+ * among the solid rest.
  */
 const BAND_SOFT_PEAK = 0.8;
 const BAND_SOFT_FROM_PX = 6;
 const BAND_SOFT_TO_PX = 10;
+const BAND_SOFT_VIEW_SHARE = 1.5;
 /**
  * Roads and railways are drawn at their width at the finest mask level, but no thinner than INK_MIN_PX screen pixels,
  * in their own colour; only one whose width would be under INK_FULL_PX pixels is drawn fainter, by its width's share of
@@ -343,21 +351,25 @@ const DASH_PERIOD_M = 10;
 export const FREERIDE_MAX_SEGMENTS = 128;
 /**
  * Paint fades out on steep slopes of the logic grid: a mask is flat, and on a cliff its edge would run down the face.
- * Roads, railways, water and car parks from 50° to 65°. Snow paint (pistes and cross-country tracks) only from 65° to
- * 75°: no piste or track is that steep, so where the ground under one reads 50° or more the ground model is coarser
- * than the piste, and fading there left rock showing through pistes and pale stretches of their outline at rock edges.
- * Snow paint reads the steepest slope here and one logic cell (10 m) to each side: the grid's cells blur a cliff's lip
- * to 60 to 70°, and a piste mapped over the lip was drawn down the face as a pale patch with its outline under it.
+ * Roads, railways, water and car parks from 50° to 65°. Snow paint (pistes and cross-country tracks) only from 65°:
+ * no piste or track is that steep, so where the ground under one reads 50° or more the ground model is coarser than
+ * the piste, and fading there left rock showing through pistes and pale stretches of their outline at rock edges.
+ * Snow paint ends by the steepest slope within 10 m, smoothed (terrainMaterial.ts snowPaintSlope, read with the slope
+ * here): the grid's cells blur a cliff's lip to 60 to 70°, and a piste mapped over the lip was drawn down the face as a
+ * pale patch with its outline under it. It is gone where that slope reaches SNOW_CUT_DEG, on a line softened over
+ * SNOW_CUT_SOFT_PX screen pixels, but no more than SNOW_CUT_SOFT_DEG of it (about a metre on the ground at a lip), and
+ * over a pixel where a pixel spans more, never from below SNOW_STEEP_FROM_DEG. Softened by the slope alone (over 65° to
+ * 75°, or 1.5° of it), the cut lay on the face below the lip, which the grid reads at 69 to 71° and which the camera
+ * sees square on, as a veil tens of pixels tall; gone by 68°, not 70°, it keeps clear of that face.
  */
 const STEEP_FROM_DEG = 50;
 const STEEP_TO_DEG = 65;
 const SNOW_STEEP_FROM_DEG = 65;
-const SNOW_STEEP_TO_DEG = 75;
+const SNOW_CUT_DEG = 68;
+const SNOW_CUT_SOFT_DEG = 1.5;
+const SNOW_CUT_SOFT_PX = 4;
 /** cos of a slope angle in degrees, as the shader compares it with the slope normal's y. */
 const cosDeg = (deg: number): number => +Math.cos((deg * Math.PI) / 180).toFixed(5);
-/** The snow paint's fade as the slope normal's y: its middle, and half its width. */
-const SNOW_FADE_MID = +((cosDeg(SNOW_STEEP_FROM_DEG) + cosDeg(SNOW_STEEP_TO_DEG)) / 2).toFixed(5);
-const SNOW_FADE_HALF = +((cosDeg(SNOW_STEEP_FROM_DEG) - cosDeg(SNOW_STEEP_TO_DEG)) / 2).toFixed(5);
 /** A car park's rim: this wide (m), darker by this share. */
 const PARKING_RIM_M = 1.5;
 const PARKING_RIM_DARKEN = 0.08;
@@ -418,6 +430,9 @@ flat varying vec3 vMaskP;
 // Coverage of the snow paint and of the infrastructure paint under it, as drawn here.
 float paintSnowCover = 0.0;
 float paintInfraCover = 0.0;
+// The metres a screen pixel spans at this distance, square on (set by terrainPaint): how close up the paint is seen,
+// whatever the slope of the ground.
+float paintViewPixel = 0.0;
 
 const int PAINT_KIND_ROAD_MAJOR = ${KIND_CODE.road_major};
 const int PAINT_KIND_ROAD_MINOR = ${KIND_CODE.road_minor};
@@ -505,21 +520,24 @@ struct PaintLevel {
 // halfW its own half width, fw how much d changes over a pixel, pxm the metres a screen pixel spans, s the mask pixel.
 float paintPisteAmount(float halfW, float d, float fw, float pxm, float s) {
   float thr = paintThreshold(PAINT_KIND_PISTE, s);
-  // The band: at least 1.25 pixels across (fw: across the edge), paler by as much as it is widened.
+  // The band: at least 1.25 pixels across (fw: across the edge), paler only where the screen pixel (pxm) is wider than
+  // it: where the ground falls away from the camera, fw is large across the edge while the pixel is not, and a band
+  // paled by fw there read as pale stretches of the outline.
   float wide = max(PAINT_EDGE_BAND, 1.25 * fw);
-  float strength = mix(PAINT_FAR_BAND, 1.0, PAINT_EDGE_BAND / wide);
+  float strength = mix(PAINT_FAR_BAND, 1.0, PAINT_EDGE_BAND / max(PAINT_EDGE_BAND, 1.25 * pxm));
   // Close up the band starts at the drawn edge, 1.6 m wide as drawn; once it is widened in screen space, at the true edge.
   float d0 = thr * (1.0 - smoothstep(0.5, 1.0, 1.25 * pxm / PAINT_EDGE_BAND));
   // It stops half a pixel short of the ribbon's middle where d dips between mask pixels (halfW - s/2), so it never
   // reaches into the middle in beads.
   float top = min(d0 + wide, halfW - 0.5 * s - 0.5 * pxm);
   float hard = strength * (1.0 - smoothstep(top - 0.5 * fw, top + 0.5 * fw, d));
-  // Close up (the band over 3 to 5 pixels wide) a soft band: both edges feathered over a third of it, at most 0.8, so
-  // the ground's relief under it shows as a gentle waver.
+  // Close up (the band over 6 to 10 pixels wide on the map, and not only because a slope is turned to the camera) a soft
+  // band: both edges feathered over a third of it, at most 0.8, so the ground's relief under it shows as a gentle waver.
   float f = PAINT_EDGE_BAND / 3.0;
   float x = d - d0;
   float soft = ${glslFloat(BAND_SOFT_PEAK)} * smoothstep(0.0, f, x) * (1.0 - smoothstep(PAINT_EDGE_BAND - f, PAINT_EDGE_BAND, x));
-  float band = mix(hard, soft, smoothstep(${glslFloat(BAND_SOFT_FROM_PX)}, ${glslFloat(BAND_SOFT_TO_PX)}, PAINT_EDGE_BAND / pxm));
+  float band = mix(hard, soft, smoothstep(${glslFloat(BAND_SOFT_FROM_PX)}, ${glslFloat(BAND_SOFT_TO_PX)},
+    PAINT_EDGE_BAND / max(pxm, ${glslFloat(BAND_SOFT_VIEW_SHARE)} * paintViewPixel)));
   // A ribbon under about 3 pixels wide, as drawn: one even tint of the band's colour over all of it (by the screen
   // pixel, pxm, which is even across the ribbon; fw is not, on its middle).
   float fill = 1.0 - smoothstep(${glslFloat(FILL_FULL_PX)}, ${glslFloat(FILL_NONE_PX)}, 2.0 * (halfW - thr) / pxm);
@@ -865,11 +883,13 @@ float paintEdgeWidth(float fw, vec2 grad, vec2 dpx, vec2 dpy) {
 }
 
 // The paint stage: snow paint over infrastructure paint over the ground's colour (albedo); slopeN is the logic grid's
-// slope normal (terrainSlopeNormal), smooth at every level: the drawn normals' detail would fade paint in specks. The
-// program defines terrainSlopeYAround(dpx, dpy): the least slope normal y one logic cell to each side.
-vec3 terrainPaint(vec3 albedo, vec3 slopeN) {
+// slope normal (terrainSlopeNormal), smooth at every level: the drawn normals' detail would fade paint in specks.
+// snowSlopeDeg: the steepest slope within 10 m, smoothed (terrainMaterial.ts snowPaintSlope), in degrees.
+vec3 terrainPaint(vec3 albedo, vec3 slopeN, float snowSlopeDeg) {
   vec2 dpx = dFdx(vTerrainPos.xz);
   vec2 dpy = dFdy(vTerrainPos.xz);
+  vec3 viewDir = normalize(vViewPosition);
+  paintViewPixel = length(vViewPosition) * 0.5 * (length(dFdx(viewDir)) + length(dFdy(viewDir)));
   // The node's two masks (maskBlend in paint.ts).
   float morph = vMaskP.z * clamp(vMorph, 0.0, 1.0);
   float aF = vMaskP.x * (1.0 - morph * vMaskP.y);
@@ -884,19 +904,18 @@ vec3 terrainPaint(vec3 albedo, vec3 slopeN) {
   vec2 d = mix(dF, dC, toCoarse);
   vec2 w = max(fwidth(d), vec2(1e-3));
   float steep = smoothstep(${glslFloat(cosDeg(STEEP_TO_DEG))}, ${glslFloat(cosDeg(STEEP_FROM_DEG))}, slopeN.y);
-  float steepSnow = smoothstep(${glslFloat(cosDeg(SNOW_STEEP_TO_DEG))}, ${glslFloat(cosDeg(SNOW_STEEP_FROM_DEG))}, slopeN.y);
-  float slopeAa = fwidth(slopeN.y);
+  // Snow paint is gone where the steepest slope within 10 m (smooth) reaches 68°, on a line softened over a few pixels
+  // (no more than about a metre at a lip; a pixel where a pixel spans more; never from below 65°): so a piste mapped
+  // over a cliff's lip ends at the lip on a smooth line, and is not drawn down the face half see-through.
+  float slopeAa = fwidth(snowSlopeDeg);
+  float cutSoft = clamp(max(min(${glslFloat(SNOW_CUT_SOFT_PX)} * slopeAa, ${glslFloat(SNOW_CUT_SOFT_DEG)}), slopeAa), 1e-3,
+    ${glslFloat(SNOW_CUT_DEG - SNOW_STEEP_FROM_DEG)});
+  float strengthSnow = presence
+    * (1.0 - smoothstep(${glslFloat(SNOW_CUT_DEG)} - cutSoft, ${glslFloat(SNOW_CUT_DEG)}, snowSlopeDeg));
   float reachS = min(paintReachSnow(vMaskF.w), paintReachSnow(vMaskC.w)) - w.x;
   float reachI = min(paintReachInfra(vMaskF.w), paintReachInfra(vMaskC.w)) - w.y;
   float strength = presence * steep;
-  float strengthSnow = presence * steepSnow;
-  if (strengthSnow <= 0.0 || (d.x <= reachS && d.y <= reachI)) return albedo;
-  // Snow paint by the steepest slope one cell around too, and as an edge: it ends where that slope reaches the middle of
-  // the fade, softened over a pixel (over the whole fade where a pixel spans it), so a piste mapped over a cliff's lip
-  // ends at the lip and is not drawn down the face half see-through.
-  float halfFade = clamp(slopeAa, 1e-4, ${glslFloat(SNOW_FADE_HALF)});
-  strengthSnow = presence * smoothstep(${glslFloat(SNOW_FADE_MID)} - halfFade, ${glslFloat(SNOW_FADE_MID)} + halfFade,
-    min(slopeN.y, terrainSlopeYAround(dpx, dpy)));
+  if (max(strength, strengthSnow) <= 0.0 || (d.x <= reachS && d.y <= reachI)) return albedo;
 
   float pxm = 0.5 * (length(dpx) + length(dpy));
   PaintLevel F = paintLevel(useF ? vMaskF : vec4(-1.0), d.x, w.x, pxm, dpx, dpy);

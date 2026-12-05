@@ -392,3 +392,43 @@ test.describe('paint at phone density, round 3', () => {
     }
   }
 });
+
+/**
+ * Fix round 4 (fix4-), at phone density, held upright: the cut where a piste ends at a cliff's lip (the Osterfelder
+ * cliff at 300, 500 and 900 m, the Neue Welt), the gorge and the Kandahar's steepest pitch, where it must not cut; the
+ * Classic preset and its zoom at 1, 2 and 5.9 km (the outline at the rock edge), and Olympia close up (the soft band).
+ */
+const FIX4: Record<string, { tx: number; tz: number; distance: number; azimuthDeg: number; tiltDeg: number }> = {
+  'fix4-cliff-osterfelder-300m': { ...FIX3['fix3-cliff-osterfelder-500m'], distance: 300 },
+  'fix4-cliff-osterfelder-500m': FIX3['fix3-cliff-osterfelder-500m'],
+  'fix4-cliff-osterfelder-900m': { ...FIX3['fix3-cliff-osterfelder-500m'], distance: 900 },
+  'fix4-cliff-neuewelt-600m': FIX3['fix3-cliff-neuewelt-600m'],
+  'fix4-gorge-400m': FIX3['fix3-gorge-400m'],
+  'fix4-kandahar-steep-400m': FIX3['fix3-kandahar-steep-400m'],
+  'fix4-olympia-250m': { tx: 194, tz: 930, distance: 250, azimuthDeg: 200, tiltDeg: 35 },
+};
+test.describe('paint at phone density, round 4', () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  test('review screenshot fix4-classic', async ({ page }, info) => {
+    test.skip(info.project.name !== 'portrait', 'the phone held upright');
+    await open(page, { still: '1', quality: 'medium', time: PAINT_TIMES.noon, view: 'classic' });
+    await page.screenshot({ path: `${dir}/fix4-classic-dsf2.625-${info.project.name}.png` });
+    for (const distance of [1000, 2000, 5900]) {
+      await page.evaluate((d) => {
+        const c = window.__garmisch.getCamera();
+        window.__garmisch.setCamera({ ...c, distance: d, tilt: 35 * Math.PI / 180 });
+        return window.__garmisch.settle();
+      }, distance);
+      await page.screenshot({ path: `${dir}/fix4-classic-zoom-${distance}m-dsf2.625-${info.project.name}.png` });
+    }
+  });
+  for (const [name, v] of Object.entries(FIX4)) {
+    test(`review screenshot ${name}`, async ({ page }, info) => {
+      test.skip(info.project.name !== 'portrait', 'the phone held upright');
+      await open(page, { still: '1', quality: 'medium', time: PAINT_TIMES.noon });
+      const s = { tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG };
+      await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, s);
+      await page.screenshot({ path: `${dir}/${name}-noon-dsf2.625-${info.project.name}.png` });
+    });
+  }
+});

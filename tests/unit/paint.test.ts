@@ -159,6 +159,45 @@ describe('a piste\'s difficulty colour', () => {
   });
 });
 
+describe('the band keeps its strength on ground falling away from the camera', () => {
+  test('how strongly it lies depends on the screen pixel (pxm), not on how fast d changes across it (fw)', () => {
+    // fw over pxm is how much the ground is foreshortened across the edge: 1 seen square on, 4 falling away.
+    const s = 5;
+    const halfW = 17;
+    const thr = thresholdLikeShader(KIND_CODE.piste, s);
+    const peak = (fw: number, pxm: number) => {
+      let m = 0;
+      for (let d = thr - 2; d <= halfW; d += 0.01) m = Math.max(m, pisteAmount(halfW, d, fw, pxm, s));
+      return m;
+    };
+    for (const pxm of [0.4, 0.8, 1.2, 2, 3]) {
+      const square = peak(pxm, pxm);
+      for (const k of [1.5, 2, 4]) expect(peak(k * pxm, pxm), `${pxm} m a pixel, ${k} x foreshortened`).toBeCloseTo(square, 3);
+    }
+    expect(PAINT_FRAGMENT).toContain('float strength = mix(PAINT_FAR_BAND, 1.0, PAINT_EDGE_BAND / max(PAINT_EDGE_BAND, 1.25 * pxm));');
+  });
+
+  test('a slope turned towards the camera does not make it soft: at 800 m it is solid on every slope', () => {
+    // viewPx: the metres a screen pixel spans at that distance, square on (0.19 m at 800 m on the phone: a 32° field of
+    // view over 2402 pixels). On level ground at the presets' tilt the pixel's footprint on the map, pxm, is about 1.7
+    // times that; on a slope turned towards the camera it is smaller.
+    const s = 5;
+    const halfW = 6;
+    const thr = thresholdLikeShader(KIND_CODE.piste, s);
+    const peak = (pxm: number, viewPx: number) => {
+      let m = 0;
+      for (let d = thr - 2; d <= halfW; d += 0.005) m = Math.max(m, pisteAmount(halfW, d, pxm, pxm, s, viewPx));
+      return m;
+    };
+    for (const pxm of [0.32, 0.25, 0.17]) expect(peak(pxm, 0.19), `${pxm} m on the map, 0.19 m square on`).toBeCloseTo(1, 3);
+    // Close up (250 m: 0.058 m a pixel) it is soft, at most 0.8, however the ground lies.
+    for (const pxm of [0.1, 0.06, 0.04]) expect(peak(pxm, 0.058)).toBeCloseTo(0.8, 2);
+    // Where the ground falls away, the map's pixel is the larger one, and decides: the band is never softer than its
+    // width on screen says.
+    expect(peak(0.4, 0.058)).toBeCloseTo(1, 3);
+  });
+});
+
 describe('where two infrastructure kinds meet', () => {
   const [A, B] = [KIND_CODE.railway, KIND_CODE.parking];
   // A 4 x 4 block of pixels, row by row, from a function of the pixel's column and row (-1..2; the point lies in 0..1).
@@ -233,16 +272,17 @@ describe('freeride dashes are measured along the edge', () => {
 describe('paint on steep ground', () => {
   const cos = (deg: number) => Math.cos((deg * Math.PI) / 180);
   const f5 = (v: number) => (+v.toFixed(5)).toString();
-  test('infrastructure fades from 50 to 65 degrees; snow paint ends inside 65 to 75, by the steepest slope one cell around', () => {
+  test('infrastructure fades from 50 to 65 degrees; snow paint ends inside 65 to 75 (at 68), by the steepest slope within 10 m', () => {
     expect(PAINT_FRAGMENT).toContain(`float steep = smoothstep(${f5(cos(65))}, ${f5(cos(50))}, slopeN.y);`);
-    // An edge at the fade's middle, softened over a pixel and never past the fade's ends.
-    const mid = f5((+cos(65).toFixed(5) + +cos(75).toFixed(5)) / 2);
-    const half = f5((+cos(65).toFixed(5) - +cos(75).toFixed(5)) / 2);
-    expect(PAINT_FRAGMENT).toContain(`float halfFade = clamp(slopeAa, 1e-4, ${half});`);
-    expect(PAINT_FRAGMENT).toMatch(new RegExp(`strengthSnow = presence \\* smoothstep\\(${mid} - halfFade, ${mid} \\+ halfFade,\\s+`
-      + 'min\\(slopeN\\.y, terrainSlopeYAround\\(dpx, dpy\\)\\)\\);'));
-    expect(+mid - +half).toBeCloseTo(cos(75), 4);
-    expect(+mid + +half).toBeCloseTo(cos(65), 4);
+    // By the slope within 10 m (snowSlopeDeg, terrainMaterial.ts snowPaintSlope): gone at 68 degrees (the grid reads the
+    // Osterfelder cliff's face at 69 to 71), softened over 4 pixels but at most 1.5 degrees (about a metre at a lip), or a
+    // pixel, and never from below 65.
+    expect(PAINT_FRAGMENT).toContain('vec3 terrainPaint(vec3 albedo, vec3 slopeN, float snowSlopeDeg) {');
+    expect(PAINT_FRAGMENT).toMatch(/float cutSoft = clamp\(max\(min\(4\.0 \* slopeAa, 1\.5\), slopeAa\), 1e-3,\s+3\.0\);/);
+    expect(PAINT_FRAGMENT).toMatch(/float strengthSnow = presence\s+\* \(1\.0 - smoothstep\(68\.0 - cutSoft, 68\.0, snowSlopeDeg\)\);/);
+  });
+  test('the slope rule makes no texture fetch of its own: the slope within 10 m comes with the slope here', () => {
+    expect(PAINT_FRAGMENT).not.toMatch(/terrainSlopeYAround|uMapNormal/);
   });
 });
 

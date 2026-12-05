@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MapMeta } from '../../src/data/formats';
 import { Heightfield } from '../../src/geo/heightfield';
-import { buildMapTextures } from '../../src/terrain/terrainMaterial';
+import { buildMapTextures, classificationSteepness, snowPaintSlope, SNOW_SLOPE_FULL_DEG } from '../../src/terrain/terrainMaterial';
 
 const meta: MapMeta = {
   format: 'garmisch-map-2', W: 9, H: 4, mPerPx: 10, originE: 0, originN: 0, utmZone: 32, minElev: 1000, maxElev: 1040,
@@ -13,8 +13,7 @@ function up(hf: Heightfield, i: number, j: number): number {
   const data = buildMapTextures(hf).normal.image.data as Uint8Array;
   const k = (j * meta.W + i) * 2;
   const x = data[k] / 255 * 2 - 1;
-  const z = data[k + 1] / 255 * 2 - 1;
-  return Math.sqrt(Math.max(1 - x * x - z * z, 0));
+  return Math.sqrt(Math.max(1 - x * x, 0));
 }
 
 describe('the classification normal', () => {
@@ -62,8 +61,7 @@ describe('the classification normal on the real map', () => {
         const reference = Math.atan(Math.hypot(dx, dz)) * 180 / Math.PI;
         const k = (j * W + i) * 2;
         const x = data[k] / 255 * 2 - 1;
-        const z = data[k + 1] / 255 * 2 - 1;
-        const slope = Math.acos(Math.min(Math.sqrt(Math.max(1 - x * x - z * z, 0)), 1)) * 180 / Math.PI;
+        const slope = Math.acos(Math.min(Math.sqrt(Math.max(1 - x * x, 0)), 1)) * 180 / Math.PI;
         if (reference > ONSET) central++;
         if (slope > ONSET) classified++;
         bias += slope - reference;
@@ -76,4 +74,98 @@ describe('the classification normal on the real map', () => {
     expect(Math.abs(classified / n - central / n)).toBeLessThanOrEqual(0.01);
     expect(Math.abs(bias / n)).toBeLessThanOrEqual(0.5);
   }, 60_000);
+});
+
+describe('the slope snow paint ends by: the steepest within 10 m, smoothed', () => {
+  const deg = (tan: number) => Math.atan(tan) * 180 / Math.PI;
+  /** A rough field: a slope with seeded random bumps, steep enough in places for cliffs. */
+  function rough(W: number, H: number): Heightfield {
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+    const samples = new Uint16Array(W * H);
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) samples[j * W + i] = Math.round((2000 + 3 * i + 40 * rnd()) * 10);
+    return new Heightfield({ ...meta, W, H }, samples);
+  }
+
+  it('is never less than the slope here, nor more than the steepest within two cells; where the steepest within one cell is the same all round, it is that', () => {
+    const W = 40;
+    const H = 30;
+    const hf = rough(W, H);
+    const steep = classificationSteepness(hf);
+    const field = snowPaintSlope(steep, W, H);
+    const at = (a: Float32Array, i: number, j: number) => a[Math.min(Math.max(j, 0), H - 1) * W + Math.min(Math.max(i, 0), W - 1)];
+    const maxWithin = (i: number, j: number, r: number) => {
+      let m = 0;
+      for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) m = Math.max(m, deg(at(steep, i + di, j + dj)));
+      return m;
+    };
+    let plateaus = 0;
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+      const v = field[j * W + i];
+      expect(v).toBeGreaterThanOrEqual(deg(steep[j * W + i]) - 1e-4);
+      expect(v).toBeLessThanOrEqual(maxWithin(i, j, 2) + 1e-4);
+      const around = maxWithin(i, j, 1);
+      let same = true;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) same &&= maxWithin(i + di, j + dj, 1) === around;
+      if (same) { plateaus++; expect(v).toBeCloseTo(around, 4); }
+    }
+    expect(plateaus).toBeGreaterThan(10);
+  });
+
+  it('is stored in the slope texture\'s second channel, so the paint reads it with the fetch the slope makes already', () => {
+    const W = 40;
+    const H = 30;
+    const hf = rough(W, H);
+    const field = snowPaintSlope(classificationSteepness(hf), W, H);
+    const data = buildMapTextures(hf).normal.image.data as Uint8Array;
+    for (let k = 0; k < W * H; k++) expect(data[k * 2 + 1]).toBe(Math.round((field[k] / SNOW_SLOPE_FULL_DEG) * 255));
+  });
+
+  it('across an oblique cliff lip, read as the GPU filters it, its 68 degree line is a smooth line: no stair, no corners', () => {
+    // Lips 10, 27 and 45 degrees off the grid: 15 degree ground above, a 78 degree face below. The least of the slope here
+    // and one cell to each side (the rule before) put this line up to 1.4 m off the lip's line, with corners bending it
+    // by up to 0.40 m between points 0.5 m apart.
+    const W = 48;
+    const H = 48;
+    const c = [240, 240];
+    for (const angle of [10, 27, 45]) {
+      const a = (angle * Math.PI) / 180;
+      const n = [Math.cos(a), Math.sin(a)];
+      const samples = new Uint16Array(W * H);
+      for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+        const u = ((i + 0.5) * 10 - c[0]) * n[0] + ((j + 0.5) * 10 - c[1]) * n[1];
+        samples[j * W + i] = Math.round((3000 - u * Math.tan(((u < 0 ? 15 : 78) * Math.PI) / 180)) * 10);
+      }
+      const data = buildMapTextures(new Heightfield({ ...meta, W, H }, samples)).normal.image.data as Uint8Array;
+      // Bilinear between texel centres, of the stored byte, as the texture is sampled close up.
+      const g = (i: number, j: number) => data[(j * W + i) * 2 + 1] / 255 * SNOW_SLOPE_FULL_DEG;
+      const field = (x: number, z: number) => {
+        const fx = x / 10 - 0.5;
+        const fz = z / 10 - 0.5;
+        const i0 = Math.floor(fx);
+        const j0 = Math.floor(fz);
+        const tx = fx - i0;
+        const tz = fz - j0;
+        return (g(i0, j0) * (1 - tx) + g(i0 + 1, j0) * tx) * (1 - tz) + (g(i0, j0 + 1) * (1 - tx) + g(i0 + 1, j0 + 1) * tx) * tz;
+      };
+      // Where the line lies, every 0.5 m along the lip over 160 m: the first point, walking down, where it reaches 68.
+      const cut: number[] = [];
+      for (let t = -80; t <= 80; t += 0.5) {
+        const at = (u: number) => field(c[0] - n[1] * t + n[0] * u, c[1] + n[0] * t + n[1] * u);
+        let u = -60;
+        while (u < 40 && at(u) < 68) u += 0.05;
+        let lo = u - 0.05;
+        let hi = u;
+        for (let k = 0; k < 30; k++) { const m = (lo + hi) / 2; if (at(m) < 68) lo = m; else hi = m; }
+        cut.push(hi);
+      }
+      const mean = cut.reduce((sum, u) => sum + u, 0) / cut.length;
+      // Under 0.9 m off a straight line anywhere, and bent by under 0.2 m between points 0.5 m apart.
+      for (const u of cut) expect(Math.abs(u - mean), `${angle} degrees`).toBeLessThan(0.9);
+      for (let k = 1; k + 1 < cut.length; k++) expect(Math.abs(cut[k + 1] - 2 * cut[k] + cut[k - 1]), `${angle} degrees`).toBeLessThan(0.2);
+      // It lies above the face, inside 20 m of the lip.
+      expect(mean).toBeLessThan(0);
+      expect(mean).toBeGreaterThan(-20);
+    }
+  });
 });
