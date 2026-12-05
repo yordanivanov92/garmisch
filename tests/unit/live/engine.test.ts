@@ -823,6 +823,50 @@ describe('live engine', () => {
     expect(sampler.cloudsAt(after, end).count).toBe(skyAt(after.skyInputs!, end).layers.length);
   });
 
+  test('three skies arriving within a fade: the newest waits for a free slot, no step', async () => {
+    const t0 = DAY, t1 = DAY + 20 * MIN;
+    const rows = (o: Partial<SkyRow>): SkyRow[] => Array.from({ length: 40 }, (_, i) => row(floorHour(t0) + (i - 20) * HOUR, o));
+    const until = floorHour(t0) + HOUR;
+    const sky = (cover: number, dew: number, vis: number, wind: number): unknown =>
+      weatherBody(rows({ cloud_cover: cover, dew_point: dew, visibility: vis, wind_speed: wind, wind_direction: 200 + wind }), until);
+    let s = await must(emptyLive(), 'weather-valley', sky(0, -10, 50_000, 10), t0);
+    s = await must(s, 'weather-summit', sky(0, -10, 50_000, 10), t0);
+    // three valley reports, 40 s and 30 s apart (retries after a back-off, or slow answers)
+    const events: [number, unknown][] = [[t1, sky(100, -0.5, 300, 25)], [t1 + 40_000, sky(60, -3, 4000, 40)], [t1 + 70_000, sky(100, -0.2, 200, 5)]];
+    const sampler = createSampler();
+    const look = (st: LiveState, t: number): number[] => {
+      const c = sampler.cloudsAt(snapshot(st, t), t);
+      const out = [c.valleyCover, c.summitCover, c.summitInCloud, c.seaOfFog];
+      let sum = 0;
+      for (let k = 0; k < c.count; k++) sum += c.layers[k].cover;
+      out.push(sum);
+      for (let h = 500; h <= 4000; h += 50) {
+        let d = 0;
+        for (let k = 0; k < c.count; k++) if (c.layers[k].baseM <= h && h <= c.layers[k].topM) d += c.layers[k].cover;
+        out.push(d);
+      }
+      return out;
+    };
+    let prev = look(s, t1 - 5000), biggest = 0;
+    for (let t = t1 - 4500; t <= t1 + 300_000; t += 500) {
+      for (const [at, body] of events) if (at === t) s = await must(s, 'weather-valley', body, t);
+      expect(snapshot(s, t).skyFading.length).toBeLessThanOrEqual(LIVE.maxFadingSkies);
+      const cur = look(s, t);
+      for (let k = 0; k < cur.length; k++) biggest = Math.max(biggest, Math.abs(cur[k] - prev[k]));
+      prev = cur;
+    }
+    expect(biggest).toBeLessThan(0.03);
+    // in the end the newest sky alone, and a save keeps its drift
+    const end = t1 + 300_000;
+    const snap = snapshot(s, end);
+    expect(snap.skyFading).toEqual([]);
+    expect(sampler.cloudsAt(snap, end).count).toBe(skyAt(snap.skyInputs!, end).layers.length);
+    expect(skyAt(snap.skyInputs!, end)).toEqual(skyAt(snapshot(restoreLive(saveLive(s)), end).skyInputs!, end));
+    const d1 = { ...sampler.cloudsAt(snap, end).driftSummit };
+    const d2 = sampler.cloudsAt(snapshot(restoreLive(saveLive(s)), end), end).driftSummit;
+    expect(Math.hypot(d2.x - d1.x, d2.z - d1.z)).toBeLessThan(1e-6);
+  });
+
   test('radar and station gauge: a diagnostic of agreement', async () => {
     // the valley gauge's hour to 09:00 against the radar cell over the station
     const t = Date.UTC(2026, 11, 5, 9, 0);

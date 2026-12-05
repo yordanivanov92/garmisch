@@ -44,7 +44,9 @@ export function saveLive(state: LiveState): string {
     satellite: state.satellite && {
       cols: state.satellite.cols, rows: state.satellite.rows, timeMs: state.satellite.timeMs, cover: Array.from(state.satellite.cover),
     },
-    facilities: state.facilities, parking: state.parking, driftOffset: state.driftOffset,
+    facilities: state.facilities, parking: state.parking,
+    // the rows held are a waiting sky's rows already: keep its offsets, which continue the drift drawn
+    driftOffset: state.skyPending?.offset ?? state.driftOffset,
   });
 }
 
@@ -152,7 +154,7 @@ export function restoreLive(text: string): LiveState {
       valley, summit, cloudBase, satellite,
       facilities: restoreItems(o.facilities), parking: restoreItems(o.parking),
       driftOffset: { valley: xz(d.valley), summit: xz(d.summit) },
-      skyInputs: buildSkyInputs(valley, summit, cloudBase), skyFading: [], skyAcceptedMs: null,
+      skyInputs: buildSkyInputs(valley, summit, cloudBase), skyFading: [], skyAcceptedMs: null, skyPending: null,
     };
     return state;
   } catch {

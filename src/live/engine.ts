@@ -58,7 +58,7 @@ export const LIVE = Object.freeze({
    *  of `nowMs`), so a refetch never makes rain cells or cloud layers pop in or out. */
   fadeMs: 90_000,
   /** Skies being faded out at once, at most (weather of both stations and the cloud base arrive within seconds of
-   *  each other). A further one drops the one with the least share, a step of that share at most. */
+   *  each other). A sky arriving when this many are fading waits until the fade in progress is complete. */
   maxFadingSkies: 2,
   /** A satellite picture older than this is not used (ms). The brief's stale limit for the satellite. */
   satelliteMaxAgeMs: 45 * MIN,
@@ -191,6 +191,10 @@ export interface LiveState {
    *  saved. */
   skyFading: FadingSky[];
   skyAcceptedMs: number | null;
+  /** A sky that arrived while LIVE.maxFadingSkies were already fading: it waits, and takes over from `skyInputs` at
+   *  `startMs`, when that one's fade is complete (at most LIVE.fadeMs after it arrived). Its offsets continue the
+   *  drift of `skyInputs` at `startMs`. The rows held are already its rows. Not saved (its offsets are). */
+  skyPending: { inputs: SkyInputs; offset: { valley: XZ; summit: XZ }; startMs: number } | null;
 }
 
 /** A sky being faded out: its inputs, its own drift offsets, and its share of what is faded out. */
@@ -208,6 +212,7 @@ export function emptyLive(): LiveState {
     version: LIVE_VERSION, revision: 0, sources, radar: null, radarPrevious: null, radarAcceptedMs: null,
     valley: null, summit: null, cloudBase: null, satellite: null, facilities: null, parking: null,
     driftOffset: { valley: { x: 0, z: 0 }, summit: { x: 0, z: 0 } }, skyInputs: null, skyFading: [], skyAcceptedMs: null,
+    skyPending: null,
   };
 }
 
@@ -307,9 +312,11 @@ function settleClock(state: LiveState, nowMs: number): LiveState {
       dataMs: held ? Math.min(st.dataMs as number, nowMs - SOURCES[id].staleMs - 1) : null, clockMoved: st.clockMoved || held,
     };
   }
+  const pending = state.skyPending;
   return {
     ...state, sources, radarPrevious: null, radarAcceptedMs: past(state.radarAcceptedMs),
-    skyFading: [], skyAcceptedMs: past(state.skyAcceptedMs),
+    skyFading: [], skyAcceptedMs: past(state.skyAcceptedMs), skyPending: null,
+    ...(pending ? { skyInputs: pending.inputs, driftOffset: pending.offset } : {}),
   };
 }
 
@@ -437,39 +444,65 @@ function fadeWeight(acceptedMs: number | null, nowMs: number): number {
 
 const drawable = (inp: SkyInputs | null): inp is SkyInputs => inp !== null && inp.valley.length > 0 && inp.summit.length > 0;
 
-/**
- * New sky inputs from the stations and cloud base held. What was drawn is faded out: the sky it replaces (with what
- * was itself still fading out), each with its own drift offset; the new sky's offsets are set so that its drift at
- * `nowMs` is the drift that was drawn, so drift is continuous through the fade. While the sky before lacked a station,
- * or was not shown (a station's report gone), nothing was drawn: nothing fades, and the offsets start again from 0.
- */
-function withSky(next: LiveState, before: LiveState, nowMs: number): LiveState {
-  const skyInputs = buildSkyInputs(next.valley, next.summit, next.cloudBase);
-  const old = before.skyInputs;
-  const wasShown = shown(partAge(before, 'weather-valley', nowMs)) && shown(partAge(before, 'weather-summit', nowMs));
-  if (!drawable(old) || !wasShown) {
-    return { ...next, skyInputs, skyFading: [], skyAcceptedMs: null, driftOffset: { valley: { x: 0, z: 0 }, summit: { x: 0, z: 0 } } };
+/** The sky drawn at `nowMs`: the state's, or its pending sky once that has started (faded in from the state's). */
+function skyView(state: LiveState, nowMs: number): Pick<LiveState, 'skyInputs' | 'driftOffset' | 'skyFading' | 'skyAcceptedMs'> {
+  const p = state.skyPending;
+  if (p && state.skyInputs && nowMs >= p.startMs) {
+    return {
+      skyInputs: p.inputs, driftOffset: p.offset, skyAcceptedMs: p.startMs,
+      skyFading: [{ inputs: state.skyInputs, offset: state.driftOffset, share: 1 }],
+    };
   }
-  const w = before.skyFading.length > 0 ? fadeWeight(before.skyAcceptedMs, nowMs) : 1;
-  let fading: FadingSky[] = [{ inputs: old, offset: before.driftOffset, share: w }];
-  if (w < 1) for (const f of before.skyFading) fading.push({ ...f, share: f.share * (1 - w) });
-  fading = fading.filter((f) => f.share > 0).sort((p, q) => q.share - p.share).slice(0, LIVE.maxFadingSkies);
-  const total = fading.reduce((sum, f) => sum + f.share, 0);
-  fading = fading.map((f) => ({ ...f, share: f.share / total }));
-  if (!skyInputs) return { ...next, skyInputs, skyFading: [], skyAcceptedMs: null };
+  return { skyInputs: state.skyInputs, driftOffset: state.driftOffset, skyFading: state.skyFading, skyAcceptedMs: state.skyAcceptedMs };
+}
+
+/** The offsets that make `inputs`' drift at `tMs` equal to the blend of `fading` (shares adding up to 1). */
+function continueDrift(fading: readonly FadingSky[], inputs: SkyInputs, tMs: number): { valley: XZ; summit: XZ } {
   const keep = (which: 'valley' | 'summit', h: number): XZ => {
     let x = 0, z = 0;
     for (const f of fading) {
-      const d = driftAt(f.inputs, h, nowMs);
+      const d = driftAt(f.inputs, h, tMs);
       x += f.share * (d.x + f.offset[which].x);
       z += f.share * (d.z + f.offset[which].z);
     }
-    const d = driftAt(skyInputs, h, nowMs);
+    const d = driftAt(inputs, h, tMs);
     return { x: x - d.x, z: z - d.z };
   };
+  return { valley: keep('valley', VALLEY.elev), summit: keep('summit', SUMMIT.elev) };
+}
+
+/**
+ * New sky inputs from the stations and cloud base held. What was drawn is faded out: the sky it replaces (with what
+ * was itself still fading out), each with its own drift offset; the new sky's offsets are set so that its drift at
+ * `nowMs` is the drift that was drawn, so drift is continuous through the fade. When LIVE.maxFadingSkies are already
+ * fading, the new sky waits as `skyPending` until the fade in progress is complete, replacing any sky already waiting
+ * (which was never drawn). While the sky before lacked a station, or was not shown (a station's report gone), nothing
+ * was drawn: nothing fades, and the offsets start again from 0.
+ */
+function withSky(next: LiveState, before: LiveState, nowMs: number): LiveState {
+  const skyInputs = buildSkyInputs(next.valley, next.summit, next.cloudBase);
+  const view = skyView(before, nowMs);
+  const old = view.skyInputs;
+  const wasShown = shown(partAge(before, 'weather-valley', nowMs)) && shown(partAge(before, 'weather-summit', nowMs));
+  if (!drawable(old) || !wasShown || !skyInputs) {
+    const zero = { valley: { x: 0, z: 0 }, summit: { x: 0, z: 0 } };
+    return { ...next, skyInputs, skyFading: [], skyAcceptedMs: null, skyPending: null, driftOffset: drawable(old) && wasShown ? view.driftOffset : zero };
+  }
+  const w = view.skyFading.length > 0 ? fadeWeight(view.skyAcceptedMs, nowMs) : 1;
+  let fading: FadingSky[] = [{ inputs: old, offset: view.driftOffset, share: w }];
+  if (w < 1) for (const f of view.skyFading) fading.push({ ...f, share: f.share * (1 - w) });
+  fading = fading.filter((f) => f.share > 0);
+  if (fading.length > LIVE.maxFadingSkies && view.skyAcceptedMs !== null) {
+    const startMs = view.skyAcceptedMs + LIVE.fadeMs;
+    return {
+      ...next, ...view, skyInputs: old,
+      skyPending: { inputs: skyInputs, startMs, offset: continueDrift([{ inputs: old, offset: view.driftOffset, share: 1 }], skyInputs, startMs) },
+    };
+  }
+  const total = fading.reduce((sum, f) => sum + f.share, 0);
+  fading = fading.map((f) => ({ ...f, share: f.share / total }));
   return {
-    ...next, skyInputs, skyFading: fading, skyAcceptedMs: nowMs,
-    driftOffset: { valley: keep('valley', VALLEY.elev), summit: keep('summit', SUMMIT.elev) },
+    ...next, skyInputs, skyFading: fading, skyAcceptedMs: nowMs, skyPending: null, driftOffset: continueDrift(fading, skyInputs, nowMs),
   };
 }
 
@@ -570,12 +603,13 @@ export function snapshot(state: LiveState, nowMs: number, show: ShowOptions = { 
   const fade = radar && state.radarPrevious ? fadeWeight(state.radarAcceptedMs, nowMs) : 1;
   const radarPrevious = fade < 1 ? state.radarPrevious : null;
 
-  const skyShown = shown(ages['weather-valley']) && shown(ages['weather-summit']) && state.skyInputs !== null;
-  const skyInputs = skyShown ? state.skyInputs : null;
+  const view = skyView(state, nowMs);
+  const skyShown = shown(ages['weather-valley']) && shown(ages['weather-summit']) && view.skyInputs !== null;
+  const skyInputs = skyShown ? view.skyInputs : null;
   let sky: SkyState | null = null;
   if (skyInputs && isValidTime(nowMs)) sky = skyAt(skyInputs, nowMs);
-  const skyWeight = skyInputs && state.skyFading.length > 0 ? fadeWeight(state.skyAcceptedMs, nowMs) : 1;
-  const skyFading = skyWeight < 1 ? state.skyFading : [];
+  const skyWeight = skyInputs && view.skyFading.length > 0 ? fadeWeight(view.skyAcceptedMs, nowMs) : 1;
+  const skyFading = skyWeight < 1 ? view.skyFading : [];
 
   const satellite = show.satelliteEnabled && ages.satellite.state === 'fresh' && ages.satellite.ageMs <= LIVE.satelliteMaxAgeMs
     && isValidTime(nowMs) && sunAt(nowMs - HOUR / 2).elevation >= SKY.satMinSunRad ? state.satellite : null;
@@ -625,7 +659,7 @@ export function snapshot(state: LiveState, nowMs: number, show: ShowOptions = { 
 
   return {
     nowMs, radar, sky, satellite, status, parking, ages, notices, credits,
-    radarPrevious, radarWeight: fade, skyInputs, driftOffset: state.driftOffset, skyFading, skyWeight,
+    radarPrevious, radarWeight: fade, skyInputs, driftOffset: view.driftOffset, skyFading, skyWeight,
     diagnostics: radarStationCheck(radar, shown(ages['weather-valley']) ? state.valley : null),
   };
 }
