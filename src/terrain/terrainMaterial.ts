@@ -23,21 +23,18 @@ export interface ForestTint {
 }
 
 /**
- * How much of the ground colour full forest replaces: where trees stand in front of it, only
- * the floor shows between them; where they are not drawn, the tint is the forest canopy seen from
- * afar, all of it. Snow showing through a dark canopy would turn teal: tone mapping crushes the
- * canopy's weakest channel, red, and leaves the snow's share in green and blue.
+ * How much of the ground colour the forest floor replaces where trees stand in front of it. Where
+ * trees are not drawn, the canopy tint replaces all of it: snow showing through a dark canopy
+ * would read teal.
  */
 const FOREST_FLOOR_STRENGTH = 0.5;
-const FOREST_CANOPY_STRENGTH = 1;
 /** The floor between drawn trees shows as such out to the near distance and as canopy beyond the far one, in metres from the eye. */
-const FOREST_FLOOR_NEAR_M = 500;
-const FOREST_FLOOR_FAR_M = 2000;
-/** Tint, as a factor per channel, of snow seen between the crowns from afar (see forestTint). */
-const FOREST_MOSS = [0.62, 0.86, 0.5];
-const vec3 = (v: number[]) => `vec3(${v.map((c) => c.toFixed(3)).join(', ')})`;
+const FOREST_FLOOR_NEAR_M = 700;
+const FOREST_FLOOR_FAR_M = 3000;
+/** How far a half-and-half mix of snow and canopy is turned to grey (see forestMix). */
+const FOREST_GREY = 0.85;
 /** Share of the sunlight full forest cover keeps off the floor between drawn trees, and off the canopy tint seen from afar. */
-const FOREST_SHADE = 0.55;
+const FOREST_SHADE = 0.3;
 const FOREST_CANOPY_SHADE = 0.15;
 
 /** Least share of the sky light that reaches the deepest gullies. */
@@ -56,8 +53,6 @@ uniform float uForestShare;
 uniform vec3 uForestFloor;
 uniform vec3 uForestCanopy;
 varying vec3 vTerrainPos;
-// Share of rock in the ground colour at this pixel, set by terrainColour.
-float terrainRockShare = 0.0;
 // Share of the sunlight kept off the ground here by the forest, set by forestTint.
 float terrainForestShade = 0.0;
 
@@ -119,7 +114,6 @@ vec3 terrainColour(vec3 n) {
   float shade = mix(terrainFbm(xz / 160.0), beds, 0.2 + 0.6 * banding);
   vec3 rockColour = mix(uRockA, uRockB, smoothstep(0.15, 0.85, shade));
 
-  terrainRockShare = rock;
   return mix(snow, rockColour, rock);
 }
 
@@ -130,7 +124,9 @@ float forestCover(vec3 n) {
   float slopeDeg = degrees(acos(clamp(n.y, 0.0, 1.0)));
   float density = texture2D(uForestDensity, (vTerrainPos.xz - uMapRect.xy) * uMapRect.zw).r;
   density += 0.12 * (terrainNoise(vTerrainPos.xz / 35.0) - 0.5);
-  return smoothstep(0.05, 0.45, density) * (1.0 - smoothstep(36.0, 40.0, slopeDeg));
+  // A crisp edge: over a narrow band of density, or a pixel where the density map is minified.
+  float edge = max(0.06, fwidth(density));
+  return smoothstep(0.26 - edge, 0.26 + edge, density) * (1.0 - smoothstep(36.0, 40.0, slopeDeg));
 }
 
 // The forest canopy seen from afar: dark green crowns, mottled lighter and darker so large woods
@@ -141,6 +137,14 @@ vec3 forestCanopy() {
   return uForestCanopy * (0.75 + 0.5 * mottle);
 }
 
+// Mixes snow towards the dark canopy through grey: a straight mix of cool snow and dark green
+// reads teal (tone mapping crushes the mix's red), and a green-tinted snow reads as a sage wash.
+vec3 forestMix(vec3 snowy, vec3 canopy, float t, float grey) {
+  vec3 c = mix(snowy, canopy, t);
+  float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  return mix(c, vec3(luma), grey * 4.0 * t * (1.0 - t));
+}
+
 // Ground colour with forest cover on it. Inside the fade the trees are drawn and the ground shows
 // their floor: shaded snow close up, turning to canopy further out where the trees shrink on
 // screen and stop covering it. Outside the fade, the canopy alone. The two blend over the same
@@ -149,19 +153,20 @@ vec3 forestTint(vec3 ground, float cover) {
   float far = smoothstep(uForestFade.z, uForestFade.w, distance(vTerrainPos.xz, uForestFade.xy));
   float trees = (1.0 - far) * uForestShare;
   float close = 1.0 - smoothstep(${FOREST_FLOOR_NEAR_M.toFixed(1)}, ${FOREST_FLOOR_FAR_M.toFixed(1)}, distance(vTerrainPos, cameraPosition));
-  vec3 canopy = forestCanopy();
-  // Seen from further off, snow showing between the crowns takes on their green: plain snow mixed
-  // with the dark canopy would read teal once tone mapping crushes the mix's red.
-  // Only the snow: brown rock tinted green would read as mud.
-  vec3 moss = mix(vec3(1.0), ${vec3(FOREST_MOSS)}, (1.0 - close) * (1.0 - terrainRockShare));
-  ground = mix(ground, ground * moss, smoothstep(0.0, 0.12, cover));
-  vec3 floorColour = mix(canopy, uForestFloor * moss, close);
-  float floorAmount = mix(${FOREST_CANOPY_STRENGTH.toFixed(3)}, ${FOREST_FLOOR_STRENGTH.toFixed(3)}, close);
-  float amount = cover * mix(${FOREST_CANOPY_STRENGTH.toFixed(3)}, floorAmount, trees);
+  // Shares of the ground colour: the floor between drawn trees close up, the canopy elsewhere.
+  float floorShare = cover * trees * close * ${FOREST_FLOOR_STRENGTH.toFixed(3)};
+  float canopyShare = cover * (1.0 - trees * close);
+  // The floor: shaded snow, a little uneven (needles, hollows, tree shadows) so it is not flat paint.
+  float floorMottle = terrainFbm(vTerrainPos.xz / 23.0);
+  floorMottle = mix(floorMottle, 0.5, smoothstep(4.0, 12.0, length(fwidth(vTerrainPos.xz))));
+  vec3 floorColour = uForestFloor * (0.86 + 0.28 * floorMottle);
+  vec3 floorGround = mix(ground, floorColour, floorShare / max(1.0 - canopyShare, 1e-3));
   // The floor between drawn trees lies in their shade; the canopy seen from afar takes the sun,
   // so the hills under the forest keep their relief.
   terrainForestShade = cover * mix(${FOREST_CANOPY_SHADE.toFixed(3)}, ${FOREST_SHADE.toFixed(3)}, trees);
-  return mix(ground, mix(canopy, floorColour, trees), amount);
+  // Through grey only where the tint stands in for the trees: between drawn trees the floor stays
+  // cool snow.
+  return forestMix(floorGround, forestCanopy(), canopyShare, ${FOREST_GREY.toFixed(3)} * (1.0 - trees));
 }
 `;
 
@@ -266,7 +271,7 @@ export function createTerrainMaterial(hf: Heightfield, forest: ForestTint | null
     uForestDensity: { value: density },
     uForestFade: forest?.fade ?? { value: new Vector4(0, 0, 0, 0) },
     uForestShare: forest?.share ?? { value: 0 },
-    uForestFloor: { value: new Color('#cdd1cc') },
+    uForestFloor: { value: new Color('#dce6f2') },
     uForestCanopy: { value: new Color('#1c4d26') },
   };
   material.onBeforeCompile = (shader) => {

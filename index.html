@@ -5,16 +5,21 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <title>Garmisch 3D</title>
     <style>
-      html, body { margin: 0; height: 100%; overflow: hidden; background: #cfe2f4; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #0b2545; }
       body { font: 17px/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; color: #1d2a3a; }
       #map { position: fixed; inset: 0; z-index: 0; }
       #map canvas { display: block; touch-action: none; }
       #loading, #error { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
         padding: 24px; box-sizing: border-box; text-align: center; z-index: 10; }
-      #loading { background: linear-gradient(#3f86d8, #cfe2f4); color: #fff; font-weight: 600; }
+      #loading { background: #0b2545; color: #dce7f3; font-weight: 600; }
       #error { background: #e9eef4; }
       [hidden] { display: none !important; }
+      /* In the Android app the dark loading screen fades into the first frame instead of cutting to it. */
+      .native #loading { transition: opacity 350ms ease-out, display 350ms allow-discrete; }
+      .native #loading[hidden] { opacity: 0; pointer-events: none; }
+      @media (prefers-reduced-motion: reduce) { .native #loading { transition: none; } }
     </style>
+    <script>if ('Capacitor' in window) document.documentElement.classList.add('native');</script>
   </head>
   <body>
     <div id="map"></div>

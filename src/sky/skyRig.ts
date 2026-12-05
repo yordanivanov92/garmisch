@@ -1,11 +1,12 @@
 /**
  * Lights, sky and haze, all driven by lightingFor: one directional light (sun or moon) with soft
  * shadows fitted around the camera target, one hemisphere light, a gradient sky dome with a glow
- * around the sun, and exponential haze.
+ * around the sun, exponential haze, and a table the map block stands on that fades into the sky
+ * at the horizon.
  */
 import {
-  BackSide, Color, DirectionalLight, FogExp2, HemisphereLight, Mesh, ShaderMaterial, SphereGeometry, Vector3,
-  type OrthographicCamera, type Scene,
+  BackSide, BufferAttribute, BufferGeometry, Color, DirectionalLight, FogExp2, HemisphereLight, Mesh, ShaderMaterial,
+  SphereGeometry, Vector2, Vector3, type OrthographicCamera, type Scene,
 } from 'three';
 import type { LightingParams } from './sun';
 
@@ -17,6 +18,12 @@ const MIN_SHADOW_HALF = 800;
 const MAX_SHADOW_HALF = 17_000;
 /** Softness of the shadow edge, in shadow-map texels. */
 const SHADOW_RADIUS = 3;
+/** The table fades into the sky over this many metres out from the block. */
+const TABLE_FADE_M = 9000;
+/** The table's colour next to the block, as a share of the haze colour. */
+const TABLE_SHADE = 0.86;
+/** The table lies this far below the block's floor, so the two never fight for depth. */
+const TABLE_DROP_M = 2;
 
 const DOME_VERTEX = /* glsl */ `
 varying vec3 vDir;
@@ -25,14 +32,14 @@ void main() {
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }`;
 
-const DOME_FRAGMENT = /* glsl */ `
+/** The sky's colour in a direction, shared by the dome and the table that fades into it. */
+const SKY_COLOUR = /* glsl */ `
 uniform vec3 uTop;
 uniform vec3 uHorizon;
 uniform vec3 uBelow;
 uniform vec3 uSunDir;
 uniform vec3 uGlowColour;
 uniform float uGlow;
-varying vec3 vDir;
 
 float domeHash(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -40,19 +47,60 @@ float domeHash(vec2 p) {
   return fract((p3.x + p3.y) * p3.z);
 }
 
-void main() {
-  vec3 d = normalize(vDir);
+vec3 skyColour(vec3 d) {
   vec3 colour = d.y >= 0.0
     ? mix(uHorizon, uTop, pow(d.y, 0.55))
     : mix(uHorizon, uBelow, smoothstep(0.0, 0.3, -d.y));
   float s = max(dot(d, uSunDir), 0.0);
-  colour += uGlowColour * uGlow * (0.35 * pow(s, 6.0) + 0.6 * pow(s, 60.0) + 1.5 * pow(s, 1200.0));
-  gl_FragColor = vec4(colour, 1.0);
-  #include <colorspace_fragment>
-  // Dither by a fraction of an 8-bit step of the output, so the gradient does not band; done after
-  // the colour-space conversion so dark skies do not turn grainy.
-  gl_FragColor.rgb += (domeHash(gl_FragCoord.xy) - 0.5) / 255.0;
+  return colour + uGlowColour * uGlow * (0.35 * pow(s, 6.0) + 0.6 * pow(s, 60.0) + 1.5 * pow(s, 1200.0));
 }`;
+
+/** Output with dither: done after the colour-space conversion so dark skies do not turn grainy. */
+const SKY_OUTPUT = /* glsl */ `
+  #include <colorspace_fragment>
+  // Dither by a fraction of an 8-bit step of the output, so the gradient does not band.
+  gl_FragColor.rgb += (domeHash(gl_FragCoord.xy) - 0.5) / 255.0;`;
+
+const DOME_FRAGMENT = /* glsl */ `
+${SKY_COLOUR}
+varying vec3 vDir;
+
+void main() {
+  gl_FragColor = vec4(skyColour(normalize(vDir)), 1.0);
+  ${SKY_OUTPUT}
+}`;
+
+const TABLE_VERTEX = /* glsl */ `
+varying vec3 vWorld;
+void main() {
+  vec4 world = modelMatrix * vec4(position, 1.0);
+  vWorld = world.xyz;
+  gl_Position = projectionMatrix * viewMatrix * world;
+}`;
+
+/**
+ * The table: a flat surface in the haze colour, a little darker than the sky below the horizon so
+ * the block reads as standing on it, fading into that sky by the time it reaches the horizon (the
+ * dome) and with distance from the block.
+ */
+const TABLE_FRAGMENT = /* glsl */ `
+${SKY_COLOUR}
+uniform vec2 uMapHalf;     // half-size of the map block in x and z
+uniform float uFadeEnd;    // distance from the camera by which the table is all sky
+varying vec3 vWorld;
+
+void main() {
+  vec3 toTable = vWorld - cameraPosition;
+  vec3 sky = skyColour(normalize(toTable));
+  vec2 outside = max(abs(vWorld.xz) - uMapHalf, 0.0);
+  float fade = max(smoothstep(0.0, ${TABLE_FADE_M.toFixed(1)}, length(outside)),
+    smoothstep(0.55 * uFadeEnd, uFadeEnd, length(toTable.xz)));
+  gl_FragColor = vec4(mix(uBelow * ${TABLE_SHADE.toFixed(3)}, sky, fade), 1.0);
+  ${SKY_OUTPUT}
+}`;
+
+/** Where the map block stands: the height of its floor and its half-size in x and z, in metres. */
+export interface TableFootprint { floorY: number; halfX: number; halfZ: number }
 
 export interface SkyView {
   /** Point the camera looks at, and its distance from the camera, in metres. */
@@ -71,8 +119,10 @@ export class SkyRig {
   readonly hemi = new HemisphereLight();
   readonly fog = new FogExp2(0xffffff, HAZE_DENSITY);
   readonly dome: Mesh<SphereGeometry, ShaderMaterial>;
+  /** The table the map block stands on, if the rig was given its footprint. */
+  readonly table: Mesh<BufferGeometry, ShaderMaterial> | null = null;
 
-  constructor(scene: Scene, shadowMapSize: number) {
+  constructor(scene: Scene, shadowMapSize: number, footprint: TableFootprint | null = null) {
     this.sun.castShadow = true;
     this.sun.shadow.radius = SHADOW_RADIUS;
     this.setShadowMapSize(shadowMapSize);
@@ -95,6 +145,24 @@ export class SkyRig {
     this.dome.renderOrder = 1;
     this.dome.frustumCulled = false;
     scene.add(this.dome);
+
+    if (footprint) {
+      // Two triangles, a square of half-size 1 around the camera, scaled to the dome each frame.
+      const g = new BufferGeometry();
+      g.setAttribute('position', new BufferAttribute(new Float32Array([-1, 0, -1, -1, 0, 1, 1, 0, 1, -1, 0, -1, 1, 0, 1, 1, 0, -1]), 3));
+      const tableMaterial = new ShaderMaterial({
+        vertexShader: TABLE_VERTEX,
+        fragmentShader: TABLE_FRAGMENT,
+        // The sky's colours are the dome's own uniforms, so the table meets it seamlessly.
+        uniforms: { ...material.uniforms, uMapHalf: { value: new Vector2(footprint.halfX, footprint.halfZ) }, uFadeEnd: { value: 1 } },
+        fog: false,
+      });
+      this.table = new Mesh(g, tableMaterial);
+      this.table.name = 'table';
+      this.table.position.y = footprint.floorY - TABLE_DROP_M;
+      this.table.frustumCulled = false;
+      scene.add(this.table);
+    }
   }
 
   get shadowCamera(): OrthographicCamera {
@@ -141,9 +209,11 @@ export class SkyRig {
     cam.near = 0;
     cam.far = above + below;
     cam.updateProjectionMatrix();
-    // Against acne: push the lookup 1.5 texels along the surface normal and 2 m towards the light.
+    // Against acne: push the lookup along the surface normal and 2 m towards the light. 1.5 texels
+    // serve the sun; the fixed moon from the south-east grazes the long north-west slopes and the
+    // gullies the sun never lights, which streak unless the push is doubled.
     const texel = (2 * half) / this.sun.shadow.mapSize.x;
-    this.sun.shadow.normalBias = 1.5 * texel;
+    this.sun.shadow.normalBias = (l.isNight ? 3 : 1.5) * texel;
     this.sun.shadow.bias = -2 / cam.far;
 
     this.sun.target.position.set(target.x, target.y, target.z);
@@ -164,5 +234,13 @@ export class SkyRig {
     u.uGlow.value = Math.min(Math.max((elevDeg + 4) / 6, 0), 1);
     this.dome.position.copy(view.cameraPosition);
     this.dome.scale.setScalar(view.domeRadius);
+    if (this.table) {
+      this.table.position.x = view.cameraPosition.x;
+      this.table.position.z = view.cameraPosition.z;
+      this.table.scale.set(view.domeRadius, 1, view.domeRadius);
+      // All sky a little inside the dome, at the height the table is seen at there.
+      const below = view.cameraPosition.y - this.table.position.y;
+      this.table.material.uniforms.uFadeEnd.value = 0.95 * Math.sqrt(Math.max(view.domeRadius ** 2 - below ** 2, 1));
+    }
   }
 }

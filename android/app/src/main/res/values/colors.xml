@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Behind the WebView and on the launch screen: dark blue, so there is no white flash before the first frame. -->
+    <color name="window_background">#0B2545</color>
+</resources>

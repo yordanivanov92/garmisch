@@ -1,6 +1,6 @@
 import type { Camera, Scene, WebGLRenderer } from 'three';
 import { expect, test } from 'vitest';
-import { PostPipeline, tiltShiftAmount } from '../../src/post/pipeline';
+import { blurRadiusTexels, choosePostPath, PostPipeline, tiltShiftAmount, tiltShiftEdges } from '../../src/post/pipeline';
 
 // --- From the brief, verbatim ---
 
@@ -35,14 +35,59 @@ test('textures follow the drawing buffer: full resolution for the copy, half for
   p.dispose();
 });
 
-test('setting the same size again allocates nothing', () => {
+test('setting the same size again allocates nothing; a new size replaces the copy texture', () => {
   const p = pipeline();
-  const copy = () => (p as unknown as { sceneCopy: object }).sceneCopy;
+  const inside = p as unknown as { sceneCopy: { dispose(): void } | null };
   p.setSize(412, 915, 2);
-  const before = copy();
+  // The copy texture is made on the first frame; stand one in.
+  inside.sceneCopy = { dispose() {} };
+  const before = inside.sceneCopy;
   p.setSize(412, 915, 2);
-  expect(copy()).toBe(before);
+  expect(inside.sceneCopy).toBe(before);
   p.setSize(915, 412, 2);
-  expect(copy()).not.toBe(before);
+  expect(inside.sceneCopy).not.toBe(before);
   p.dispose();
+});
+
+const DEG = Math.PI / 180;
+
+test('the top of the screen stays sharp in low views and blurs only looking steeply down', () => {
+  // Low views, like the presets: the horizon and the main ridges at the top stay sharp.
+  for (const tilt of [12, 16, 25, 30]) expect(tiltShiftEdges(1000, tilt * DEG).top).toBe(0);
+  expect(tiltShiftEdges(1000, 40 * DEG).top).toBeGreaterThan(0);
+  expect(tiltShiftEdges(1000, 65 * DEG).top).toBe(1);
+  expect(tiltShiftEdges(1000, 88 * DEG)).toEqual({ top: 1, bottom: 1 });
+  // The near foreground at the bottom keeps half its blur in low views.
+  expect(tiltShiftEdges(1000, 16 * DEG).bottom).toBe(0.5);
+  // Both follow tiltShiftAmount with distance, and steepen smoothly.
+  expect(tiltShiftEdges(7000, 88 * DEG)).toEqual({ top: tiltShiftAmount(7000), bottom: tiltShiftAmount(7000) });
+  expect(tiltShiftEdges(20000, 88 * DEG)).toEqual({ top: 0, bottom: 0 });
+  let prev = tiltShiftEdges(1000, 12 * DEG);
+  for (let t = 12.5; t <= 88; t += 0.5) {
+    const e = tiltShiftEdges(1000, t * DEG);
+    expect(e.top).toBeGreaterThanOrEqual(prev.top);
+    expect(e.top - prev.top).toBeLessThan(0.03);
+    expect(e.bottom).toBeGreaterThanOrEqual(prev.bottom);
+    prev = e;
+  }
+});
+
+test('the blur radius is 3 CSS pixels whatever the pixel ratio, in half-resolution texels', () => {
+  expect(blurRadiusTexels(1)).toBe(1.5);
+  expect(blurRadiusTexels(2)).toBe(3);
+  expect(blurRadiusTexels(2.625)).toBeCloseTo(3.9375, 9); // a 1080 x 2340 phone at medium
+  expect(blurRadiusTexels(4)).toBe(6);
+  expect(blurRadiusTexels(8)).toBe(6); // capped: nine taps no more than 1.5 texels apart
+});
+
+test('post path: the screen copy unless it is not antialiased or the copy failed; a forced path is kept', () => {
+  expect(choosePostPath('auto', { antialias: true, copyFailed: false })).toBe('copy');
+  expect(choosePostPath('auto', { antialias: false, copyFailed: false })).toBe('target');
+  expect(choosePostPath('auto', { antialias: true, copyFailed: true })).toBe('target');
+  expect(choosePostPath('target', { antialias: true, copyFailed: false })).toBe('target');
+  expect(choosePostPath('copy', { antialias: false, copyFailed: true })).toBe('copy');
+});
+
+test('no path is chosen before the first frame', () => {
+  expect(pipeline().path).toBeNull();
 });

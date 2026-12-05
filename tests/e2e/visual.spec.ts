@@ -4,6 +4,18 @@ import { consoleErrors, distinctCanvasColours, open } from './helpers';
 
 // Visual baselines: a fixed winter noon, medium quality, still mode, the projects' fixed viewports.
 // Regenerate with: npx playwright test tests/e2e/visual.spec.ts --update-snapshots --trace off
+// VISUAL_POST=target runs the looks through the post chain's fallback path instead of the copy.
+
+/**
+ * How close a look must stay to its baseline. The software renderer draws the same picture on
+ * every run, so this only absorbs noise: a pixel counts as changed when its colour moves by about
+ * 5% (YIQ distance), and at most 0.3% of the pixels may change. Turning post off, dropping the
+ * trees or moving the camera fails it.
+ */
+const LOOK = { threshold: 0.05, maxDiffPixelRatio: 0.003 };
+/** At night every colour is dark, so the same visible change moves it less: a tighter threshold. */
+const NIGHT_LOOK = { threshold: 0.02, maxDiffPixelRatio: 0.003 };
+const forced: Record<string, string> = process.env.VISUAL_POST ? { post: process.env.VISUAL_POST } : {};
 
 /** Collects the graphics driver's complaints (GL_INVALID_...), which the browser logs as warnings, not errors. */
 function watchGl(page: Page): string[] {
@@ -22,11 +34,11 @@ function brightness(png: PNG): Float64Array {
 // --- From the brief ---
 
 for (const v of ['overview', 'classic', 'zugspitze', 'farchant'])
-  test(`look ${v}`, async ({ page }) => { await open(page, { still: '1', quality: 'medium', view: v, time: '2026-12-21T12:30:00Z' });
-    await page.evaluate(() => window.__garmisch.frame()); await expect(page).toHaveScreenshot(`${v}.png`, { maxDiffPixelRatio: 0.02 }); });
+  test(`look ${v}`, async ({ page }) => { await open(page, { still: '1', quality: 'medium', view: v, time: '2026-12-21T12:30:00Z', ...forced });
+    await page.evaluate(() => window.__garmisch.frame()); await expect(page).toHaveScreenshot(`${v}.png`, LOOK); });
 
 test('night is readable', async ({ page }) => {
-  await open(page, { still: '1', quality: 'medium', view: 'classic', time: '2026-12-21T22:00:00Z' });
+  await open(page, { still: '1', quality: 'medium', view: 'classic', time: '2026-12-21T22:00:00Z', ...forced });
   const png = PNG.sync.read(await page.locator('canvas').screenshot());
   const b = brightness(png);
   // The lower two thirds of the screen: the terrain, not the sky.
@@ -36,14 +48,14 @@ test('night is readable', async ({ page }) => {
   expect(mean).toBeGreaterThan(40);
   expect(mean).toBeLessThan(150);
   expect(sd).toBeGreaterThan(12); // terrain shapes visible
-  await expect(page).toHaveScreenshot('classic-night.png', { maxDiffPixelRatio: 0.02 });
+  await expect(page).toHaveScreenshot('classic-night.png', NIGHT_LOOK);
 });
 
 test('low quality renders without post', async ({ page }) => {
   const gl = watchGl(page);
   await open(page, { still: '1', quality: 'low', view: 'classic', time: '2026-12-21T12:30:00Z' });
   const s = await page.evaluate(() => window.__garmisch.stats());
-  expect(s.post).toBe(false);
+  expect(s.post).toBe(null);
   expect(await distinctCanvasColours(page)).toBeGreaterThanOrEqual(8);
   expect(consoleErrors(page)).toEqual([]);
   expect(gl).toEqual([]);
@@ -55,15 +67,28 @@ test('medium quality renders through post; switching to low turns it off, and ba
   const gl = watchGl(page);
   await open(page, { still: '1', quality: 'medium', view: 'classic', time: '2026-12-21T12:30:00Z' });
   const on = await page.evaluate(() => window.__garmisch.stats());
-  expect(on.post).toBe(true);
+  expect(on.post).toBe('copy'); // the test browser's canvas is antialiased, so the copy path
   expect(await distinctCanvasColours(page)).toBeGreaterThanOrEqual(8);
   // Quality low turns it off: the same scene without the three post passes.
   await page.evaluate(() => { window.__garmisch.setQuality('low'); return window.__garmisch.frame(); });
-  expect((await page.evaluate(() => window.__garmisch.stats())).post).toBe(false);
+  expect((await page.evaluate(() => window.__garmisch.stats())).post).toBe(null);
   await page.evaluate(() => { window.__garmisch.setQuality('medium'); return window.__garmisch.frame(); });
   const again = await page.evaluate(() => window.__garmisch.stats());
-  expect(again.post).toBe(true);
+  expect(again.post).toBe('copy');
   expect(again).toMatchObject({ triangles: on.triangles, calls: on.calls });
+  expect(consoleErrors(page)).toEqual([]);
+  expect(gl).toEqual([]);
+});
+
+test('the fallback path draws the same picture as the copy path', async ({ page }) => {
+  const gl = watchGl(page);
+  await open(page, { still: '1', quality: 'medium', view: 'classic', time: '2026-12-21T12:30:00Z', post: 'target' });
+  await page.evaluate(() => window.__garmisch.frame());
+  const s = await page.evaluate(() => window.__garmisch.stats());
+  expect(s.post).toBe('target');
+  // The scene goes into the pipeline's own multisampled target instead of the screen; the
+  // picture must match the copy path's baseline as closely as the baseline matches itself.
+  await expect(page).toHaveScreenshot('classic.png', LOOK);
   expect(consoleErrors(page)).toEqual([]);
   expect(gl).toEqual([]);
 });
@@ -98,9 +123,9 @@ test('turning the phone: the post chain follows the canvas, sharp and filling it
 
   for (const size of [turned, start]) {
     // What the canvas holds when the browser is about to show it after the turn: read in the
-    // layout step that reports the new size, after the app's own handler and before any
-    // animation frame. Resizing clears a canvas, so unless the resize drew the map straight away
-    // this would be black.
+    // layout step that reports the new size. By then the window's resize event has fired and the
+    // frame it asked for has been drawn at the new size; resizing clears a canvas, so if nothing
+    // had drawn the map at the new size before the browser shows it, this would be black.
     await page.evaluate(() => new Promise<void>((ready) => {
       const host = document.getElementById('map')!;
       const canvas = document.querySelector('canvas')!;

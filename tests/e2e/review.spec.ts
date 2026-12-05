@@ -39,6 +39,29 @@ for (const [name, v] of Object.entries(CLOSE)) {
   });
 }
 
+/**
+ * The map's edge, where free navigation can take you: looking across the west edge and along the
+ * south edge (through the mountains), each from inside the map and from outside it. In world
+ * metres from the map's centre; x is east and z is south.
+ */
+const hx = hf.proj.sizeX / 2;
+const hz = hf.proj.sizeZ / 2;
+const EDGE = {
+  'edge-across-inside': { tx: -hx + 300, tz: hz * 0.5, distance: 4000, azimuthDeg: 270, tiltDeg: 30 },
+  'edge-across-outside': { tx: -hx + 200, tz: hz * 0.4, distance: 8000, azimuthDeg: 90, tiltDeg: 14 },
+  'edge-along-inside': { tx: -hx * 0.3, tz: hz - 600, distance: 5000, azimuthDeg: 260, tiltDeg: 25 },
+  'edge-along-outside': { tx: -hx + 2000, tz: hz - 300, distance: 9000, azimuthDeg: 80, tiltDeg: 20 },
+};
+
+for (const [name, v] of Object.entries(EDGE)) {
+  test(`review screenshot ${name}`, async ({ page }, info) => {
+    await open(page, { still: '1', quality: 'medium', time: TIME });
+    const s = { tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG };
+    await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.frame(); }, s);
+    await page.screenshot({ path: `${dir}/${name}-${info.project.name}.png` });
+  });
+}
+
 // The controls at twice the pixel density, as on a phone: the HUD over a sunny valley, over snow
 // at dusk and at night; the settings sheet open; diagnostics on.
 test.describe('controls', () => {
