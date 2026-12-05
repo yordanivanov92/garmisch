@@ -133,9 +133,10 @@ describe('starting the live client', () => {
     const live = createLive('fixture', ctx, { worker: make, page: fakePage(), names: async () => NAMES });
     await live.start();
     // every answer applied (the radar's frames are inflated off the timers)
-    for (let i = 0; i < 50 && Object.values(live.snapshot()!.ages).filter((a) => a.state === 'never').length > 1; i++) {
-      await vi.advanceTimersByTimeAsync(1000);
-    }
+    await vi.waitFor(() => {
+      expect(Object.values(live.snapshot()?.ages ?? {}).filter((a) => a.state !== 'never')).toHaveLength(6);
+    }, { timeout: 20_000, interval: 20 });
+    await vi.advanceTimersByTimeAsync(1000);
     expect(make).not.toHaveBeenCalled();
     const snap = live.snapshot()!;
     expect(snap.nowMs).toBe(Date.UTC(2026, 11, 5, 10, 0));
