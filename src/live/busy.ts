@@ -36,8 +36,9 @@ export interface AreaContext {
   carParkAreas?: Readonly<Record<string, Area>>;
 }
 
-/** Value of a numeric row field at tMs, linear between the nearest rows either side that have it (within 3 h). */
-function rowValueAt(rows: SkyRow[], key: 'temperature' | 'dew_point' | 'relative_humidity', tMs: number): number {
+/** Value of a numeric row field at tMs, linear between the nearest rows either side that have it (within 3 h); NaN
+ *  when none is near. */
+export function rowValueAt(rows: SkyRow[], key: 'temperature' | 'dew_point' | 'relative_humidity', tMs: number): number {
   let lo: { t: number; v: number } | null = null, hi: { t: number; v: number } | null = null;
   for (const r of rows) {
     const v = r[key];
@@ -52,7 +53,7 @@ function rowValueAt(rows: SkyRow[], key: 'temperature' | 'dew_point' | 'relative
 }
 
 /** Whether a lift's hours ("HH:MM–HH:MM", or '' for none given) hold the local minute. */
-function withinHours(hours: string, minutes: number): boolean {
+export function withinHours(hours: string, minutes: number): boolean {
   const m = /^(\d{2}):(\d{2})–(\d{2}):(\d{2})$/.exec(hours);
   if (!m) return true;
   return minutes >= Number(m[1]) * 60 + Number(m[2]) && minutes < Number(m[3]) * 60 + Number(m[4]);

@@ -1,0 +1,680 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, test, vi } from 'vitest';
+import {
+  LIVE_DEFAULTS, SAVE_MAX_BYTES, createLiveClient, neededSources, saveText, type Busyness, type CarParkStatus,
+  type LiveHooks, type LiveSettings, type WeatherState,
+} from '../../../src/live/client';
+import { LIVE, LIVE_VERSION, NOTICES, applyAnswer, emptyLive, parseAnswer, type LiveState, type SourceId } from '../../../src/live/engine';
+import { restoreLive, saveLive } from '../../../src/live/persist';
+import { RADAR_BOX, type RadarSeries } from '../../../src/live/radar';
+import { STATUS_CREDIT, type StatusItem } from '../../../src/live/resort';
+import { memoryLiveStore, type LiveStore } from '../../../src/live/store';
+import type { LiveResult } from '../../../src/live/worker';
+import { HOUR, MIN, NAMES, cellWorld, radarBody, rainCell, squareAt, stationBody } from './answers';
+import { makeResortHtml, type GroupSpec } from './makeResortHtml';
+
+/** Saturday 5 December 2026, 10:01 in Germany (CET): a ski day. */
+const T = Date.UTC(2026, 11, 5, 9, 1);
+const SECOND = 1000;
+/** The radar's last measured frame before T. */
+const ANALYSIS = Date.UTC(2026, 11, 5, 9, 0);
+/** The rain cell: radar cell (17, 20), near the middle of the map. */
+const RAIN = cellWorld(17, 20);
+const WET = squareAt(RAIN.x, RAIN.z);
+/** A square 12 km west of the rain cell, where it is dry. */
+const DRY = squareAt(RAIN.x - 12_000, RAIN.z);
+/** A square 40 km west of the rain cell: outside the radar's box. */
+const OUTSIDE = squareAt(RAIN.x - 40_000, RAIN.z);
+/** A square with no ground height (all its samples off the terrain). */
+const NO_HEIGHT = { eKm: WET.eKm + 1, nKm: WET.nKm };
+
+const LIFTS: GroupSpec[] = [
+  {
+    area: 'garmisch-classic', group: 'lifts', rows: [
+      { name: 'Kreuzeckbahn', type: 'Kabinenbahn', state: 'open', time: '08:30 – 16:30 Uhr' },
+      { name: 'Hausbergbahn', type: 'Kabinenbahn', state: 'open', time: '08:30 – 16:30 Uhr' },
+      { name: 'Alpspitzbahn', type: 'Pendelbahn', state: 'closed' },
+      { name: 'Längenfelder', type: '6er Sesselbahn', state: 'open', time: '08:30 – 16:30 Uhr' },
+    ],
+  },
+  {
+    area: 'garmisch-classic', group: 'slopes', rows: [
+      { name: 'Kandahar (1)', type: 'Piste', state: 'open', time: '08:30 – 16:00 Uhr' },
+      { name: 'Horn (2)', type: 'Piste', state: 'open', time: '08:30 – 16:00 Uhr' },
+    ],
+  },
+  { area: 'zugspitze', group: 'lifts', rows: [{ name: 'Seilbahn Zugspitze', type: 'Pendelbahn', state: 'open', time: '08:30 – 16:45 Uhr' }] },
+];
+const PARKING: GroupSpec[] = [
+  { area: 'garmisch-classic', group: 'parking', rows: [{ name: 'Parkplatz Kreuzeck', state: 'closed' }, { name: 'Parkplatz Hausberg', state: 'open' }] },
+  { area: 'zugspitze', group: 'parking', rows: [{ name: 'Parkplatz Kreuzeck', state: 'closed' }, { name: 'Parkplatz Eibsee', state: 'open' }] },
+];
+/** DWD's recorded observation file for Garmisch: accepted, though too old for its cloud base to be used at T. */
+const CLOUD_BASE_CSV = readFileSync(join(__dirname, '../../fixtures/live/cloudbase-20261205T0140.csv'), 'latin1');
+
+/** 37 frames (an hour measured, two of nowcast) with a steady rain cell. */
+const rainFrames = (): Uint16Array[] => Array.from({ length: 37 }, () => rainCell(17, 20, 30));
+
+/** What each source answers at device time `t` when all is well. */
+function goodBody(id: SourceId, t: number): unknown {
+  switch (id) {
+    case 'radar': return radarBody(rainFrames(), Math.floor((t - 4 * MIN) / (5 * MIN)) * 5 * MIN);
+    case 'weather-valley': return stationBody(t, 'valley');
+    case 'weather-summit': return stationBody(t, 'summit');
+    case 'cloud-base': return CLOUD_BASE_CSV;
+    case 'satellite': return null;
+    case 'facilities': return makeResortHtml(LIFTS);
+    case 'parking': return makeResortHtml(PARKING);
+  }
+}
+
+// ---------------------------------------------------------------- the harness: a clock, timers, sources, hooks
+
+type Reply = { body: unknown; serverMs?: number } | { fail: 'offline' | 'timeout' | 'wait' | 'status' } | 'hold';
+
+interface Request { id: SourceId; url: string; at: number; resolve: ((r: LiveResult) => void) | null }
+
+const isFraction = (v: number): boolean => Number.isFinite(v) && v >= 0 && v <= 1;
+function checkWeather(s: WeatherState | null): void {
+  if (s === null) return;
+  if (!(s.validAt instanceof Date) || Number.isNaN(s.validAt.getTime())) throw new TypeError('validAt');
+  for (const c of s.cells) {
+    if (c.precipMmH !== null && !(Number.isFinite(c.precipMmH) && c.precipMmH >= 0)) throw new TypeError(`precipMmH ${c.precipMmH}`);
+    for (const f of [c.snowFraction, c.cloudCover]) if (f !== null && !isFraction(f)) throw new TypeError('fraction');
+    if (c.cloudBaseM !== null && !Number.isFinite(c.cloudBaseM)) throw new TypeError('cloudBaseM');
+    if (c.precipMmH === null && c.snowFraction === null && c.cloudCover === null && c.cloudBaseM === null) throw new TypeError('a cell with nothing known');
+  }
+  if (!isFraction(s.haze) || !isFraction(s.sunScale)) throw new TypeError('haze or sunScale');
+}
+function checkBusyness(b: Busyness | null): void {
+  if (b === null) return;
+  if (Number.isNaN(b.at.getTime())) throw new TypeError('at');
+  for (const v of [...Object.values(b.pistes), ...Object.values(b.lifts)]) if (!isFraction(v)) throw new TypeError(`share ${v}`);
+  for (const v of Object.values(b.queues)) if (!(Number.isFinite(v) && v >= 0)) throw new TypeError(`queue ${v}`);
+}
+
+function harness(opts: {
+  t?: number; store?: LiveStore; reply?: (id: SourceId, t: number) => Reply; settings?: Partial<LiveSettings>;
+  /** Run before a hook records a call (to make one throw, as a hook does on a value it refuses). */
+  before?: { weather?: () => void; busyness?: () => void; carParks?: () => void };
+} = {}) {
+  const clock = { t: opts.t ?? T };
+  const timers = new Map<number, { at: number; cb: () => void }>();
+  let nextTimer = 1;
+  const pending = new Set<Promise<unknown>>();
+  const requests: Request[] = [];
+  const calls = { weather: [] as (WeatherState | null)[], busyness: [] as (Busyness | null)[], carParks: [] as (Record<string, CarParkStatus> | null)[] };
+  const cells = [WET, DRY, { eKm: WET.eKm, nKm: WET.nKm + 3 }, OUTSIDE, NO_HEIGHT];
+  const hooks: LiveHooks = {
+    weather: { set: (s) => { opts.before?.weather?.(); checkWeather(s); calls.weather.push(s); } },
+    busyness: { set: (b) => { opts.before?.busyness?.(); checkBusyness(b); calls.busyness.push(b); } },
+    carParks: { set: (s) => { opts.before?.carParks?.(); calls.carParks.push(s); } },
+    weatherCells: () => cells,
+  };
+  const settings: LiveSettings = { ...LIVE_DEFAULTS, ...opts.settings };
+  const env = { visible: true };
+  const store = opts.store ?? memoryLiveStore();
+  const writes: { at: number; bytes: number }[] = [];
+  const reply = opts.reply ?? ((id: SourceId, t: number): Reply => ({ body: goodBody(id, t) }));
+
+  const toResult = async (id: SourceId, r: Exclude<Reply, 'hold'>): Promise<LiveResult> => {
+    if ('fail' in r) return { error: `failed: ${r.fail}`, kind: r.fail, retryAtMs: clock.t + MIN };
+    const parsed = await parseAnswer(id, r.body, clock.t);
+    return r.serverMs === undefined ? { parsed } : { parsed, serverMs: r.serverMs };
+  };
+  const track = <V>(p: Promise<V>): Promise<V> => {
+    pending.add(p);
+    void p.finally(() => pending.delete(p));
+    return p;
+  };
+
+  const client = createLiveClient({
+    fetchParsed: (id, url) => {
+      const req: Request = { id, url, at: clock.t, resolve: null };
+      requests.push(req);
+      const r = reply(id, clock.t);
+      if (r === 'hold') return new Promise<LiveResult>((resolve) => { req.resolve = resolve; });
+      return track(toResult(id, r));
+    },
+    store: {
+      read: () => store.read(),
+      write: (text) => { writes.push({ at: clock.t, bytes: new TextEncoder().encode(text).length }); return store.write(text); },
+    },
+    now: () => clock.t,
+    names: NAMES,
+    overlays: hooks,
+    settings: () => settings,
+    visible: () => env.visible,
+    heightAt: (x, z) => {
+      const sq = squareAt(x, z);
+      if (sq.eKm === NO_HEIGHT.eKm && sq.nKm === NO_HEIGHT.nKm) return NaN;
+      return x < RAIN.x - 6000 ? 2400 : 800;
+    },
+    timers: {
+      set: (cb, ms) => { const h = nextTimer++; timers.set(h, { at: clock.t + Math.max(0, ms), cb }); return h; },
+      clear: (h) => { timers.delete(h as number); },
+    },
+  });
+
+  /** Lets every answer in flight arrive and be applied. */
+  async function settle(): Promise<void> {
+    while (pending.size > 0) await Promise.allSettled([...pending]);
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  /** Moves the clock on by `ms`, firing the client's timers on the way. */
+  async function advance(ms: number): Promise<void> {
+    const end = clock.t + ms;
+    for (;;) {
+      let first: [number, { at: number; cb: () => void }] | null = null;
+      for (const e of timers) if (e[1].at <= end && (!first || e[1].at < first[1].at)) first = e;
+      if (!first) break;
+      timers.delete(first[0]);
+      clock.t = Math.max(clock.t, first[1].at);
+      first[1].cb();
+      if (pending.size > 0) await settle();
+    }
+    clock.t = end;
+  }
+  /** Answers the `nth` held request for `id` (default: the last) with `body`, read at the time now. */
+  async function answer(id: SourceId, body: unknown, nth = -1): Promise<void> {
+    const mine = requests.filter((r) => r.id === id);
+    const req = mine.at(nth);
+    if (!req?.resolve) throw new Error(`no held request for ${id}`);
+    const resolve = req.resolve;
+    req.resolve = null;
+    resolve(await toResult(id, { body }));
+    await settle();
+  }
+  const ids = (from = 0): SourceId[] => requests.slice(from).map((r) => r.id);
+  return { clock, client, requests, ids, calls, settings, env, store, writes, timers, settle, advance, answer, start: async () => { await client.start(); await settle(); } };
+}
+
+const lastOf = <V>(xs: V[]): V | undefined => xs[xs.length - 1];
+const cellOf = (s: WeatherState, sq: { eKm: number; nKm: number }) => s.cells.find((c) => c.eKm === sq.eKm && c.nKm === sq.nKm)!;
+
+// ---------------------------------------------------------------- the brief's tests
+
+describe('live client', () => {
+  test('answers are applied one at a time in arrival order', async () => {
+    const h = harness({ reply: () => 'hold' });
+    await h.start();
+    expect(h.ids()).toEqual(['radar', 'weather-valley', 'weather-summit', 'facilities', 'parking', 'cloud-base']);
+    expect(h.client.snapshot()?.status).toBeNull();
+
+    // the lift page arrives first, 2 s after it was asked for: it is applied with the time it arrived
+    await h.advance(2 * SECOND);
+    await h.answer('facilities', makeResortHtml(LIFTS));
+    await h.advance(SECOND);
+    let snap = h.client.snapshot()!;
+    expect(snap.status).not.toBeNull();
+    expect(snap.ages.facilities.ageMs).toBe(SECOND);
+    expect(snap.sky).toBeNull();
+
+    // the two stations arrive in the other order than asked, one after the other: both are kept
+    await h.answer('weather-summit', stationBody(h.clock.t, 'summit'));
+    await h.answer('weather-valley', stationBody(h.clock.t, 'valley'));
+    await h.advance(SECOND);
+    snap = h.client.snapshot()!;
+    expect(snap.sky).not.toBeNull();
+    expect(snap.ages['weather-valley'].state).toBe('fresh');
+    expect(snap.ages['weather-summit'].state).toBe('fresh');
+
+    // the radar's request goes unanswered until it counts as lost: it is asked again; the answer to the first request,
+    // arriving after the second's, is dropped (it is made newer here, so that applying it would show)
+    await h.advance(LIVE.requestTimeoutMs);
+    expect(h.requests.filter((r) => r.id === 'radar')).toHaveLength(2);
+    await h.answer('radar', radarBody(rainFrames(), ANALYSIS), 1);
+    await h.answer('radar', radarBody(rainFrames(), ANALYSIS + 5 * MIN), 0);
+    await h.advance(SECOND);
+    expect(h.client.snapshot()!.radar!.analysisMs).toBe(ANALYSIS);
+    h.client.dispose();
+  });
+
+  test('status off: zugspitze.de is never requested and nothing of it is shown', async () => {
+    const h = harness();
+    await h.start();
+    await h.advance(SECOND);
+    expect(h.client.snapshot()!.status).not.toBeNull();
+    expect(h.client.matches().lifts.size).toBeGreaterThan(0);
+    expect(lastOf(h.calls.carParks)).not.toBeNull();
+
+    h.settings.status = false;
+    const from = h.requests.length;
+    const hooksFrom = { carParks: h.calls.carParks.length, busyness: h.calls.busyness.length };
+    await h.advance(HOUR);
+    expect(h.requests.length).toBeGreaterThan(from);                 // radar and weather go on
+    expect(h.requests.slice(from).filter((r) => new URL(r.url).host === 'zugspitze.de')).toEqual([]);
+    expect(h.ids(from)).not.toContain('facilities');
+    expect(h.ids(from)).not.toContain('parking');
+
+    const snap = h.client.snapshot()!;
+    expect(snap.statusEnabled).toBe(false);
+    expect(snap.status).toBeNull();
+    expect(snap.parking).toBeNull();
+    expect(snap.lastStatus).toBeNull();
+    expect(snap.credits).not.toContain(STATUS_CREDIT);
+    expect(snap.notices.filter((n) => /Lift|Parking/.test(n))).toEqual([]);
+    const m = h.client.matches();
+    expect([m.lifts.size, m.pistes.size, m.carParks.size, m.unmatched.length]).toEqual([0, 0, 0, 0]);
+    // the hooks drawn from the status are cleared once and stay so
+    expect(h.calls.carParks.slice(hooksFrom.carParks)).toEqual([null]);
+    expect(h.calls.busyness.slice(hooksFrom.busyness)).toEqual([null]);
+    // the estimate itself goes on, marked as made without the status
+    expect(h.client.busyness()!['garmisch-classic'].liftSource).toBe('off');
+    h.client.dispose();
+  });
+
+  test('a restart restores the state and asks only for what is due', async () => {
+    const store = memoryLiveStore();
+    const first = harness({ store });
+    await first.start();
+    first.client.dispose();                                         // saves what it holds
+    expect(first.ids()).toEqual(['radar', 'weather-valley', 'weather-summit', 'facilities', 'parking', 'cloud-base']);
+
+    const second = harness({ store, t: T + 6 * MIN, reply: () => 'hold' });
+    await second.start();
+    const snap = second.client.snapshot()!;                        // before any answer: what was saved
+    expect(snap.radar).not.toBeNull();
+    expect(snap.sky).not.toBeNull();
+    expect(snap.status).not.toBeNull();
+    expect(second.ids()).toEqual(['radar']);                        // the 5-minute radar only
+    second.client.dispose();
+
+    // a save of another version restores empty: everything is asked for
+    const old = memoryLiveStore();
+    await old.write(JSON.stringify({ ...JSON.parse((await store.read())!), version: LIVE_VERSION - 1 }));
+    const third = harness({ store: old, t: T + 6 * MIN, reply: () => 'hold' });
+    await third.start();
+    expect(third.client.snapshot()!.radar).toBeNull();
+    expect(third.ids()).toEqual(['radar', 'weather-valley', 'weather-summit', 'facilities', 'parking', 'cloud-base']);
+    third.client.dispose();
+  });
+
+  test('everything stale after a day offline: no radar, no sky, notices say so, hooks are cleared', async () => {
+    let offline = false;
+    const h = harness({ reply: (id, t) => (offline ? { fail: 'offline' } : { body: goodBody(id, t) }) });
+    await h.start();
+    await h.advance(SECOND);
+    expect(lastOf(h.calls.weather)).not.toBeNull();
+    expect(lastOf(h.calls.busyness)).not.toBeNull();
+    expect(lastOf(h.calls.carParks)).not.toBeNull();
+
+    // the phone goes into a pocket for a day without network
+    offline = true;
+    h.env.visible = false;
+    h.client.visibilityChanged();
+    await h.advance(24 * HOUR);
+    const from = h.requests.length;
+    h.env.visible = true;
+    h.client.visibilityChanged();
+    await h.settle();
+    await h.advance(SECOND);
+    expect(h.requests.length).toBeGreaterThan(from);               // asked at once, and failed
+
+    const snap = h.client.snapshot()!;
+    expect(snap.radar).toBeNull();
+    expect(snap.sky).toBeNull();
+    expect(snap.skyInputs).toBeNull();
+    expect(snap.status).toBeNull();
+    expect(snap.parking).toBeNull();
+    expect(snap.notices).toEqual([NOTICES.radarUnavailable, NOTICES.weatherUnavailable, NOTICES.liftsUnavailable]);
+    expect(h.client.sampler().precipAt(snap, RAIN.x, RAIN.z, h.client.time()).available).toBe(false);
+    expect(h.client.sampler().cloudsAt(snap, h.client.time()).available).toBe(false);
+    expect(lastOf(h.calls.weather)).toBeNull();
+    expect(lastOf(h.calls.busyness)).toBeNull();
+    expect(lastOf(h.calls.carParks)).toBeNull();
+    // cleared once, not every second
+    const n = h.calls.weather.length;
+    await h.advance(30 * SECOND);
+    expect(h.calls.weather.length).toBe(n);
+    h.client.dispose();
+  });
+
+  test('the hooks follow the shown time', async () => {
+    const h = harness();
+    await h.start();
+    await h.advance(SECOND);
+    const now = h.client.time();
+    expect(now).toBe(T + SECOND);
+    let w = lastOf(h.calls.weather)!;
+    expect(w.validAt.getTime()).toBe(now);
+    expect(w.approximate).toBe(true);
+    expect(w.clouds).toEqual([]);
+    expect(cellOf(w, WET).precipMmH).toBeGreaterThan(1);
+    expect(cellOf(w, DRY).precipMmH).toBe(0);                      // the radar covers it and saw nothing: dry
+    expect(cellOf(w, WET).snowFraction).not.toBeNull();
+    expect(cellOf(w, WET).cloudCover).toBe(0);                     // clear until 3 hours on
+    expect(cellOf(w, WET).cloudBaseM).toBeNull();
+
+    // an hour ahead: the radar's nowcast, which the sampler flags as forecast
+    h.client.setTime(now + HOUR);
+    expect(h.client.time()).toBe(now + HOUR);
+    w = lastOf(h.calls.weather)!;
+    expect(w.validAt.getTime()).toBe(now + HOUR);
+    expect(cellOf(w, WET).precipMmH).toBeGreaterThan(1);
+    expect(cellOf(w, DRY).precipMmH).toBe(0);
+    const snap = h.client.snapshot()!;
+    expect(h.client.sampler().precipAt(snap, RAIN.x, RAIN.z, now + HOUR)).toMatchObject({ available: true, forecast: true });
+
+    // five hours ahead: beyond the radar, so precipitation is unknown (null, not dry); the cloud comes from the
+    // stations' forecast rows
+    h.client.setTime(now + 5 * HOUR);
+    await h.advance(SECOND);                                        // the time stays where it was put
+    w = lastOf(h.calls.weather)!;
+    expect(w.validAt.getTime()).toBe(now + 5 * HOUR);
+    expect(h.client.sampler().precipAt(h.client.snapshot()!, RAIN.x, RAIN.z, now + 5 * HOUR).available).toBe(false);
+    expect(h.client.sampler().cloudsAt(h.client.snapshot()!, now + 5 * HOUR).amountSource).toBe('forecast');
+    for (const sq of [WET, DRY]) {
+      expect(cellOf(w, sq)).toMatchObject({ precipMmH: null, snowFraction: null });
+      expect(cellOf(w, sq).cloudCover).toBeGreaterThan(0.5);
+      expect(cellOf(w, sq).cloudBaseM).not.toBeNull();
+    }
+
+    // back to the clock
+    h.client.setTime(null);
+    expect(h.client.time()).toBe(h.clock.t);
+    expect(lastOf(h.calls.weather)!.validAt.getTime()).toBe(h.clock.t);
+    h.client.dispose();
+  });
+
+  test('unknown parts are null, never 0: outside the radar, no mean height, beyond the stations\' rows', async () => {
+    const h = harness();
+    await h.start();
+    await h.advance(SECOND);
+    const now = h.client.time();
+    const at = (sq: { eKm: number; nKm: number }) => cellOf(lastOf(h.calls.weather)!, sq);
+    const squares = () => lastOf(h.calls.weather)!.cells.map((c) => [c.eKm, c.nKm]);
+    // every part known somewhere: all five squares are sent
+    expect(squares()).toEqual([[WET.eKm, WET.nKm], [DRY.eKm, DRY.nKm], [WET.eKm, WET.nKm + 3], [OUTSIDE.eKm, OUTSIDE.nKm], [NO_HEIGHT.eKm, NO_HEIGHT.nKm]]);
+
+    // 1. outside the radar's answer: no precipitation known, the cloud still is
+    expect(at(OUTSIDE)).toEqual({ eKm: OUTSIDE.eKm, nKm: OUTSIDE.nKm, precipMmH: null, snowFraction: null, cloudCover: 0, cloudBaseM: null });
+    // ... and beyond its frames, nowhere
+    h.client.setTime(now + 5 * HOUR);
+    for (const c of lastOf(h.calls.weather)!.cells) expect([c.precipMmH, c.snowFraction]).toEqual([null, null]);
+
+    // 2. no mean height: the rate is known, rain or snow and the layers above it are not
+    h.client.setTime(null);
+    expect(at(NO_HEIGHT).precipMmH).toBeGreaterThanOrEqual(0);
+    expect(at(NO_HEIGHT)).toMatchObject({ snowFraction: null, cloudCover: null, cloudBaseM: null });
+    // ... and with nothing else known there (beyond the radar), the square is left out
+    h.client.setTime(now + 5 * HOUR);
+    expect(squares()).toEqual([[WET.eKm, WET.nKm], [DRY.eKm, DRY.nKm], [WET.eKm, WET.nKm + 3], [OUTSIDE.eKm, OUTSIDE.nKm]]);
+
+    // 3. beyond the stations' rows (28 hours on): the sampler holds the last hour, the hook says unknown; with the
+    //    radar's frames long past too, nothing is known in any square
+    h.client.setTime(now + 30 * HOUR);
+    expect(h.client.sampler().cloudsAt(h.client.snapshot()!, now + 30 * HOUR).available).toBe(true);
+    const far = lastOf(h.calls.weather)!;
+    expect(far).not.toBeNull();
+    expect(far.cells).toEqual([]);
+    h.client.dispose();
+  });
+
+  test('a switched-off part is null, not 0', async () => {
+    const h = harness();
+    await h.start();
+    await h.advance(SECOND);
+    h.settings.precipitation = false;
+    await h.advance(SECOND);
+    let w = lastOf(h.calls.weather)!;
+    for (const c of w.cells) {
+      expect([c.precipMmH, c.snowFraction]).toEqual([null, null]);
+      expect(c.cloudCover).not.toBeNull();
+    }
+    // the square whose only known part was its rate: left out
+    expect(w.cells.map((c) => [c.eKm, c.nKm])).toEqual([[WET.eKm, WET.nKm], [DRY.eKm, DRY.nKm], [WET.eKm, WET.nKm + 3], [OUTSIDE.eKm, OUTSIDE.nKm]]);
+
+    h.settings.precipitation = true;
+    h.settings.clouds = false;
+    await h.advance(SECOND);
+    w = lastOf(h.calls.weather)!;
+    for (const c of w.cells) expect([c.cloudCover, c.cloudBaseM]).toEqual([null, null]);
+    expect(cellOf(w, WET).precipMmH).toBeGreaterThan(1);
+    expect(cellOf(w, DRY).precipMmH).toBe(0);
+    // the square whose only known part was its cloud: left out
+    expect(w.cells.map((c) => [c.eKm, c.nKm])).toEqual([[WET.eKm, WET.nKm], [DRY.eKm, DRY.nKm], [WET.eKm, WET.nKm + 3], [NO_HEIGHT.eKm, NO_HEIGHT.nKm]]);
+    h.client.dispose();
+  });
+
+  test('save is at most 200 KB and at most once in 10 s', async () => {
+    const h = harness();
+    await h.start();
+    await h.advance(HOUR);
+    expect(h.writes.length).toBeGreaterThan(5);
+    for (const w of h.writes) expect(w.bytes).toBeLessThanOrEqual(SAVE_MAX_BYTES);
+    for (let i = 1; i < h.writes.length; i++) expect(h.writes[i].at - h.writes[i - 1].at).toBeGreaterThanOrEqual(10 * SECOND);
+    // the answers that arrived together at the start: the first written at once, the rest 10 s later
+    expect(h.writes[0].at).toBe(T);
+    expect(h.writes[1].at).toBe(T + 10 * SECOND);
+    // what is written is the core's format, and holds the last answers
+    const saved = restoreLive((await h.store.read())!);
+    expect(saved.radar).not.toBeNull();
+    expect(saved.facilities).not.toBeNull();
+    h.client.dispose();
+  });
+});
+
+// ---------------------------------------------------------------- the rulings' tests
+
+describe('live client rulings', () => {
+  test('hidden: nothing is asked; shown again: a tick and what is due at once; hiding saves', async () => {
+    const h = harness();
+    await h.start();
+    await h.advance(5 * SECOND);                                    // answers arrived; the second save waits
+    const writes = h.writes.length;
+
+    h.env.visible = false;
+    h.client.visibilityChanged();
+    expect(h.writes.length).toBe(writes + 1);                       // the answers since the last save, saved at once
+    expect(h.timers.size).toBe(0);                                  // no timer at all while hidden
+    const from = h.requests.length;
+    const ticks: number[] = [];
+    h.client.onTick(() => ticks.push(h.clock.t));
+    await h.advance(HOUR);
+    expect(h.requests.length).toBe(from);
+    expect(ticks).toEqual([]);
+
+    h.env.visible = true;
+    h.client.visibilityChanged();
+    expect(ticks).toEqual([h.clock.t]);
+    expect(h.ids(from)).toEqual(['radar', 'weather-valley', 'weather-summit', 'facilities', 'parking', 'cloud-base']);
+    expect(h.timers.size).toBe(1);                                  // the tick's
+    await h.settle();
+
+    // an answer that arrives after hiding is applied and saved at once, without a timer
+    const held = harness({ reply: (id, t) => (id === 'radar' ? 'hold' : { body: goodBody(id, t) }) });
+    await held.start();
+    await held.advance(2 * SECOND);
+    held.env.visible = false;
+    held.client.visibilityChanged();
+    const w0 = held.writes.length;
+    await held.answer('radar', radarBody(rainFrames(), ANALYSIS));
+    expect(held.writes.length).toBe(w0 + 1);
+    expect(restoreLive((await held.store.read())!).radar).not.toBeNull();
+    expect(held.timers.size).toBe(0);
+    held.client.dispose();
+
+    // without the event, the next tick finds the page hidden and stops; only the event starts it again
+    h.env.visible = false;
+    await h.advance(SECOND);
+    expect(h.timers.size).toBe(0);
+    const n = h.requests.length;
+    await h.advance(30 * MIN);
+    expect(h.requests.length).toBe(n);
+    h.env.visible = true;
+    h.client.visibilityChanged();
+    expect(h.requests.length).toBeGreaterThan(n);
+    h.client.dispose();
+  });
+
+  test('a layer switched off clears its hook once and its sources are not asked for', async () => {
+    const h = harness({ settings: { clouds: false, precipitation: false, busyness: false } });
+    await h.start();
+    await h.advance(HOUR);
+    expect([...new Set(h.ids())].sort()).toEqual(['facilities', 'parking']);
+    expect(h.calls.weather).toEqual([null]);
+    expect(h.calls.busyness).toEqual([null]);
+    expect(lastOf(h.calls.carParks)).toEqual({ 'carpark:kreuzeck': 'occupied', 'carpark:hausberg': 'free' });
+    expect(h.client.busyness()).toBeNull();
+
+    // switched on again: its sources are asked for at the next check, and the hook is filled
+    h.settings.clouds = true;
+    const from = h.requests.length;
+    await h.advance(10 * SECOND);
+    expect(h.ids(from).sort()).toEqual(['cloud-base', 'weather-summit', 'weather-valley']);
+    await h.advance(SECOND);
+    expect(lastOf(h.calls.weather)).not.toBeNull();
+    expect(lastOf(h.calls.weather)!.cells.every((c) => c.precipMmH === null && c.cloudCover !== null)).toBe(true);   // precipitation still off
+    h.client.dispose();
+
+    expect([...neededSources(LIVE_DEFAULTS)].sort()).toEqual(['cloud-base', 'facilities', 'parking', 'radar', 'weather-summit', 'weather-valley']);
+    expect([...neededSources({ ...LIVE_DEFAULTS, status: false })].sort()).toEqual(['cloud-base', 'radar', 'weather-summit', 'weather-valley']);
+    expect([...neededSources({ ...LIVE_DEFAULTS, carParks: false, busyness: false })]).not.toContain('parking');
+    const none = { clouds: false, precipitation: false, status: false, busyness: false, carParks: false, webcams: true, keepAnimating: true };
+    expect([...neededSources(none)]).toEqual([]);
+  });
+
+  test('the hooks are filled from the status and the estimate', async () => {
+    const h = harness();
+    await h.start();
+    await h.advance(SECOND);
+    const m = h.client.matches();
+    expect(Object.fromEntries(m.lifts)).toEqual({
+      'lift:kreuzeck': 'open', 'lift:hausberg': 'open', 'lift:hausberg-top': 'open', 'lift:alpspitz': 'closed', 'lift:seilbahn': 'open',
+    });
+    expect(Object.fromEntries(m.pistes)).toEqual({ 'piste:kandahar': 'open', 'piste:horn': 'open' });
+    expect(Object.fromEntries(m.carParks)).toEqual({ 'carpark:kreuzeck': 'closed', 'carpark:hausberg': 'open' });
+    // a lift the map does not have, and the car park of another area: listed, never put on a map feature
+    expect(m.unmatched.map((it) => it.name).sort()).toEqual(['Längenfelder', 'Parkplatz Eibsee']);
+    // inside lift hours a closed car park is full
+    expect(lastOf(h.calls.carParks)).toEqual({ 'carpark:kreuzeck': 'occupied', 'carpark:hausberg': 'free' });
+
+    const b = lastOf(h.calls.busyness)!;
+    const est = h.client.busyness()!;
+    expect(est['garmisch-classic'].level).toBeGreaterThan(0);
+    expect(b.estimate).toBe(true);
+    expect(b.at.getTime()).toBe(Math.floor(h.client.time() / MIN) * MIN);
+    expect(Object.keys(b.pistes).sort()).toEqual(['piste:horn', 'piste:kandahar']);
+    expect(b.pistes['piste:horn']).toBeGreaterThan(0);
+    expect(Object.keys(b.lifts).sort()).toEqual(['lift:alpspitz', 'lift:hausberg', 'lift:hausberg-top', 'lift:kreuzeck', 'lift:seilbahn']);
+    expect(b.lifts['lift:alpspitz']).toBe(0);                     // closed: no queue
+    expect(Object.keys(b.queues)).not.toContain('lift:hausberg-top');
+    expect(Object.keys(b.queues)).not.toContain('nomap:zahnradbahn');
+    // unchanged within the minute: not set again
+    const n = h.calls.busyness.length;
+    await h.advance(5 * SECOND);
+    expect(h.calls.busyness.length).toBe(n);
+
+    h.client.dispose();
+
+    // after the lifts' hours (16:45 in Germany), a closed car park is not taken for a full one
+    const late = harness({ t: Date.UTC(2026, 11, 5, 15, 45) });
+    await late.start();
+    await late.advance(SECOND);
+    expect(lastOf(late.calls.carParks)).toEqual({ 'carpark:kreuzeck': 'unknown', 'carpark:hausberg': 'free' });
+    late.client.dispose();
+  });
+
+  test('a hook or listener that throws stops neither the others nor the fetching', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const h = harness({ before: { weather: () => { throw new TypeError('weather refused'); } } });
+      let served = 0;
+      h.client.onTick(() => { throw new Error('panel broke'); });
+      h.client.onTick(() => { served++; });
+      await h.start();                                               // the first tick, inside start, throws twice
+      expect(h.ids()).toEqual(['radar', 'weather-valley', 'weather-summit', 'facilities', 'parking', 'cloud-base']);
+      expect(served).toBe(1);
+      await h.advance(SECOND);
+      expect(lastOf(h.calls.busyness)).not.toBeNull();               // the other hooks are still served
+      expect(lastOf(h.calls.carParks)).not.toBeNull();
+      expect(h.calls.weather).toEqual([]);
+      const from = h.requests.length;
+      await h.advance(10 * MIN);
+      expect(h.ids(from)).toContain('radar');                        // fetching goes on
+      expect(served).toBe(1 + 1 + 10 * 60);
+      // reported once per distinct message, not every second
+      expect(warn.mock.calls.map((c) => String(c[0])).sort()).toEqual([
+        'live: an onTick listener failed: panel broke', 'live: the weather hook failed: weather refused',
+      ]);
+      h.client.dispose();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('a host in back-off is no error; a failure is, and the core decides when to ask again', async () => {
+    let mode: 'wait' | 'offline' | 'ok' = 'wait';
+    const h = harness({ reply: (id, t) => (id !== 'radar' ? { body: goodBody(id, t) } : mode === 'ok' ? { body: goodBody(id, t) } : { fail: mode }) });
+    await h.start();
+    await h.advance(SECOND);
+    const radarAt = () => h.requests.filter((r) => r.id === 'radar').map((r) => r.at - T);
+    expect(h.client.snapshot()!.notices).not.toContain(NOTICES.radarUnavailable);
+    // asked again once the request counts as lost, and not before
+    await h.advance(LIVE.requestTimeoutMs);
+    expect(radarAt()).toEqual([0, LIVE.requestTimeoutMs]);
+
+    mode = 'offline';
+    await h.advance(LIVE.requestTimeoutMs);
+    expect(radarAt()).toEqual([0, LIVE.requestTimeoutMs, 2 * LIVE.requestTimeoutMs]);
+    expect(h.client.snapshot()!.notices).toContain(NOTICES.radarUnavailable);
+    // the core's back-off after one failure (1 minute), checked every 10 s
+    mode = 'ok';
+    await h.advance(LIVE.backoffMs[0] + 10 * SECOND);
+    expect(radarAt()).toEqual([0, LIVE.requestTimeoutMs, 2 * LIVE.requestTimeoutMs, 2 * LIVE.requestTimeoutMs + LIVE.backoffMs[0]]);
+    expect(h.client.snapshot()!.radar).not.toBeNull();
+    h.client.dispose();
+  });
+
+  test('dispose stops the timers, ignores later answers and leaves the store whole', async () => {
+    const h = harness({ reply: (id, t) => (id === 'radar' ? 'hold' : { body: goodBody(id, t) }) });
+    await h.start();
+    await h.advance(30 * SECOND);
+    const writes = h.writes.length;
+    expect(lastOf(h.calls.carParks)).not.toBeNull();
+    h.client.dispose();
+    expect(h.timers.size).toBe(0);
+    // nothing would age what the hooks hold: cleared
+    expect([lastOf(h.calls.weather), lastOf(h.calls.busyness), lastOf(h.calls.carParks)]).toEqual([null, null, null]);
+    const savedAtDispose = await h.store.read();
+    expect(restoreLive(savedAtDispose!).facilities).not.toBeNull();
+    await h.answer('radar', radarBody(rainFrames(), ANALYSIS));
+    await h.advance(HOUR);
+    expect(h.timers.size).toBe(0);
+    expect(await h.store.read()).toBe(savedAtDispose);
+    expect(h.writes.length).toBeLessThanOrEqual(writes + 1);
+    expect(h.client.snapshot()!.radar).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------- saving
+
+describe('saveText', () => {
+  test('a state over 200 KB is saved without its radar, and not at all when that is still too much', async () => {
+    let s: LiveState = applyAnswer(emptyLive(), await parseAnswer('radar', radarBody(noisyFrames(37), ANALYSIS), T), T);
+    expect((s.radar as RadarSeries).frames).toHaveLength(37);
+    const item = (k: number): StatusItem => ({
+      area: 'garmisch-classic', group: 'lifts', name: `Lift number ${k} with a rather long name`, type: '6er Sesselbahn', state: 'open',
+      hours: '08:30–16:30', note: '', ref: '',
+    });
+    s = { ...s, facilities: Array.from({ length: 700 }, (_, k) => item(k)) };
+    const full = saveLive(s);
+    expect(full.length).toBeGreaterThan(SAVE_MAX_BYTES);
+    const lean = saveText(s)!;
+    expect(new TextEncoder().encode(lean).length).toBeLessThanOrEqual(SAVE_MAX_BYTES);
+    const back = restoreLive(lean);
+    expect(back.radar).toBeNull();
+    expect(back.facilities).toHaveLength(700);
+    expect(saveText({ ...s, facilities: Array.from({ length: 2000 }, (_, k) => item(k)) })).toBeNull();
+    expect(saveText(emptyLive())).toBe(saveLive(emptyLive()));
+  });
+});
+
+/** Frames of noise (that does not compress), as large as a radar save gets. */
+function noisyFrames(n: number): Uint16Array[] {
+  let a = 1;
+  const next = () => { a = (a * 1103515245 + 12345) >>> 0; return a >>> 16; };
+  return Array.from({ length: n }, () => Uint16Array.from({ length: RADAR_BOX.rows * RADAR_BOX.cols }, () => next() % 30));
+}
