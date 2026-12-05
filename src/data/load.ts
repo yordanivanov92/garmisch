@@ -302,7 +302,8 @@ const GRID_MAGIC = 'GSNW';
 const GRID_HEADER = 32;
 const HOUR = 3_600_000;
 
-function checkSnowStartMeta(path: string, v: unknown): SnowStartMeta {
+/** snow/start.json's content checked; DataError naming `path` when it is not a snow start. */
+export function checkSnowStartMeta(path: string, v: unknown): SnowStartMeta {
   const fail = (why: string): never => { throw new DataError(`${path}: ${why}`); };
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return fail('not an object');
   const m = v as Record<string, unknown>;

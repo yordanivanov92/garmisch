@@ -110,6 +110,9 @@ test('the tool clears only its own directories', () => {
     return dir;
   };
   const untouched = (dir: string, name: string, text: string) => expect(readFileSync(join(dir, name), 'utf8')).toBe(text);
+  /** A start.json as the bake writes it (src/data/load.ts checks it the same way). */
+  const startJson = JSON.stringify({ version: 1, fingerprint: '0123456789abcdef', w: 2, h: 2, builtAt: 0, computedUntil: 3_600_000,
+    provisional: [], keep: [{ at: 0, id: '0-0123abcd' }], rows: { valley: 0, summit: 0 } });
 
   // Snow output (--out): only a directory named snow, and only if it is empty or already holds the bake's start.json.
   const map = make('map', { 'map.json': '{}' });                       // e.g. --out public/data
@@ -121,7 +124,14 @@ test('the tool clears only its own directories', () => {
   const own = make('own', { 'start.json': 'old' });                    // the bake's own file, but not named snow
   expect(() => writeSnowDir(own, files)).toThrow(/refus.*named "snow"/);
   untouched(own, 'start.json', 'old');
-  for (const dir of [join(SCRATCH, 'new', 'snow'), make('empty/snow', {}), make('baked/snow', { 'start.json': 'old', 'old.bin': 'old' })]) {
+  // A start.json counts as the bake's own only by its content: someone else's, or one that is not JSON, refuses.
+  for (const [rel, text] of [['other/snow', '{"version":2,"note":"not the snow bake"}'], ['broken/snow', 'not json']]) {
+    const dir = make(rel, { 'start.json': text, 'data.bin': 'keep' });
+    expect(() => writeSnowDir(dir, files), rel).toThrow(/refus.*start\.json/);
+    untouched(dir, 'start.json', text);
+    untouched(dir, 'data.bin', 'keep');
+  }
+  for (const dir of [join(SCRATCH, 'new', 'snow'), make('empty/snow', {}), make('baked/snow', { 'start.json': startJson, 'old.bin': 'old' })]) {
     writeSnowDir(dir, files);
     expect(readFileSync(join(dir, 'start.json'), 'utf8')).toBe('{}\n');
     expect(existsSync(join(dir, 'old.bin'))).toBe(false);
@@ -132,6 +142,15 @@ test('the tool clears only its own directories', () => {
     expect(() => cutSources(fixtureSources, dir, '2026-12-04T00:00:00Z', 1)).toThrow(/refus.*manifest\.json/);
   }
   untouched(code, 'grid.ts', 'code');
+  // A manifest.json counts as the tool's own only with format garmisch-snow-sources-1: another tool's (the OSM freeze
+  // keeps one in tools/bake/sources/osm), or one that is not JSON, refuses and keeps every file.
+  for (const [rel, text] of [['osm', '{"format":"garmisch-osm-sources-1","files":[]}'], ['broken-sources', '{"format":'],
+    ['null-sources', 'null']]) {
+    const dir = make(rel, { 'manifest.json': text, 'extract.osm.pbf': 'keep' });
+    expect(() => cutSources(fixtureSources, dir, '2026-12-04T00:00:00Z', 1), rel).toThrow(/refus.*manifest\.json/);
+    untouched(dir, 'manifest.json', text);
+    untouched(dir, 'extract.osm.pbf', 'keep');
+  }
   const cut = join(SCRATCH, 'cut');
   cutSources(fixtureSources, cut, '2026-12-04T00:00:00Z', 1);
   writeFileSync(join(cut, 'stale.csv'), 'x');
