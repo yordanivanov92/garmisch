@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { readExtract, type OsmElement, type OsmQueryName } from '../../tools/bake/lib/osm';
@@ -12,11 +12,7 @@ const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8')) 
 const NAMES: OsmQueryName[] = ['pistes', 'nordic', 'aerialways', 'aerialwayNodes', 'railways', 'roads', 'huts',
   'forest', 'water', 'waterways', 'parking', 'peaks', 'places', 'buildingCount'];
 
-// The freeze needs the Overpass mirror, which was down when this task was done (see task-2-report.md). Until
-// `npm run bake:probe` has frozen the extract, these tests are reported as skipped; afterwards they always run.
-const FROZEN = existsSync(join(SOURCES, 'osm/manifest.json'));
-
-describe.skipIf(!FROZEN)('frozen OpenStreetMap extract', () => {
+describe('frozen OpenStreetMap extract', () => {
   interface ManifestEntry { file: string; query: string; timestamp: string; bytes: number; sha256: string }
 
   test('extract is frozen', () => {

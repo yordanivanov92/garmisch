@@ -1,15 +1,8 @@
 {
   "format": "garmisch-features-report-1",
-  "extract": "provisional",
-  "dir": "tools/bake/sources/osm-provisional",
-  "missing": [
-    "water",
-    "waterways",
-    "parking",
-    "peaks",
-    "places",
-    "buildingCount"
-  ],
+  "extract": "frozen",
+  "dir": "tools/bake/sources/osm",
+  "missing": [],
   "timestamps": {
     "pistes": "2026-07-24T11:04:51Z",
     "nordic": "2026-06-01T08:52:28Z",
@@ -18,16 +11,16 @@
     "railways": "2026-07-24T11:04:51Z",
     "roads": "2026-05-31T22:37:44Z",
     "huts": "2026-06-01T08:52:28Z",
-    "forest": "2026-07-28T02:16:18Z"
+    "forest": "2026-07-28T02:16:18Z",
+    "water": "2026-07-24T11:04:51Z",
+    "waterways": "2026-07-28T02:16:18Z",
+    "parking": "2026-07-28T02:16:18Z",
+    "peaks": "2026-05-31T22:37:44Z",
+    "places": "2026-07-28T02:16:18Z",
+    "buildingCount": "2026-05-31T22:37:44Z"
   },
   "osmTimestamp": "2026-05-31T22:37:44Z",
-  "pending": [
-    "peaks",
-    "places",
-    "parking",
-    "water",
-    "waterways"
-  ],
+  "pending": [],
   "counts": {
     "pistes": 93,
     "segments": 216,
@@ -37,10 +30,10 @@
     "supports": 385,
     "standIns": 84,
     "pois": 71,
-    "peaks": 0,
-    "places": 0,
-    "carParks": 0,
-    "waters": 0,
+    "peaks": 232,
+    "places": 36,
+    "carParks": 112,
+    "waters": 14,
     "paint": 518
   },
   "categories": {
@@ -1708,11 +1701,7210 @@
         }
       ]
     },
-    "peaks": "pending",
-    "places": "pending",
-    "parking": "pending",
-    "water": "pending",
-    "waterways": "pending",
+    "peaks": {
+      "extracted": 252,
+      "kept": 232,
+      "dropped": [
+        {
+          "id": "n26863185",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n414025327",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n508548887",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n508548893",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n659580880",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n659580881",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n705251902",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n714142222",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n714142246",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n1609845007",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n1860865558",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n1860865563",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n1978116115",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n2005598198",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n3711071136",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n3790880024",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n4102507287",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n4102507288",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n4104404191",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n6423595941",
+          "reason": "outside_map"
+        }
+      ]
+    },
+    "places": {
+      "extracted": 40,
+      "kept": 36,
+      "dropped": [
+        {
+          "id": "n414044421",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n868310644",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n1685815048",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n1685815059",
+          "reason": "outside_map"
+        }
+      ]
+    },
+    "parking": {
+      "extracted": 573,
+      "kept": 504,
+      "dropped": [
+        {
+          "id": "n301614315",
+          "reason": "private"
+        },
+        {
+          "id": "n319687751",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n447883939",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n495985929",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n769252166",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n1234647625",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n1234658617",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n1234658620",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n1288836596",
+          "reason": "private"
+        },
+        {
+          "id": "n1427293481",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n1790024612",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n1976834648",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n2171764002",
+          "reason": "private"
+        },
+        {
+          "id": "n2183321594",
+          "reason": "private"
+        },
+        {
+          "id": "n4243069918",
+          "reason": "private"
+        },
+        {
+          "id": "n4515226207",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n4973359645",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n5029392719",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n6970077031",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n8062066978",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n8062066980",
+          "reason": "private"
+        },
+        {
+          "id": "n8371755104",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n8828126954",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n9063040598",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n9505344713",
+          "reason": "outside_map"
+        },
+        {
+          "id": "n11980253161",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n11985463714",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n11985469002",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n11985470375",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n11985471418",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n11985754264",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n12011662073",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n12065717587",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n12065794967",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n12074687690",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n12136948939",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n13392437514",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n13852141239",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n13852164399",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "n13889734731",
+          "reason": "too_small",
+          "note": "unnamed, capacity under 30 and no station within 300 m"
+        },
+        {
+          "id": "w33973269",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w38503288",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w38543037",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w38543039",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w51265513",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w55925998",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w56206928",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w64589103",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w124737872",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w198670685",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w200930824",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w203128834",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w405670920",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w405670924",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w405989492",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w721985196",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w931762086",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w941578229",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w992270084",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w994863603",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w994863941",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w996655073",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w996655074",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w1086405968",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w1098552195",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w1098552200",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w1298873957",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w1392056224",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w1530438018",
+          "reason": "outside_map"
+        }
+      ]
+    },
+    "water": {
+      "extracted": 214,
+      "kept": 114,
+      "dropped": [
+        {
+          "id": "w23425364",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w35166808",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w36908251",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w62054136",
+          "reason": "too_small",
+          "note": "225 m²"
+        },
+        {
+          "id": "w100477839",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w123228764",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w140644074",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w154960992",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w155872575",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w165974612",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w165974618",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w165974619",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w183585263",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w234076693",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w243713481",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w255533041",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w255533043",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w255533044",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w255534707",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w259176576",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w259398516",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w259398517",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w263808330",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w268280572",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w291238729",
+          "reason": "too_small",
+          "note": "277 m²"
+        },
+        {
+          "id": "w291238747",
+          "reason": "too_small",
+          "note": "428 m²"
+        },
+        {
+          "id": "w291715580",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w314641324",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w314783323",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w314783326",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w321896218",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w321896221",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w333650100",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w340061550",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w361599101",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w425416773",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w482554413",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w624089461",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w627326873",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w665640380",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w704996441",
+          "reason": "too_small",
+          "note": "312 m²"
+        },
+        {
+          "id": "w704996442",
+          "reason": "too_small",
+          "note": "308 m²"
+        },
+        {
+          "id": "w704996443",
+          "reason": "too_small",
+          "note": "314 m²"
+        },
+        {
+          "id": "w704996444",
+          "reason": "too_small",
+          "note": "320 m²"
+        },
+        {
+          "id": "w704996445",
+          "reason": "too_small",
+          "note": "316 m²"
+        },
+        {
+          "id": "w704996446",
+          "reason": "too_small",
+          "note": "354 m²"
+        },
+        {
+          "id": "w704996447",
+          "reason": "too_small",
+          "note": "323 m²"
+        },
+        {
+          "id": "w704996448",
+          "reason": "too_small",
+          "note": "320 m²"
+        },
+        {
+          "id": "w843412156",
+          "reason": "too_small",
+          "note": "268 m²"
+        },
+        {
+          "id": "w847602727",
+          "reason": "too_small",
+          "note": "49 m²"
+        },
+        {
+          "id": "w879973437",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w935048925",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w962877647",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w973318683",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1082404142",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1126767389",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1159156428",
+          "reason": "too_small",
+          "note": "115 m²"
+        },
+        {
+          "id": "w1194102842",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w1194102856",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w1214408029",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1223735684",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1250519002",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1296280877",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1296280878",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1296280879",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1314672392",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1338864645",
+          "reason": "too_small",
+          "note": "115 m²"
+        },
+        {
+          "id": "w1350315390",
+          "reason": "too_small",
+          "note": "19 m²"
+        },
+        {
+          "id": "w1354207614",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1367076191",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1367076192",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1370247906",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1376558435",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1389439128",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1390660370",
+          "reason": "too_small",
+          "note": "62 m²"
+        },
+        {
+          "id": "w1390868798",
+          "reason": "too_small",
+          "note": "89 m²"
+        },
+        {
+          "id": "w1393183588",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1394932125",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1420977990",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1445804178",
+          "reason": "too_small",
+          "note": "62 m²"
+        },
+        {
+          "id": "w1445818278",
+          "reason": "too_small",
+          "note": "18 m²"
+        },
+        {
+          "id": "w1445822801",
+          "reason": "too_small",
+          "note": "14 m²"
+        },
+        {
+          "id": "w1445950375",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1445985107",
+          "reason": "too_small",
+          "note": "16 m²"
+        },
+        {
+          "id": "w1445995146",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1445995147",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1450839381",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1463880209",
+          "reason": "too_small",
+          "note": "6 m²"
+        },
+        {
+          "id": "w1463880210",
+          "reason": "too_small",
+          "note": "6 m²"
+        },
+        {
+          "id": "w1463880211",
+          "reason": "too_small",
+          "note": "6 m²"
+        },
+        {
+          "id": "w1463880212",
+          "reason": "too_small",
+          "note": "6 m²"
+        },
+        {
+          "id": "w1475234964",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1478650576",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1488756830",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1493400814",
+          "reason": "too_small",
+          "note": "17 m²"
+        },
+        {
+          "id": "w1500310269",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w1528797454",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "w1529327127",
+          "reason": "too_small",
+          "note": "130 m²"
+        },
+        {
+          "id": "w1532738717",
+          "reason": "too_small",
+          "note": "unnamed"
+        },
+        {
+          "id": "r19145528",
+          "reason": "too_small",
+          "note": "unnamed"
+        }
+      ]
+    },
+    "waterways": {
+      "extracted": 1283,
+      "kept": 27,
+      "dropped": [
+        {
+          "id": "w23939958",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w23941522",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w23971884",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w26171199",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w26176377",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w26176389",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w26178521",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w26180913",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w26182867",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w26417529",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w26417881",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w26417962",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w26715079",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w26795861",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w26949879",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w27154365",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w29044603",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w29203512",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w34002687",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w34004473",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w35331976",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w35331978",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w35786723",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w35868155",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w36133898",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w36141221",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w36262023",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w36337159",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w36337166",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w36568962",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w37658961",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w38240115",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w38419492",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w38419493",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w38538143",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w38962885",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w38977610",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w39432347",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w39432349",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w39432350",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w39432351",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w39432352",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w41486617",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w45445342",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w45445343",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w53774243",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w56027988",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w56028207",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w56028209",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w56034178",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w56141345",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w56203126",
+          "reason": "outside_map"
+        },
+        {
+          "id": "w56205569",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w56208593",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w56215568",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w57739271",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w57743445",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w57743551",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w57743559",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w57847010",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w57847011",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w57847493",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w57852574",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w71731272",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w76034468",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w76034888",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w81013263",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w82212173",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w84366613",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w84519593",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w93449542",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w93449545",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w94252105",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w94252130",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w94438032",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w94599724",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w94599731",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95124719",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95242604",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95242607",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95242640",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95242644",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95242659",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95242667",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95242675",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95242684",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95242685",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351496",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351497",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351499",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351500",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351501",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351502",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351503",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351504",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351507",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351508",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351511",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351514",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351521",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351523",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351524",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351525",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351526",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351527",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351534",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351538",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351542",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351546",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351549",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351550",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351555",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95351556",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95359067",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95359086",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95359105",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95359116",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95560230",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95560265",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95560316",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w95560321",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w96344279",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w96344280",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w96344292",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w96344312",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w96344328",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w97222204",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w98348140",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w98348143",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w98348156",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w98348162",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w98348166",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w98348173",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w98891335",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w100477847",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w101754975",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w101754977",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w101754984",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w101754996",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w102212381",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w102948926",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w103763913",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w103949559",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w103963774",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w103963785",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w114102543",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w114102549",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w117967676",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w117967685",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w118860378",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w118934248",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w120311293",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w120628808",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w120628809",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w121571108",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w121571111",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w123221492",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w123221493",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w123221494",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w123221495",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w123221497",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w123221499",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w123226437",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w123226438",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w123226439",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w123226440",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w123226441",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w123226442",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w123226443",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w123226444",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w123228756",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w123228758",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w123570592",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w124389496",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w124389502",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w124389506",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w124389936",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w124737796",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w124746711",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w124967972",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w146498696",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w147041062",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w149045260",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w149045262",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w149045263",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w149045264",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w149179031",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w149179032",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w155872562",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w158396156",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w159153350",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w159153353",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w159153358",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w161114500",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w161868048",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w161868095",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w163713594",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w164958054",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w165464839",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w165464840",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w165464842",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w165464843",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w165464844",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w165464846",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w165465200",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w166816383",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w166816400",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w173517722",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w173665174",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w178995849",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w178995850",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w178995851",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w178995857",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w178995858",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w178995859",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w178995861",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w178995862",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w183585259",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w191367964",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w191367966",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w191367967",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w201557823",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w204635441",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206224271",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206224281",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206224283",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206232120",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206235058",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206235059",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206235060",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206235061",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206235062",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206235063",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206235064",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206235065",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206235066",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206235067",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206235068",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206235069",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206267248",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w206267255",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w226301108",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w228113523",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w229347257",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w229347258",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w230461941",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w230766654",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w243713471",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w243713473",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w243713474",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w243713475",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w243713476",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w243855766",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w243860276",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w243967569",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w251352875",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w251498602",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w255991218",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w259213153",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w259213154",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w259406856",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w259507949",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w259507950",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w259507951",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w263672875",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w263785559",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w264336982",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w264340202",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w264340203",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w264340210",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w264340214",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w264388247",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w264388248",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w264492910",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w264492911",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w268256190",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w268256191",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w268256193",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w268256194",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w268256195",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w268256196",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w268256197",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w268256198",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w286856271",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w292046241",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w293171955",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w294799681",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w297493825",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w297493826",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w297493827",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w298292488",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w298292489",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w298292490",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w298292491",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w298292492",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w298292493",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w298292495",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w299113794",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w299862583",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w303448677",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w303448678",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w306249594",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w307532525",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w308035408",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w308035413",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w308035415",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w308035419",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w308180439",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w308180440",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w308180441",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w308180442",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w308180443",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w308702332",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w308702333",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w310852702",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w310852707",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w310852708",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w311037929",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w311037930",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w311037931",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w311037932",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w311037934",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w311037935",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w311037936",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w311037937",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w311037938",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w311037939",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w311037940",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w311037941",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w311037942",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w311037943",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w311037944",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w312403505",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w312403506",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w312428593",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w312428594",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w314608347",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w314608348",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w319129236",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w325525683",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w335278769",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w335278770",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w336594603",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w343877295",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w367995283",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w370410657",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w370410658",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w370410659",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w370414757",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w370414758",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w370414759",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w370414760",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w370414761",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w370417036",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w370417037",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w370417038",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w370417039",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w371470762",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w371472397",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w371472398",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w371472399",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w375687378",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w377059891",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w377208190",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w377210672",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w384754569",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w385049337",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w385049357",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w385160535",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w385160538",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w386054644",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w386054645",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w386054646",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w386054647",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w386054648",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w386054649",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w397814317",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w405989494",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w405989495",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w406215915",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w406215916",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w406215917",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409720832",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409720833",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409720834",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409720835",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409720836",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409720837",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409720838",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409720839",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409720840",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409720841",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409720843",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409720844",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409720845",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409720846",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409720847",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409720848",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409720849",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409724538",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409724539",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409724540",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409724541",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409724542",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w409724543",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w410818379",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w421074222",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w421920116",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w425907272",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w434704675",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w438869928",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w438869929",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w438869931",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w438869932",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w438869933",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w438869935",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w438869936",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w438869938",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w438869939",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w443859397",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w449184791",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w452701187",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w452701188",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w452701189",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w452701190",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w452701191",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w452701193",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w452701194",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w452701195",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w452701203",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w452701204",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w452701205",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w452701206",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w455964107",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w455964110",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w455964111",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w455964115",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w455964117",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w455964121",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w464961561",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w466462973",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w466462974",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w466462975",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w466462976",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w466462977",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w493976006",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w497923015",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w501241489",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w501241490",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w501241491",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w502463762",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w512562017",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w512562018",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w512562023",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w512562026",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w512562029",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w512562030",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w513998946",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w522906901",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w522906907",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w522906908",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w524749481",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w524749482",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w524749483",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w524749525",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w534243917",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w534243918",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w534249127",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w534249128",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w614448587",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w614464004",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w614464005",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w614464006",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w614464007",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w614464869",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w614464870",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w628231995",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w628231997",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w628231999",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w628232001",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w628232003",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w631947729",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w635911374",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w635911375",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w635911378",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w635911379",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w635911386",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w637461716",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w643031913",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w643031914",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w643031915",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w643031916",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w643031917",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w643031918",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w643031919",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w643031920",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w647449612",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w647449613",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w647449614",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w647449620",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w647449621",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w647449622",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w647449623",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w647666580",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w647666581",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151622",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151623",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151624",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151625",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151626",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151627",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151628",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151629",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151630",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151631",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151632",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151633",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151634",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151635",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151636",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151637",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151638",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151639",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151640",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151641",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151642",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151643",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w661151644",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w676215765",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w676215766",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w676215767",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w676215768",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w680497906",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w680497907",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w680497909",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w685458268",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w685458269",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w692438624",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w692438625",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w692438626",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w696123426",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w696123427",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w698777383",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w698777384",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w698777385",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w698777386",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w698954207",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w698961855",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w698961856",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w699077498",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w699077499",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w705949554",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w718025470",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w718025471",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737242176",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737242177",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737242198",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737242199",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737242200",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737242201",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737242202",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737242203",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737242204",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737242205",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737250098",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737250099",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737362151",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737362152",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737362153",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737362154",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737362155",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737362156",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737362161",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w737362162",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w738265509",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w738265510",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w738265511",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w738265512",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w738265513",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w738265514",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w738265515",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w738265516",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w738265517",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w761859867",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w762109061",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w762525052",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w762571169",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w766683078",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w768790093",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w768790094",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w768790095",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w768790096",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w768790101",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w768790102",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w769234182",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w769234183",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w775546647",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w775546648",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w786826652",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w786826653",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w797157762",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w797157763",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w797157765",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w797157768",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w797157769",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w808638076",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w822412967",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w822412968",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w822412969",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w823500222",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w823500223",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w829198595",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w829981216",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w829981217",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w829981218",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w829981219",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w829981220",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w829981221",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w830852699",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w832667997",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w832668005",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w833171606",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w833171607",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w834596468",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w837408251",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w837408252",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w837408253",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w837408254",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w839154330",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w841503858",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w841503859",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w841503860",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w841508944",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w841981514",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w841981517",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w842028210",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w842370789",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w842370790",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w842370791",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w842370792",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w842370793",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w845052914",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w845052915",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w847602723",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w847602752",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w847602753",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w847602754",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w847602755",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w848543470",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w848543471",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w848543472",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w848543473",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w849425797",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w849731221",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w849731222",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w849899900",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w850852589",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w850852590",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w850852596",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w850852597",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w850852598",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w850852599",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w850852609",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w850852610",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w851744295",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w857874768",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w857874769",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w857874770",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w857874771",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w857890530",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w857890531",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w857890532",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w859854212",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w859854213",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w862453558",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w862453559",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w862814390",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w862814391",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w862814392",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w862814393",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w862814394",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w862814398",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w862814399",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w863633093",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w863633094",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w863931663",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w864209542",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w864595464",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w864595465",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w866032285",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w866389140",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w866389141",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w866389142",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w866389143",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w866389145",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w866389156",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w866594761",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w867001397",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w867070781",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w867070782",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w868047753",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w868130796",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w868130797",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w868410664",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w868410665",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w883308390",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w883308391",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w907115532",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w912481011",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w912481012",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w924857937",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w925350719",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w933943954",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w933943955",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w933943956",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w933943957",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w933943958",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w933943959",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w933943960",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w933943961",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w939302908",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w939302909",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w939302916",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w939302917",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w939302918",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w939302919",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w939302920",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w940252676",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w940252677",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w946619043",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w956547373",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w961239252",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w961239253",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w962592242",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w962592243",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w962592244",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w962592245",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w962841156",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w962841157",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w962841158",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w962841159",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w962877648",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w973058103",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w973058104",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w973058109",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w973058110",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w973058111",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w973058112",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w973557537",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w974376534",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w974376535",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w974376536",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w974376537",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w974376538",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w975051346",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w975051347",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w975051348",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w975459446",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w985174975",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w985174976",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w985174978",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w985174979",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w992198907",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w997750656",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w997750657",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1012961397",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1012961398",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1017593715",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1022374371",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1022374372",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1022374373",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1022374374",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1022374375",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084254",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084255",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084256",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084257",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084258",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084259",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084260",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084261",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084262",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084263",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084264",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084265",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084266",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084267",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084273",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084274",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084275",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084276",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084279",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1030084280",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1056696371",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1056696372",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1056696373",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1056696374",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1062835682",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1071238595",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1072587528",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1076520744",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1078857879",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1078857880",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1078857881",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1078857882",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1078857887",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404120",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404121",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404122",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404123",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404129",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404130",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404131",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404136",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404137",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404138",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404141",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404143",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404144",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404145",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404146",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404147",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404148",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404149",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404150",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404151",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404152",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404153",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404154",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404155",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1082404156",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1083033565",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1083033567",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1083033568",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1084652033",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1084652034",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1084652035",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1085809086",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1085883985",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1085883986",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1085883987",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1085883989",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1085883990",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1085883999",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1085884000",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1085884004",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1085884008",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1085884011",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1086509115",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1087984210",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1087984211",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1087984212",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1087984213",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1087984214",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1087984215",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1087984216",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1087984217",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1087984224",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1087984225",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1087984226",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1087984227",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1087984228",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1087984229",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1087984230",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1087984231",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1102448323",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1115004189",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1115004190",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1115004191",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1115019608",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1115020597",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1115020598",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1115020599",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1117862009",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1117862010",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1125924897",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1125924898",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1125924899",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1125924900",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1125924901",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1126365778",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1126365779",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1126365780",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1126767383",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1126767384",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1126767385",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1126767386",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1126767387",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1126767388",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1128263817",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1139738864",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1139738865",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1157135393",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1158534735",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1175041836",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1175041837",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1177014110",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1177014111",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1191304387",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1191304388",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1193068645",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1202017246",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1202017247",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1204718996",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1204718997",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1207714866",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1214408028",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1215108257",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1215108258",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1215108261",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1217606483",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1217606484",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1220470205",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1220470206",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1225047676",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1225047677",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1225047681",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1225047682",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1236165469",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1236165470",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1236165471",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1236165472",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1236165474",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1236165475",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1236165476",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1236165477",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1236165478",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1250518995",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1250518996",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1254837043",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1254837044",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1259130263",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1259130264",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1259130265",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1259130266",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1259130267",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1259130268",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1274284208",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1274284209",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1278833392",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1289271393",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1289271394",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1289271395",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1289689922",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1289689923",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1298105673",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1298105674",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1298105675",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1301380622",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1301380623",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1304258276",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1304258278",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1304258281",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1304258282",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1305834511",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1305834512",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1305834515",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1306388727",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1306388728",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1307091523",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1307091528",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1307462686",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1307462687",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1307462688",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1307462689",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1307462690",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1307462691",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1307462692",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1307462693",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1315387520",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1322113412",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1322113413",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1322113414",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1324072015",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1324072016",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1324072017",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1324078121",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1324078122",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1324078124",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1324078125",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1324078126",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1324078127",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1324078128",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1324078129",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1324078130",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1326509431",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1326509432",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1326509433",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1326509434",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329129480",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329129481",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329129482",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172365",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172366",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172367",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172368",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172369",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172370",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172371",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172372",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172373",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172374",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172375",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172376",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172377",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172378",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172379",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172380",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172422",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172428",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172429",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172433",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329172434",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329578225",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329578226",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329578227",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1329578228",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1334310633",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1346941002",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1346941003",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1346941004",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1346941005",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1354242857",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1354242867",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1360135917",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1360135918",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1360135929",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1360135930",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1360135931",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1361448110",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1361448111",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1365295176",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1365295177",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1365295178",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1365295179",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1365295180",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1365295181",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1365295182",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1365674517",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1365674518",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1365674519",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1365674520",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1365674524",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1365674525",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1366630941",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1367076193",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1367076194",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1367076195",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1367076196",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1367076197",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1367623212",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1367623213",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1367623230",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1367623231",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1367623232",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1367663940",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1370247908",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1370247909",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1370247910",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1370247911",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1370247914",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1370247915",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1370247925",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1370247926",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1374460046",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1374460047",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1374460048",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1376512791",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1376512792",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1376512809",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1376512810",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1378562972",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1378562973",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1381086298",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1381086299",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1381086316",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1381373124",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1381652497",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1381652498",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1381652500",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1381652501",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1381652502",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1381652503",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1381652504",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1381652505",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1381652506",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1381652507",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1382804435",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w1383273466",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1383273475",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1383273476",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1383273483",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1383273484",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1383273490",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1383273491",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1387432536",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1387432553",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1387432554",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1389439126",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1389439127",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1390868799",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w1390878892",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w1390878893",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w1394224969",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1394224974",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1394425692",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1394572564",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1418009137",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1418009138",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1419199454",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1419199455",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1419199456",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1419199457",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1419199458",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1419199468",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1419199499",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1419328130",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1420966757",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1420966759",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1420966760",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1420966761",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1420966762",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1420966763",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1420966764",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1420966765",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1420966766",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1420966767",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1420966768",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1424469828",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1426248146",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1426248147",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1426369516",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1426369517",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1426369518",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1426369519",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1426369520",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1426398730",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1426398731",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1426398732",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1426398733",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1426398734",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1426398735",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1426407792",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1426407793",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1431729117",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1434666223",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1434666224",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1434666225",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1435891947",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1435891948",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1436860480",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1436860481",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1448267621",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1448267622",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1448267625",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1448267626",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1448267627",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1448267628",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1448267629",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1451095216",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1451095217",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1451095218",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1451095219",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1451095220",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1459986758",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1459986759",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1459986760",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1462836850",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1462840947",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1462840948",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1462840949",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1475066843",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1475066844",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1475066845",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1475234936",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1475234937",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1478650566",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1478650567",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1478650568",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1478650569",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1478650570",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1488551738",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1488551739",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1488551740",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1488551741",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1488551754",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1488551755",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1488756832",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1492852045",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1492852046",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1493482777",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1495739574",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1495739575",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1500289725",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1500289726",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1500289727",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1500289728",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1500289729",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1500289730",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1500289731",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1500289732",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1500289733",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1500289734",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1501325139",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1501325140",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1501325141",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1501325142",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1501325143",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1501325144",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1501325146",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1501325147",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1501325148",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1504181914",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1504181915",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1504181916",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1504181917",
+          "reason": "unsupported_type",
+          "note": "waterway=canal"
+        },
+        {
+          "id": "w1507676907",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1507676908",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1526689107",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1526689108",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1526692191",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1527643781",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1527649958",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1527649959",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1531663537",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1531663538",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1533008447",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1533321145",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1533321146",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1533321147",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1533321148",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1533321149",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1533321150",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1533321151",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1533321152",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1536326552",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1536326553",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1536326559",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1536326560",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1536326564",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1536326565",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1536326566",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1536326567",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1536326568",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1536326569",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1539511242",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1543076444",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1543076446",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1543076448",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1543076458",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1543076459",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1543076460",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1543076461",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1543076462",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1543255057",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        },
+        {
+          "id": "w1544780659",
+          "reason": "unsupported_type",
+          "note": "waterway=stream"
+        }
+      ]
+    },
     "roads": {
       "extracted": 685,
       "kept": 644,
@@ -2677,6 +9869,20 @@
   },
   "dataNotes": [
     {
+      "id": "peak:n983927675",
+      "name": "Sonnspitzl",
+      "ele": 2556,
+      "y": 2473.8,
+      "note": "OSM ele 2556 m, terrain 2473.8 m (82.2 m); the terrain height is used"
+    },
+    {
+      "id": "peak:n1833449062",
+      "name": "Blassenkopf",
+      "ele": 2628,
+      "y": 2517.3,
+      "note": "OSM ele 2628 m, terrain 2517.3 m (110.7 m); the terrain height is used"
+    },
+    {
       "id": "station:n2123986510",
       "name": "Längenfelderbahn top station",
       "ele": 1651,
@@ -2684,11 +9890,88 @@
       "note": "OSM ele 1651 m, terrain 1867.3 m (-216.3 m); the terrain height is used"
     },
     {
+      "id": "peak:n2373066248",
+      "name": "Öfelekopf, Ostgipfel",
+      "ele": 2478,
+      "y": 2387.5,
+      "note": "OSM ele 2478 m, terrain 2387.5 m (90.5 m); the terrain height is used"
+    },
+    {
+      "id": "peak:n3634965712",
+      "name": "Östliche Törlspitze",
+      "ele": 2444,
+      "y": 2381.2,
+      "note": "OSM ele 2444 m, terrain 2381.2 m (62.8 m); the terrain height is used"
+    },
+    {
+      "id": "peak:n4051533375",
+      "name": "Musterstein",
+      "ele": 2478,
+      "y": 2426.7,
+      "note": "OSM ele 2478 m, terrain 2426.7 m (51.3 m); the terrain height is used"
+    },
+    {
+      "id": "peak:n4102377015",
+      "name": "Brunnenköpfl",
+      "ele": 1609,
+      "y": 1510.6,
+      "note": "OSM ele 1609 m, terrain 1510.6 m (98.4 m); the terrain height is used"
+    },
+    {
+      "id": "peak:n4944025921",
+      "name": "Jungfernkarkopf",
+      "ele": 2355,
+      "y": 2291.9,
+      "note": "OSM ele 2355 m, terrain 2291.9 m (63.1 m); the terrain height is used"
+    },
+    {
+      "id": "peak:n7769784734",
+      "name": "Oberer Hundstallkopf",
+      "ele": 2586,
+      "y": 2525.7,
+      "note": "OSM ele 2586 m, terrain 2525.7 m (60.3 m); the terrain height is used"
+    },
+    {
+      "id": "peak:n7845727141",
+      "name": "Schüsselkarspitze",
+      "ele": 2553,
+      "y": 2493.7,
+      "note": "OSM ele 2553 m, terrain 2493.7 m (59.3 m); the terrain height is used"
+    },
+    {
       "id": "station:n11385202608",
       "name": "Trögllift bottom station",
       "ele": 1460,
       "y": 1359.3,
       "note": "OSM ele 1460 m, terrain 1359.3 m (100.7 m); the terrain height is used"
+    },
+    {
+      "id": "peak:n12097971760",
+      "name": "Oberreintaldom",
+      "ele": 2371,
+      "y": 2300,
+      "note": "OSM ele 2371 m, terrain 2300 m (71 m); the terrain height is used"
+    },
+    {
+      "id": "peak:n12468970499",
+      "name": "Höhlenkopf",
+      "ele": 2403,
+      "y": 2338.3,
+      "note": "OSM ele 2403 m, terrain 2338.3 m (64.7 m); the terrain height is used"
+    },
+    {
+      "id": "peak:n12683732323",
+      "name": "Hinterer Igelskopf",
+      "ele": 2219,
+      "y": 2163.5,
+      "note": "OSM ele 2219 m, terrain 2163.5 m (55.5 m); the terrain height is used"
+    },
+    {
+      "id": "peak:n13416740774",
+      "name": "Mittergernnadel",
+      "ele": 1865,
+      "y": 1792.4,
+      "note": "OSM ele 1865 m, terrain 1792.4 m (72.6 m); the terrain height is used"
     }
   ],
   "segmentFlags": {
@@ -5560,6 +12843,6 @@
     }
   ],
   "sha256": {
-    "features.json": "22e4c5d04c4f75af3b2e36294f8f9d9b369131a2bbf892c56e4972dba952b697"
+    "features.json": "d26694e63605a241d69cd9491dce3804366ff130f6591ecdeba2128c4ec8fae9"
   }
 }

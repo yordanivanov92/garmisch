@@ -1,7 +1,6 @@
 // The feature bake (npm run bake:features): the rules on synthetic input first, then the baked public/data/features.json
 // (or GARMISCH_DATA_DIR's) against the contract in src/data/formats.ts, tools/bake/reports/features.json and the
-// extract. While the extract is provisional (tools/bake/sources/osm-provisional/), a test or part that needs a
-// category whose query has no answer yet is skipped by name, and switches itself on once the real freeze lands.
+// extract. The extract is the real frozen one (lib/osm.ts extractChoice refuses anything else), so every category runs.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -304,8 +303,6 @@ const SOURCES: Record<string, OsmQueryName[]> = { pistes: ['pistes'], nordic: ['
   waterways: ['waterways'], roads: ['roads'], railways: ['railways'] };
 // Category names equal query names where a category is made from one query of the same name.
 const CHOICE = extractChoice();
-/** True while any of these categories has no answer in the extract (the provisional one lacks some queries). */
-const pending = (...categories: string[]): boolean => categories.some((c) => SOURCES[c].some((q) => CHOICE.missing.includes(q)));
 
 const ZUGSPITZE = { x: -6422.5, z: 5912.5 };
 const EIBSEE_STATION = latLonToWorld(47.4567, 10.9895);
@@ -315,14 +312,14 @@ describe('baked features', () => {
   const report = () => readJson<Report>(REPORT);
   let terrain: FinestTerrain | null = null;
   const finest = () => (terrain ??= FinestTerrain.load(DATA_DIR));
-  const elements = (q: OsmQueryName): OsmElement[] => (CHOICE.missing.includes(q) ? [] : readExtract(q, CHOICE.dir).elements);
+  const elements = (q: OsmQueryName): OsmElement[] => readExtract(q, CHOICE.dir).elements;
 
   test('the report names the extract it was baked from', () => {
     const r = report();
-    expect(r.extract).toBe(CHOICE.kind);
-    expect(r.missing).toEqual(CHOICE.missing);
+    expect(r.extract).toBe('frozen');
+    expect(r.missing).toEqual([]);
     expect(r.timestamps).toEqual(CHOICE.timestamps);
-    expect(r.pending).toEqual(Object.keys(SOURCES).filter((c) => pending(c)));
+    expect(r.pending).toEqual([]);
     expect(r.sha256['features.json']).toBe(createHash('sha256').update(readFileSync(FEATURES)).digest('hex'));
   });
 
@@ -330,7 +327,6 @@ describe('baked features', () => {
     const r = report();
     for (const category of Object.keys(SOURCES)) {
       const c = r.categories[category];
-      if (pending(category)) { expect(c, category).toBe('pending'); continue; }
       expect(c, category).not.toBe('pending');
       const cat = c as CategoryReport;
       expect(cat.kept + cat.dropped.length, category).toBe(cat.extracted);
@@ -339,15 +335,13 @@ describe('baked features', () => {
     const count = (q: OsmQueryName) => elements(q).length;
     // Categories made from one query take all of it ...
     for (const q of ['pistes', 'nordic', 'railways', 'huts', 'peaks', 'places', 'parking', 'water', 'waterways', 'roads'] as OsmQueryName[]) {
-      if (!pending(q)) expect((r.categories[q] as CategoryReport).extracted, q).toBe(count(q));
+      expect((r.categories[q] as CategoryReport).extracted, q).toBe(count(q));
     }
     // ... aerialways (lift ways), pylons (other aerialway nodes) and stations (station nodes and ways) share two.
-    if (!pending('aerialways', 'pylons', 'stations')) {
-      const [a, p, s] = (['aerialways', 'pylons', 'stations'] as const).map((c) => (r.categories[c] as CategoryReport).extracted);
-      expect(a + p + s).toBe(count('aerialways') + count('aerialwayNodes'));
-      expect(s).toBe(elements('aerialways').filter((e) => e.tags.aerialway === 'station').length
-        + elements('aerialwayNodes').filter((e) => e.tags.aerialway === 'station').length);
-    }
+    const [a, p, s] = (['aerialways', 'pylons', 'stations'] as const).map((c) => (r.categories[c] as CategoryReport).extracted);
+    expect(a + p + s).toBe(count('aerialways') + count('aerialwayNodes'));
+    expect(s).toBe(elements('aerialways').filter((e) => e.tags.aerialway === 'station').length
+      + elements('aerialwayNodes').filter((e) => e.tags.aerialway === 'station').length);
   });
 
   test('nothing outside the map', () => {
@@ -377,7 +371,7 @@ describe('baked features', () => {
     expect(off).toEqual([]);
   });
 
-  test.skipIf(pending('peaks'))('peaks sit on the highest point within 30 m', () => {
+  test('peaks sit on the highest point within 30 m', () => {
     const t = finest();
     const nodes = new Map(elements('peaks').map((e) => [`peak:${osmId(e)}`, latLonToWorld(e.lat!, e.lon!)]));
     for (const p of features().peaks) {
@@ -479,13 +473,13 @@ describe('baked features', () => {
     };
   };
   const median = (v: number[]) => { const s = [...v].sort((a, b) => a - b); return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2; };
-  test.skipIf(pending('huts', 'peaks'))('OSM elevations agree', () => {
+  test('OSM elevations agree', () => {
     const d = eleDiffs(features());
     const pooled = [...d.stations, ...d.pois, ...d.peaks];
     expect(pooled.length).toBeGreaterThanOrEqual(20);
     expect(median(pooled)).toBeLessThanOrEqual(5);
   });
-  test.skipIf(pending('peaks'))('OSM peak elevations agree', () => {
+  test('OSM peak elevations agree', () => {
     const d = eleDiffs(features());
     expect(d.peaks.length).toBeGreaterThanOrEqual(10);
     expect(median(d.peaks)).toBeLessThanOrEqual(3);
@@ -547,15 +541,15 @@ describe('baked features', () => {
       const kandahar = f.pistes.filter((p) => /Kandahar/i.test(p.name));
       expect(kandahar.some((p) => ['advanced', 'expert'].includes(p.difficulty) && p.dropM > 500), JSON.stringify(kandahar.map((p) => [p.id, p.difficulty, p.dropM]))).toBe(true);
     });
-    test.skipIf(pending('peaks'))('peak Alpspitze ranks in the top five', () => {
+    test('peak Alpspitze ranks in the top five', () => {
       const alpspitze = features().peaks.find((p) => p.name === 'Alpspitze');
       expect(alpspitze).toBeDefined();
       expect(alpspitze!.rank).toBeLessThanOrEqual(5);
     });
-    test.skipIf(pending('places'))('place Farchant', () => {
+    test('place Farchant', () => {
       expect(features().places.some((p) => p.name === 'Farchant')).toBe(true);
     });
-    test.skipIf(pending('water'))('Eibsee level is the terrain bake\'s', () => {
+    test('Eibsee level is the terrain bake\'s', () => {
       const lakes = readJson<{ lakes: { id: string; name: string | null; level: number }[] | 'pending' }>(join(TERRAIN_REPORTS_DIR, 'terrain.json')).lakes;
       expect(lakes, 'terrain.json lakes: re-bake the terrain with the water extract').not.toBe('pending');
       const eibsee = features().waters.find((w) => w.name === 'Eibsee')!;

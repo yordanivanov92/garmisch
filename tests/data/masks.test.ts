@@ -1,20 +1,21 @@
 // The baked ground-paint masks (npm run bake:masks): public/data/terrain/{0,1,2}/*.mask.zl and the hasMask flags of
 // terrain/index.json against the contract in src/data/formats.ts, features.json, the extract and
-// tools/bake/reports/masks.json (or GARMISCH_DATA_DIR's). While the extract is provisional, the parts that need a
-// category whose query has no answer yet (lakes, rivers, parking) are skipped, and switch on once the real freeze lands.
+// tools/bake/reports/masks.json (or GARMISCH_DATA_DIR's). The extract is the real frozen one (lib/osm.ts extractChoice
+// refuses anything else), so lakes, rivers and parking are always checked.
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { describe, expect, test } from 'vitest';
 import {
-  INFRA_KINDS, MASK_LEVELS, MASK_SAMPLES, SDF_UNIT, SDF_ZERO, TILE_CELLS, levelSpacing, maskInfraKind, maskSnowId, paintThresholdM, tileKey,
+  INFRA_KINDS, MASK_LEVELS, MASK_SAMPLES, SDF_UNIT, SDF_ZERO, TILE_CELLS, levelSpacing, maskInfraKind, maskSnowId, paintThresholdM, tileKey, tileSize,
   type MapFeatures, type PaintKind, type TerrainIndex,
 } from '../../src/data/formats';
 import { selectInfrastructure, type InfraElement } from '../../tools/bake/features/paint';
 import { DATA_DIR, TERRAIN_REPORTS_DIR } from '../../tools/bake/lib/dataDir';
-import { extractChoice, linesOf, readExtract, ringsOf, type OsmElement, type OsmQueryName, type XZ } from '../../tools/bake/lib/osm';
-import { idReachM, polygonDistance, polylineDistance } from '../../tools/bake/lib/sdf';
+import { extractChoice, linesOf, osmId, readExtract, ringsOf, type OsmElement, type OsmQueryName, type XZ } from '../../tools/bake/lib/osm';
+import { idReachM, polygonDistance, polylineDistance, type PaintShape } from '../../tools/bake/lib/sdf';
+import { paintShapes } from '../../tools/bake/masks';
 import { LOGIC, insideMap } from '../../tools/bake/lib/world';
 
 const HALF_W = (LOGIC.W * LOGIC.mPerPx) / 2;
@@ -36,12 +37,8 @@ const index = (): TerrainIndex => readJson<TerrainIndex>(join(DATA_DIR, 'terrain
 let featuresCache: MapFeatures | null = null;
 const features = (): MapFeatures => (featuresCache ??= readJson<MapFeatures>(join(DATA_DIR, 'features.json'), 'bake:features'));
 
-/** Category -> the queries it is made from (as in features.test.ts). */
-const SOURCES: Record<string, OsmQueryName[]> = { water: ['water'], waterways: ['waterways'], parking: ['parking'], roads: ['roads'],
-  railways: ['railways'] };
 const CHOICE = extractChoice();
-const pending = (...categories: string[]): boolean => categories.some((c) => SOURCES[c].some((q) => CHOICE.missing.includes(q)));
-const elements = (q: OsmQueryName): OsmElement[] => (CHOICE.missing.includes(q) ? [] : readExtract(q, CHOICE.dir).elements);
+const elements = (q: OsmQueryName): OsmElement[] => readExtract(q, CHOICE.dir).elements;
 let infraCache: InfraElement[] | null = null;
 /** The infrastructure the masks bake paints (features/paint.ts selectInfrastructure on the extract). */
 const infrastructure = (): InfraElement[] => (infraCache ??= selectInfrastructure({ roads: elements('roads'), railways: elements('railways'),
@@ -363,10 +360,19 @@ describe('ground-paint masks', () => {
   });
 
   test('every fragment the drawing rule paints finds a code at its nearest pixel', () => {
+    const shapes = paintShapes(features(), infrastructure());
+    const shapesOf = (ch: number): PaintShape[] => shapes.filter((sh) => SNOW.includes(sh.kind) === (ch === 0));
+    /** A shape's own signed distance at p, positive inside (ribbons: half width minus the distance to the centreline). */
+    const ownSd = (sh: PaintShape, p: XZ): number => (sh.rings
+      ? polygonDistance(p, sh.rings[0], sh.rings.slice(1))
+      : sh.halfWidth! - Math.min(...sh.lines!.map((l) => polylineDistance(p, l))));
     // Per level, 4 x 4 points per core pixel of every mask: where the bilinear distance of a channel exceeds the
     // threshold of any kind of that channel present among the 4 pixels the bilinear reads (none present: the most
     // negative of the channel), the rule may paint there, and the nearest pixel (the one containing the point) must
-    // have a code of that channel.
+    // have a code of that channel. That bound mixes kinds: beside an area (threshold 0) a thin line's code in a
+    // neighbouring pixel (threshold down to -10 m at level 0) lends its threshold to a bilinear value the area raised.
+    // So a point found without a code is checked against the shapes themselves: it fails only if some shape of the
+    // channel has its own signed distance there above its kind's threshold (paint belongs there and would be missing).
     const paint = features().paint;
     const summary: string[] = [];
     const short: string[] = [];
@@ -403,9 +409,16 @@ describe('ground-paint masks', () => {
                   const present = [kindAt(i, j, ch), kindAt(i + 1, j, ch), kindAt(i, j + 1, ch), kindAt(i + 1, j + 1, ch)].filter((k) => k !== 'none');
                   const t = present.length ? Math.min(...present.map(threshold)) : minThreshold[ch];
                   if (!(val > t)) continue;
+                  if (!nearCoded) {
+                    const at = { x: -HALF_W + tx * tileSize(level) + (c + (a + 0.5) / 4) * s, z: -HALF_H + tz * tileSize(level) + (r + (b + 0.5) / 4) * s };
+                    const owed = shapesOf(ch).find((sh) => ownSd(sh, at) > threshold(sh.kind));
+                    if (!owed) continue;   // no shape paints here: the bound above was too wide, nothing is missing
+                    if (short.length < 20) {
+                      short.push(`level ${level} ${tx}_${tz} (${c}, ${r}) ${ch ? 'infrastructure' : 'snow'} sdf ${val.toFixed(2)} > ${t}; ${owed.kind} ${owed.id} reaches it`);
+                    }
+                  }
                   tally[ch].painted++;
                   if (nearCoded) tally[ch].coded++;
-                  else if (short.length < 20) short.push(`level ${level} ${tx}_${tz} (${c}, ${r}) ${ch ? 'infrastructure' : 'snow'} sdf ${val.toFixed(2)} > ${t}`);
                 }
               }
             }
@@ -420,7 +433,7 @@ describe('ground-paint masks', () => {
     expect(short, summary.join('; ')).toEqual([]);
   });
 
-  test.skipIf(pending('water', 'waterways'))('rivers are painted', () => {
+  test('rivers are painted', () => {
     let good = 0;
     let all = 0;
     for (const { kind, element, polygon } of infrastructure()) {
@@ -434,7 +447,7 @@ describe('ground-paint masks', () => {
     expect(good / all).toBeGreaterThanOrEqual(0.95);
   });
 
-  test.skipIf(pending('parking'))('parking is painted', () => {
+  test('parking is painted', () => {
     let painted = 0;
     let area = 0;
     for (const { kind, element } of infrastructure()) {
@@ -449,10 +462,11 @@ describe('ground-paint masks', () => {
     expect(Math.abs((painted * L2.s * L2.s) / area - 1)).toBeLessThanOrEqual(0.1);
   });
 
-  test.skipIf(pending('water'))('Eibsee is ice', () => {
+  test('Eibsee is ice', () => {
     const eibsee = elements('water').filter((e) => e.tags.name === 'Eibsee' && ringsOf(e).outer.length > 0);
     expect(eibsee.length).toBe(1);
-    expect(infrastructure().find((p) => p.element === eibsee[0])?.kind).toBe('lake');
+    // By id: infrastructure() selects from its own read of the extract, so the element objects differ.
+    expect(infrastructure().find((p) => osmId(p.element) === osmId(eibsee[0]))?.kind).toBe('lake');
     const { outer, inner } = ringsOf(eibsee[0]);
     const area = outer.reduce((s, r) => s + ringArea(r), 0) - inner.reduce((s, r) => s + ringArea(r), 0);
     // Painted: pixels inside infrastructure paint whose kind is lake (a track across the ice keeps its own channel).
@@ -527,11 +541,11 @@ describe('ground-paint masks', () => {
     expect(bytes).toBeLessThanOrEqual(20_000_000);
   });
 
-  test('the report lists what is pending and the sha-256 of every mask', () => {
+  test('the report names the frozen extract, nothing pending, and the sha-256 of every mask', () => {
     const r = readJson<{ extract: string; pending: string[]; sha256: Record<string, string>; levels: { level: number; masks: number; bytes: number }[] }>(
       join(TERRAIN_REPORTS_DIR, 'masks.json'), 'bake:masks');
-    expect(r.extract).toBe(CHOICE.kind);
-    expect(r.pending).toEqual(Object.keys(SOURCES).filter((c) => pending(c)).sort());
+    expect(r.extract).toBe('frozen');
+    expect(r.pending).toEqual([]);
     const files = index().tiles.filter((t) => t[5] === 1).map(([level, tx, tz]) => `terrain/${level}/${tileKey(tx, tz)}.mask.zl`);
     expect(Object.keys(r.sha256).filter((k) => k.endsWith('.mask.zl')).sort()).toEqual([...files].sort());
     for (const f of files) expect(createHash('sha256').update(readFileSync(join(DATA_DIR, f))).digest('hex'), f).toBe(r.sha256[f]);

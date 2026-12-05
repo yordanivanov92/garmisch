@@ -1,7 +1,8 @@
 /**
  * Bakes the 3D buildings (npm run bake:buildings) from the LoD2 CityGML tiles in .cache/sources/lod2/
- * (npm run bake:sources), the baked terrain in public/data/terrain/ (npm run bake:pyramid) and, once it exists,
- * public/data/features.json (stations and points of interest to highlight).
+ * (npm run bake:sources), the baked terrain in public/data/terrain/ (npm run bake:pyramid), public/data/features.json
+ * (npm run bake:features: stations and points of interest to highlight) and the building count of the frozen
+ * OpenStreetMap extract (reported beside the baked count).
  *
  * Every building is read once (duplicates by gml:id are dropped), meshed at two levels of detail (buildings/mesh.ts)
  * and put into the level-2 tile (CHUNK_SIZE) holding its footprint centroid. Writes public/data/buildings/index.json,
@@ -17,6 +18,7 @@ import { BUILDING_FLAG_BRIDGE, CHUNK_SIZE, levelSpacing, tileKey, type BuildingI
 import { parseCityGml } from './buildings/citygml';
 import { BRIDGE_FUNCTIONS, CLIFF_EXCESS_TRIGGER_M, CLIFF_KEEP_BELOW_TOP_GROUND_M, PLINTH_M, PLINTH_MAX, buildBuilding, distanceToRing, newTally, pointInRing, ringAreaUp, type BuiltBuilding, type DropReason, type MeshLod, type Terrain } from './buildings/mesh';
 import { DATA_DIR, TERRAIN_REPORTS_DIR } from './lib/dataDir';
+import { extractChoice, readExtract } from './lib/osm';
 import { FinestTerrain } from './lib/sampler';
 import { LOGIC, MAP_BOX } from './lib/world';
 
@@ -193,6 +195,11 @@ interface Placed { b: BuiltBuilding; tx: number; tz: number; flags: number }
 
 export async function main(): Promise<void> {
   if (!existsSync(join(DATA_DIR, 'terrain/index.json'))) throw new Error(`${join(DATA_DIR, 'terrain/index.json')} is missing: run npm run bake:pyramid first`);
+  const featuresPath = join(DATA_DIR, 'features.json');
+  if (!existsSync(featuresPath)) throw new Error(`${featuresPath} is missing: run npm run bake:features first`);
+  const osmCount = readExtract('buildingCount', extractChoice().dir);
+  const osmWays = Number(osmCount.elements[0]?.tags.ways);
+  if (!Number.isSafeInteger(osmWays)) throw new Error('the buildingCount answer of the OpenStreetMap extract has no way count');
   const manifest = JSON.parse(readFileSync(MANIFEST, 'utf8')) as { files: { name: string; size: number }[] };
   const files = manifest.files.map((f) => f.name).sort(cmp);
   for (const f of files) if (!existsSync(join(LOD2, f))) throw new Error(`${join(LOD2, f)} is missing: run npm run bake:sources first`);
@@ -252,11 +259,10 @@ export async function main(): Promise<void> {
     }
   }
 
-  // Highlights: stations and points of interest from features.json, when it exists.
-  const featuresPath = join(DATA_DIR, 'features.json');
+  // Highlights: stations and points of interest from features.json.
   const matches: BuildingIndex['matches'] = {};
-  let featuresReport: unknown = 'pending';
-  if (existsSync(featuresPath)) {
+  let featuresReport: unknown;
+  {
     const features = JSON.parse(readFileSync(featuresPath, 'utf8')) as MapFeatures;
     const points = [
       ...features.stations.map((s) => ({ id: s.id, x: s.x, z: s.z, name: s.name, kind: 'station' })),
@@ -354,7 +360,7 @@ export async function main(): Promise<void> {
       buriedTallest: buried.sort((a, b) => b.heightM - a.heightM || cmp(a.gmlId, b.gmlId)).slice(0, 20),
       noRoofOrWalls: otherDrops.sort(cmp),
     },
-    osmBuildingCount: 'pending',
+    osmBuildingCount: { ways: osmWays, timestamp: osmCount.timestamp, bakedPerOsmWay: round(placed.length / osmWays, 2) },
     polygons: tally,
     groundContact: {
       note: 'm; sourceGround: LoD2 ground height minus terrain at each footprint vertex, per building its extremes (positive: the '

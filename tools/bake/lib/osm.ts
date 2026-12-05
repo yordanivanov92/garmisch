@@ -31,31 +31,39 @@ export interface XZ { x: number; z: number }
 
 /** Where probe.ts freezes the extract. */
 export const OSM_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../sources/osm');
-/** Where osmProvisional.ts freezes the answers the download cache holds while the real freeze is incomplete. */
+/**
+ * Where osmProvisional.ts froze the answers the download cache held while the real freeze was incomplete. No bake reads
+ * it any more (extractChoice refuses an incomplete real extract); it stays for its own tool and test.
+ */
 export const OSM_PROVISIONAL_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../sources/osm-provisional');
 
-/** The extract a bake reads: the real one when its manifest lists every query, otherwise the provisional one. */
+/** The extract a bake reads: always the real frozen one (kind 'frozen', nothing missing). */
 export interface ExtractChoice {
   kind: 'frozen' | 'provisional';
   dir: string;
-  /** Queries without an answer: their categories are baked empty and reported as pending. */
+  /** Queries without an answer: always empty, since an incomplete extract is refused. */
   missing: OsmQueryName[];
   /** OpenStreetMap data timestamp of each answer present. */
   timestamps: Partial<Record<OsmQueryName, string>>;
 }
 
-export function extractChoice(frozenDir = OSM_DIR, provisionalDir = OSM_PROVISIONAL_DIR): ExtractChoice {
-  const manifestOf = (dir: string) => {
-    const path = join(dir, 'manifest.json');
-    return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as { queries: Record<string, { timestamp: string }> }) : null;
-  };
-  const timestamps = (m: { queries: Record<string, { timestamp: string }> }) =>
-    Object.fromEntries(QUERY_NAMES.filter((n) => m.queries[n]).map((n) => [n, m.queries[n].timestamp])) as Partial<Record<OsmQueryName, string>>;
-  const frozen = manifestOf(frozenDir);
-  if (frozen && QUERY_NAMES.every((n) => frozen.queries[n])) return { kind: 'frozen', dir: frozenDir, missing: [], timestamps: timestamps(frozen) };
-  const provisional = manifestOf(provisionalDir);
-  if (!provisional) throw new Error(`no OpenStreetMap extract: neither ${frozenDir} nor ${provisionalDir} has a manifest`);
-  return { kind: 'provisional', dir: provisionalDir, missing: QUERY_NAMES.filter((n) => !provisional.queries[n]), timestamps: timestamps(provisional) };
+/**
+ * The real frozen extract, whose manifest must list every query. Throws when it is missing or incomplete: a bake
+ * never falls back to the provisional extract (a release must not be built from it).
+ */
+export function extractChoice(frozenDir = OSM_DIR): ExtractChoice {
+  const path = join(frozenDir, 'manifest.json');
+  if (!existsSync(path)) {
+    throw new Error(`no frozen OpenStreetMap extract: ${path} is missing; run npm run bake:probe (the provisional extract is not read by any bake)`);
+  }
+  const frozen = JSON.parse(readFileSync(path, 'utf8')) as { queries: Record<string, { timestamp: string }> };
+  const missing = QUERY_NAMES.filter((n) => !frozen.queries[n]);
+  if (missing.length > 0) {
+    throw new Error(`the frozen OpenStreetMap extract is incomplete (missing ${missing.join(', ')}); run npm run bake:probe `
+      + '(the provisional extract is not read by any bake)');
+  }
+  const timestamps = Object.fromEntries(QUERY_NAMES.map((n) => [n, frozen.queries[n].timestamp])) as Partial<Record<OsmQueryName, string>>;
+  return { kind: 'frozen', dir: frozenDir, missing: [], timestamps };
 }
 
 /** An Overpass JSON answer. */

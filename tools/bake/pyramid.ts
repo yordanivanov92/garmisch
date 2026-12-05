@@ -20,7 +20,7 @@ import { PNG } from 'pngjs';
 import {
   levelSpacing, tileKey, tileSize, type MapMeta, type TerrainIndex, type TerrainTileEntry,
 } from '../../src/data/formats';
-import { OSM_DIR, osmId, readExtract, ringsOf, type OsmElement, type XZ } from './lib/osm';
+import { extractChoice, osmId, readExtract, ringsOf, type OsmElement, type XZ } from './lib/osm';
 import { fromUtm } from './lib/utm';
 import { DETAIL_AREAS, LOGIC, MAP_BOX, ORIGIN, latLonToWorld, utmToWorld, worldToUtm } from './lib/world';
 import { cachedDgm1, readCopernicus, readDgm5, type GeoRaster } from './terrain/decode';
@@ -488,10 +488,9 @@ export function lakesFromWater(elements: OsmElement[]): NamedLake[] {
   return lakes;
 }
 
-/** The lakes of the frozen water extract, or null while it is not frozen. */
-function readLakes(): NamedLake[] | null {
-  if (!existsSync(join(OSM_DIR, 'manifest.json')) || !existsSync(join(OSM_DIR, 'water.json.gz'))) return null;
-  return lakesFromWater(readExtract('water').elements);
+/** The lakes of the frozen water extract; throws when the real extract is missing or incomplete (lib/osm.ts extractChoice). */
+function readLakes(): NamedLake[] {
+  return lakesFromWater(readExtract('water', extractChoice().dir).elements);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -737,7 +736,7 @@ async function main(): Promise<void> {
   const levelStats: { level: number; tiles: number; bytes: number; minM: number; maxM: number }[] = [];
 
   const lakes = readLakes();
-  log(lakes ? `lakes: ${lakes.length} from the water extract` : 'lakes: pending (no frozen OpenStreetMap water extract); not flattened');
+  log(`lakes: ${lakes.length} from the water extract`);
 
   // Level 2: one fusion of the whole map.
   const g2 = mapGrid(2);
@@ -777,8 +776,8 @@ async function main(): Promise<void> {
     return { maxSlopeChange: round(worst, 3), E: u.E, N: u.N, weight: round(fused.weight[at], 3) };
   })();
   log(`blend slope distortion: max ${distortion.maxSlopeChange} m/m at E ${distortion.E} N ${distortion.N}`);
-  const levels = lakes ? flattenLakes(l2, lakes) : new Map<string, number>();
-  log(`level 2 fused${lakes ? `, ${levels.size} lakes flattened` : ''}`);
+  const levels = flattenLakes(l2, lakes);
+  log(`level 2 fused, ${levels.size} lakes flattened`);
 
   // Map edges: every edge sample more than BLEND_M inside Bavaria (counting Bavaria beyond the map) has weight 1.
   const dPadded = distanceInside(bavPadded);
@@ -937,9 +936,7 @@ async function main(): Promise<void> {
     levels: levelStats.map((s) => ({ ...s, minM: round(s.minM, 1), maxM: round(s.maxM, 1) })),
     logic: { W: LOGIC.W, H: LOGIC.H, bytes: logic.byteLength, minM: logicLo / 10, maxM: logicHi / 10 },
     totals: { tiles: entries.length, tileBytes: levelStats.reduce((s, l) => s + l.bytes, 0) },
-    lakes: lakes
-      ? [...levels.entries()].map(([id, level]) => ({ id, name: lakes.find((l) => l.id === id)?.name ?? null, level: round(level, 2) }))
-      : 'pending',
+    lakes: [...levels.entries()].map(([id, level]) => ({ id, name: lakes.find((l) => l.id === id)?.name ?? null, level: round(level, 2) })),
     blend: {
       level2: { samples: fused.weight.length, bavaria: l2Bavaria, band: l2Band, copernicus: l2Copernicus },
       level3: l3Areas.map((a) => ({ area: a.name, samples: a.samples, blended: a.blended, level2Only: a.level2Only })),
@@ -952,7 +949,7 @@ async function main(): Promise<void> {
     sha256: Object.fromEntries(written.map((f) => [f.path, f.sha256]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))),
   };
   writeFileSync(join(REPORTS, 'terrain.json'), `${JSON.stringify(report, null, 2)}\n`);
-  log(`done: ${entries.length} tiles, ${written.reduce((s, f) => s + f.bytes, 0)} bytes written; lakes ${lakes ? levels.size : 'pending'}; peak RSS ${(process.resourceUsage().maxRSS / 1024).toFixed(0)} MB`);
+  log(`done: ${entries.length} tiles, ${written.reduce((s, f) => s + f.bytes, 0)} bytes written; lakes ${levels.size}; peak RSS ${(process.resourceUsage().maxRSS / 1024).toFixed(0)} MB`);
 }
 
 

@@ -9,6 +9,7 @@ import { BUILDING_FLAG_BRIDGE, CHUNK_SIZE, type BuildingIndex, type MapFeatures 
 import { DATA_DIR, LOD2, MATCH_RADIUS_M, REPORTS_DIR, chunkOf, encodeChunk, matchFeatures } from '../../tools/bake/buildings';
 import { parseCityGml, type ParsedBuilding } from '../../tools/bake/buildings/citygml';
 import { BRIDGE_FUNCTIONS, CLIFF_EXCESS_TRIGGER_M, CLIFF_KEEP_BELOW_TOP_GROUND_M, PLINTH_MAX, buildBuilding, drawnKind, lowestAlong, newellNormal, simplifyRing, trustedKind, type MeshLod } from '../../tools/bake/buildings/mesh';
+import { extractChoice, readExtract } from '../../tools/bake/lib/osm';
 import { FinestTerrain } from '../../tools/bake/lib/sampler';
 import { ORIGIN } from '../../tools/bake/lib/world';
 
@@ -359,6 +360,7 @@ describe('buildings: mesher and writer on synthetic input', () => {
 interface Report {
   attribution: string;
   buildings: { source: number; baked: number; dropped: Record<string, number> };
+  osmBuildingCount: { ways: number; timestamp: string; bakedPerOsmWay: number } | 'pending';
   triangles: { nearOutliers: { gmlId: string; chunk: string; index: number; near: number }[] };
   bridges: { count: number; ids: string[] };
   cappedPlinths: { buildings: { gmlId: string }[] };
@@ -889,8 +891,9 @@ describe('baked buildings', () => {
     expect(over.length).toBeLessThanOrEqual(20);
   });
 
-  test.skipIf(!existsSync(FEATURES))('highlights', () => {
+  test('highlights', () => {
     const { index, chunks } = baked();
+    if (!existsSync(FEATURES)) throw new Error(`${FEATURES} is missing: run npm run bake:features, then npm run bake:buildings`);
     const features = readJson<MapFeatures>(FEATURES);
     const flagged = new Set<string>();
     for (const [id, m] of Object.entries(index.matches)) {
@@ -910,6 +913,17 @@ describe('baked buildings', () => {
     const matched = named.filter((p) => p.id in index.matches);
     expect(named.length).toBeGreaterThan(0);
     expect(matched.length / named.length).toBeGreaterThanOrEqual(0.5);
+  });
+
+  test('the report compares the baked buildings with the OpenStreetMap building count', () => {
+    const { report } = baked();
+    const answer = readExtract('buildingCount', extractChoice().dir);
+    const ways = Number(answer.elements[0].tags.ways);
+    expect(ways).toBeGreaterThan(1000);
+    expect(report.osmBuildingCount).not.toBe('pending');
+    const c = report.osmBuildingCount as { ways: number; timestamp: string; bakedPerOsmWay: number };
+    expect({ ways: c.ways, timestamp: c.timestamp }).toEqual({ ways, timestamp: answer.timestamp });
+    expect(Math.abs(c.bakedPerOsmWay - report.buildings.baked / ways)).toBeLessThanOrEqual(0.005);
   });
 
   test('size', () => {

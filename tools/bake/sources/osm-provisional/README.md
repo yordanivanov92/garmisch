@@ -9,9 +9,12 @@ real manifest's shape plus `"provisional": true` and `missing`, the queries that
 
 The answers come from different snapshot dates of a stale mirror (May, June and July 2026; each answer's
 `timestamp` in `manifest.json` says which), so they can disagree with each other: a lift way of one date may lack a
-pylon or station node of the other. `npm run bake:features` reads this folder only while `../osm/manifest.json` is
-missing or incomplete, says so in its log and in `tools/bake/reports/features.json`, and bakes the categories of the
-missing queries as empty ("pending"). Once the real freeze lands, it replaces this folder and the bake is run again.
+pylon or station node of the other.
+
+The real freeze has landed (`../osm/`, all 14 answers). No bake reads this folder any more: `extractChoice()` in
+`tools/bake/lib/osm.ts` fails when `../osm/manifest.json` is missing or incomplete instead of falling back here, so a
+release can never be built from the provisional extract. The folder stays only for `npm run bake:osm-provisional`'s
+own test.
 
 Data © OpenStreetMap contributors, available under the Open Database License (ODbL),
 https://www.openstreetmap.org/copyright.

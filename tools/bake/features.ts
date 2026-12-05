@@ -2,9 +2,8 @@
  * Bakes the map's features (npm run bake:features): pistes, cross-country tracks, lifts with stations and supports,
  * points and labels, and the paint table, all with heights from the finest baked terrain (lib/sampler.ts).
  *
- * Reads the OpenStreetMap extract (tools/bake/sources/osm/ when its manifest is complete, otherwise the provisional
- * one in tools/bake/sources/osm-provisional/; categories whose query has no answer are baked empty and reported as
- * pending), tools/bake/corrections.json (applied before everything else: `tags` sets tags per OSM id, a null value
+ * Reads the frozen OpenStreetMap extract (tools/bake/sources/osm/; lib/osm.ts extractChoice fails when it is missing or
+ * incomplete, so `pending` in the report is empty), tools/bake/corrections.json (applied before everything else: `tags` sets tags per OSM id, a null value
  * removes one; `drop` removes elements) and the terrain in public/data/terrain/; for the report only, the DGM5/DGM1
  * tiles in .cache/ (features/bavaria.ts: which pistes outside the detail areas lie off Bavarian elevation data; when the
  * tiles are not on disk the report says "unknown" and features.json is unchanged). Writes public/data/features.json and

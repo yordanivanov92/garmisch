@@ -2,8 +2,8 @@
  * Bakes the ground-paint masks (npm run bake:masks): for every terrain tile of levels 0–2, MASK_SAMPLES² pixels of
  * [snow paint id and infrastructure kind code, signed distance to snow paint, signed distance to infrastructure paint]
  * (src/data/formats.ts), from public/data/features.json (pistes, nordic tracks, the paint table) and, for infrastructure,
- * the elements features/paint.ts selectInfrastructure picks from the extract (tools/bake/sources/osm/, or the
- * provisional one while that is incomplete).
+ * the elements features/paint.ts selectInfrastructure picks from the frozen extract (tools/bake/sources/osm/; lib/osm.ts
+ * extractChoice fails when it is missing or incomplete).
  *
  * Painted shapes: piste lines widthM wide, piste areas their outline; nordic tracks 4 m; road_major 9 m; road_minor
  * 6.5 m; railways 4 m; river lines 14 m; lakes, river polygons and parking their outline (lib/sdf.ts paints them).
