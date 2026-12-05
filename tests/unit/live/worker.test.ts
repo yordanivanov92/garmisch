@@ -78,6 +78,14 @@ describe('live worker', () => {
     expect(posted[0]).toMatchObject({ seq: 1, id: 'facilities', result: { parsed: { ok: true }, serverMs: T } });
   });
 
+  test('a request before init is answered offline, without a fetch', async () => {
+    const posted: FromWorker[] = [];
+    const fetchFn = (() => { throw new Error('must not fetch'); }) as unknown as typeof fetch;
+    const onMessage = liveWorker((m) => posted.push(m), { fetch: fetchFn, now: () => T, sleep: () => new Promise(() => {}) });
+    onMessage({ seq: 5, id: 'facilities', url: 'https://zugspitze.de/anlagen' });
+    expect(posted).toEqual([{ seq: 5, id: 'facilities', result: { error: 'worker not started', kind: 'offline', retryAtMs: 0 } }]);
+  });
+
   test('on the phone every request goes through the main thread\'s native route', async () => {
     const posted: FromWorker[] = [];
     const fetchFn = (() => { throw new Error('the WebView must not fetch'); }) as unknown as typeof fetch;

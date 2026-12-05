@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import {
   LIVE_DEFAULTS, SAVE_MAX_BYTES, createLiveClient, neededSources, saveText, type Busyness, type CarParkStatus,
   type LiveHooks, type LiveSettings, type WeatherState,
@@ -24,6 +24,10 @@ const RAIN = cellWorld(17, 20);
 const WET = squareAt(RAIN.x, RAIN.z);
 /** A square 12 km west of the rain cell, where it is dry. */
 const DRY = squareAt(RAIN.x - 12_000, RAIN.z);
+/** A square 40 km west of the rain cell: outside the radar's box. */
+const OUTSIDE = squareAt(RAIN.x - 40_000, RAIN.z);
+/** A square with no ground height (all its samples off the terrain). */
+const NO_HEIGHT = { eKm: WET.eKm + 1, nKm: WET.nKm };
 
 const LIFTS: GroupSpec[] = [
   {
@@ -89,18 +93,22 @@ function checkBusyness(b: Busyness | null): void {
   for (const v of Object.values(b.queues)) if (!(Number.isFinite(v) && v >= 0)) throw new TypeError(`queue ${v}`);
 }
 
-function harness(opts: { t?: number; store?: LiveStore; reply?: (id: SourceId, t: number) => Reply; settings?: Partial<LiveSettings> } = {}) {
+function harness(opts: {
+  t?: number; store?: LiveStore; reply?: (id: SourceId, t: number) => Reply; settings?: Partial<LiveSettings>;
+  /** Run before a hook records a call (to make one throw, as a hook does on a value it refuses). */
+  before?: { weather?: () => void; busyness?: () => void; carParks?: () => void };
+} = {}) {
   const clock = { t: opts.t ?? T };
   const timers = new Map<number, { at: number; cb: () => void }>();
   let nextTimer = 1;
   const pending = new Set<Promise<unknown>>();
   const requests: Request[] = [];
   const calls = { weather: [] as (WeatherState | null)[], busyness: [] as (Busyness | null)[], carParks: [] as (Record<string, CarParkStatus> | null)[] };
-  const cells = [WET, DRY, { eKm: WET.eKm, nKm: WET.nKm + 3 }];
+  const cells = [WET, DRY, { eKm: WET.eKm, nKm: WET.nKm + 3 }, OUTSIDE, NO_HEIGHT];
   const hooks: LiveHooks = {
-    weather: { set: (s) => { checkWeather(s); calls.weather.push(s); } },
-    busyness: { set: (b) => { checkBusyness(b); calls.busyness.push(b); } },
-    carParks: { set: (s) => { calls.carParks.push(s); } },
+    weather: { set: (s) => { opts.before?.weather?.(); checkWeather(s); calls.weather.push(s); } },
+    busyness: { set: (b) => { opts.before?.busyness?.(); checkBusyness(b); calls.busyness.push(b); } },
+    carParks: { set: (s) => { opts.before?.carParks?.(); calls.carParks.push(s); } },
     weatherCells: () => cells,
   };
   const settings: LiveSettings = { ...LIVE_DEFAULTS, ...opts.settings };
@@ -137,7 +145,11 @@ function harness(opts: { t?: number; store?: LiveStore; reply?: (id: SourceId, t
     overlays: hooks,
     settings: () => settings,
     visible: () => env.visible,
-    heightAt: (x) => (x < RAIN.x - 6000 ? 2400 : 800),
+    heightAt: (x, z) => {
+      const sq = squareAt(x, z);
+      if (sq.eKm === NO_HEIGHT.eKm && sq.nKm === NO_HEIGHT.nKm) return NaN;
+      return x < RAIN.x - 6000 ? 2400 : 800;
+    },
     timers: {
       set: (cb, ms) => { const h = nextTimer++; timers.set(h, { at: clock.t + Math.max(0, ms), cb }); return h; },
       clear: (h) => { timers.delete(h as number); },
@@ -328,6 +340,7 @@ describe('live client', () => {
     expect(w.validAt.getTime()).toBe(now);
     expect(w.approximate).toBe(true);
     expect(w.clouds).toEqual([]);
+    // the squares the data covers, in the hook's order; outside the radar, and with no mean height: left out (unknown)
     expect(w.cells.map((c) => [c.eKm, c.nKm])).toEqual([[WET.eKm, WET.nKm], [DRY.eKm, DRY.nKm], [WET.eKm, WET.nKm + 3]]);
     expect(cellOf(w, WET).precipMmH).toBeGreaterThan(1);
     expect(cellOf(w, DRY).precipMmH).toBe(0);
@@ -342,15 +355,29 @@ describe('live client', () => {
     const snap = h.client.snapshot()!;
     expect(h.client.sampler().precipAt(snap, RAIN.x, RAIN.z, now + HOUR)).toMatchObject({ available: true, forecast: true });
 
-    // five hours ahead: beyond the radar, so no precipitation; the clouds of the forecast rows
+    // five hours ahead: beyond the radar, so precipitation is not known anywhere: every square is left out (not
+    // sent as dry); the clouds of the forecast rows are in the sampler
     h.client.setTime(now + 5 * HOUR);
     await h.advance(SECOND);                                        // the time stays where it was put
     w = lastOf(h.calls.weather)!;
     expect(w.validAt.getTime()).toBe(now + 5 * HOUR);
-    expect(w.cells.every((c) => c.precipMmH === 0)).toBe(true);
+    expect(w.cells).toEqual([]);
     expect(h.client.sampler().precipAt(h.client.snapshot()!, RAIN.x, RAIN.z, now + 5 * HOUR).available).toBe(false);
+    const ahead = h.client.sampler().cloudsAt(h.client.snapshot()!, now + 5 * HOUR);
+    expect(ahead.amountSource).toBe('forecast');
+    expect(ahead.count).toBeGreaterThan(0);
+    // with precipitation switched off, the forecast clouds in the squares (height known; the radar's box does not matter)
+    h.settings.precipitation = false;
+    await h.advance(SECOND);
+    w = lastOf(h.calls.weather)!;
+    expect(w.cells.map((c) => [c.eKm, c.nKm])).toEqual([[WET.eKm, WET.nKm], [DRY.eKm, DRY.nKm], [WET.eKm, WET.nKm + 3], [OUTSIDE.eKm, OUTSIDE.nKm]]);
     expect(cellOf(w, WET).cloudCover).toBeGreaterThan(0.5);
     expect(cellOf(w, WET).cloudBaseM).not.toBeNull();
+    expect(w.cells.every((c) => c.precipMmH === 0)).toBe(true);
+    // beyond the stations' rows (28 hours on) the cloud is not known: left out, not sent as clear
+    h.client.setTime(now + 30 * HOUR);
+    expect(lastOf(h.calls.weather)!.cells).toEqual([]);
+    h.settings.precipitation = true;
 
     // back to the clock
     h.client.setTime(null);
@@ -389,6 +416,7 @@ describe('live client rulings', () => {
     h.env.visible = false;
     h.client.visibilityChanged();
     expect(h.writes.length).toBe(writes + 1);                       // the answers since the last save, saved at once
+    expect(h.timers.size).toBe(0);                                  // no timer at all while hidden
     const from = h.requests.length;
     const ticks: number[] = [];
     h.client.onTick(() => ticks.push(h.clock.t));
@@ -400,15 +428,31 @@ describe('live client rulings', () => {
     h.client.visibilityChanged();
     expect(ticks).toEqual([h.clock.t]);
     expect(h.ids(from)).toEqual(['radar', 'weather-valley', 'weather-summit', 'facilities', 'parking', 'cloud-base']);
+    expect(h.timers.size).toBe(1);                                  // the tick's
     await h.settle();
 
-    // without the event, the next second's tick notices
+    // an answer that arrives after hiding is applied and saved at once, without a timer
+    const held = harness({ reply: (id, t) => (id === 'radar' ? 'hold' : { body: goodBody(id, t) }) });
+    await held.start();
+    await held.advance(2 * SECOND);
+    held.env.visible = false;
+    held.client.visibilityChanged();
+    const w0 = held.writes.length;
+    await held.answer('radar', radarBody(rainFrames(), ANALYSIS));
+    expect(held.writes.length).toBe(w0 + 1);
+    expect(restoreLive((await held.store.read())!).radar).not.toBeNull();
+    expect(held.timers.size).toBe(0);
+    held.client.dispose();
+
+    // without the event, the next tick finds the page hidden and stops; only the event starts it again
     h.env.visible = false;
     await h.advance(SECOND);
+    expect(h.timers.size).toBe(0);
     const n = h.requests.length;
     await h.advance(30 * MIN);
+    expect(h.requests.length).toBe(n);
     h.env.visible = true;
-    await h.advance(SECOND);
+    h.client.visibilityChanged();
     expect(h.requests.length).toBeGreaterThan(n);
     h.client.dispose();
   });
@@ -481,6 +525,34 @@ describe('live client rulings', () => {
     late.client.dispose();
   });
 
+  test('a hook or listener that throws stops neither the others nor the fetching', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const h = harness({ before: { weather: () => { throw new TypeError('weather refused'); } } });
+      let served = 0;
+      h.client.onTick(() => { throw new Error('panel broke'); });
+      h.client.onTick(() => { served++; });
+      await h.start();                                               // the first tick, inside start, throws twice
+      expect(h.ids()).toEqual(['radar', 'weather-valley', 'weather-summit', 'facilities', 'parking', 'cloud-base']);
+      expect(served).toBe(1);
+      await h.advance(SECOND);
+      expect(lastOf(h.calls.busyness)).not.toBeNull();               // the other hooks are still served
+      expect(lastOf(h.calls.carParks)).not.toBeNull();
+      expect(h.calls.weather).toEqual([]);
+      const from = h.requests.length;
+      await h.advance(10 * MIN);
+      expect(h.ids(from)).toContain('radar');                        // fetching goes on
+      expect(served).toBe(1 + 1 + 10 * 60);
+      // reported once per distinct message, not every second
+      expect(warn.mock.calls.map((c) => String(c[0])).sort()).toEqual([
+        'live: an onTick listener failed: panel broke', 'live: the weather hook failed: weather refused',
+      ]);
+      h.client.dispose();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   test('a host in back-off is no error; a failure is, and the core decides when to ask again', async () => {
     let mode: 'wait' | 'offline' | 'ok' = 'wait';
     const h = harness({ reply: (id, t) => (id !== 'radar' ? { body: goodBody(id, t) } : mode === 'ok' ? { body: goodBody(id, t) } : { fail: mode }) });
@@ -509,8 +581,11 @@ describe('live client rulings', () => {
     await h.start();
     await h.advance(30 * SECOND);
     const writes = h.writes.length;
+    expect(lastOf(h.calls.carParks)).not.toBeNull();
     h.client.dispose();
     expect(h.timers.size).toBe(0);
+    // nothing would age what the hooks hold: cleared
+    expect([lastOf(h.calls.weather), lastOf(h.calls.busyness), lastOf(h.calls.carParks)]).toEqual([null, null, null]);
     const savedAtDispose = await h.store.read();
     expect(restoreLive(savedAtDispose!).facilities).not.toBeNull();
     await h.answer('radar', radarBody(rainFrames(), ANALYSIS));

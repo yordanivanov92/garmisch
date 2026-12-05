@@ -57,14 +57,21 @@ function failureText(f: HttpFailure): string {
 /** Fetches and reads one request. Never rejects: whatever happens, the request is answered. */
 export async function handleLiveRequest(http: Http, msg: LiveRequest): Promise<LiveAnswer> {
   const { seq, id, url } = msg;
+  const why = (e: unknown): string => String((e as Error)?.message ?? e).slice(0, 100);
+  let a: Awaited<ReturnType<Http['get']>>;
   try {
-    const a = await http.get<unknown>(url, BODY_AS[id]);
-    if (!a.ok) return { seq, id, result: { error: failureText(a), kind: a.kind, retryAtMs: a.retryAtMs } };
+    a = await http.get<unknown>(url, BODY_AS[id]);
+  } catch (e) {
+    // a request that could not be made (an address that does not parse): answered, as no answer
+    return { seq, id, result: { error: `request not made (${why(e)})`, kind: 'offline', retryAtMs: 0 } };
+  }
+  if (!a.ok) return { seq, id, result: { error: failureText(a), kind: a.kind, retryAtMs: a.retryAtMs } };
+  try {
     const parsed = await parseAnswer(id, a.body, a.receivedMs);
     return { seq, id, result: a.serverMs === null ? { parsed } : { parsed, serverMs: a.serverMs } };
   } catch (e) {
-    // a request that could not be made (an address that does not parse): answered, as no answer
-    return { seq, id, result: { error: `request not made (${String((e as Error)?.message ?? e).slice(0, 100)})`, kind: 'offline', retryAtMs: 0 } };
+    // parseAnswer never rejects; if it did, the answer came but could not be read: not the network's fault
+    return { seq, id, result: { error: `answer not read (${why(e)})`, kind: 'status', retryAtMs: 0 } };
   }
 }
 
@@ -90,8 +97,8 @@ function nativeRelay(post: (m: NativeCall) => void): { native: NonNullable<HttpD
 
 /**
  * The worker's message handling, as a plain function: give it the way to post to the page and the transport's clock,
- * sleep and fetch, and pass it each message. Makes the one Http at `init` (or at the first request, then without the
- * native route).
+ * sleep and fetch, and pass it each message. Makes the one Http at `init`; a request before it is answered
+ * `offline` (no fetch, which on the phone would go out with the WebView's User-Agent).
  */
 export function liveWorker(post: (m: FromWorker) => void,
   env: { fetch: typeof fetch; now: () => number; sleep: (ms: number) => Promise<void> }): (msg: ToWorker) => void {
@@ -104,7 +111,11 @@ export function liveWorker(post: (m: FromWorker) => void,
   return (msg) => {
     if ('init' in msg) { http ??= make(msg.init.native === true); return; }
     if ('nativeReply' in msg) { relay.settle(msg); return; }
-    http ??= make(false);
+    if (!http) {
+      // before `init` the worker cannot know whether it must take the native route: it does not fetch (fails closed)
+      post({ seq: msg.seq, id: msg.id, result: { error: 'worker not started', kind: 'offline', retryAtMs: 0 } });
+      return;
+    }
     void handleLiveRequest(http, msg).then(post);
   };
 }

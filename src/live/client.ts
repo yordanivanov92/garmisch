@@ -16,7 +16,11 @@
  *     the host's back-off is over.
  *   - Once a second while visible: `snapshot` and `shownBusyness` with ShowOptions, then the hooks. Every time given to
  *     the sampler and the hooks is in the engine's clock (snapshot.nowMs, or the time the user picked on it).
- *   - Saved after an applied answer, at most once in 10 s; at once when the page is hidden and at dispose.
+ *   - Saved after an applied answer, at most once in 10 s; at once when the page is hidden, while it is hidden (no
+ *     timer then) and at dispose.
+ *   - Hidden: no timer at all, no `due`, no tick. A throw in a hook's `set` or an `onTick` listener is caught and
+ *     reported once (console.warn per distinct message): it stops neither the other hooks and listeners nor the
+ *     fetching.
  */
 import { lapse, rhFromDewPoint } from '../snow/weather';
 import { wetBulbAt } from '../snow/point';
@@ -34,7 +38,7 @@ import { restoreLive, saveLive } from './persist';
 import { precipKind } from './radar';
 import { AREAS, matchToMap, normaliseName, type Area, type MapName, type State, type StatusItem } from './resort';
 import { createSampler, type LiveSampler } from './sampler';
-import type { SkyRow } from './sky';
+import type { SkyInputs, SkyRow } from './sky';
 import type { LiveStore } from './store';
 import type { FromWorker, LiveResult, ToWorker } from './worker';
 
@@ -57,7 +61,7 @@ export type CarParkStatus = 'free' | 'occupied' | 'unknown';
 
 // ==================================================================================================== end of copies
 
-/** What the client calls of the map's overlays. */
+/** What the client calls of the map's overlays. A square missing from `cells` is unknown, not dry. */
 export interface LiveHooks {
   weather: { set(state: WeatherState | null): void };
   busyness: { set(b: Busyness | null): void };
@@ -130,8 +134,9 @@ export interface LiveClient {
   setTime(tMs: number | null): void;
   time(): number;
   onTick(cb: () => void): () => void;
-  /** Call on the page's visibilitychange: hiding saves at once, showing ticks and asks what is due at once. (The
-   *  once-a-second timer notices a change too, a second later, if the event is missed.) */
+  /** Call on the page's visibilitychange: hiding saves at once and stops every timer; showing asks what is due and
+   *  ticks at once, and starts the timer again. (A tick that finds the page hidden stops as hiding does; only this
+   *  call starts it again.) */
   visibilityChanged(): void;
   start(): Promise<void>; dispose(): void;
 }
@@ -198,6 +203,9 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
   let estimates: Record<Area, BusyEstimate> | null = null;
   const shownCache = new WeakMap<BusyHold, BusyEstimate>();
   let matched: Matched = noMatches();
+  let matchedFrom: { status: StatusItem[] | null; parking: StatusItem[] | null } = { status: null, parking: null };
+  const liftsOf = Object.fromEntries(AREAS.map((a) => [a, names.lifts.filter((l) => l.area === a)])) as Record<Area, MapNames['lifts']>;
+  const pistesOf = Object.fromEntries(AREAS.map((a) => [a, names.pistes.filter((p) => p.area === a)])) as Record<Area, MapNames['pistes']>;
   const listeners = new Set<() => void>();
   let squares: Square[] | null = null;
   /** What each hook was last set to ('never' before the first set). */
@@ -252,6 +260,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
   };
   const requestSave = (): void => {
     dirty = true;
+    if (!shown) { saveNow(); return; }                     // hidden: no timers; saved at once
     if (saveTimer !== null) return;
     const now = deps.now();
     const wait = lastSaveAt + SAVE_EVERY_MS - now;
@@ -272,7 +281,11 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
     const settings = deps.settings();
     const show: ShowOptions = { statusEnabled: settings.status, satelliteEnabled: false };
     snap = snapshot(state, now, show);
-    matched = matchAll(snap, names.names, carParkAreas);
+    if (snap.status !== matchedFrom.status || snap.parking !== matchedFrom.parking) {
+      // matched again only when the items change (snapshot passes the items held on while they are fresh)
+      matched = matchAll(snap, names.names, carParkAreas);
+      matchedFrom = { status: snap.status, parking: snap.parking };
+    }
     if (settings.busyness) {
       for (const area of AREAS) {
         const ctx: AreaContext = { area, freshSnowCm: deps.freshSnowCm?.(area) ?? NaN, carParkAreas };
@@ -289,37 +302,59 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
       estimates = null;
     }
     fill(settings, snap);
-    for (const cb of [...listeners]) cb();
+    for (const cb of [...listeners]) guard('an onTick listener', cb);
   };
 
-  /** Notices a change of visibility: hidden saves at once; shown again ticks and asks what is due at once. True when
-   *  the page is shown. */
-  const checkVisible = (): boolean => {
-    const vis = deps.visible();
-    if (vis === shown) return vis;
-    shown = vis;
-    if (!vis) flushSave();
-    else { refresh(); askDue(); }
-    return false;   // already ticked, or hidden
+  /** Runs `f`; a throw is reported (once per distinct message) and goes no further: one part that fails must not stop
+   *  the others, nor the fetching. */
+  const warned = new Set<string>();
+  const guard = (what: string, f: () => void): void => {
+    try {
+      f();
+    } catch (e) {
+      const msg = `live: ${what} failed: ${String((e as Error)?.message ?? e)}`;
+      if (warned.has(msg)) return;
+      warned.add(msg);
+      console.warn(msg);
+    }
   };
 
+  /** Asks what is due (every 10 s) and ticks; the timer for the next second first, so nothing here can stop it. */
   const tick = (): void => {
-    tickTimer = timers.set(tick, TICK_MS);
-    if (!checkVisible()) return;
-    refresh();
+    tickTimer = timers.set(timedTick, TICK_MS);
     const now = deps.now();
-    if (!(now - lastDueAt < DUE_EVERY_MS) || now < lastDueAt) askDue();
+    if (!(now - lastDueAt < DUE_EVERY_MS) || now < lastDueAt) guard('asking what is due', askDue);
+    guard('the tick', refresh);
+  };
+  /** Page hidden: saved at once, and no timer runs until it is shown again (visibilityChanged). */
+  const goHidden = (): void => {
+    shown = false;
+    if (tickTimer !== null) { timers.clear(tickTimer); tickTimer = null; }
+    flushSave();
+  };
+  /** Page shown: what is due asked at once, a tick at once, and the timer again. */
+  const goShown = (): void => {
+    shown = true;
+    lastDueAt = -Infinity;
+    if (tickTimer !== null) timers.clear(tickTimer);
+    tick();
+  };
+  /** The once-a-second timer, when it finds the page hidden (the event missed): stops as goHidden does. */
+  const timedTick = (): void => {
+    tickTimer = null;
+    if (!deps.visible()) { goHidden(); return; }
+    tick();
   };
 
   // ---------------------------------------------------------------- the hooks
 
   const fill = (settings: LiveSettings, s: LiveSnapshot): void => {
     const w = settings.clouds || settings.precipitation ? weather(settings, s, time()) : null;
-    if (changed(last.weather, w, () => false)) deps.overlays.weather.set(last.weather = w);
+    if (changed(last.weather, w, () => false)) guard('the weather hook', () => deps.overlays.weather.set(last.weather = w));
     const b = settings.busyness ? busyHook(s) : null;
-    if (changed(last.busyness, b, sameBusyness)) deps.overlays.busyness.set(last.busyness = b);
+    if (changed(last.busyness, b, sameBusyness)) guard('the busyness hook', () => deps.overlays.busyness.set(last.busyness = b));
     const c = settings.carParks && settings.status ? carParkHook(s) : null;
-    if (changed(last.carParks, c, sameRecord)) deps.overlays.carParks.set(last.carParks = c);
+    if (changed(last.carParks, c, sameRecord)) guard('the car-park hook', () => deps.overlays.carParks.set(last.carParks = c));
   };
 
   const getSquares = (): Square[] => {
@@ -340,11 +375,16 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
   };
 
   /**
-   * The weather at `t` (engine's clock) in every square: the radar's rate at its centre (0 where the radar has nothing
-   * for that time: never extrapolated), rain or snow by the wet-bulb temperature at its mean height (the stations'
-   * rows lapsed, as the snow model does), the cloud layers above its mean height (cover summed as the layers add in
-   * density, base the lowest). Null while the sky is not shown (a station's report gone): without the stations rain
-   * cannot be told from snow, and there is no cloud. Clouds and precipitation switched off give no cloud and no rate.
+   * The weather at `t` (engine's clock) in every square for which the data says something at `t`; a square it does not
+   * is left out (unknown, not dry and not clear). A switched-on part decides:
+   *   - precipitation: the radar's rate at the square's centre (0 only where the radar covers it and saw nothing),
+   *     rain or snow by the wet-bulb temperature at its mean height (the stations' rows lapsed, as the snow model does).
+   *     Left out: outside the radar's box or its frames (never extrapolated), or no temperature or mean height.
+   *   - clouds: the cloud layers above its mean height (cover summed as the layers add in density, base the lowest).
+   *     Left out: `t` beyond the stations' rows (the sampler would hold the last hour), or no mean height.
+   * A square is sent only when every switched-on part is known there: the cell has no field for "unknown", so a part
+   * that is not known cannot be sent beside one that is. A switched-off part is sent as nothing (no rate, no cloud).
+   * Null while the sky is not shown (a station's report gone): without the stations rain cannot be told from snow.
    * Light and fog stay neutral (haze 0, sunScale 1), and there are no cloud volumes: the sky layer draws those from the
    * sampler.
    */
@@ -357,24 +397,29 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
       return { tempC, rh: Number.isFinite(rh) ? clamp01(rh / 100) : rhFromDewPoint(tempC, rowValueAt(rows, 'dew_point', t)) };
     };
     const v = air(inp.valley), u = air(inp.summit);
-    const clouds = settings.clouds ? hookSampler.cloudsAt(s, t) : null;
+    const span = rowsSpan(inp);
+    const clouds = settings.clouds && t >= span.fromMs && t <= span.toMs ? hookSampler.cloudsAt(s, t) : null;
     const cells: WeatherCell[] = [];
+    const out: WeatherState = { validAt: new Date(t), cells, clouds: [], haze: 0, sunScale: 1, approximate: true };
+    if (settings.clouds && !(clouds && clouds.available)) return out;          // no square's cloud is known
     for (const q of getSquares()) {
       const h = q.heightM;
+      if (!Number.isFinite(h)) continue;
       const wb = wetBulbAt(lapse(v.tempC, u.tempC, h), lapse(v.rh, u.rh, h), h);
       let rate = 0;
-      if (settings.precipitation && Number.isFinite(wb)) {
+      if (settings.precipitation) {
         const p = hookSampler.precipAt(s, q.x, q.z, t);
-        if (p.available && p.rateMmH > 0) rate = p.rateMmH;
+        if (!p.available || !Number.isFinite(wb) || !Number.isFinite(p.rateMmH)) continue;
+        rate = Math.max(0, p.rateMmH);
       }
       let cover = 0;
       let base: number | null = null;
-      if (clouds && clouds.available) {
+      if (clouds) {
         for (let k = 0; k < clouds.count; k++) {
           const l = clouds.layers[k];
           if (!(l.cover > 0) || !(l.topM > h)) continue;
           cover += l.cover;
-          base = base === null ? l.baseM : Math.min(base, l.baseM);
+          if (Number.isFinite(l.baseM)) base = base === null ? l.baseM : Math.min(base, l.baseM);
         }
       }
       cells.push({
@@ -382,7 +427,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
         cloudCover: clamp01(cover), cloudBaseM: base,
       });
     }
-    return { validAt: new Date(t), cells, clouds: [], haze: 0, sunScale: 1, approximate: true };
+    return out;
   };
 
   /**
@@ -401,7 +446,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
       if (!hold || hold.level === null) continue;
       any = true;
       const est = hold.estimate;
-      const infos = names.lifts.filter((l) => l.area === area).map((l) => ({ ...l, open: isOpen(matched.liftEntries.get(l.id)) }));
+      const infos = liftsOf[area].map((l) => ({ ...l, open: isOpen(matched.liftEntries.get(l.id)) }));
       const minutes = queueMinutes(infos, est);
       for (const l of infos) {
         const sections = nameById.get(l.id)?.sections ?? [l.id];
@@ -410,7 +455,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
         for (const id of sections) lifts[id] = clamp01(m / B.queueMaxMin);
         queues[sections[0]] = (m * liftCapacityPerHour(l.type)) / 60;
       }
-      const ps = names.pistes.filter((p) => p.area === area)
+      const ps = pistesOf[area]
         .map((p) => ({ id: p.id, lengthM: p.lengthM, difficulty: p.difficulty, open: isOpen(matched.pistes.get(p.id)) }));
       const figures = skiersPerPiste(ps, est);
       for (const p of ps) {
@@ -447,7 +492,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
     matches: () => matched,
     setTime(tMs) {
       shownTime = tMs === null || !isValidTime(tMs) ? null : tMs;
-      if (running && shown) refresh();
+      if (running && shown) guard('the tick', refresh);
     },
     time,
     onTick(cb) {
@@ -455,7 +500,10 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
       return () => { listeners.delete(cb); };
     },
     visibilityChanged() {
-      if (running) checkVisible();
+      if (!running) return;
+      const vis = deps.visible();
+      if (vis && !shown) goShown();
+      else if (!vis && shown) goHidden();
     },
     start() {
       starting ??= (async () => {
@@ -468,16 +516,19 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
         if (disposed) return;
         state = text === null ? emptyLive() : restoreLive(text);
         running = true;
-        shown = deps.visible();
-        refresh();
-        if (shown) askDue();
-        tickTimer = timers.set(tick, TICK_MS);
+        if (deps.visible()) goShown();
+        else { shown = false; guard('the tick', refresh); }
       })();
       return starting;
     },
     dispose() {
       if (disposed) return;
       if (running) flushSave();
+      // nothing would age what the hooks hold any more
+      if (last.weather !== null && last.weather !== 'never') guard('the weather hook', () => deps.overlays.weather.set(null));
+      if (last.busyness !== null && last.busyness !== 'never') guard('the busyness hook', () => deps.overlays.busyness.set(null));
+      if (last.carParks !== null && last.carParks !== 'never') guard('the car-park hook', () => deps.overlays.carParks.set(null));
+      last.weather = last.busyness = last.carParks = null;
       disposed = true;
       running = false;
       if (tickTimer !== null) timers.clear(tickTimer);
@@ -487,6 +538,29 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
       listeners.clear();
     },
   };
+}
+
+// ---------------------------------------------------------------- the stations' rows
+
+const HOUR = 3_600_000;
+const SPANS = new WeakMap<SkyInputs, { fromMs: number; toMs: number }>();
+/** The times both stations' rows cover: from the later first row to an hour after the earlier last row (each row is
+ *  an hour). Beyond it the sky is held, not known. */
+function rowsSpan(inp: SkyInputs): { fromMs: number; toMs: number } {
+  let span = SPANS.get(inp);
+  if (span) return span;
+  const ends = (rows: SkyRow[]): [number, number] => {
+    let lo = Infinity, hi = -Infinity;
+    for (const r of rows) {
+      const t = Date.parse(r.timestamp);
+      if (Number.isFinite(t)) { lo = Math.min(lo, t); hi = Math.max(hi, t); }
+    }
+    return [lo, hi + HOUR];
+  };
+  const [v0, v1] = ends(inp.valley), [s0, s1] = ends(inp.summit);
+  span = { fromMs: Math.max(v0, s0), toMs: Math.min(v1, s1) };
+  SPANS.set(inp, span);
+  return span;
 }
 
 // ---------------------------------------------------------------- matching
