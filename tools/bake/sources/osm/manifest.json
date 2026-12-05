@@ -1,0 +1,104 @@
+{
+  "server": "https://overpass.kumi.systems/api/interpreter",
+  "bbox": "47.353,10.931,47.593,11.217",
+  "queries": {
+    "pistes": {
+      "file": "pistes.json.gz",
+      "query": "[out:json][timeout:300][bbox:47.353,10.931,47.593,11.217];(way[\"piste:type\"=\"downhill\"];relation[\"piste:type\"=\"downhill\"];);out body geom;",
+      "timestamp": "2026-07-24T11:04:51Z",
+      "bytes": 54795,
+      "sha256": "e1ef9c883ec4a09ac35f7a9341085380054c8d401e345b5db13e1431d92f0936"
+    },
+    "nordic": {
+      "file": "nordic.json.gz",
+      "query": "[out:json][timeout:300][bbox:47.353,10.931,47.593,11.217];(way[\"piste:type\"=\"nordic\"];relation[\"piste:type\"=\"nordic\"];);out body geom;",
+      "timestamp": "2026-06-01T08:52:28Z",
+      "bytes": 114955,
+      "sha256": "9867fede1b0f3deef101254c1e9bf5b9bb8f61e2b2e49d147d579ab2f6a35150"
+    },
+    "aerialways": {
+      "file": "aerialways.json.gz",
+      "query": "[out:json][timeout:300][bbox:47.353,10.931,47.593,11.217];way[\"aerialway\"];out body geom;",
+      "timestamp": "2026-06-01T08:52:28Z",
+      "bytes": 12028,
+      "sha256": "3110eb7ce2ca949c253342d3233b8b2fbfdf98fbec95e4ab725fc37769343973"
+    },
+    "aerialwayNodes": {
+      "file": "aerialwayNodes.json.gz",
+      "query": "[out:json][timeout:300][bbox:47.353,10.931,47.593,11.217];node[\"aerialway\"];out body;",
+      "timestamp": "2026-07-24T11:04:51Z",
+      "bytes": 4857,
+      "sha256": "a4c543a6f4cfc8f897458f9d910798f71e9817531140a90d588ba39dbbc4f411"
+    },
+    "railways": {
+      "file": "railways.json.gz",
+      "query": "[out:json][timeout:300][bbox:47.353,10.931,47.593,11.217];way[\"railway\"~\"^(rail|narrow_gauge|funicular|light_rail)$\"];out body geom;",
+      "timestamp": "2026-07-24T11:04:51Z",
+      "bytes": 24437,
+      "sha256": "22eeab96cfd13143ea7c19e8303bb6e1f2b9a8b3769ec6428d1262b67bc0c619"
+    },
+    "roads": {
+      "file": "roads.json.gz",
+      "query": "[out:json][timeout:300][bbox:47.353,10.931,47.593,11.217];way[\"highway\"~\"^(motorway|trunk|primary|secondary|tertiary)(_link)?$\"];out body geom;",
+      "timestamp": "2026-05-31T22:37:44Z",
+      "bytes": 84624,
+      "sha256": "8de14987e35b29f4d142a1a8ca462706a329dda0b831c435c8db6056c1935ed4"
+    },
+    "huts": {
+      "file": "huts.json.gz",
+      "query": "[out:json][timeout:300][bbox:47.353,10.931,47.593,11.217];nwr[\"tourism\"~\"^(alpine_hut|wilderness_hut)$\"];out body center;nwr[\"amenity\"~\"^(restaurant|cafe|bar|biergarten|fast_food)$\"];out body center;",
+      "timestamp": "2026-06-01T08:52:28Z",
+      "bytes": 15789,
+      "sha256": "2fb42c153e3836ba0426fc4942489977a8feaae4fb874a69bd3c19a6d06b147c"
+    },
+    "forest": {
+      "file": "forest.json.gz",
+      "query": "[out:json][timeout:300][bbox:47.353,10.931,47.593,11.217];(way[\"landuse\"=\"forest\"];relation[\"landuse\"=\"forest\"];way[\"natural\"=\"wood\"];relation[\"natural\"=\"wood\"];);out body geom;",
+      "timestamp": "2026-07-28T02:16:18Z",
+      "bytes": 684625,
+      "sha256": "f653da1463dfd1f5ab32263f43e5a0b2f03dc19c5f72b8ce7daa8d2ef420238b"
+    },
+    "water": {
+      "file": "water.json.gz",
+      "query": "[out:json][timeout:300][bbox:47.353,10.931,47.593,11.217];(way[\"natural\"=\"water\"];relation[\"natural\"=\"water\"];way[\"waterway\"=\"riverbank\"];relation[\"waterway\"=\"riverbank\"];);out body geom;",
+      "timestamp": "2026-07-24T11:04:51Z",
+      "bytes": 96215,
+      "sha256": "9c48c88da180794a20051140a653f2fa2a2253649d5694e8e475255d36008198"
+    },
+    "waterways": {
+      "file": "waterways.json.gz",
+      "query": "[out:json][timeout:300][bbox:47.353,10.931,47.593,11.217];way[\"waterway\"~\"^(river|stream|canal)$\"];out body geom;",
+      "timestamp": "2026-07-28T02:16:18Z",
+      "bytes": 344178,
+      "sha256": "0e1eec6f1ca22d88cc1f37db542b6708896d14d7339db64b990432b4e66c234c"
+    },
+    "parking": {
+      "file": "parking.json.gz",
+      "query": "[out:json][timeout:300][bbox:47.353,10.931,47.593,11.217];nwr[\"amenity\"=\"parking\"];out body geom;",
+      "timestamp": "2026-07-28T02:16:18Z",
+      "bytes": 66351,
+      "sha256": "d8a8a937bd3a8a28f0e2ee2406b3e433af8ccb61ca1206270bfb17496c03ff91"
+    },
+    "peaks": {
+      "file": "peaks.json.gz",
+      "query": "[out:json][timeout:300][bbox:47.353,10.931,47.593,11.217];node[\"natural\"=\"peak\"][\"name\"];out body;",
+      "timestamp": "2026-05-31T22:37:44Z",
+      "bytes": 6793,
+      "sha256": "98e5c3546dbc29f44f0c0463bb503e331fa06d414846ab82d2edd3d0564d8600"
+    },
+    "places": {
+      "file": "places.json.gz",
+      "query": "[out:json][timeout:300][bbox:47.353,10.931,47.593,11.217];node[\"place\"~\"^(town|village|hamlet)$\"][\"name\"];out body;",
+      "timestamp": "2026-07-28T02:16:18Z",
+      "bytes": 1285,
+      "sha256": "b7e753243f66f7d28354c3035a2846bdcdd6df0110321d460658f38f9ae4d0ed"
+    },
+    "buildingCount": {
+      "file": "buildingCount.json.gz",
+      "query": "[out:json][timeout:300][bbox:47.353,10.931,47.593,11.217];way[\"building\"];out count;",
+      "timestamp": "2026-05-31T22:37:44Z",
+      "bytes": 262,
+      "sha256": "2a8dbcee573110ff6d9fd980b610db25e9b4b5998d061be9199154cbb4430c44"
+    }
+  }
+}
