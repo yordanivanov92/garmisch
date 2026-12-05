@@ -8,7 +8,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
-import { accept, createSampler, emptyLive, snapshot } from '../../src/live/engine';
+import { accept, emptyLive, snapshot } from '../../src/live/engine';
+import { createSampler } from '../../src/live/sampler';
 import { RADAR_BOX } from '../../src/live/radar';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
