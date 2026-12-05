@@ -11,7 +11,7 @@ export function consoleErrors(page: Page): string[] {
 }
 
 /**
- * Opens the app with these URL parameters, waits until it is ready and fails on console errors.
+ * Opens the app with these URL parameters, waits until it is ready and settled, and fails on console errors.
  * With fixture: true the app's data requests are answered from the fixture map (tests/fixtures/makeFixtures.ts).
  */
 export async function open(page: Page, params: Record<string, string> = {}, opts: { fixture?: boolean } = {}): Promise<void> {
@@ -24,6 +24,7 @@ export async function open(page: Page, params: Record<string, string> = {}, opts
   await page.goto(query ? `/?${query}` : '/');
   await page.waitForFunction(() => window.__garmisch !== undefined);
   await page.evaluate(() => window.__garmisch.ready);
+  await page.evaluate(() => window.__garmisch.settle());
   expect(errors).toEqual([]);
 }
 

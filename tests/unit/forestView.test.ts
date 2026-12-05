@@ -3,8 +3,8 @@ import { expect, test, vi } from 'vitest';
 import { presetState } from '../../src/camera/mapCamera';
 import { buildTreeGeometry, FADE_SHARE, ForestView, TREE_RIM_RADIUS, TREE_TRIANGLES, TREES_FULL_MPP, TREES_NONE_MPP, TREES_RAMP_S, treesWithin } from '../../src/forest/forestView';
 import { buildDensityMap, placeTrees } from '../../src/forest/placement';
-import { QUALITY } from '../../src/quality';
-import { makeTiles, surfaceAt } from '../../src/terrain/tiles';
+import { QUALITY, type Quality } from '../../src/quality';
+import { makeTiles } from '../../src/forest/tiles';
 import { drawn, hf } from './terrain';
 
 // Tiles of the map as drawn are 5 km across: placing their forest takes seconds on a busy machine.
@@ -16,12 +16,11 @@ vi.mock('../../src/forest/placement', async (original) => {
   return { ...m, placeTrees: vi.fn(m.placeTrees) };
 });
 const placed = vi.mocked(placeTrees);
-// surfaceAt likewise, to count the grounding each update does (seven surface reads per tree).
-vi.mock('../../src/terrain/tiles', async (original) => {
-  const m = await original<typeof import('../../src/terrain/tiles')>();
-  return { ...m, surfaceAt: vi.fn(m.surfaceAt) };
-});
-const surfaceReads = vi.mocked(surfaceAt);
+// The ground: the logic grid, each version 0.5 m lower than the one before so that a new version moves every tree.
+// Watched to count the grounding each update does (seven surface reads per tree).
+const surfaceAt = (x: number, z: number, version: number) => hf.heightAt(x, z) - 0.5 * version;
+const ground = { heightAt: vi.fn(surfaceAt) };
+const surfaceReads = ground.heightAt;
 
 const density = buildDensityMap(hf);
 const tiles = makeTiles(drawn);
@@ -68,7 +67,7 @@ test('tree faces point outwards and up', () => {
 
 test('never more trees than the cap, thinned evenly over the tiles', () => {
   for (const q of ['low', 'medium', 'high'] as const) {
-    const f = new ForestView(drawn, density, q);
+    const f = new ForestView(drawn, density, q, ground);
     const frame = settle(f, centre, MPP, () => 1);
     expect(frame.trees).toBeLessThanOrEqual(QUALITY[q].treeCap);
     // The basin is wooded enough to reach the cap; the cap is kept with some room to spare
@@ -88,7 +87,7 @@ test('never more trees than the cap, thinned evenly over the tiles', () => {
 });
 
 test('panning thins the forest smoothly: the share drawn changes a little at a time, the cap always kept', () => {
-  const f = new ForestView(drawn, density, 'low');
+  const f = new ForestView(drawn, density, 'low', ground);
   settle(f, centre, MPP, () => 1);
   let last = -1;
   let thinned = 0;
@@ -106,7 +105,7 @@ test('panning thins the forest smoothly: the share drawn changes a little at a t
 });
 
 test('trees are chosen within reach of the target and fade out over the outer ring', () => {
-  const f = new ForestView(drawn, density, 'medium');
+  const f = new ForestView(drawn, density, 'medium', ground);
   settle(f, centre, MPP, () => 1);
   const r = QUALITY.medium.treeDistance;
   expect(f.fade.value.toArray()).toEqual([centre.x, centre.z, r * (1 - FADE_SHARE), r]);
@@ -120,30 +119,29 @@ test('trees are chosen within reach of the target and fade out over the outer ri
   }
 });
 
-test('trees stand on the drawn terrain: sunk just below their lowest rim corner, never floating', () => {
-  const f = new ForestView(drawn, density, 'medium');
+test('trees stand on the ground: sunk just below their lowest rim corner, never floating', () => {
+  const f = new ForestView(drawn, density, 'medium', ground);
   for (const lod of [0, 2, 4]) {
     settle(f, centre, MPP, () => lod);
     const m = new Matrix4();
     let checked = 0;
     for (const mesh of meshesOf(f)) {
-      const tile = tiles[tileOf(mesh)];
       for (let i = 0; i < mesh.count; i += 7) {
         mesh.getMatrixAt(i, m);
         const e = m.elements;
         const h = e[5];
         expect(h).toBeGreaterThanOrEqual(14);
         expect(h).toBeLessThanOrEqual(26);
-        const centreY = surfaceAt(drawn, tile, lod, e[12], e[14]).y;
+        const centreY = surfaceAt(e[12], e[14], lod);
         expect(e[13]).toBeLessThanOrEqual(centreY);
         // Each corner of the bottom rim, placed through the instance matrix, is at or below the surface under it.
         let lowest = Infinity;
         for (let c = 0; c < 6; c++) {
           const a = (c * Math.PI) / 3;
           const p = new Vector3(TREE_RIM_RADIUS * Math.cos(a), 0, TREE_RIM_RADIUS * Math.sin(a)).applyMatrix4(m);
-          const ground = surfaceAt(drawn, tile, lod, p.x, p.z).y;
-          expect(p.y).toBeLessThanOrEqual(ground + 1e-3);
-          lowest = Math.min(lowest, ground);
+          const under = surfaceAt(p.x, p.z, lod);
+          expect(p.y).toBeLessThanOrEqual(under + 1e-3);
+          lowest = Math.min(lowest, under);
         }
         // ...and the tree is sunk no deeper than needed for that.
         expect(lowest - e[13]).toBeLessThan(0.31);
@@ -154,8 +152,8 @@ test('trees stand on the drawn terrain: sunk just below their lowest rim corner,
   }
 });
 
-test('a tile changing level of detail puts its trees back on the ground', () => {
-  const f = new ForestView(drawn, density, 'medium');
+test('a tile whose ground changes puts its trees back on it', () => {
+  const f = new ForestView(drawn, density, 'medium', ground);
   settle(f, centre, MPP, () => 0);
   const mesh = meshesOf(f)[0];
   const k = tileOf(mesh);
@@ -164,11 +162,11 @@ test('a tile changing level of detail puts its trees back on the ground', () => 
   const m = new Matrix4();
   mesh.getMatrixAt(0, m);
   expect(m.elements[13]).not.toBe(before);
-  expect(m.elements[13]).toBeLessThanOrEqual(surfaceAt(drawn, tiles[k], 3, m.elements[12], m.elements[14]).y);
+  expect(m.elements[13]).toBeLessThanOrEqual(surfaceAt(m.elements[12], m.elements[14], 3));
 });
 
 test('as trees shrink on screen the forest thins to none, and the tint takes over', () => {
-  const f = new ForestView(drawn, density, 'high');
+  const f = new ForestView(drawn, density, 'high', ground);
   const near = settle(f, centre, TREES_FULL_MPP, () => 2);
   expect(near.trees).toBeGreaterThan(0);
   const mid = settle(f, centre, (TREES_FULL_MPP + TREES_NONE_MPP) / 2, () => 2);
@@ -183,7 +181,7 @@ test('as trees shrink on screen the forest thins to none, and the tint takes ove
 });
 
 test('small moves keep the chosen trees; larger ones choose again', () => {
-  const f = new ForestView(drawn, density, 'medium');
+  const f = new ForestView(drawn, density, 'medium', ground);
   settle(f, centre, MPP, () => 1);
   const mesh = meshesOf(f)[0];
   const version = mesh.instanceMatrix.version;
@@ -194,7 +192,7 @@ test('small moves keep the chosen trees; larger ones choose again', () => {
 });
 
 test('changing quality releases the tree meshes and applies the new cap', () => {
-  const f = new ForestView(drawn, density, 'high');
+  const f = new ForestView(drawn, density, 'high', ground);
   settle(f, centre, MPP, () => 1);
   const meshes = meshesOf(f);
   let disposed = 0;
@@ -208,7 +206,7 @@ test('changing quality releases the tree meshes and applies the new cap', () => 
 test('the forest keeps within the room the frame leaves it, thinning evenly', () => {
   expect(treesWithin(1000, 280)).toBe(20);
   expect(treesWithin(1000, 2000)).toBe(0);
-  const f = new ForestView(drawn, density, 'high');
+  const f = new ForestView(drawn, density, 'high', ground);
   const full = settle(f, centre, MPP, () => 1);
   const tight = settle(f, centre, MPP, () => 1, 5000);
   expect(tight.trees).toBeLessThanOrEqual(5000);
@@ -221,7 +219,7 @@ test('the forest keeps within the room the frame leaves it, thinning evenly', ()
 
 test('trees too small to see: no tile is placed, nothing is drawn, the tint carries the forest', () => {
   placed.mockClear();
-  const f = new ForestView(drawn, density, 'high');
+  const f = new ForestView(drawn, density, 'high', ground);
   for (const mpp of [TREES_NONE_MPP, 40, 400]) {
     expect(f.update(centre, mpp, () => 4)).toEqual({ meshes: 0, trees: 0, triangles: 0, casters: 0, shadowTriangles: 0, pending: false });
     expect(f.share.value).toBe(0);
@@ -239,7 +237,7 @@ test('trees too small to see: no tile is placed, nothing is drawn, the tint carr
 test('tiles are placed at most one per update, and the forest is drawn complete once they are', () => {
   for (const q of ['low', 'high'] as const) {
     placed.mockClear();
-    const f = new ForestView(drawn, density, q);
+    const f = new ForestView(drawn, density, q, ground);
     let updates = 0;
     let frame;
     do {
@@ -255,8 +253,8 @@ test('tiles are placed at most one per update, and the forest is drawn complete 
   }
 });
 
-test('a jump across the map places one tile per update, and a change of detail grounds one tile per update', () => {
-  const f = new ForestView(drawn, density, 'medium');
+test('a jump across the map places one tile per update, and a change of ground grounds one tile per update', () => {
+  const f = new ForestView(drawn, density, 'medium', ground);
   settle(f, centre, MPP, () => 1);
   const far = { x: centre.x - 9000, z: centre.z + 6000 };
   placed.mockClear();
@@ -270,7 +268,7 @@ test('a jump across the map places one tile per update, and a change of detail g
   } while (frame.pending && updates < 200);
   expect(frame.pending).toBe(false);
   expect(placed).toHaveBeenCalled();
-  // Every tile in reach changes level of detail at once: the trees are grounded again over several
+  // The ground of every tile in reach changes at once: the trees are grounded again over several
   // updates, one tile's trees per update, and only then all stand on the new surface.
   const mostTrees = Math.max(...tiles.map((t) => placeTrees(drawn, density, t, Number.MAX_SAFE_INTEGER).length));
   updates = 0;
@@ -285,12 +283,12 @@ test('a jump across the map places one tile per update, and a change of detail g
   const m = new Matrix4();
   for (const mesh of meshesOf(f)) {
     mesh.getMatrixAt(0, m);
-    expect(m.elements[13]).toBeLessThanOrEqual(surfaceAt(drawn, tiles[tileOf(mesh)], 3, m.elements[12], m.elements[14]).y);
+    expect(m.elements[13]).toBeLessThanOrEqual(surfaceAt(m.elements[12], m.elements[14], 3));
   }
 });
 
 test('placed tiles far behind are released', () => {
-  const f = new ForestView(drawn, density, 'medium');
+  const f = new ForestView(drawn, density, 'medium', ground);
   settle(f, centre, MPP, () => 1);
   settle(f, { x: centre.x - 12000, z: centre.z + 9000 }, MPP, () => 1);
   placed.mockClear();
@@ -310,12 +308,12 @@ test('a jump in live mode: the tint covers until the trees there are ready, then
   const farchant = presetState('farchant', hf);
   const there = { x: farchant.tx, z: farchant.tz };
   // The settled look there, as in still mode.
-  const still = new ForestView(drawn, density, 'high');
+  const still = new ForestView(drawn, density, 'high', ground);
   settle(still, there, MPP, () => 1);
   const final = still.share.value;
   expect(final).toBeGreaterThan(0.5);
 
-  const f = new ForestView(drawn, density, 'high');
+  const f = new ForestView(drawn, density, 'high', ground);
   settle(f, centre, MPP, () => 1);
   expect(f.share.value).toBeGreaterThan(0.5);
   let frame;
@@ -348,7 +346,7 @@ test('a jump in live mode: the tint covers until the trees there are ready, then
 });
 
 test('in live mode, zooming out past the last trees fades them out rather than cutting them', () => {
-  const f = new ForestView(drawn, density, 'medium');
+  const f = new ForestView(drawn, density, 'medium', ground);
   settle(f, centre, MPP, () => 1);
   let last = f.share.value;
   expect(last).toBeGreaterThan(0.5);
@@ -370,7 +368,7 @@ test('in live mode, zooming out past the last trees fades them out rather than c
 });
 
 test('in live mode a pan stays smooth: the share drawn changes a little at a time', () => {
-  const f = new ForestView(drawn, density, 'low');
+  const f = new ForestView(drawn, density, 'low', ground);
   settle(f, centre, MPP, () => 1);
   let last = f.share.value;
   for (let step = 0; step <= 300; step++) {
@@ -379,3 +377,25 @@ test('in live mode a pan stays smooth: the share drawn changes a little at a tim
     last = f.share.value;
   }
 });
+
+test('the forest alone, wherever the camera is, takes at most half the triangle budget and 30% of the calls', () => {
+  for (const q of ['low', 'medium', 'high'] as Quality[]) {
+    // Every tree drawn twice, once into the shadow map.
+    expect(QUALITY[q].treeCap * TREE_TRIANGLES * 2).toBeLessThanOrEqual(0.5 * QUALITY[q].budget.triangles);
+    // An unwatched ground: watching would record millions of reads.
+    const forest = new ForestView(drawn, density, q, { heightAt: surfaceAt });
+    let most = 0;
+    for (let x = -hf.proj.sizeX / 2; x <= hf.proj.sizeX / 2; x += 800) {
+      for (let z = -hf.proj.sizeZ / 2; z <= hf.proj.sizeZ / 2; z += 800) {
+        for (let step = 0; step < 200; step++) {
+          const trees = forest.update({ x, z }, 1, () => 0);
+          expect(trees.trees).toBeLessThanOrEqual(QUALITY[q].treeCap);
+          most = Math.max(most, trees.meshes + trees.casters);
+          if (!trees.pending) break;
+        }
+      }
+    }
+    expect(most).toBeLessThanOrEqual(0.3 * QUALITY[q].budget.calls);
+    forest.dispose();
+  }
+}, 180_000);

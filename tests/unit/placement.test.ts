@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { buildDensityMap, placeTrees, TREELINE_M, type TreeInstance } from '../../src/forest/placement';
-import { makeTiles, sampleX, sampleZ, TILE_CELLS, type Tile } from '../../src/terrain/tiles';
+import { makeTiles, sampleX, sampleZ, TILE_CELLS, type Tile } from '../../src/forest/tiles';
 import { drawn, hf } from './terrain';
 
 // As the app does it: the density map from the logic grid, trees placed on the tiles of the terrain as drawn.

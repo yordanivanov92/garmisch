@@ -24,6 +24,16 @@ export interface TestApi {
   setTime(iso: string | null): void;
   stats(): ReturnType<App['stats']>;
   frame(): Promise<void>;
+  /** Draws frames until the terrain (later: every view) has nothing pending and no fade running. */
+  settle(): Promise<void>;
+  terrainStats(): ReturnType<App['terrainView']['stats']>;
+  /** Height of the terrain as drawn at world (x, z). */
+  heightAt(x: number, z: number): number;
+  /**
+   * Where a world point appears, in CSS pixels (off screen too); visible: in front of the camera and on screen; inFront:
+   * between the camera's near and far planes.
+   */
+  project(x: number, y: number, z: number): { x: number; y: number; visible: boolean; inFront: boolean };
 }
 
 declare global {
@@ -60,5 +70,15 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     },
     stats: () => need().stats(),
     frame: () => need().frame(),
+    settle: async () => {
+      const a = need();
+      // A frame resolves once the scene is complete (still mode draws only then); one more draws what settled.
+      await a.frame();
+      await a.terrainView.whenSettled();
+      await a.frame();
+    },
+    terrainStats: () => need().terrainView.stats(),
+    heightAt: (x, z) => need().terrainView.heightAt(x, z),
+    project: (x, y, z) => need().project(x, y, z),
   };
 }

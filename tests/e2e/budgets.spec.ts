@@ -8,11 +8,10 @@ const BUDGET = {
   high: { triangles: 2_100_000, calls: 150, maxPixels: 4_000_000 },
 } as const;
 
-// Runs in both projects, portrait and landscape, at a fixed instant: winter-solstice noon (UTC).
-// The low midday sun stretches the shadow box furthest across the map in the direction all presets
-// look, so the most tiles cast shadows (510 caster draws summed over presets, orientations and
-// qualities, the most of any instant sampled every 20 minutes on the solstices and equinox). The
-// terrain's share of the budget across the year is checked in tests/unit/terrainView.test.ts.
+// Runs in both projects, portrait and landscape, at a fixed instant: winter-solstice noon (UTC),
+// when the low midday sun stretches the shadow box furthest across the map in the direction all
+// presets look. The terrain's share of the budget at every hour of both solstices is checked in
+// tests/unit/terrainBudget.test.ts.
 const WORST_TIME = '2026-12-21T12:00:00Z';
 for (const q of ['low', 'medium', 'high'] as const) {
   for (const v of ['overview', 'classic', 'zugspitze', 'farchant']) {

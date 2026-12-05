@@ -163,3 +163,17 @@ test('a wish list larger than the free slots waits instead of thrashing', async 
   await cache.whenIdle();
   expect(cache.resident(ref(3, 5)) && !cache.resident(ref(3, 1))).toBe(true);
 });
+
+test('use() evicts with this frame\'s tiles in use, not the last frame\'s', async () => {
+  const cache = new TileCache(2, async (r) => name(r), { pinned: [], concurrency: 1 });
+  cache.use([], [ref(3, 1), ref(3, 2)]);
+  await cache.whenIdle();
+  expect(cache.idle()).toBe(true);
+  cache.use([ref(3, 1)], [ref(3, 1)]);
+  // This frame draws 3/2 only: 3/1, in use last frame, is the one to go.
+  cache.use([ref(3, 2)], [ref(3, 2), ref(3, 3)]);
+  expect(cache.idle()).toBe(false);
+  await cache.whenIdle();
+  expect(cache.idle()).toBe(true);
+  expect([1, 2, 3].map((tx) => cache.resident(ref(3, tx)))).toEqual([false, true, true]);
+});

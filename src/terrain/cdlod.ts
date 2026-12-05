@@ -16,30 +16,43 @@
  *    morph of level n+1 is 1), so a split only changes the surface if the parent was still morphing. Hence the distance
  *    morph of level n starts at morphStart(n) = max(MORPH_START·R_n, R_{n+1} + node size): a node that is about to split
  *    has no point farther than that, and a coarse node never morphs where it borders a finer one. (With
- *    lodD0 ≥ 800 m this is MORPH_START·R_n as specified; with smaller lodD0 the morph band is narrower.)
+ *    lodD0 ≥ MIN_LOD_D0, every range 5 node sizes or more, this is MORPH_START·R_n as specified; lodRanges refuses less.)
  * 3. Coarser neighbours. Where a neighbour (side or corner) is coarser for any reason (no finer data, tiles not
  *    resident, capacity, frustum), the node's morph ramps to 1 at that side over edgeRamp(n) = min(R_n − morphStart(n),
- *    size / 2). The ramp is never steeper than the distance morph, so when the neighbour is coarser because of distance
- *    the ramp is hidden by it and appearing or disappearing changes nothing.
+ *    size / 2). The ramp is never shallower than the distance morph (it rises over at most the distance morph's band),
+ *    so when the neighbour is coarser because of distance the distance morph already exceeds the ramp, which is then
+ *    hidden by it: appearing or disappearing changes nothing.
  * 4. Fades. A node created by a split fades from m = 1 to its distance morph over FADE_SECONDS (not in still mode), and
  *    the ramps of its neighbours towards it fade with it. A node does not split while it or one of its eight neighbours
  *    is fading, and only when all eight neighbours exist at its level, so levels differ by at most one across every
  *    side and corner and two fading levels never meet.
+ *
+ * Frustum tests use each box's own height range: the range of the terrain tiles under it (both the node's data level
+ * and its parent's, since the morph mixes the two), so nodes under a high eye that the view does not reach stay coarse.
+ * Times (`now`, `bornAt`) are in seconds.
  */
 import { MASK_LEVELS, levelSpacing, tileSize, type MapMeta, type TerrainIndex } from '../data/formats';
 
-export const RENDER_LEVELS = 6;            // render levels 0..5; a level-n node is NODE0 / 2**n metres square
+export const RENDER_LEVELS = 8;            // render levels 0..7; a level-n node is NODE0 / 2**n metres square
 export const NODE0 = 5120;                 // = tileSize(0); level-0 nodes are the level-0 data tiles
 export const MORPH_START = 0.7;            // morph runs over the outer 30% of a level's range (or less, see header)
 export const FADE_SECONDS = 0.5;
+/** bornAt of a node that is not fading in (still mode, or present from the start): long enough ago for any clock. */
+export const BORN_SETTLED = -1e6;
 export const dataLevelFor = (n: number): number => Math.min(3, Math.max(0, n - 2));
 export const maskLevelFor = (n: number): number => Math.min(n, 2);
 
-const FINEST = NODE0 / 2 ** (RENDER_LEVELS - 1);
+/** Size in metres of the finest render level's nodes. */
+export const FINEST = NODE0 / 2 ** (RENDER_LEVELS - 1);
+/**
+ * Least lodD0, at which a level's range spans 5 of its nodes: below it the morph band narrows (see morphStart), its
+ * triangles thin to slivers over a few metres of eye travel and the surface changes faster than the eye moves.
+ */
+export const MIN_LOD_D0 = 5 * FINEST;
 
-/** [lodD0·32, lodD0·16, lodD0·8, lodD0·4, lodD0·2, lodD0] for n = 0..5. lodD0 must exceed twice the finest node size. */
+/** [lodD0·2^(L−1), ..., lodD0·2, lodD0] for n = 0..L−1 (L = RENDER_LEVELS). lodD0 must be at least MIN_LOD_D0. */
 export function lodRanges(lodD0: number): number[] {
-  if (!(lodD0 > 2 * FINEST)) throw new RangeError(`lodD0 must exceed ${2 * FINEST} m (got ${lodD0})`);
+  if (!(lodD0 >= MIN_LOD_D0)) throw new RangeError(`lodD0 must be at least ${MIN_LOD_D0} m (got ${lodD0})`);
   const out: number[] = [];
   for (let n = 0; n < RENDER_LEVELS; n++) out.push(lodD0 * 2 ** (RENDER_LEVELS - 1 - n));
   return out;
@@ -65,7 +78,7 @@ export interface NodeSel {
   /** NE, SE, SW, NW: the same for the diagonal neighbours (needed where coarser data stops at an inner corner). */
   cornerMorph: [number, number, number, number];
   mapEdge: number;                              // bits N 1, E 2, S 4, W 8: sides on the map boundary (skirt to the floor)
-  bornAt: number;                               // time the node first became drawable; −Infinity in still mode
+  bornAt: number;                               // time (s) the node first became drawable; BORN_SETTLED if not fading
 }
 export interface Selection {
   nodes: NodeSel[];
@@ -80,7 +93,12 @@ export interface SelectInput {
   index: TerrainIndex; meta: MapMeta; eye: { x: number; y: number; z: number };
   /** Box test; the two arrays are reused between calls. */
   inFrustum(min: [number, number, number], max: [number, number, number]): boolean;
-  lodD0: number; resident(ref: TileRef): boolean; capacity: number; now: number; still: boolean;
+  lodD0: number; resident(ref: TileRef): boolean; capacity: number;
+  /** Seconds, on any clock that only moves forward (fades are FADE_SECONDS long). */
+  now: number;
+  still: boolean;
+  /** Finest render level to split to (default RENDER_LEVELS − 1); the shadow pass stops where its texels are coarser. */
+  maxLevel?: number;
 }
 
 // ---------------------------------------------------------------------------------------------- workspace
@@ -108,6 +126,8 @@ interface RenderLevel {
 interface DataLevel {
   cols: number; rows: number; size: number;
   exists: Uint8Array; hasMask: Uint8Array;
+  /** Height range in metres of the tile, or of the nearest coarser tile that exists where it does not. */
+  lo: Float32Array; hi: Float32Array;
   refs: (TileRef | undefined)[];
   mark: Int32Array;        // === stamp: role is valid
   role: Uint8Array;        // IN_USE or WANTED
@@ -145,8 +165,8 @@ function workspaceFor(index: TerrainIndex): Workspace {
     const g = index.grid.find((e) => e.level === level) ?? { cols: g0.cols * 2 ** level, rows: g0.rows * 2 ** level };
     const cells = g.cols * g.rows;
     data.push({ cols: g.cols, rows: g.rows, size: tileSize(level), exists: new Uint8Array(cells),
-      hasMask: new Uint8Array(cells), refs: new Array<TileRef | undefined>(cells), mark: new Int32Array(cells),
-      role: new Uint8Array(cells) });
+      hasMask: new Uint8Array(cells), lo: new Float32Array(cells), hi: new Float32Array(cells),
+      refs: new Array<TileRef | undefined>(cells), mark: new Int32Array(cells), role: new Uint8Array(cells) });
   }
   let minDm = Infinity;
   let maxDm = -Infinity;
@@ -157,6 +177,20 @@ function workspaceFor(index: TerrainIndex): Workspace {
     if (!d || tx < 0 || tz < 0 || tx >= d.cols || tz >= d.rows) continue;
     d.exists[tz * d.cols + tx] = 1;
     d.hasMask[tz * d.cols + tx] = mask;
+    d.lo[tz * d.cols + tx] = lo / 10;
+    d.hi[tz * d.cols + tx] = hi / 10;
+  }
+  // Tiles that do not exist take the range of the nearest coarser one (the whole map's above level 0).
+  for (let level = 0; level < data.length; level++) {
+    const d = data[level];
+    for (let cell = 0; cell < d.cols * d.rows; cell++) {
+      if (d.exists[cell]) continue;
+      if (level === 0) { d.lo[cell] = minDm / 10; d.hi[cell] = maxDm / 10; continue; }
+      const p = data[level - 1];
+      const pc = Math.floor(Math.floor(cell / d.cols) / 2) * p.cols + Math.floor((cell % d.cols) / 2);
+      d.lo[cell] = p.lo[pc];
+      d.hi[cell] = p.hi[pc];
+    }
   }
   ws = { levels, data, minY: minDm / 10, maxY: maxDm / 10, stamp: 0, ranges: new Map(), boxMin: [0, 0, 0], boxMax: [0, 0, 0],
     drawn: [], ox: 0, oz: 0, eye: { x: 0, y: 0, z: 0 }, lift: 0, now: 0, fades: false, budget: 0, inUse: [], wanted: [],
@@ -181,6 +215,42 @@ function dataCell(ws: Workspace, level: number, n: number, ix: number, iz: numbe
   const d = ws.data[level];
   const k = d.size / ws.levels[n].size;
   return Math.floor(iz / k) * d.cols + Math.floor(ix / k);
+}
+
+/**
+ * Height range over the box [x0, x1] x [z0, z1] of the tiles of data levels `a` and `b` under it, into ws.boxMin[1] and
+ * ws.boxMax[1].
+ */
+function boxHeights(ws: Workspace, a: number, b: number, x0: number, z0: number, x1: number, z1: number): void {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let k = 0; k < 2; k++) {
+    if (k === 1 && b === a) break;
+    const d = ws.data[k === 0 ? a : b];
+    const i0 = Math.max(0, Math.floor((x0 - ws.ox) / d.size));
+    const i1 = Math.min(d.cols - 1, Math.ceil((x1 - ws.ox) / d.size) - 1);
+    const j0 = Math.max(0, Math.floor((z0 - ws.oz) / d.size));
+    const j1 = Math.min(d.rows - 1, Math.ceil((z1 - ws.oz) / d.size) - 1);
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const c = j * d.cols + i;
+        if (d.lo[c] < lo) lo = d.lo[c];
+        if (d.hi[c] > hi) hi = d.hi[c];
+      }
+    }
+  }
+  ws.boxMin[1] = lo;
+  ws.boxMax[1] = hi;
+}
+
+/**
+ * Lowest and highest terrain under a node as drawn: the range of its data and parent-data tiles (the morph mixes the
+ * two). For frustum culling of drawn nodes.
+ */
+export function nodeHeightRange(index: TerrainIndex, node: NodeSel): [number, number] {
+  const ws = workspaceFor(index);
+  boxHeights(ws, node.data.level, node.parentData.level, node.x0, node.z0, node.x0 + node.size, node.z0 + node.size);
+  return [ws.boxMin[1], ws.boxMax[1]];
 }
 
 /** LOD distance from the eye to a square box: max-norm across the ground, combined with the eye lift. */
@@ -228,9 +298,9 @@ function addCell(ws: Workspace, n: number, cell: number, stamp: number): void {
   const L = ws.levels[n];
   L.mark[cell] = stamp;
   L.split[cell] = 0;
-  let born = -Infinity;
+  let born = BORN_SETTLED;
   if (ws.fades) {
-    if (L.pmark[cell] === stamp) born = L.pstate[cell] === DRAWN ? L.pborn[cell] : -Infinity;  // kept, or merged
+    if (L.pmark[cell] === stamp) born = L.pstate[cell] === DRAWN ? L.pborn[cell] : BORN_SETTLED;  // kept, or merged
     else born = ws.now;                                                                       // split from its parent
   }
   L.born[cell] = born;
@@ -296,8 +366,9 @@ function trySplit(ws: Workspace, input: SelectInput, ranges: number[], n: number
   // In view (the box grown by one node, so the neighbours of everything visible refine with it).
   const x0 = ws.ox + ix * L.size;
   const z0 = ws.oz + iz * L.size;
-  ws.boxMin[0] = x0 - L.size; ws.boxMin[1] = ws.minY; ws.boxMin[2] = z0 - L.size;
-  ws.boxMax[0] = x0 + 2 * L.size; ws.boxMax[1] = ws.maxY; ws.boxMax[2] = z0 + 2 * L.size;
+  ws.boxMin[0] = x0 - L.size; ws.boxMin[2] = z0 - L.size;
+  ws.boxMax[0] = x0 + 2 * L.size; ws.boxMax[2] = z0 + 2 * L.size;
+  boxHeights(ws, dataLevelFor(n), dataLevelFor(n + 1), ws.boxMin[0], ws.boxMin[2], ws.boxMax[0], ws.boxMax[2]);
   if (!input.inFrustum(ws.boxMin, ws.boxMax)) return false;
   // The node's own data (the children's parent data) must be resident; level-0 tiles may still be loading.
   const ownLevel = dataLevelFor(n);
@@ -362,7 +433,7 @@ function makeNode(ws: Workspace, n: number, cell: number, stamp: number): NodeSe
 
 /**
  * The nodes to draw for this frame. Deterministic for the same input and `previous`; bornAt carries over from
- * `previous` for nodes that stay drawable (a node that reappears because its children merged gets −Infinity: it is
+ * `previous` for nodes that stay drawable (a node that reappears because its children merged gets BORN_SETTLED: it is
  * exactly what they showed). Splits are decided level by level, nearest node first; `capacity` bounds the tiles in use
  * plus the tiles wanted.
  */
@@ -389,6 +460,7 @@ export function selectNodes(input: SelectInput, previous?: Selection): Selection
   if (ws.fades) markPrevious(ws, previous!, stamp);
 
   const L0 = ws.levels[0];
+  const maxLevel = Math.min(input.maxLevel ?? RENDER_LEVELS - 1, RENDER_LEVELS - 1);
   for (const L of ws.levels) L.count = 0;
   for (let cell = 0; cell < L0.cols * L0.rows; cell++) {
     addCell(ws, 0, cell, stamp);
@@ -399,7 +471,7 @@ export function selectNodes(input: SelectInput, previous?: Selection): Selection
     sortQueue(L);
     for (let q = 0; q < L.count; q++) {
       const cell = L.queue[q];
-      if (n + 1 < RENDER_LEVELS && trySplit(ws, input, ranges, n, cell, stamp)) {
+      if (n < maxLevel && trySplit(ws, input, ranges, n, cell, stamp)) {
         L.split[cell] = 1;
         const C = ws.levels[n + 1];
         const ix = cell % L.cols;
@@ -439,11 +511,11 @@ const clamp01 = (v: number) => (v > 0 ? (v < 1 ? v : 1) : 0);
 
 /**
  * Morph of the grid vertex at (x, z) (its unmorphed position) of a node: max(distance morph, coarser-neighbour ramps,
- * fade). `eyeLift` is the selection's (Selection.eyeLift). gridCells does not enter the morph; it is part of the
- * signature so the CPU mirror and the shader take the same inputs.
+ * fade). `eyeLift` is the selection's (Selection.eyeLift); `now` in seconds, on the clock the selection was made with.
+ * gridCells does not enter the morph; it is part of the signature so the CPU mirror and the shader take the same inputs.
  */
 export function vertexMorph(node: NodeSel, x: number, z: number, eye: { x: number; y: number; z: number }, ranges: number[],
-  _gridCells: number, now: number, eyeLift = 0): number {
+  _gridCells: number, now: number, eyeLift: number): number {
   const r = ranges[node.n];
   const s = morphStart(node.n, ranges);
   const dx = Math.abs(x - eye.x);
@@ -460,7 +532,7 @@ export function vertexMorph(node: NodeSel, x: number, z: number, eye: { x: numbe
   m = Math.max(m, en * clamp01(1 - tn), ee * clamp01(1 - te), es * clamp01(1 - ts), ew * clamp01(1 - tw),
     cne * clamp01(1 - Math.max(te, tn)), cse * clamp01(1 - Math.max(te, ts)), csw * clamp01(1 - Math.max(tw, ts)),
     cnw * clamp01(1 - Math.max(tw, tn)));
-  if (node.bornAt !== -Infinity) m = Math.max(m, clamp01(1 - (now - node.bornAt) / FADE_SECONDS));
+  m = Math.max(m, clamp01(1 - (now - node.bornAt) / FADE_SECONDS));
   return m;
 }
 
@@ -495,24 +567,28 @@ function morphVertex(node: NodeSel, i: number, j: number, k: number, c: number, 
   const m = vertexMorph(node, gx, gz, eye, ranges, gridCells, now, eyeLift);
   const px = i & 1 ? gx - m * c : gx;
   const pz = j & 1 ? gz - m * c : gz;
+  // The heights blend by the morph where the vertex now is, so vertices that coincide have the same height.
+  const mh = px === gx && pz === gz ? m : vertexMorph(node, px, pz, eye, ranges, gridCells, now, eyeLift);
   const hd = tileHeight(dataT, node.data, originX, originZ, px, pz);
   const hp = tileHeight(parentT, node.parentData, originX, originZ, px, pz);
   VX[k] = px;
   VZ[k] = pz;
-  VH[k] = hd + (hp - hd) * m;
+  VH[k] = hd + (hp - hd) * mh;
 }
 
 /**
  * The surface of one node at (x, z), as the vertex shader draws it: grid vertices morphed by vertexMorph, heights
- * mix(h(data), h(parentData), m) at the morphed position, each cell split along the diagonal from its north-west to its
+ * mix(h(data), h(parentData), m') at the morphed position p', with m' = vertexMorph at p' (not at the unmorphed
+ * position: a vertex collapsed onto its even neighbour then has that neighbour's height, so the surface is a single-valued
+ * function of position and has no vertical steps where the morph reaches 1 inside a node), each cell split along the diagonal from its north-west to its
  * south-east corner, linear within each triangle. On the node's boundary it is the boundary polyline, which is what the
- * neighbour shares. (Where a fully collapsed odd row meets an even row that is not quite fully morphed, the mesh has a
- * zero-width vertical sliver; inside a node such a line takes the first non-degenerate triangle found.) NaN outside the
- * node or if a tile is missing.
+ * neighbour shares. NaN outside the
+ * node or if a tile is missing. gridCells must be even (odd vertices morph onto even ones).
  */
 export function nodeHeightAt(node: NodeSel, x: number, z: number, eye: { x: number; y: number; z: number },
-  ranges: number[], gridCells: number, now: number, tile: (ref: TileRef) => Uint16Array | null, eyeLift = 0): number {
+  ranges: number[], gridCells: number, now: number, tile: (ref: TileRef) => Uint16Array | null, eyeLift: number): number {
   const g = gridCells;
+  if (!(g > 0 && g % 2 === 0)) throw new RangeError(`gridCells must be even (got ${g})`);
   const c = node.size / g;
   const u = (x - node.x0) / c;
   const v = (z - node.z0) / c;

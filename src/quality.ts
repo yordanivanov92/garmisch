@@ -7,11 +7,23 @@ export interface QualityPreset {
   /** Shadow map size in texels per side. */
   shadowMap: number;
   /**
-   * Camera distance in metres at which terrain tiles leave full detail (see lodFor). Tuned so that
-   * terrain, shadow pass included, stays within about 40% of the triangle budget in every preset
-   * (60% at farchant, which looks low along the open valley).
+   * Range in metres of the terrain's finest render level (cdlod.ts lodRanges: each coarser level reaches twice as far).
+   * At least MIN_LOD_D0, 5 finest nodes. Tuned with terrainGrid so that the terrain, shadow pass included, stays within
+   * 40% of the triangle budget in every preset, both orientations, all day (tests/unit/terrainBudget.test.ts).
    */
   lodD0: number;
+  /** Grid cells per side of a terrain node. */
+  terrainGrid: 16 | 32 | 48;
+  /**
+   * Render levels drawn (7 or 8 of cdlod.ts's RENDER_LEVELS): the finest is terrainLevels − 1, whose nodes are
+   * 5120 / 2^(terrainLevels − 1) m across. Tuned with lodD0: an eye 2 km above the valley floor is still below the
+   * highest summits, so it asks for this level under it.
+   */
+  terrainLevels: 7 | 8;
+  /** Texture-array layers for terrain tiles: the most tiles resident at once. */
+  terrainLayers: number;
+  /** Texture-array layers for terrain mask tiles (paint; not loaded yet). */
+  maskLayers: number;
   /**
    * Most trees drawn at once; past it the forest thins out evenly. Tuned so that trees, each also
    * drawn into the shadow map, take at most half the triangle budget.
@@ -26,11 +38,14 @@ export interface QualityPreset {
 }
 
 export const QUALITY: Record<Quality, QualityPreset> = {
-  low: { maxPixels: 1_200_000, shadowMap: 1024, lodD0: 1000, treeCap: 5800, treeDistance: 1600, post: false,
+  low: { maxPixels: 1_200_000, shadowMap: 1024, lodD0: 200, terrainGrid: 16, terrainLevels: 7, terrainLayers: 96, maskLayers: 32,
+    treeCap: 5800, treeDistance: 1600, post: false,
     budget: { triangles: 420_000, calls: 70 } },
-  medium: { maxPixels: 2_500_000, shadowMap: 2048, lodD0: 1800, treeCap: 14_500, treeDistance: 2000, post: true,
+  medium: { maxPixels: 2_500_000, shadowMap: 2048, lodD0: 280, terrainGrid: 16, terrainLevels: 8, terrainLayers: 160, maskLayers: 48,
+    treeCap: 14_500, treeDistance: 2000, post: true,
     budget: { triangles: 1_050_000, calls: 105 } },
-  high: { maxPixels: 4_000_000, shadowMap: 4096, lodD0: 2400, treeCap: 29_000, treeDistance: 3000, post: true,
+  high: { maxPixels: 4_000_000, shadowMap: 4096, lodD0: 480, terrainGrid: 16, terrainLevels: 8, terrainLayers: 256, maskLayers: 64,
+    treeCap: 29_000, treeDistance: 3000, post: true,
     budget: { triangles: 2_100_000, calls: 150 } },
 };
 

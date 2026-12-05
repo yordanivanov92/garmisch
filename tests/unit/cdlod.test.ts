@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { tileKey, tileSize, type MapMeta, type TerrainIndex } from '../../src/data/formats';
 import {
-  FADE_SECONDS, NODE0, RENDER_LEVELS, dataLevelFor, lodRanges, nodeHeightAt, renderedHeightAt, selectNodes, vertexMorph,
+  BORN_SETTLED, FADE_SECONDS, NODE0, RENDER_LEVELS, dataLevelFor, lodRanges, nodeHeightAt, renderedHeightAt, selectNodes, vertexMorph,
   type NodeSel, type SelectInput, type Selection, type TileRef,
 } from '../../src/terrain/cdlod';
 import { FIXTURE, fixtureHeight } from '../fixtures/makeFixtures';
@@ -49,12 +49,13 @@ const EYES: Eye[] = (() => {
 })();
 
 function input(eye: Eye, opts: Partial<SelectInput> = {}): SelectInput {
-  return { index, meta, eye, inFrustum: () => true, lodD0: 480, resident: allResident, capacity: 1000, now: 0, still: true,
+  return { index, meta, eye, inFrustum: () => true, lodD0: 200, resident: allResident, capacity: 1000, now: 0, still: true,
     ...opts };
 }
 
-const RANGES = lodRanges(480);
-const GRID = 64;
+// lodD0 200: every range is 5 node sizes of its level, the least lodRanges allows.
+const RANGES = lodRanges(200);
+const GRID = 16;
 const FINEST = NODE0 / 2 ** (RENDER_LEVELS - 1);
 const COLS = index.grid[0].cols * 2 ** (RENDER_LEVELS - 1);
 const ROWS = index.grid[0].rows * 2 ** (RENDER_LEVELS - 1);
@@ -148,8 +149,9 @@ function rankDistance(sel: Selection, eye: Eye, x0: number, z0: number, size: nu
 }
 
 test('lodRanges', () => {
-  expect(lodRanges(480)).toEqual([15360, 7680, 3840, 1920, 960, 480]);
-  expect(() => lodRanges(320)).toThrow(RangeError);
+  expect(lodRanges(480)).toEqual(Array.from({ length: RENDER_LEVELS }, (_, n) => 480 * 2 ** (RENDER_LEVELS - 1 - n)));
+  expect(() => lodRanges(5 * FINEST - 1)).toThrow(RangeError);
+  expect(lodRanges(5 * FINEST)[RENDER_LEVELS - 1]).toBe(5 * FINEST);
 });
 
 test('selection covers the map exactly once', () => {
@@ -170,11 +172,11 @@ test('shared edges match', () => {
   let levelSteps = 0;
   let cornerOnly = 0;
   for (const [i, eye] of EYES.entries()) {
-    for (const opts of [{}, { resident: someResident(i, 0.5) }, { capacity: 12 }, { lodD0: 900 }]) {
+    for (const opts of [{}, { resident: someResident(i, 0.5) }, { capacity: 12 }, { lodD0: 330 }]) {
       const sel = selectNodes(input(eye, opts));
       for (const [a, b] of sharedEdges(sel)) { pairs++; if (a.n !== b.n) levelSteps++; }
       cornerOnly += sel.nodes.filter((n) => n.cornerMorph.some((c) => c > 0) && n.edgeMorph.every((e) => e === 0)).length;
-      expect(worstSeam(sel, eye, 0, lodRanges(opts.lodD0 ?? 480))).toBeLessThanOrEqual(0.001);
+      expect(worstSeam(sel, eye, 0, lodRanges(opts.lodD0 ?? 200))).toBeLessThanOrEqual(0.001);
     }
   }
   expect(pairs).toBeGreaterThan(1000);
@@ -200,18 +202,20 @@ test('the frustum limits refinement, not coverage', () => {
   }
 });
 
-test('no level 5 without level-3 data', () => {
+const LAST = RENDER_LEVELS - 1;
+
+test('no finest level without level-3 data', () => {
   const level3 = new Set(index.tiles.filter((t) => t[0] === 3).map(([, x, z]) => tileKey(x, z)));
   for (const eye of EYES) {
     for (const node of selectNodes(input(eye)).nodes) {
-      if (node.n === 5) expect(level3.has(tileKey(node.data.tx, node.data.tz))).toBe(true);
+      if (dataLevelFor(node.n) === 3) expect(level3.has(tileKey(node.data.tx, node.data.tz))).toBe(true);
     }
   }
-  // Outside the detail area (x, z ∈ [−1280, 1280]) by more than a level-5 range: no level 5.
+  // Outside the detail area (x, z ∈ [−1280, 1280]) by more than a level-5 range: no level-3 data drawn.
   const outside = { x: -2300, y: ground(-2300, -2300) + 50, z: -2300 };
-  expect(selectNodes(input(outside)).nodes.some((n) => n.n === 5)).toBe(false);
+  expect(selectNodes(input(outside)).nodes.some((n) => dataLevelFor(n.n) === 3)).toBe(false);
   const inside = { x: 200, y: ground(200, 100) + 300, z: 100 };
-  expect(selectNodes(input(inside)).nodes.some((n) => n.n === 5)).toBe(true);
+  expect(selectNodes(input(inside)).nodes.some((n) => n.n === LAST)).toBe(true);
 });
 
 /** Flies the eye from 6 km to 300 m towards a point in steps of `step` of the distance; the largest height change
@@ -242,19 +246,20 @@ function flight(lodD0: number, target: { x: number; z: number }, step: number): 
 const TARGETS = [{ x: -600, z: 400 }, { x: 600, z: -400 }, { x: 1500, z: 1500 }];
 
 test('rendered height is continuous', () => {
-  // lodD0 800: the morph runs over the outer 30% of every range, as specified.
+  // lodD0 200 (5 node sizes per range): the morph runs over the outer 30% of every range, as specified. A vertex moves
+  // a share of its cell per step, so the change per step scales with the cell: 16-cell nodes have cells 4 times those
+  // of the 64-cell nodes this bound was set for, and keep it at a quarter of the step.
   for (const target of TARGETS) {
-    const { worst, levels } = flight(800, target, 0.005);
-    expect(levels.has(5) && Math.min(...levels) <= 2).toBe(true);
+    const { worst, levels } = flight(200, target, 0.00125);
+    expect([...levels].some((n) => dataLevelFor(n) === 3) && Math.min(...levels) <= 2).toBe(true);
     expect(worst).toBeLessThanOrEqual(0.25);
   }
-  // lodD0 480: continuity forces a narrower morph band (R/6, see cdlod.ts), so per-step changes are larger, but they
-  // shrink with the step: no jumps.
-  const coarse = flight(480, TARGETS[0], 0.005).worst;
-  const fine = flight(480, TARGETS[0], 0.0025).worst;
-  expect(coarse).toBeLessThanOrEqual(0.5);
+  // The changes shrink with the step: no jumps. (Narrower ranges, which force a narrower morph band, are refused by
+  // lodRanges: their sliver triangles change height too fast near the morph's end.)
+  const coarse = flight(200, TARGETS[0], 0.005).worst;
+  const fine = flight(200, TARGETS[0], 0.0025).worst;
   expect(fine).toBeLessThanOrEqual(0.6 * coarse);
-});
+}, 60_000);
 
 test('new tiles fade in from the parent', () => {
   const eye = { x: 300, y: ground(300, 300) + 100, z: 300 };
@@ -267,11 +272,17 @@ test('new tiles fade in from the parent', () => {
   expect(settled.wanted.map(refKey)).toEqual([refKey(missing)]);
   const arrived = selectNodes(input(eye, { still: false, now: t }), settled);
   const half = selectNodes(input(eye, { still: false, now: t + FADE_SECONDS / 2 }), arrived);
-  const faded = selectNodes(input(eye, { still: false, now: t + FADE_SECONDS }), half);
+  // Each fresh level fades in before the next may split: step the clock a fade at a time until nothing new appears.
+  let fadedAt = t + FADE_SECONDS;
+  let faded = selectNodes(input(eye, { still: false, now: fadedAt }), half);
+  while (faded.nodes.some((n) => n.bornAt > fadedAt - FADE_SECONDS)) {
+    fadedAt += FADE_SECONDS;
+    faded = selectNodes(input(eye, { still: false, now: fadedAt }), faded);
+  }
   const still = selectNodes(input(eye));
   const fresh = arrived.nodes.filter((n) => n.bornAt === t);
   expect(fresh.length).toBeGreaterThan(0);
-  expect(fresh.every((n) => n.n === 5 && refKey(n.data) === refKey(missing))).toBe(true);
+  expect(fresh.every((n) => dataLevelFor(n.n) === 3 && refKey(n.data) === refKey(missing))).toBe(true);
 
   const r = rng(5);
   const x0 = -HALF + missing.tx * tileSize(3);
@@ -280,7 +291,7 @@ test('new tiles fade in from the parent', () => {
   const at = (sel: Selection, now: number) => points.map(([x, z]) => renderedHeightAt(sel, x, z, eye, RANGES, GRID, now, tileOf));
   const hBefore = at(settled, t);
   const hArrived = at(arrived, t);
-  const hFaded = at(faded, t + FADE_SECONDS);
+  const hFaded = at(faded, fadedAt);
   const hStill = at(still, 0);
   for (let k = 0; k < points.length; k++) {
     expect(Math.abs(hArrived[k] - hBefore[k])).toBeLessThanOrEqual(0.001);
@@ -288,11 +299,11 @@ test('new tiles fade in from the parent', () => {
   }
   // The fade actually changes the surface, and no seams open while it runs.
   expect(Math.max(...hStill.map((h, k) => Math.abs(h - hBefore[k])))).toBeGreaterThan(0.1);
-  for (const [sel, now] of [[arrived, t], [half, t + FADE_SECONDS / 2], [faded, t + FADE_SECONDS]] as const) {
+  for (const [sel, now] of [[arrived, t], [half, t + FADE_SECONDS / 2], [faded, fadedAt]] as const) {
     expect(worstSeam(sel, eye, now)).toBeLessThanOrEqual(0.001);
   }
   // Moving the clock alone never moves the surface after the fade.
-  const later = at(selectNodes(input(eye, { still: false, now: t + 5 }), faded), t + 5);
+  const later = at(selectNodes(input(eye, { still: false, now: fadedAt + 5 }), faded), fadedAt + 5);
   for (let k = 0; k < points.length; k++) expect(Math.abs(later[k] - hStill[k])).toBeLessThanOrEqual(0.001);
 });
 
@@ -303,11 +314,11 @@ test('still mode has no fades', () => {
   const jumped = selectNodes(input(near, { still: false, now: 2 }), moving);
   expect(jumped.nodes.some((n) => n.bornAt === 2)).toBe(true);
   // A fresh node splits no further until it has faded in, so a jump refines one level per fade.
-  expect(Math.max(...jumped.nodes.map((n) => n.n))).toBeLessThan(5);
+  expect(Math.max(...jumped.nodes.map((n) => n.n))).toBeLessThan(LAST);
 
   const stillJump = selectNodes(input(near, { still: true, now: 2 }), moving);
-  expect(stillJump.nodes.every((n) => n.bornAt === -Infinity)).toBe(true);
-  expect(Math.max(...stillJump.nodes.map((n) => n.n))).toBe(5);
+  expect(stillJump.nodes.every((n) => n.bornAt === BORN_SETTLED)).toBe(true);
+  expect(Math.max(...stillJump.nodes.map((n) => n.n))).toBe(LAST);
   for (const node of stillJump.nodes) {
     const c = node.x0 + node.size / 2;
     const m1 = vertexMorph(node, c, node.z0, near, RANGES, GRID, 0, stillJump.eyeLift);
@@ -319,7 +330,7 @@ test('still mode has no fades', () => {
 test('bornAt carries over and selection is deterministic', () => {
   const eye = { x: -800, y: ground(-800, 900) + 50, z: 900 };
   const a = selectNodes(input(eye, { still: false, now: 0 }));
-  expect(a.nodes.every((n) => n.bornAt === -Infinity)).toBe(true);
+  expect(a.nodes.every((n) => n.bornAt === BORN_SETTLED)).toBe(true);
   const moved = { ...eye, x: -500 };
   const b1 = selectNodes(input(moved, { still: false, now: 3 }), a);
   const b2 = selectNodes(input(moved, { still: false, now: 3 }), a);
@@ -330,7 +341,7 @@ test('bornAt carries over and selection is deterministic', () => {
   for (const n of b1.nodes) {
     const prev = old.get(key(n));
     if (prev) { expect(n.bornAt).toBe(prev.bornAt); carried++; }
-    else expect(n.bornAt === 3 || n.bornAt === -Infinity).toBe(true);
+    else expect(n.bornAt === 3 || n.bornAt === BORN_SETTLED).toBe(true);
   }
   expect(carried).toBeGreaterThan(0);
   expect(b1.nodes.some((n) => n.bornAt === 3)).toBe(true);

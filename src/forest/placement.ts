@@ -6,7 +6,7 @@
  * terrain tints distant ground from it where trees are not drawn.
  */
 import type { Heightfield } from '../geo/heightfield';
-import { sampleX, sampleZ, TILE_CELLS, type Tile } from '../terrain/tiles';
+import { sampleX, sampleZ, TILE_CELLS, type Tile } from './tiles';
 
 /** Mean tree line in metres; the actual line wanders TREELINE_NOISE_M either side of it. */
 export const TREELINE_M = 1720;

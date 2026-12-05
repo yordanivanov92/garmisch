@@ -53,21 +53,50 @@ export class TileCache<T> {
     return this.entries.has(keyOf(ref));
   }
 
+  /** The resident tiles. */
+  residents(): TileRef[] {
+    return [...this.entries.values()].map((e) => e.ref);
+  }
+
   /** The tile's texture-array layer, or −1 if it is not resident. */
   slotOf(ref: TileRef): number {
     const e = this.entries.get(keyOf(ref));
     return e ? e.slot : -1;
   }
 
-  /** Replaces the wish list; loads nearest-first (in the order given), `concurrency` at a time. */
-  request(refs: TileRef[]): void {
-    this.wish = refs.slice();
-    this.wishKeys = new Set(this.wish.map(keyOf));
+  /**
+   * One frame's call: the tiles in use (not evictable until the next frame) and the wish list, nearest first. The two
+   * are set together before anything loads, so evictions always see this frame's tiles in use.
+   */
+  use(inUse: TileRef[], wanted: TileRef[]): void {
+    this.setRetained(inUse);
+    this.setWish(wanted);
     this.pump();
   }
 
-  /** The tiles in use this frame: not evictable until the next call. */
+  /** Replaces the wish list; loads nearest-first (in the order given), `concurrency` at a time. */
+  request(refs: TileRef[]): void {
+    this.setWish(refs);
+    this.pump();
+  }
+
+  /** The tiles in use this frame: not evictable until the next call. Call it before request(), or use use(). */
   retain(refs: TileRef[]): void {
+    this.setRetained(refs);
+    this.pump();
+  }
+
+  /** Nothing is loading (and, after use() or request(), nothing more can start). */
+  idle(): boolean {
+    return this.loading.size === 0;
+  }
+
+  private setWish(refs: TileRef[]): void {
+    this.wish = refs.slice();
+    this.wishKeys = new Set(this.wish.map(keyOf));
+  }
+
+  private setRetained(refs: TileRef[]): void {
     this.clock++;
     this.retained = new Set();
     for (const r of refs) {
@@ -76,7 +105,6 @@ export class TileCache<T> {
       const e = this.entries.get(k);
       if (e) e.used = this.clock;
     }
-    this.pump();
   }
 
   onLoaded(cb: (ref: TileRef, value: T, slot: number) => void): void {
