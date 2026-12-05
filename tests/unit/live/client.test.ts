@@ -80,9 +80,10 @@ function checkWeather(s: WeatherState | null): void {
   if (s === null) return;
   if (!(s.validAt instanceof Date) || Number.isNaN(s.validAt.getTime())) throw new TypeError('validAt');
   for (const c of s.cells) {
-    if (!(Number.isFinite(c.precipMmH) && c.precipMmH >= 0)) throw new TypeError(`precipMmH ${c.precipMmH}`);
-    if (!isFraction(c.snowFraction) || !isFraction(c.cloudCover)) throw new TypeError('fraction');
+    if (c.precipMmH !== null && !(Number.isFinite(c.precipMmH) && c.precipMmH >= 0)) throw new TypeError(`precipMmH ${c.precipMmH}`);
+    for (const f of [c.snowFraction, c.cloudCover]) if (f !== null && !isFraction(f)) throw new TypeError('fraction');
     if (c.cloudBaseM !== null && !Number.isFinite(c.cloudBaseM)) throw new TypeError('cloudBaseM');
+    if (c.precipMmH === null && c.snowFraction === null && c.cloudCover === null && c.cloudBaseM === null) throw new TypeError('a cell with nothing known');
   }
   if (!isFraction(s.haze) || !isFraction(s.sunScale)) throw new TypeError('haze or sunScale');
 }
@@ -340,11 +341,11 @@ describe('live client', () => {
     expect(w.validAt.getTime()).toBe(now);
     expect(w.approximate).toBe(true);
     expect(w.clouds).toEqual([]);
-    // the squares the data covers, in the hook's order; outside the radar, and with no mean height: left out (unknown)
-    expect(w.cells.map((c) => [c.eKm, c.nKm])).toEqual([[WET.eKm, WET.nKm], [DRY.eKm, DRY.nKm], [WET.eKm, WET.nKm + 3]]);
     expect(cellOf(w, WET).precipMmH).toBeGreaterThan(1);
-    expect(cellOf(w, DRY).precipMmH).toBe(0);
+    expect(cellOf(w, DRY).precipMmH).toBe(0);                      // the radar covers it and saw nothing: dry
+    expect(cellOf(w, WET).snowFraction).not.toBeNull();
     expect(cellOf(w, WET).cloudCover).toBe(0);                     // clear until 3 hours on
+    expect(cellOf(w, WET).cloudBaseM).toBeNull();
 
     // an hour ahead: the radar's nowcast, which the sampler flags as forecast
     h.client.setTime(now + HOUR);
@@ -352,37 +353,88 @@ describe('live client', () => {
     w = lastOf(h.calls.weather)!;
     expect(w.validAt.getTime()).toBe(now + HOUR);
     expect(cellOf(w, WET).precipMmH).toBeGreaterThan(1);
+    expect(cellOf(w, DRY).precipMmH).toBe(0);
     const snap = h.client.snapshot()!;
     expect(h.client.sampler().precipAt(snap, RAIN.x, RAIN.z, now + HOUR)).toMatchObject({ available: true, forecast: true });
 
-    // five hours ahead: beyond the radar, so precipitation is not known anywhere: every square is left out (not
-    // sent as dry); the clouds of the forecast rows are in the sampler
+    // five hours ahead: beyond the radar, so precipitation is unknown (null, not dry); the cloud comes from the
+    // stations' forecast rows
     h.client.setTime(now + 5 * HOUR);
     await h.advance(SECOND);                                        // the time stays where it was put
     w = lastOf(h.calls.weather)!;
     expect(w.validAt.getTime()).toBe(now + 5 * HOUR);
-    expect(w.cells).toEqual([]);
     expect(h.client.sampler().precipAt(h.client.snapshot()!, RAIN.x, RAIN.z, now + 5 * HOUR).available).toBe(false);
-    const ahead = h.client.sampler().cloudsAt(h.client.snapshot()!, now + 5 * HOUR);
-    expect(ahead.amountSource).toBe('forecast');
-    expect(ahead.count).toBeGreaterThan(0);
-    // with precipitation switched off, the forecast clouds in the squares (height known; the radar's box does not matter)
-    h.settings.precipitation = false;
-    await h.advance(SECOND);
-    w = lastOf(h.calls.weather)!;
-    expect(w.cells.map((c) => [c.eKm, c.nKm])).toEqual([[WET.eKm, WET.nKm], [DRY.eKm, DRY.nKm], [WET.eKm, WET.nKm + 3], [OUTSIDE.eKm, OUTSIDE.nKm]]);
-    expect(cellOf(w, WET).cloudCover).toBeGreaterThan(0.5);
-    expect(cellOf(w, WET).cloudBaseM).not.toBeNull();
-    expect(w.cells.every((c) => c.precipMmH === 0)).toBe(true);
-    // beyond the stations' rows (28 hours on) the cloud is not known: left out, not sent as clear
-    h.client.setTime(now + 30 * HOUR);
-    expect(lastOf(h.calls.weather)!.cells).toEqual([]);
-    h.settings.precipitation = true;
+    expect(h.client.sampler().cloudsAt(h.client.snapshot()!, now + 5 * HOUR).amountSource).toBe('forecast');
+    for (const sq of [WET, DRY]) {
+      expect(cellOf(w, sq)).toMatchObject({ precipMmH: null, snowFraction: null });
+      expect(cellOf(w, sq).cloudCover).toBeGreaterThan(0.5);
+      expect(cellOf(w, sq).cloudBaseM).not.toBeNull();
+    }
 
     // back to the clock
     h.client.setTime(null);
     expect(h.client.time()).toBe(h.clock.t);
     expect(lastOf(h.calls.weather)!.validAt.getTime()).toBe(h.clock.t);
+    h.client.dispose();
+  });
+
+  test('unknown parts are null, never 0: outside the radar, no mean height, beyond the stations\' rows', async () => {
+    const h = harness();
+    await h.start();
+    await h.advance(SECOND);
+    const now = h.client.time();
+    const at = (sq: { eKm: number; nKm: number }) => cellOf(lastOf(h.calls.weather)!, sq);
+    const squares = () => lastOf(h.calls.weather)!.cells.map((c) => [c.eKm, c.nKm]);
+    // every part known somewhere: all five squares are sent
+    expect(squares()).toEqual([[WET.eKm, WET.nKm], [DRY.eKm, DRY.nKm], [WET.eKm, WET.nKm + 3], [OUTSIDE.eKm, OUTSIDE.nKm], [NO_HEIGHT.eKm, NO_HEIGHT.nKm]]);
+
+    // 1. outside the radar's answer: no precipitation known, the cloud still is
+    expect(at(OUTSIDE)).toEqual({ eKm: OUTSIDE.eKm, nKm: OUTSIDE.nKm, precipMmH: null, snowFraction: null, cloudCover: 0, cloudBaseM: null });
+    // ... and beyond its frames, nowhere
+    h.client.setTime(now + 5 * HOUR);
+    for (const c of lastOf(h.calls.weather)!.cells) expect([c.precipMmH, c.snowFraction]).toEqual([null, null]);
+
+    // 2. no mean height: the rate is known, rain or snow and the layers above it are not
+    h.client.setTime(null);
+    expect(at(NO_HEIGHT).precipMmH).toBeGreaterThanOrEqual(0);
+    expect(at(NO_HEIGHT)).toMatchObject({ snowFraction: null, cloudCover: null, cloudBaseM: null });
+    // ... and with nothing else known there (beyond the radar), the square is left out
+    h.client.setTime(now + 5 * HOUR);
+    expect(squares()).toEqual([[WET.eKm, WET.nKm], [DRY.eKm, DRY.nKm], [WET.eKm, WET.nKm + 3], [OUTSIDE.eKm, OUTSIDE.nKm]]);
+
+    // 3. beyond the stations' rows (28 hours on): the sampler holds the last hour, the hook says unknown; with the
+    //    radar's frames long past too, nothing is known in any square
+    h.client.setTime(now + 30 * HOUR);
+    expect(h.client.sampler().cloudsAt(h.client.snapshot()!, now + 30 * HOUR).available).toBe(true);
+    const far = lastOf(h.calls.weather)!;
+    expect(far).not.toBeNull();
+    expect(far.cells).toEqual([]);
+    h.client.dispose();
+  });
+
+  test('a switched-off part is null, not 0', async () => {
+    const h = harness();
+    await h.start();
+    await h.advance(SECOND);
+    h.settings.precipitation = false;
+    await h.advance(SECOND);
+    let w = lastOf(h.calls.weather)!;
+    for (const c of w.cells) {
+      expect([c.precipMmH, c.snowFraction]).toEqual([null, null]);
+      expect(c.cloudCover).not.toBeNull();
+    }
+    // the square whose only known part was its rate: left out
+    expect(w.cells.map((c) => [c.eKm, c.nKm])).toEqual([[WET.eKm, WET.nKm], [DRY.eKm, DRY.nKm], [WET.eKm, WET.nKm + 3], [OUTSIDE.eKm, OUTSIDE.nKm]]);
+
+    h.settings.precipitation = true;
+    h.settings.clouds = false;
+    await h.advance(SECOND);
+    w = lastOf(h.calls.weather)!;
+    for (const c of w.cells) expect([c.cloudCover, c.cloudBaseM]).toEqual([null, null]);
+    expect(cellOf(w, WET).precipMmH).toBeGreaterThan(1);
+    expect(cellOf(w, DRY).precipMmH).toBe(0);
+    // the square whose only known part was its cloud: left out
+    expect(w.cells.map((c) => [c.eKm, c.nKm])).toEqual([[WET.eKm, WET.nKm], [DRY.eKm, DRY.nKm], [WET.eKm, WET.nKm + 3], [NO_HEIGHT.eKm, NO_HEIGHT.nKm]]);
     h.client.dispose();
   });
 
@@ -474,7 +526,7 @@ describe('live client rulings', () => {
     expect(h.ids(from).sort()).toEqual(['cloud-base', 'weather-summit', 'weather-valley']);
     await h.advance(SECOND);
     expect(lastOf(h.calls.weather)).not.toBeNull();
-    expect(lastOf(h.calls.weather)!.cells.every((c) => c.precipMmH === 0)).toBe(true);   // precipitation still off
+    expect(lastOf(h.calls.weather)!.cells.every((c) => c.precipMmH === null && c.cloudCover !== null)).toBe(true);   // precipitation still off
     h.client.dispose();
 
     expect([...neededSources(LIVE_DEFAULTS)].sort()).toEqual(['cloud-base', 'facilities', 'parking', 'radar', 'weather-summit', 'weather-valley']);

@@ -47,7 +47,7 @@ import type { FromWorker, LiveResult, ToWorker } from './worker';
 // copies are replaced by imports from there; the real Overlays is assignable to LiveHooks.
 
 export interface WeatherCell { eKm: number; nKm: number;   // the UTM kilometre square [eKm·1000, +1000) × [nKm·1000, +1000), EPSG:25832
-  precipMmH: number; snowFraction: number; cloudCover: number; cloudBaseM: number | null }   // fractions 0..1
+  precipMmH: number | null; snowFraction: number | null; cloudCover: number | null; cloudBaseM: number | null }   // fractions 0..1; null = unknown (never read as dry or clear); a square missing from `cells` is unknown in every part
 export interface CloudVolume { x: number; z: number; baseY: number; topY: number; radiusM: number; density: number }   // world metres; density 0..1
 export interface WeatherState { validAt: Date; cells: WeatherCell[]; clouds: CloudVolume[];
   haze: number;          // 0..1, scales the fog density from 1× to 4×
@@ -61,7 +61,8 @@ export type CarParkStatus = 'free' | 'occupied' | 'unknown';
 
 // ==================================================================================================== end of copies
 
-/** What the client calls of the map's overlays. A square missing from `cells` is unknown, not dry. */
+/** What the client calls of the map's overlays. A part of a weather square that is null is unknown, never dry or
+ *  clear; a square missing from `cells` is unknown in every part. */
 export interface LiveHooks {
   weather: { set(state: WeatherState | null): void };
   busyness: { set(b: Busyness | null): void };
@@ -375,59 +376,60 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
   };
 
   /**
-   * The weather at `t` (engine's clock) in every square for which the data says something at `t`; a square it does not
-   * is left out (unknown, not dry and not clear). A switched-on part decides:
-   *   - precipitation: the radar's rate at the square's centre (0 only where the radar covers it and saw nothing),
-   *     rain or snow by the wet-bulb temperature at its mean height (the stations' rows lapsed, as the snow model does).
-   *     Left out: outside the radar's box or its frames (never extrapolated), or no temperature or mean height.
-   *   - clouds: the cloud layers above its mean height (cover summed as the layers add in density, base the lowest).
-   *     Left out: `t` beyond the stations' rows (the sampler would hold the last hour), or no mean height.
-   * A square is sent only when every switched-on part is known there: the cell has no field for "unknown", so a part
-   * that is not known cannot be sent beside one that is. A switched-off part is sent as nothing (no rate, no cloud).
-   * Null while the sky is not shown (a station's report gone): without the stations rain cannot be told from snow.
+   * The weather at `t` (engine's clock) in each square, part by part. A part is a number only where the data says
+   * something at `t`, else null (unknown: never dry, never clear); a switched-off part is null too ("off" is not
+   * "clear"). A square with every part null is left out.
+   *   - precipMmH: the radar's rate at the square's centre (0 where the radar covers it and saw nothing). Null outside
+   *     the radar's box or beyond its frames (never extrapolated).
+   *   - snowFraction: rain or snow by the wet-bulb temperature at the square's mean height (the stations' rows lapsed,
+   *     as the snow model does). Null where precipMmH is null, or with no mean height or no temperature at `t`.
+   *   - cloudCover, cloudBaseM: the cloud layers above the square's mean height (cover summed as the layers add in
+   *     density, base the lowest; no base where the cover is 0). Null beyond the stations' rows (the sampler would hold
+   *     the edge hour) and with no mean height (which layers are above it cannot be decided).
+   * Null while no part of any square is known and the stations' report is gone.
    * Light and fog stay neutral (haze 0, sunScale 1), and there are no cloud volumes: the sky layer draws those from the
    * sampler.
    */
   const weather = (settings: LiveSettings, s: LiveSnapshot, t: number): WeatherState | null => {
+    if (!isValidTime(t)) return null;
     const inp = s.skyInputs;
-    if (!inp || !isValidTime(t)) return null;
     const air = (rows: SkyRow[]): { tempC: number; rh: number } => {
       const tempC = rowValueAt(rows, 'temperature', t);
       const rh = rowValueAt(rows, 'relative_humidity', t);
       return { tempC, rh: Number.isFinite(rh) ? clamp01(rh / 100) : rhFromDewPoint(tempC, rowValueAt(rows, 'dew_point', t)) };
     };
-    const v = air(inp.valley), u = air(inp.summit);
-    const span = rowsSpan(inp);
-    const clouds = settings.clouds && t >= span.fromMs && t <= span.toMs ? hookSampler.cloudsAt(s, t) : null;
+    const v = inp ? air(inp.valley) : { tempC: NaN, rh: NaN }, u = inp ? air(inp.summit) : { tempC: NaN, rh: NaN };
+    const span = inp ? rowsSpan(inp) : null;
+    const sky = settings.clouds && span && t >= span.fromMs && t <= span.toMs ? hookSampler.cloudsAt(s, t) : null;
+    const clouds = sky && sky.available ? sky : null;
     const cells: WeatherCell[] = [];
-    const out: WeatherState = { validAt: new Date(t), cells, clouds: [], haze: 0, sunScale: 1, approximate: true };
-    if (settings.clouds && !(clouds && clouds.available)) return out;          // no square's cloud is known
     for (const q of getSquares()) {
       const h = q.heightM;
-      if (!Number.isFinite(h)) continue;
-      const wb = wetBulbAt(lapse(v.tempC, u.tempC, h), lapse(v.rh, u.rh, h), h);
-      let rate = 0;
+      let precipMmH: number | null = null, snowFraction: number | null = null;
       if (settings.precipitation) {
         const p = hookSampler.precipAt(s, q.x, q.z, t);
-        if (!p.available || !Number.isFinite(wb) || !Number.isFinite(p.rateMmH)) continue;
-        rate = Math.max(0, p.rateMmH);
+        if (p.available && Number.isFinite(p.rateMmH)) {
+          precipMmH = Math.max(0, p.rateMmH);
+          const wb = Number.isFinite(h) ? wetBulbAt(lapse(v.tempC, u.tempC, h), lapse(v.rh, u.rh, h), h) : NaN;
+          if (Number.isFinite(wb)) snowFraction = clamp01(precipKind(1, wb).snow);
+        }
       }
-      let cover = 0;
-      let base: number | null = null;
-      if (clouds) {
+      let cloudCover: number | null = null, cloudBaseM: number | null = null;
+      if (clouds && Number.isFinite(h)) {
+        let cover = 0;
         for (let k = 0; k < clouds.count; k++) {
           const l = clouds.layers[k];
           if (!(l.cover > 0) || !(l.topM > h)) continue;
           cover += l.cover;
-          if (Number.isFinite(l.baseM)) base = base === null ? l.baseM : Math.min(base, l.baseM);
+          if (Number.isFinite(l.baseM)) cloudBaseM = cloudBaseM === null ? l.baseM : Math.min(cloudBaseM, l.baseM);
         }
+        cloudCover = clamp01(cover);
       }
-      cells.push({
-        eKm: q.eKm, nKm: q.nKm, precipMmH: rate, snowFraction: Number.isFinite(wb) ? clamp01(precipKind(1, wb).snow) : 0,
-        cloudCover: clamp01(cover), cloudBaseM: base,
-      });
+      if (precipMmH === null && snowFraction === null && cloudCover === null && cloudBaseM === null) continue;
+      cells.push({ eKm: q.eKm, nKm: q.nKm, precipMmH, snowFraction, cloudCover, cloudBaseM });
     }
-    return out;
+    if (!inp && cells.length === 0) return null;
+    return { validAt: new Date(t), cells, clouds: [], haze: 0, sunScale: 1, approximate: true };
   };
 
   /**
