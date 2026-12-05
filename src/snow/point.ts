@@ -5,7 +5,8 @@
  * The order of operations within an hour is fixed, because the result depends on it:
  *   1. precipitation and its phase (snow share from the wet-bulb); the forest holds back part of the snowfall;
  *   2. the snowfall is added: densities combine so that depths add, and the albedo is renewed;
- *   3. settling: the density moves towards its target (higher in an hour with melt, higher still when groomed);
+ *   3. settling (settledDensity): fast for fresh, light, warm or wet snow, slow for old, dense, cold snow; groomed
+ *      snow is packed towards P.pisteRho;
  *   4. albedo ageing (slow in the cold, towards the old-snow albedo in the warm);
  *   5. melt from the air temperature and the light the snow absorbs (none with the air at or below 0 °C);
  *   6. off piste, steep ground sheds what is above its depth cap; a trace under SWE_TRACE_MM left over is removed.
@@ -21,9 +22,10 @@ export interface Cell { swe: number; rho: number; albedo: number }
  * The hour's weather at the cell: air temperature and wet-bulb (°C, the wet-bulb at the cell's own pressure, see
  * wetBulbAt), precipitation in the hour (mm, already scaled to the cell's height) and the light reaching the cell in the
  * open (W/m², before any forest; only read with the air above 0 °C). `rhoNew`, if given, is newSnowDensity(t) taken
- * from a table (the grid runner's), sparing an exp per cell.
+ * from a table (the grid runner's), sparing an exp per cell; `coldFresh` and `coldLoad` likewise settleColdFresh(t)
+ * and settleColdLoad(t).
  */
-export interface HourAt { t: number; tw: number; precip: number; light: number; rhoNew?: number }
+export interface HourAt { t: number; tw: number; precip: number; light: number; rhoNew?: number; coldFresh?: number; coldLoad?: number }
 /** Where the cell is: forest share (0..1), slope (radians), and whether it is a groomed piste. */
 export interface Site { forest: number; slope: number; groomed: boolean }
 /** What crossed the cell's boundary in the hour (mm SWE): swe after = swe before + snowfall − melt − shed. */
@@ -39,7 +41,7 @@ export const depthM = (c: Cell): number => c.swe / c.rho;
 export const SWE_TRACE_MM = 0.01;
 
 const DEG = Math.PI / 180;
-const SETTLE = 1 - Math.exp(-1 / P.settleTauH);
+const SETTLE_WET = 1 - Math.exp(-1 / P.settleWetTauH);
 const SETTLE_PISTE = 1 - Math.exp(-1 / P.pisteSettleTauH);
 const WARM_AGEING = Math.exp(-P.albedoWarmRatePerH);
 const STEEP_FROM = P.steepFromDeg * DEG;
@@ -50,6 +52,50 @@ export function snowShare(tw: number): number {
   if (tw <= P.snowAllTw) return 1;
   if (tw >= P.rainAllTw) return 0;
   return (P.rainAllTw - tw) / (P.rainAllTw - P.snowAllTw);
+}
+
+const G = 9.81;
+/** r_load per mm of SWE at 0 °C, before the density's viscosity factor: 3600 s · g · (SWE / 2) / η0. */
+const LOAD_PER_MM = (3600 * G * 0.5) / P.settleViscosity;
+/** exp(−P.settleFreshPerRho·max(0, ρ − P.settleFreshRho)) and exp(−P.settleViscPerRho·ρ), per kg/m³ from 0 to P.settleRhoMax. */
+const RHO_TABLE_N = Math.ceil(P.settleRhoMax) + 2;
+const FRESH_BY_RHO = new Float64Array(RHO_TABLE_N);
+const VISC_BY_RHO = new Float64Array(RHO_TABLE_N);
+for (let r = 0; r < RHO_TABLE_N; r++) {
+  FRESH_BY_RHO[r] = Math.exp(-P.settleFreshPerRho * Math.max(0, r - P.settleFreshRho));
+  VISC_BY_RHO[r] = Math.exp(-P.settleViscPerRho * r);
+}
+
+/** exp(P.settleFreshColdPerK·min(t, 0)): how much colder snow's fresh settling is slowed. */
+export const settleColdFresh = (t: number): number => Math.exp(P.settleFreshColdPerK * Math.min(0, t));
+/** exp(P.settleViscColdPerK·min(t, 0)): how much colder snow's compaction under load is slowed. */
+export const settleColdLoad = (t: number): number => Math.exp(P.settleViscColdPerK * Math.min(0, t));
+
+/**
+ * Density (kg/m³) after one hour of settling of natural snow of density `rho` and SWE `swe` (mm) at air temperature
+ * `t` (°C, the snow taken at min(t, 0)), the form of Anderson (1976) as in SNTHERM. Dry: ρ·exp(r_fresh + r_load) (as
+ * a second-order step: r stays below a few per cent an hour), with r_fresh = P.settleFreshPerH ·
+ * exp(P.settleFreshColdPerK·t) · exp(−P.settleFreshPerRho·max(0, ρ − P.settleFreshRho)) — fresh snow losing its
+ * structure, fast only while light and warm — and r_load = 3600·g·(SWE/2) / (P.settleViscosity ·
+ * exp(−P.settleViscColdPerK·t + P.settleViscPerRho·ρ)) — the pack's own weight on a viscosity that grows with cold and
+ * density; at most P.settleRhoMax. With the air above 0 °C (melt, wet snow) also at least the step towards
+ * P.settleRhoMelt with time constant P.settleWetTauH. Never lower than `rho`. `coldFresh` and `coldLoad` are
+ * settleColdFresh(t) and settleColdLoad(t), which the grid runner takes from its per-hour tables.
+ */
+export function settledDensity(rho: number, swe: number, t: number, coldFresh = settleColdFresh(t), coldLoad = settleColdLoad(t)):
+  number {
+  let out = rho;
+  if (rho < P.settleRhoMax) {
+    const q = Math.max(0, rho);
+    const i = Math.floor(q);
+    const fr = q - i;
+    const fresh = FRESH_BY_RHO[i] + (FRESH_BY_RHO[i + 1] - FRESH_BY_RHO[i]) * fr;
+    const visc = VISC_BY_RHO[i] + (VISC_BY_RHO[i + 1] - VISC_BY_RHO[i]) * fr;
+    const r = P.settleFreshPerH * coldFresh * fresh + LOAD_PER_MM * swe * coldLoad * visc;
+    out = Math.min(P.settleRhoMax, rho * (1 + r * (1 + 0.5 * r)));
+  }
+  if (t > 0 && rho < P.settleRhoMelt) out = Math.max(out, rho + (P.settleRhoMelt - rho) * SETTLE_WET);
+  return Math.max(rho, out);
 }
 
 /** Density (kg/m³) of snow falling at air temperature t (°C), Hedstrom & Pomeroy (1998). */
@@ -140,8 +186,11 @@ export function stepCell(c: Cell, w: HourAt, s: Site, out: Cell): Flux {
   let shed = 0;
   if (swe > 0) {
     // 3. Settling. Snow does not loosen: a density above the target stays.
-    const target = s.groomed ? P.pisteRho : t > 0 ? P.settleRhoMelt : P.settleRho;
-    if (rho < target) rho += (target - rho) * (s.groomed ? SETTLE_PISTE : SETTLE);
+    if (s.groomed) {
+      if (rho < P.pisteRho) rho += (P.pisteRho - rho) * SETTLE_PISTE;
+    } else {
+      rho = settledDensity(rho, swe, t, w.coldFresh ?? settleColdFresh(t), w.coldLoad ?? settleColdLoad(t));
+    }
 
     // 4. Albedo ageing.
     albedo = t < 0 ? Math.max(P.albedoMin, albedo - P.albedoColdLossPerH) : P.albedoMin + (albedo - P.albedoMin) * WARM_AGEING;

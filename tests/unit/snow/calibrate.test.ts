@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { CORRECT, applyCorrection, correctionAt, correctionFor, type Correction } from '../../../src/snow/calibrate';
+import { applyCorrection, correctionAt, correctionFor, type Correction } from '../../../src/snow/calibrate';
 import { SECTORS, flatPoint, type SnowGrid } from '../../../src/snow/grid';
 import { advance, newState, type SnowState } from '../../../src/snow/model';
 import { STATIONS, type Reading } from '../../../src/snow/observations';
@@ -49,31 +49,31 @@ function expectSane(s: SnowState): void {
 }
 
 test('factor and addition by altitude', () => {
-  // Model 100 mm at 719 m and 1008 m (depth 0.40 m each); readings 20 cm and 60 cm.
-  const c = correctionFor([reading('01550', 20, 1), reading('01734', 60, 2)],
-    model({ '01550': [100, 0.4], '01734': [100, 0.4] }), T) as Correction;
+  // Model 100 mm at 719 m and 1800 m (depth 0.40 m each); readings 20 cm and 60 cm.
+  const c = correctionFor([reading('01550', 20, 1), reading('Z917_', 60, 2)],
+    model({ '01550': [100, 0.4], Z917_: [100, 0.4] }), T) as Correction;
   expect(c.at).toBe(T);
-  expect(c.points.map((p) => [p.station, p.elev, p.addMm])).toEqual([['01550', 719, 0], ['01734', 1008, 0]]);
+  expect(c.points.map((p) => [p.station, p.elev, p.addMm])).toEqual([['01550', 719, 0], ['Z917_', 1800, 0]]);
   expect(c.points[0].factor).toBeCloseTo(0.5, 12);
   expect(c.points[1].factor).toBeCloseTo(1.5, 12);
   expect(correctionAt(c, 719).factor).toBeCloseTo(0.5, 12);
-  expect(correctionAt(c, 1008).factor).toBeCloseTo(1.5, 12);
-  expect(correctionAt(c, 863.5).factor).toBeCloseTo(1.0, 12);
-  // Beyond the stations the correction fades to none over CORRECT.fadeM (the plan holds it: see correctionAt).
-  expect(CORRECT.fadeM).toBe(500);
+  expect(correctionAt(c, 1800).factor).toBeCloseTo(1.5, 12);
+  expect(correctionAt(c, 1259.5).factor).toBeCloseTo(1.0, 12);
+  // Beyond the stations the correction fades to none over P.correctFadeM (the plan holds it: see correctionAt).
+  expect(P.correctFadeM).toBe(500);
   expect(correctionAt(c, 500).factor).toBeCloseTo(1 - 0.5 * (1 - 219 / 500), 6);
-  expect(correctionAt(c, 1258).factor).toBeCloseTo(1.25, 6);
-  expect(correctionAt(c, 1508)).toEqual({ factor: 1, addMm: 0 });
-  expect(correctionAt(c, 2500)).toEqual({ factor: 1, addMm: 0 });
+  expect(correctionAt(c, 2050).factor).toBeCloseTo(1.25, 6);
+  expect(correctionAt(c, 2300)).toEqual({ factor: 1, addMm: 0 });
+  expect(correctionAt(c, 3000)).toEqual({ factor: 1, addMm: 0 });
   // Continuous in height: no step anywhere.
   for (let e = 0; e < 3500; e += 1) {
     const a = correctionAt(c, e);
     const b = correctionAt(c, e + 1);
     expect(Math.abs(b.factor - a.factor)).toBeLessThan(0.005);
   }
-  // The factor is clamped at CORRECT.factorMax.
+  // The factor is clamped at P.correctFactorMax.
   const big = correctionFor([reading('01550', 300)], model({ '01550': [100, 0.4] }), T) as Correction;
-  expect(big.points[0].factor).toBe(CORRECT.factorMax);
+  expect(big.points[0].factor).toBe(P.correctFactorMax);
 });
 
 test('zero and missing readings', () => {
@@ -87,16 +87,17 @@ test('zero and missing readings', () => {
   expectSane(s);
 
   // Model 0 with reading 30 cm: 75 mm added.
-  const add = correctionFor([reading('01734', 30)], model({ '01734': [0, 0] }), T) as Correction;
+  const add = correctionFor([reading('Z917_', 30)], model({ Z917_: [0, 0] }), T) as Correction;
   expect(add.points[0]).toMatchObject({ factor: 1, addMm: 75 });
   // Both (almost) 0: nothing to correct.
   expect(correctionFor([reading('01550', 0)], model({ '01550': [0, 0] }), T)).toBeNull();
   expect(correctionFor([reading('01550', 4)], model({ '01550': [10, 0.05] }), T)).toBeNull();
   // ... but that station still keeps another station's addition from reaching its own height.
-  const both = correctionFor([reading('01550', 0), reading('01734', 30)], model({ '01550': [0, 0], '01734': [0, 0] }), T) as Correction;
+  const both = correctionFor([reading('01550', 0), reading('Z917_', 30)], model({ '01550': [0, 0], Z917_: [0, 0] }), T) as Correction;
   expect(correctionAt(both, 719)).toEqual({ factor: 1, addMm: 0 });
   expect(correctionAt(both, 600)).toEqual({ factor: 1, addMm: 0 });
-  expect(correctionAt(both, 1008).addMm).toBeCloseTo(75, 9);
+  expect(correctionAt(both, 1259.5).addMm).toBeCloseTo(37.5, 9);
+  expect(correctionAt(both, 1800).addMm).toBeCloseTo(75, 9);
 
   // Too old (daily > 30 h, hourly > 3 h), in the future, no model point, or no readings at all: no correction.
   expect(correctionFor([reading('01550', 30, 5 * 24)], model({ '01550': [100, 0.4] }), T)).toBeNull();
@@ -107,6 +108,7 @@ test('zero and missing readings', () => {
   expect(correctionFor([reading('01550', 30, -1)], model({ '01550': [100, 0.4] }), T)).toBeNull();
   expect(correctionFor([reading('01550', 30)], model({}), T)).toBeNull();
   expect(correctionFor([reading('02759', 30)], model({ '02759': [100, 0.4] }), T)).toBeNull();   // a check station
+  expect(correctionFor([reading('01734', 30)], model({ '01734': [100, 0.4] }), T)).toBeNull();   // Eibsee: check only
   expect(correctionFor([], model({ '01550': [100, 0.4] }), T)).toBeNull();
   // Only the newest reading of a station counts, even when it says nothing is to be done.
   expect(correctionFor([reading('01550', 30, 10), reading('01550', 20, 1)], model({ '01550': [100, 0.4] }), T)?.points[0].factor)
@@ -121,33 +123,35 @@ test('two stations at one height give one point, the newer', () => {
 });
 
 test('correction is applied once and station points follow', () => {
+  // 4 December 06 UTC: the hourly stations (Garmisch, Osterfelderkopf, Zugspitzplatt) and Garmisch's daily reading of
+  // the day before are fresh; Grainau-Eibsee, a check station, takes no part.
   const season = recordedSeason();
-  const ids = ['01550', '01734', '02759'];
+  const at = Date.parse('2026-12-04T06:00:00Z');
+  const ids = ['01550', '01734', '10963', 'Z917_', 'Z914_'];
   const points = new Map(ids.map((id) => {
     const g = flatPoint(STATIONS[id].elev);
     const s = newState(g, season.start);
-    advance(g, season.forcing, s, Date.parse('2026-11-30T06:00:00Z'));
+    advance(g, season.forcing, s, at);
     return [id, { g, s }];
   }));
-  const at = Date.parse('2026-11-30T06:00:00Z');
   const cellOf = (id: string): Cell | null => {
     const p = points.get(id);
     return p ? { swe: p.s.swe[0], rho: p.s.rho[0], albedo: p.s.albedo[0] } : null;
   };
   const c = correctionFor(season.readings, cellOf, at) as Correction;
-  expect(c.points.map((p) => p.station)).toEqual(['01550', '01734']);
+  expect(c.points.map((p) => p.station)).toEqual(['10963', 'Z917_', 'Z914_']);
   for (const p of points.values()) applyCorrection(p.g, p.s, c);
-  for (const id of ['01550', '01734']) {
-    const measured = season.readings.find((r) => r.station === id && r.at === at)?.depthCm as number;
+  for (const [id, by] of [['10963', '10963'], ['01550', '10963'], ['Z917_', 'Z917_'], ['Z914_', 'Z914_']]) {
+    const measured = season.readings.find((r) => r.station === by && r.at === at)?.depthCm as number;
     const s = points.get(id)?.s as SnowState;
-    expect(Math.abs((s.swe[0] / s.rho[0]) * 100 - measured)).toBeLessThanOrEqual(1);
+    expect(Math.abs((s.swe[0] / s.rho[0]) * 100 - measured), id).toBeLessThanOrEqual(1);
   }
 
   // Thin model snow: added up to the reading, or scaled down to it where the thin snow is deeper (fresh, light).
   for (const [swe, depth, measured] of [[10, 0.04, 12], [15, 0.3, 8], [0, 0, 6]]) {
-    const g = flatPoint(1008);
+    const g = flatPoint(719);
     const s = stateWith(g, swe, swe > 0 ? swe / depth : P.rhoEmpty);
-    applyCorrection(g, s, correctionFor([reading('01734', measured)], model({ '01734': [swe, depth] }), T) as Correction);
+    applyCorrection(g, s, correctionFor([reading('01550', measured)], model({ '01550': [swe, depth] }), T) as Correction);
     expect((s.swe[0] / s.rho[0]) * 100).toBeCloseTo(measured, 6);
     expectSane(s);
   }
@@ -164,9 +168,9 @@ test('the corrected map stays sane', () => {
     g.piste[i + 3] = 1;
   }
   const corrections: Correction[] = [
-    correctionFor([reading('01550', 5), reading('01734', 60)], model({ '01550': [40, 0.2], '01734': [100, 0.4] }), T) as Correction,
-    correctionFor([reading('01550', 0), reading('01734', 30)], model({ '01550': [60, 0.2], '01734': [0, 0] }), T) as Correction,
-    correctionFor([reading('01734', 40), reading('Z914_', 20, 1)], model({ '01734': [5, 0.02], Z914_: [300, 1] }), T) as Correction,
+    correctionFor([reading('01550', 5), reading('Z917_', 60)], model({ '01550': [40, 0.2], Z917_: [100, 0.4] }), T) as Correction,
+    correctionFor([reading('01550', 0), reading('Z917_', 30)], model({ '01550': [60, 0.2], Z917_: [0, 0] }), T) as Correction,
+    correctionFor([reading('Z917_', 40), reading('Z914_', 20, 1)], model({ Z917_: [5, 0.02], Z914_: [300, 1] }), T) as Correction,
   ];
   for (const c of corrections) {
     const s = stateWith(g, 60, 250, 120, 450);
@@ -175,8 +179,8 @@ test('the corrected map stays sane', () => {
     applyCorrection(g, s, c);
     expectSane(s);
     const depth = (i: number) => s.swe[i] / s.rho[i];
-    const lo = c.points[0].elev - CORRECT.fadeM;
-    const hi = c.points[c.points.length - 1].elev + CORRECT.fadeM;
+    const lo = c.points[0].elev - P.correctFadeM;
+    const hi = c.points[c.points.length - 1].elev + P.correctFadeM;
     for (let i = 0; i < elevs.length; i += 4) {
       // Far from every station, nothing changes.
       if (elevs[i] <= lo || elevs[i] >= hi) {

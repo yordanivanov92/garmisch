@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { DataError } from '../../../src/data/load';
-import { STATIONS, dailyUrl, mergeReadings, parseDailyZip, parsePoiCsv, poiUrl, type Reading } from '../../../src/snow/observations';
+import {
+  STATIONS, dailyUrl, mergeReadings, parseDailyRows, parseDailyZip, parsePoiCsv, poiUrl, type Reading,
+} from '../../../src/snow/observations';
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -58,7 +60,7 @@ test('station list and URLs', () => {
     'https://opendata.dwd.de/climate_environment/CDC/observations_germany/climate/daily/more_precip/recent/tageswerte_RR_01550_akt.zip');
   expect(poiUrl('Z914_')).toBe('https://opendata.dwd.de/weather/weather_reports/poi/Z914_-BEOB.csv');
   expect(STATIONS['01550']).toMatchObject({ elev: 719, kind: 'daily', use: 'correct' });
-  expect(STATIONS['01734']).toMatchObject({ elev: 1008, kind: 'daily', use: 'correct' });
+  expect(STATIONS['01734']).toMatchObject({ elev: 1008, kind: 'daily', use: 'check' });      // see STATIONS
   for (const id of ['02759', '03307', '03677']) expect(STATIONS[id]).toMatchObject({ kind: 'daily', use: 'check' });
   expect(STATIONS.Z917_).toMatchObject({ elev: 1800, kind: 'poi' });
   expect(STATIONS.Z914_).toMatchObject({ elev: 2420, kind: 'poi' });
@@ -77,8 +79,16 @@ test('daily zip', async () => {
     expect(r.depthCm).toBeGreaterThanOrEqual(0);
   }
   // The recorded fixture is this zip's season.
-  const fixture = JSON.parse(readFileSync(new URL('daily-01550.json', FIXTURES), 'utf8')).readings as { at: string; depthCm: number }[];
-  expect(season.map((r) => [r.at, r.depthCm])).toEqual(fixture.map((r) => [at(r.at), r.depthCm]));
+  const fixture = JSON.parse(readFileSync(new URL('daily-01550.json', FIXTURES), 'utf8')).readings as
+    { at: string; depthCm: number | null; precipMm: number | null }[];
+  expect(season.map((r) => [r.at, r.depthCm])).toEqual(fixture.filter((r) => r.depthCm !== null).map((r) => [at(r.at), r.depthCm]));
+
+  // The whole day: precipitation (RS, the 24 h from 06 UTC), its form, new snow; −999 is null.
+  const rows = (await parseDailyRows(rawZip, '01550')).filter((r) => r.at >= at('2026-10-01T00:00:00Z'));
+  expect(rows.map((r) => [r.at, r.precipMm])).toEqual(fixture.map((r) => [at(r.at), r.precipMm]));
+  expect(rows.find((r) => r.at === at('2026-11-26T06:00:00Z'))).toMatchObject({ precipMm: 23.1, precipForm: 4, depthCm: 1,
+    newSnowCm: null });
+  expect(rows.reduce((sum, r) => sum + (r.precipMm ?? 0), 0)).toBeCloseTo(199.5, 6);
 
   // A damaged zip: a byte of the compressed data changed, or the file cut short.
   const damaged = rawZip.slice();
@@ -91,9 +101,12 @@ test('daily zip', async () => {
 });
 
 test('daily zip: stored entry, missing values, and what is refused', async () => {
-  const ok = await parseDailyZip(storedZip([{ name: 'Metadaten.txt', text: 'x' }, { name: 'produkt_nieder_tag_1.txt', text: TABLE }]),
-    '01550');
-  expect(ok).toEqual([{ station: '01550', elev: 719, at: at('2026-11-27T06:00:00Z'), depthCm: 20 }]);   // −999 skipped
+  const zip = storedZip([{ name: 'Metadaten.txt', text: 'x' }, { name: 'produkt_nieder_tag_1.txt', text: TABLE }]);
+  expect(await parseDailyZip(zip, '01550')).toEqual([{ station: '01550', elev: 719, at: at('2026-11-27T06:00:00Z'), depthCm: 20 }]);
+  expect(await parseDailyRows(zip, '01550')).toEqual([
+    { station: '01550', elev: 719, at: at('2026-11-27T06:00:00Z'), depthCm: 20, newSnowCm: 19, precipMm: 20.1, precipForm: 7 },
+    { station: '01550', elev: 719, at: at('2026-11-28T06:00:00Z'), depthCm: null, newSnowCm: null, precipMm: 0, precipForm: 0 },
+  ]);
   const refused = [
     storedZip([{ name: 'produkt_nieder_tag_1.txt', text: TABLE, flags: 1 }]),                         // encrypted
     storedZip([{ name: 'produkt_a.txt', text: TABLE }, { name: 'produkt_b.txt', text: TABLE }]),      // two matches

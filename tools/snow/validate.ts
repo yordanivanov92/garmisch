@@ -7,30 +7,54 @@
  * (daily at 06:00 UTC, hourly where recorded) first notes each point's depth and then applies the correction to every
  * point (correcting and checking stations alike). The corrected column is therefore always the model's depth before
  * that hour's correction: for the daily stations, the morning after the previous correction. Prints, per station, the
- * daily depths side by side and a summary with bias and RMSE; the season test (tests/unit/snow/season.test.ts) uses
- * the same functions.
+ * daily depths side by side and a summary with bias and RMSE, over the season and over the snowy spell; then the
+ * evidence the snowpack is calibrated on (each station's precipitation against Garmisch's, the measured density of new
+ * snow, the depth kept over the dry days after the snowfall) and the correction by height at one hour when every
+ * correcting station has a fresh reading. The season test (tests/unit/snow/season.test.ts) uses the same functions.
  */
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { applyCorrection, correctionFor } from '../../src/snow/calibrate';
-import { flatPoint, type SnowGrid } from '../../src/snow/grid';
-import { advance, newState, type SnowState } from '../../src/snow/model';
-import { STATIONS, type Reading } from '../../src/snow/observations';
+import { applyCorrection, correctionAt, correctionFor } from '../../src/snow/calibrate';
+import { SECTORS, flatPoint, type SnowGrid } from '../../src/snow/grid';
+import { advance, newState, precipFactor, type SnowState } from '../../src/snow/model';
+import { STATIONS, type DailyRow, type Reading } from '../../src/snow/observations';
 import { SEASON_START } from '../../src/snow/params';
-import { buildForcing, trimRows, type Forcing } from '../../src/snow/weather';
+import { newSnowDensity } from '../../src/snow/point';
+import { buildForcing, lapse, trimRows, type Forcing } from '../../src/snow/weather';
 
 const FIXTURES = new URL('../../tests/fixtures/snow/', import.meta.url);
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+/** Start of the season's one snowy spell (the snowfall of 26/27 November 2026): its statistics are the telling ones. */
+export const SPELL_FROM = Date.parse('2026-11-27T00:00:00Z');
+/** The hour of the correction profile: every correcting station has a fresh reading (daily ≤ 30 h, hourly ≤ 3 h). */
+export const PROFILE_AT = Date.parse('2026-12-04T06:00:00Z');
+/** The daily stations. */
+export const DAILY = Object.keys(STATIONS).filter((id) => STATIONS[id].kind === 'daily');
 
 /** The recorded season: forcing, its start, the end of its observed part, and every recorded reading. */
 export interface RecordedSeason { forcing: Forcing; start: number; observedUntil: number; readings: Reading[] }
 
-/** The readings of one recorded fixture (daily-{id}.json or poi-{id}.json). */
-export function recordedReadings(station: string): Reading[] {
+type FixtureRow = { at: string; depthCm: number | null; newSnowCm?: number | null; precipMm?: number | null;
+  precipForm?: number | null };
+
+function fixtureRows(station: string): FixtureRow[] {
   const info = STATIONS[station];
   if (!info) throw new RangeError(`unknown snow station "${station}"`);
-  const file = JSON.parse(readFileSync(new URL(`${info.kind}-${station}.json`, FIXTURES), 'utf8')) as
-    { readings: { at: string; depthCm: number }[] };
-  return file.readings.map((r) => ({ station, elev: info.elev, at: Date.parse(r.at), depthCm: r.depthCm }));
+  return (JSON.parse(readFileSync(new URL(`${info.kind}-${station}.json`, FIXTURES), 'utf8')) as { readings: FixtureRow[] }).readings;
+}
+
+/** The snow depth readings of one recorded fixture (daily-{id}.json or poi-{id}.json); missing depths left out. */
+export function recordedReadings(station: string): Reading[] {
+  const elev = STATIONS[station]?.elev;
+  return fixtureRows(station).flatMap((r) => (r.depthCm === null ? [] : [{ station, elev, at: Date.parse(r.at), depthCm: r.depthCm }]));
+}
+
+/** Every recorded day of a daily station (depth, new snow, precipitation of the 24 h from `at`, its form). */
+export function recordedDaily(station: string): DailyRow[] {
+  const elev = STATIONS[station].elev;
+  return fixtureRows(station).map((r) => ({ station, elev, at: Date.parse(r.at), depthCm: r.depthCm,
+    newSnowCm: r.newSnowCm ?? null, precipMm: r.precipMm ?? null, precipForm: r.precipForm ?? null }));
 }
 
 /** The recorded weather of the season and every station's recorded readings. */
@@ -130,17 +154,163 @@ export function stats(readings: Reading[], model: number[]): Stats {
     rmse: Math.sqrt(se / n), snowMeasured: snowM, snowModel: snowX, agree: agree / n, firstMeasured: firstM, firstModel: firstX };
 }
 
+export interface StationComparison {
+  station: string; readings: Reading[]; free: number[]; corrected: number[];
+  /** Over the whole recorded season. */
+  freeStats: Stats; correctedStats: Stats;
+  /** Over the snowy spell, from SPELL_FROM (for the hourly stations: the same as the season). */
+  freeSpell: Stats; correctedSpell: Stats;
+}
+
 /** The comparison of every station: per station its readings, the two model runs and their statistics. */
-export function seasonComparison(season: RecordedSeason = recordedSeason()):
-  { station: string; readings: Reading[]; free: number[]; corrected: number[]; freeStats: Stats; correctedStats: Stats }[] {
+export function seasonComparison(season: RecordedSeason = recordedSeason()): StationComparison[] {
   const all = modelAtReadings(season);
   return Object.keys(STATIONS).map((station) => {
     const idx = all.readings.flatMap((r, k) => (r.station === station ? [k] : []));
     const readings = idx.map((k) => all.readings[k]);
     const free = idx.map((k) => all.free[k]);
     const corrected = idx.map((k) => all.corrected[k]);
-    return { station, readings, free, corrected, freeStats: stats(readings, free), correctedStats: stats(readings, corrected) };
+    const spell = readings.flatMap((r, k) => (r.at >= SPELL_FROM ? [k] : []));
+    const pick = <T>(a: T[]) => spell.map((k) => a[k]);
+    return { station, readings, free, corrected, freeStats: stats(readings, free), correctedStats: stats(readings, corrected),
+      freeSpell: stats(pick(readings), pick(free)), correctedSpell: stats(pick(readings), pick(corrected)) };
   });
+}
+
+// ---------------------------------------------------------------------------------------------- calibration evidence
+
+/** Garmisch's hourly precipitation (the forcing) over the 24 hours from `at`. */
+function forcingDay(f: Forcing, at: number): number {
+  let sum = 0;
+  for (let h = at; h < at + DAY; h += HOUR) {
+    const k = (h - f.t0) / HOUR;
+    if (k >= 0 && k < f.n) sum += f.precipV[k];
+  }
+  return sum;
+}
+
+/**
+ * Each daily station's precipitation (RS) against Garmisch's over the days from `from` to `to` (06 UTC starts, both
+ * included) on which every daily station has a value; with the forcing's own sum for the same days and the model's
+ * precipitation factor at each station's height.
+ */
+export function precipitationRatios(season: RecordedSeason, from: number, to: number):
+  { days: number; forcingMm: number; stations: { station: string; mm: number; ratio: number; modelFactor: number }[] } {
+  const daily = new Map(DAILY.map((id) => [id, new Map(recordedDaily(id).map((r) => [r.at, r.precipMm]))]));
+  const days: number[] = [];
+  for (let t = from; t <= to; t += DAY) if (DAILY.every((id) => (daily.get(id)?.get(t) ?? null) !== null)) days.push(t);
+  const sum = (id: string) => days.reduce((s, t) => s + (daily.get(id)?.get(t) as number), 0);
+  const garmisch = sum('01550');
+  return {
+    days: days.length,
+    forcingMm: days.reduce((s, t) => s + forcingDay(season.forcing, t), 0),
+    stations: DAILY.map((id) => ({ station: id, mm: sum(id), ratio: sum(id) / garmisch, modelFactor: precipFactor(STATIONS[id].elev) })),
+  };
+}
+
+/**
+ * Measured density of new snow: each day with at least `minCm` of new snow (NSH_TAG, else the rise in snow depth),
+ * that new snow against the station's precipitation of the 24 hours before (kg/m³ = mm / m); beside it the model's
+ * new-snow density at the station's height, weighted by the hourly precipitation of those 24 hours.
+ */
+export function newSnowEvents(season: RecordedSeason, minCm = 5):
+  { station: string; at: number; newCm: number; fromNsh: boolean; precipMm: number; measuredRho: number; modelRho: number; tC: number }[] {
+  const f = season.forcing;
+  const out = [];
+  for (const id of DAILY) {
+    const rows = new Map(recordedDaily(id).map((r) => [r.at, r]));
+    for (const r of rows.values()) {
+      const prev = rows.get(r.at - DAY);
+      if (!prev || prev.precipMm === null || !(prev.precipMm > 0) || r.depthCm === null) continue;
+      const fromNsh = r.newSnowCm !== null;
+      const newCm = r.newSnowCm ?? r.depthCm - (prev.depthCm ?? 0);
+      if (newCm < minCm) continue;
+      let w = 0, rho = 0, tSum = 0;
+      for (let h = prev.at; h < r.at; h += HOUR) {
+        const k = (h - f.t0) / HOUR;
+        if (!(f.precipV[k] > 0)) continue;
+        const t = lapse(f.tV[k], f.tS[k], STATIONS[id].elev);
+        w += f.precipV[k];
+        rho += f.precipV[k] * newSnowDensity(t);
+        tSum += f.precipV[k] * t;
+      }
+      out.push({ station: id, at: r.at, newCm, fromNsh, precipMm: prev.precipMm, measuredRho: (prev.precipMm * 100) / newCm,
+        modelRho: rho / w, tC: tSum / w });
+    }
+  }
+  return out;
+}
+
+/**
+ * The snowpack alone: each daily station's point driven by its own measured precipitation (Garmisch's hours scaled,
+ * day by day, so that each 06–06 UTC day holds the station's RS), so that what differs from the measurement is the
+ * snow's phase, density, settling and melt, not where the precipitation fell. Per station: the readings from
+ * SPELL_FROM, the model's depth (cm) and density (kg/m³) at them, and their statistics.
+ */
+export function ownPrecipitationRuns(season: RecordedSeason):
+  { station: string; readings: Reading[]; depth: number[]; rho: number[]; stats: Stats }[] {
+  const f = season.forcing;
+  const garmisch = new Map(recordedDaily('01550').map((r) => [r.at, r.precipMm]));
+  return DAILY.map((id) => {
+    const precipV = f.precipV.slice();
+    const factor = precipFactor(STATIONS[id].elev);
+    for (const r of recordedDaily(id)) {
+      const g = garmisch.get(r.at);
+      const scale = g && g > 0 && r.precipMm !== null ? r.precipMm / g / factor : 1;
+      for (let h = r.at; h < r.at + DAY; h += HOUR) {
+        const k = (h - f.t0) / HOUR;
+        if (k >= 0 && k < f.n) precipV[k] *= scale;
+      }
+    }
+    const forcing: Forcing = { ...f, precipV };
+    const g = flatPoint(STATIONS[id].elev);
+    const s = newState(g, season.start);
+    const readings = season.readings.filter((r) => r.station === id && r.at >= SPELL_FROM && r.at <= season.observedUntil);
+    const depth: number[] = [];
+    const rho: number[] = [];
+    for (const r of readings) {
+      advance(g, forcing, s, r.at);
+      depth.push(depthCm(s));
+      rho.push(s.swe[0] > 0 ? s.rho[0] : NaN);
+    }
+    return { station: id, readings, depth, rho, stats: stats(readings, depth) };
+  });
+}
+
+/** A row of flat, open cells (as flatPoint) at the given heights. */
+export function heightRow(elevs: number[]): SnowGrid {
+  const g = flatPoint(elevs[0]);
+  const n = elevs.length;
+  const f = (v: number) => new Float32Array(n).fill(v);
+  return { ...g, w: n, h: 1, elev: Float32Array.from(elevs), nx: f(0), ny: f(1), nz: f(0), slope: f(0), forest: f(0),
+    piste: f(0), snowmaking: f(0), skyView: f(1), horizon: new Float32Array(n * SECTORS) };
+}
+
+/**
+ * The correction by height at `at`: flat open cells at `elevs` run freely from the season start, the correcting
+ * stations' points likewise, the correction from their readings applied to the cells. Per height: the free depth
+ * (cm), the factor, the addition (mm SWE) and the corrected depth (cm). Null when there is nothing to correct.
+ */
+export function correctionProfile(season: RecordedSeason, at: number, elevs: number[]):
+  { points: { station: string; elev: number; factor: number; addMm: number }[];
+    rows: { elev: number; free: number; factor: number; addMm: number; corrected: number }[] } | null {
+  const g = heightRow(elevs);
+  const s = newState(g, season.start);
+  advance(g, season.forcing, s, at);
+  const free = elevs.map((_, i) => (s.swe[i] > 0 ? (s.swe[i] / s.rho[i]) * 100 : 0));
+  const points = stationPoints(season);
+  for (const p of points.values()) advance(p.g, season.forcing, p.s, at);
+  const c = correctionFor(season.readings.filter((r) => r.at <= at), (id) => {
+    const p = points.get(id);
+    return p ? { swe: p.s.swe[0], rho: p.s.rho[0], albedo: p.s.albedo[0] } : null;
+  }, at);
+  if (!c) return null;
+  applyCorrection(g, s, c);
+  return {
+    points: c.points.map((p) => ({ station: p.station, elev: p.elev, factor: p.factor, addMm: p.addMm })),
+    rows: elevs.map((elev, i) => ({ elev, free: free[i], ...correctionAt(c, elev),
+      corrected: s.swe[i] > 0 ? (s.swe[i] / s.rho[i]) * 100 : 0 })),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------- printing
@@ -177,6 +347,47 @@ function main(): void {
   for (const r of rows) console.log(summaryRow(r.station, r.freeStats));
   console.log('\nCorrected model, before each correction (cm):\n' + head);
   for (const r of rows) console.log(summaryRow(r.station, r.correctedStats));
+  console.log(`\nSnowy spell from ${day(SPELL_FROM)}, free-running model (cm):\n` + head);
+  for (const r of rows) console.log(summaryRow(r.station, r.freeSpell));
+  console.log(`\nSnowy spell from ${day(SPELL_FROM)}, corrected model (cm):\n` + head);
+  for (const r of rows) console.log(summaryRow(r.station, r.correctedSpell));
+
+  const season = recordedSeason();
+  for (const [name, from, to] of [['season', '2026-10-01', '2026-12-02'], ['snowy spell', '2026-11-22', '2026-12-02'],
+    ['snowfall of 26/27 Nov', '2026-11-26', '2026-11-26']]) {
+    const p = precipitationRatios(season, Date.parse(`${from}T06:00:00Z`), Date.parse(`${to}T06:00:00Z`));
+    console.log(`\nPrecipitation, ${name} (${p.days} days from 06 UTC; Garmisch's hourly forcing over them: ${f1(p.forcingMm)} mm)`);
+    for (const x of p.stations) {
+      console.log(`  ${x.station} ${STATIONS[x.station].name.padEnd(24)} ${String(STATIONS[x.station].elev).padStart(4)} m  ` +
+        `${f1(x.mm).padStart(6)} mm  × ${x.ratio.toFixed(2)} of Garmisch  (model's height factor ${x.modelFactor.toFixed(2)})`);
+    }
+  }
+  console.log('\nNew snow: measured density (precipitation of the 24 h before / new snow) and the model\'s new-snow density');
+  for (const e of newSnowEvents(season)) {
+    console.log(`  ${e.station} ${day(e.at)}  ${e.newCm} cm ${e.fromNsh ? '(NSH)' : '(depth rise)'} from ${f1(e.precipMm)} mm: ` +
+      `${e.measuredRho.toFixed(0)} kg/m³; model ${e.modelRho.toFixed(0)} kg/m³ at ${f1(e.tC)} °C`);
+  }
+
+  console.log(`\nThe snowpack alone, each station on its own measured precipitation, from ${day(SPELL_FROM)}: ` +
+    'measured / model cm (model density kg/m³)');
+  for (const r of ownPrecipitationRuns(season)) {
+    console.log(`  ${r.station} ${STATIONS[r.station].name.padEnd(24)} ` +
+      r.readings.map((x, k) => `${x.depthCm}/${r.depth[k].toFixed(0)} (${r.rho[k].toFixed(0)})`).join('  ') +
+      `   bias ${(100 * r.stats.bias / r.stats.meanMeasured).toFixed(0)} %, RMSE ${f1(r.stats.rmse)}`);
+  }
+
+  const elevs: number[] = [];
+  for (let e = 700; e <= 3000; e += 100) elevs.push(e);
+  const profile = correctionProfile(season, PROFILE_AT, elevs);
+  console.log(`\nCorrection at ${new Date(PROFILE_AT).toISOString()}: ` +
+    (profile ? profile.points.map((p) => `${p.station} ${p.elev} m × ${p.factor.toFixed(2)} + ${f1(p.addMm)} mm`).join(', ') : 'none'));
+  if (profile) {
+    console.log('  height  free cm  factor  add mm  corrected cm');
+    for (const r of profile.rows) {
+      console.log(`  ${String(r.elev).padStart(6)}  ${f1(r.free).padStart(7)}  ${r.factor.toFixed(2).padStart(6)}  ${f1(r.addMm).padStart(6)}  ` +
+        `${f1(r.corrected).padStart(12)}`);
+    }
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

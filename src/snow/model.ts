@@ -16,7 +16,9 @@
  */
 import type { SnowGrid } from './grid';
 import { P, VALLEY } from './params';
-import { addSnow, newSnowDensity, snowShare, stepCell, wetBulbAt, type Cell, type HourAt, type Site } from './point';
+import {
+  addSnow, newSnowDensity, settleColdFresh, settleColdLoad, snowShare, stepCell, wetBulbAt, type Cell, type HourAt, type Site,
+} from './point';
 import { lightOnCell, skyFactor, sunAt } from './solar';
 import { lapse, type Forcing } from './weather';
 
@@ -118,7 +120,8 @@ export function advance(g: SnowGrid, f: Forcing, s: SnowState, untilMs: number, 
  */
 interface HeightTables {
   band0: number; band: Int32Array; frac: Float64Array;
-  precip: Float64Array; t: Float64Array; rhoNew: Float64Array; tw: Float64Array; sky: Float64Array;
+  precip: Float64Array; t: Float64Array; rhoNew: Float64Array; coldFresh: Float64Array; coldLoad: Float64Array; tw: Float64Array;
+  sky: Float64Array;
 }
 
 /** Height tables by grid: built on a grid's first advance and kept, so the grid must not change after it. */
@@ -153,14 +156,14 @@ function heightTables(g: SnowGrid): HeightTables {
   const precip = new Float64Array(bands);
   for (let b = 0; b < bands; b++) precip[b] = precipFactor((band0 + b) * BAND);
   const f = () => new Float64Array(bands);
-  const tables = { band0, band, frac, precip, t: f(), rhoNew: f(), tw: f(), sky: f() };
+  const tables = { band0, band, frac, precip, t: f(), rhoNew: f(), coldFresh: f(), coldLoad: f(), tw: f(), sky: f() };
   tablesByGrid.set(g, tables);
   return tables;
 }
 
 // Scratch objects of stepHour; it is not re-entrant.
 const CELL: Cell = { swe: 0, rho: P.rhoEmpty, albedo: P.albedoFresh };
-const AT: HourAt = { t: 0, tw: 0, precip: 0, light: 0, rhoNew: P.newSnowRhoMin };
+const AT: HourAt = { t: 0, tw: 0, precip: 0, light: 0, rhoNew: P.newSnowRhoMin, coldFresh: 1, coldLoad: 1 };
 const OPEN: Site = { forest: 0, slope: 0, groomed: false };
 const GROOMED: Site = { forest: 0, slope: 0, groomed: true };
 const BAND = P.bandStepM;
@@ -180,10 +183,13 @@ function stepHour(g: SnowGrid, f: Forcing, k: number, h: number, s: SnowState, t
   const sunUp = sun.elevation > 0;
   const making = snowmakingSeason(h);
   const { band0, band, frac, precip: pfTab, t: tTab, rhoNew: rhoTab, tw: twTab, sky: skyTab } = tab;
+  const { coldFresh: cfTab, coldLoad: clTab } = tab;
   for (let b = 0; b < twTab.length; b++) {
     const e = (band0 + b) * BAND;
     tTab[b] = lapse(tV, tS, e);
     rhoTab[b] = newSnowDensity(tTab[b]);
+    cfTab[b] = settleColdFresh(tTab[b]);
+    clTab[b] = settleColdLoad(tTab[b]);
     twTab[b] = wetBulbAt(tTab[b], lapse(f.rhV[k], f.rhS[k], e), e);
     skyTab[b] = sunUp ? skyFactor(f.solarS[k], f.cloudS[k], f.cloudV[k], sun, e) : 0;
   }
@@ -213,6 +219,8 @@ function stepHour(g: SnowGrid, f: Forcing, k: number, h: number, s: SnowState, t
     AT.tw = tw;
     AT.precip = precip;
     AT.rhoNew = snowing ? rhoTab[b] + (rhoTab[b + 1] - rhoTab[b]) * fr : P.newSnowRhoMin;
+    AT.coldFresh = cfTab[b] + (cfTab[b + 1] - cfTab[b]) * fr;
+    AT.coldLoad = clTab[b] + (clTab[b + 1] - clTab[b]) * fr;
     AT.light = t > 0 && sunUp ? lightOnCell(g, i, sun, skyTab[b] + (skyTab[b + 1] - skyTab[b]) * fr) : 0;
 
     // The natural snowpack.

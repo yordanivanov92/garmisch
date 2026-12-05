@@ -16,12 +16,14 @@ export interface Reading { station: string; elev: number; at: number; depthCm: n
 
 /**
  * The stations, by key: DWD station id for the daily files, the POI id for the hourly ones. `correct`: used to
- * correct the model; `check`: only compared with it.
+ * correct the model; `check`: only compared with it. Grainau-Eibsee is a check station: in the recorded season its snow
+ * barely settled (28 cm for a week while every other station lost a quarter to a half), and used for correction it
+ * spread that to its whole height band, making the other check stations worse (Task 4 report, fix round 1).
  */
 export const STATIONS: Readonly<Record<string, { name: string; elev: number; kind: 'daily' | 'poi'; use: 'correct' | 'check' }>> =
   Object.freeze({
     '01550': { name: 'Garmisch-Partenkirchen', elev: 719, kind: 'daily', use: 'correct' },
-    '01734': { name: 'Grainau-Eibsee', elev: 1008, kind: 'daily', use: 'correct' },
+    '01734': { name: 'Grainau-Eibsee', elev: 1008, kind: 'daily', use: 'check' },
     '02759': { name: 'Krün', elev: 873, kind: 'daily', use: 'check' },
     '03307': { name: 'Mittenwald-Buckelwiesen', elev: 983, kind: 'daily', use: 'check' },
     '03677': { name: 'Oberammergau', elev: 832, kind: 'daily', use: 'check' },
@@ -148,11 +150,21 @@ async function zipEntry(bytes: Uint8Array, pattern: RegExp, file: string): Promi
 // ---------------------------------------------------------------------------------------------- parsers
 
 /**
- * The snow depths of a DWD daily precipitation-station zip (see dailyUrl) for `station` (a key of STATIONS): one
- * reading per day with SH_TAG, at 06:00 UTC of MESS_DATUM; −999 (missing) is skipped. Throws DataError when the zip or
- * the table is not as described, or belongs to another station.
+ * One day of a DWD daily precipitation station, at 06:00 UTC of MESS_DATUM (`at`): the snow depth (SH_TAG, cm) and the
+ * new snow of the last 24 hours (NSH_TAG, cm) read then, and the precipitation (RS, mm) of the 24 hours that START
+ * then (DWD: "06:00 – 06 FT. UTC", 05:51 to 05:50 UTC of the next day) with its form (RSF: 0 none, 6 rain, 7 snow,
+ * 8 rain and snow, 4 not known). null where the file has −999.
  */
-export async function parseDailyZip(bytes: Uint8Array, station: string): Promise<Reading[]> {
+export interface DailyRow {
+  station: string; elev: number; at: number;
+  depthCm: number | null; newSnowCm: number | null; precipMm: number | null; precipForm: number | null;
+}
+
+/**
+ * Every day of a DWD daily precipitation-station zip (see dailyUrl) for `station` (a key of STATIONS). Throws DataError
+ * when the zip or the table is not as described, or belongs to another station.
+ */
+export async function parseDailyRows(bytes: Uint8Array, station: string): Promise<DailyRow[]> {
   const elev = stationElev(station);
   const file = `daily zip of ${station}`;
   const entry = await zipEntry(bytes, /^produkt_[^/]*\.txt$/, file);
@@ -167,21 +179,35 @@ export async function parseDailyZip(bytes: Uint8Array, station: string): Promise
   };
   const cId = col('STATIONS_ID');
   const cDate = col('MESS_DATUM');
-  const cDepth = col('SH_TAG');
-  const out: Reading[] = [];
+  const cols = { depthCm: col('SH_TAG'), newSnowCm: col('NSH_TAG'), precipMm: col('RS'), precipForm: col('RSF') };
+  const out: DailyRow[] = [];
   for (let k = 1; k < lines.length; k++) {
     const f = lines[k].split(';').map((s) => s.trim());
     if (Number(f[cId]) !== Number(station)) throw new DataError(`${where}: line ${k + 1} is station ${f[cId]}`);
     const date = /^(\d{4})(\d{2})(\d{2})$/.exec(f[cDate] ?? '');
-    const depth = Number(f[cDepth]);
-    if (!date || f[cDepth] === undefined || f[cDepth] === '' || !Number.isFinite(depth)) {
-      throw new DataError(`${where}: line ${k + 1} cannot be read`);
+    if (!date) throw new DataError(`${where}: line ${k + 1} cannot be read`);
+    const row: DailyRow = { station, elev, at: Date.UTC(+date[1], +date[2] - 1, +date[3], 6), depthCm: null, newSnowCm: null,
+      precipMm: null, precipForm: null };
+    for (const [key, c] of Object.entries(cols) as [keyof typeof cols, number][]) {
+      const v = Number(f[c]);
+      if (f[c] === undefined || f[c] === '' || !Number.isFinite(v)) throw new DataError(`${where}: line ${k + 1} cannot be read`);
+      if (v === -999) continue;
+      if (v < 0) throw new DataError(`${where}: line ${k + 1} has ${key} ${v}`);
+      row[key] = v;
     }
-    if (depth === -999) continue;
-    if (depth < 0) throw new DataError(`${where}: line ${k + 1} has snow depth ${depth}`);
-    out.push({ station, elev, at: Date.UTC(+date[1], +date[2] - 1, +date[3], 6), depthCm: depth });
+    out.push(row);
   }
   return out;
+}
+
+/**
+ * The snow depths of a DWD daily precipitation-station zip (see dailyUrl) for `station` (a key of STATIONS): one
+ * reading per day with SH_TAG, at 06:00 UTC of MESS_DATUM; −999 (missing) is skipped. Throws DataError as
+ * parseDailyRows.
+ */
+export async function parseDailyZip(bytes: Uint8Array, station: string): Promise<Reading[]> {
+  return (await parseDailyRows(bytes, station)).flatMap((r) =>
+    r.depthCm === null ? [] : [{ station, elev: r.elev, at: r.at, depthCm: r.depthCm }]);
 }
 
 /**

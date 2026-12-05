@@ -92,12 +92,30 @@ export const P = Object.freeze({
   newSnowRhoMin: 50,
   /** hi in the line above (kg/m³). */
   newSnowRhoMax: 200,
-  /** Density (kg/m³) dry snow settles towards. Plan, Task 3. */
-  settleRho: 350,
-  /** Density (kg/m³) snow settles towards in an hour with melt (air above 0 °C). Plan, Task 3. */
+  // Settling of natural snow (point.ts settledDensity), the form of Anderson (1976) as in SNTHERM (Jordan 1991): the
+  // density grows by ρ·(r_fresh + r_load) per hour in the dry, r_fresh = a·exp(b·t)·exp(−c·max(0, ρ − ρ0)) (fresh
+  // snow losing its structure, fast only while light and warm), r_load = 3600·g·(SWE/2) / (η0·exp(−d·t + e·ρ)) (the
+  // pack's own weight on a viscosity that grows with cold and density). Constants as SNTHERM unless marked "fitted".
+  /** a: fresh-snow settling rate (h⁻¹) at 0 °C below settleFreshRho. Fitted to the stations' dry-day depths (Task 4). */
+  settleFreshPerH: 0.003,
+  /** b: its fall with cold (K⁻¹). Anderson's c4. */
+  settleFreshColdPerK: 0.04,
+  /** ρ0: density (kg/m³) up to which fresh snow settles at the full rate. Anderson. */
+  settleFreshRho: 150,
+  /** c: its fall with density above ρ0 (m³/kg). Anderson. */
+  settleFreshPerRho: 0.046,
+  /** η0: viscosity (N s m⁻²) of snow at 0 °C and 0 kg/m³. Fitted (Task 4); SNTHERM 3.6e6. */
+  settleViscosity: 1e7,
+  /** d: growth of the viscosity with cold (K⁻¹). SNTHERM. */
+  settleViscColdPerK: 0.08,
+  /** e: growth of the viscosity with density (m³/kg). SNTHERM. */
+  settleViscPerRho: 0.021,
+  /** Largest density (kg/m³) dry settling reaches. */
+  settleRhoMax: 450,
+  /** Density (kg/m³) wet snow packs towards in an hour with melt (air above 0 °C). Plan, Task 3. */
   settleRhoMelt: 450,
-  /** Time constant (h) of settling off piste. Plan, Task 3. */
-  settleTauH: 100,
+  /** Time constant (h) of wet snow packing towards settleRhoMelt; never slower than dry settling at 0 °C. Plan, Task 3. */
+  settleWetTauH: 100,
   /** Density (kg/m³) groomed piste snow is packed towards, melting or not. Plan, Task 3. */
   pisteRho: 500,
   /** Time constant (h) of packing on a groomed piste. Plan, Task 3. */
@@ -146,4 +164,24 @@ export const P = Object.freeze({
   freshTauH: 48,
   /** Height step (m) of the per-hour tables (temperature, wet-bulb, sky factor) that cells interpolate in. */
   bandStepM: 10,
+
+  // -------------------------------------------------------------------- correction by measured snow depths (Task 4)
+
+  /** Oldest (h) a daily reading may be to correct the model. Plan, Task 4. */
+  correctMaxAgeDailyH: 30,
+  /** Oldest (h) an hourly reading may be to correct the model. Plan, Task 4. */
+  correctMaxAgeHourlyH: 3,
+  /** Model SWE (mm) at a station from which it is corrected by a factor (measured / model depth). Plan, Task 4. */
+  correctFactorMinSwe: 20,
+  /** Largest correction factor. Plan, Task 4. */
+  correctFactorMax: 4,
+  /** Reading (cm) from which snow the model lacks at a station is added. Plan, Task 4. */
+  correctAddMinCm: 5,
+  /** Density (kg/m³) of the snow the correction adds. Plan, Task 4. */
+  correctAddRho: 250,
+  /**
+   * Height (m) over which the correction fades to none beyond the lowest and the highest station that gives one (the
+   * plan held it there; held, daily corrections multiply at heights no station anchors). Task 4.
+   */
+  correctFadeM: 500,
 });

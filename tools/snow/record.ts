@@ -1,6 +1,7 @@
 /**
  * Records real data into tests/fixtures/snow/ for the snow model's tests. Run: npx tsx tools/snow/record.ts [source…]
- * with sources `weather` (Bright Sky hourly weather) and `readings` (DWD snow depths); all of them when none is named.
+ * with sources `weather` (Bright Sky hourly weather), `daily` (DWD daily snow depth and precipitation) and `poi` (DWD
+ * hourly snow depth, the last 25 hours); all of them when none is named.
  *
  * Re-runnable: it overwrites the fixtures of the sources it runs. Every source is fetched and checked first; files are
  * written only when all of them succeeded, each through a ".part" file and a rename, so a failed run leaves the old
@@ -11,7 +12,7 @@ import { execFile } from 'node:child_process';
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { STATIONS, dailyUrl, parseDailyZip, parsePoiCsv, poiUrl, type Reading } from '../../src/snow/observations';
+import { STATIONS, dailyUrl, parseDailyRows, parsePoiCsv, poiUrl, type DailyRow, type Reading } from '../../src/snow/observations';
 import { SUMMIT, VALLEY, seasonStart } from '../../src/snow/params';
 import { brightSkyUrl, trimRows, type BrightSkyRow } from '../../src/snow/weather';
 
@@ -128,48 +129,58 @@ const brightSkyWeather: Source = async (now) => {
   return files;
 };
 
-/** A readings fixture: the header fields first, then one reading per line. */
-function readingsJson(head: Record<string, string | number>, readings: Reading[]): string {
+/** A readings fixture: the header fields first, then one row per line under `readings`. */
+function readingsJson(head: Record<string, string | number>, rows: object[]): string {
   const lines = Object.entries(head).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)},`);
-  const rows = readings.map((r) => JSON.stringify({ at: isoZ(r.at), depthCm: r.depthCm }));
-  return `{\n${lines.join('\n')}\n"readings": [\n${rows.join(',\n')}\n]}\n`;
+  return `{\n${lines.join('\n')}\n"readings": [\n${rows.map((r) => JSON.stringify(r)).join(',\n')}\n]}\n`;
 }
 
 /** Stations whose raw file is also kept, as fetched, as a sample for the parsers' tests. */
 const RAW_SAMPLES = new Set(['01550', 'Z914_']);
 
-/**
- * Measured snow depths: every station of STATIONS, the daily ones trimmed to the season (from its start), the hourly
- * ones as they are (the last 25 hours).
- */
-const dwdReadings: Source = async (now) => {
-  const from = seasonStart(now).getTime();
-  const files: OutFile[] = [];
-  for (const [id, station] of Object.entries(STATIONS)) {
-    const url = station.kind === 'daily' ? dailyUrl(id) : poiUrl(id);
-    const bytes = await getBytes(url);
-    let readings: Reading[];
-    try {
-      readings = station.kind === 'daily'
-        ? (await parseDailyZip(bytes, id)).filter((r) => r.at >= from)
-        : parsePoiCsv(new TextDecoder('latin1').decode(bytes), id);
-    } catch (e) {
-      throw new Error(`${url}: ${(e as Error).message}`);
+/** Snow-depth stations of one kind, each fetched and turned into its fixture rows by `rows`. */
+function stationSource(kind: 'daily' | 'poi', rows: (bytes: Uint8Array, id: string, from: number) => Promise<object[]>,
+  describe: (r: object[]) => string): Source {
+  return async (now) => {
+    const from = seasonStart(now).getTime();
+    const files: OutFile[] = [];
+    for (const [id, station] of Object.entries(STATIONS)) {
+      if (station.kind !== kind) continue;
+      const url = kind === 'daily' ? dailyUrl(id) : poiUrl(id);
+      const bytes = await getBytes(url);
+      let out: object[];
+      try {
+        out = await rows(bytes, id, from);
+      } catch (e) {
+        throw new Error(`${url}: ${(e as Error).message}`);
+      }
+      if (out.length === 0) throw new Error(`${url}: no readings`);
+      console.log(`${id} ${station.name}: ${describe(out)}`);
+      files.push({
+        name: `${kind}-${id}.json`,
+        content: readingsJson({ recordedAt: isoZ(now.getTime()), url, station: id, name: station.name, elev: station.elev }, out),
+      });
+      if (RAW_SAMPLES.has(id)) files.push({ name: `raw/${new URL(url).pathname.split('/').pop()}`, content: bytes });
     }
-    if (readings.length === 0) throw new Error(`${url}: no snow depth readings`);
-    const last = readings[readings.length - 1];
-    console.log(`${id} ${station.name}: ${readings.length} readings, newest ${isoZ(last.at)} ${last.depthCm} cm`);
-    files.push({
-      name: `${station.kind}-${id}.json`,
-      content: readingsJson({ recordedAt: isoZ(now.getTime()), url, station: id, name: station.name, elev: station.elev },
-        readings),
-    });
-    if (RAW_SAMPLES.has(id)) files.push({ name: `raw/${new URL(url).pathname.split('/').pop()}`, content: bytes });
-  }
-  return files;
-};
+    return files;
+  };
+}
 
-const SOURCES: Record<string, Source> = { weather: brightSkyWeather, readings: dwdReadings };
+/**
+ * Daily stations, from the season start: per day the snow depth and new snow at 06 UTC, and the precipitation and its
+ * form of the 24 hours from then (null where missing).
+ */
+const dwdDaily = stationSource('daily', async (bytes, id, from) =>
+  (await parseDailyRows(bytes, id)).filter((r: DailyRow) => r.at >= from).map((r) => ({
+    at: isoZ(r.at), depthCm: r.depthCm, newSnowCm: r.newSnowCm, precipMm: r.precipMm, precipForm: r.precipForm,
+  })), (r) => `${r.length} days, to ${(r[r.length - 1] as { at: string }).at}`);
+
+/** Hourly POI stations: the snow depths of the last 25 hours. */
+const dwdPoi = stationSource('poi', async (bytes, id) =>
+  parsePoiCsv(new TextDecoder('latin1').decode(bytes), id).map((r: Reading) => ({ at: isoZ(r.at), depthCm: r.depthCm })),
+(r) => `${r.length} readings, newest ${JSON.stringify(r[r.length - 1])}`);
+
+const SOURCES: Record<string, Source> = { weather: brightSkyWeather, daily: dwdDaily, poi: dwdPoi };
 
 async function main(): Promise<void> {
   const now = new Date();
