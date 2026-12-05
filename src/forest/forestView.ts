@@ -1,657 +1,1081 @@
 /**
- * The forest as drawn: instanced conifers on the tiles around the camera target. Towards
- * treeDistance the trees shrink away while the terrain's forest tint takes over on the same ring;
- * when more than treeCap trees would be drawn, or trees grow too small on screen, the forest thins
- * out evenly everywhere, each thinned tree shrinking away rather than vanishing. How far it thins
- * changes smoothly as the camera moves, so panning never makes trees pop. Trees stand on the
- * ground they are given (see ForestGround), sunk on slopes so no edge floats. Tiles are
- * placed and grounded one per update, ahead of the camera where it can; nothing is placed while
- * trees are too small on screen to draw.
+ * The forest as drawn: the baked trees (trees/{tx}_{tz}.bin, 4 million of them) shown with the tree models of
+ * trees/treeAssets.ts, thinned with distance (thinning.ts) and handed over to the terrain's far tint.
+ *
+ * What is drawn. The map is cut into cells of CELL_M (8 x 8 per chunk). Each frame the cells near enough and in view
+ * (their box, grown by CELL_VIEW_MARGIN_M for the shadows trees just off screen cast into it) are chosen, nearest first,
+ * and each takes the prefix of its trees (in their chunk's order, an even thinning) that can show at its nearest point:
+ * the share of chunkShare at the tree's distance from the eye, which a tree's rank turns into a screen-door opacity
+ * (treeOpacity). Every tree chosen is an instance of the far set, a cell's trees in pages of PAGE slots, so a moving
+ * camera only writes the pages that change and never rebuilds the buffer (a page given up takes the last page's
+ * place). When the pages of the cells in view would pass the quality's treeCap, the distance the trees reach
+ * (`reach`, treeDistance at most) comes in until they fit, eased so the ring where trees end moves smoothly.
+ *
+ * How a tree is drawn (its mesh, the bare tree's pruned mesh, a near or a far card) comes from levels.ts
+ * planTreeLevels alone, as treeAssets.ts asks: each frame it plans over the trees larger on screen than MIN_PLAN_PX
+ * (the smallest size any of its bands reaches; smaller trees are far cards whatever the plan), their size multiplied
+ * by their opacity, and treeLevels gives each its windows. The far set holds every tree chosen; the near set and one
+ * set per mesh variant (the pruned mesh's included) are refilled each frame with the trees the plan gives them.
+ *
+ * One dither. The shaders (FOREST_HOOK) work each tree's opacity out again from its rank, its distance from the eye
+ * and its cell's arrival (cellAlpha): opacity = treeOpacity(rank, share at its distance) x arrival. A tree's windows
+ * are scaled by it, so its levels and its fade are one screen-door pattern: the pixels whose dither is below the
+ * opacity, split between its levels. In the shadow pass a tree shrinks about its base by its opacity instead. The
+ * terrain's tint (terrainMaterial.ts) reads the same distance, reach and arrival, so trees fading out and tint fading
+ * in add up to the same forest.
+ *
+ * Arrival. A cell fades in over ARRIVAL_S when its trees can first be drawn (its chunk loaded, the tree assets
+ * prepared) and when it comes into view; a quality change fades every cell out, swaps the assets and fades them in
+ * again. Sizes on screen times opacity, as the planner gets them, so trees fading in move up through the levels with
+ * cross-fades, never jumping from card to mesh.
+ *
+ * Seating. The bake stores each trunk base on the finest terrain (formats.ts); farther off the terrain is drawn on a
+ * coarser grid (cdlod.ts: 10 m nodes' grids out to the third level's range, then 20 m, then 40 m, each morphing into
+ * the next), up to several metres above or below. Each tree carries the coarse surface's height under it on the 20 m
+ * and 40 m grids (from the map's height grid, `ground`, when the chunk is prepared, packed into instanceColor.b), and
+ * the shaders seat it on the surface drawn at its distance, morphing as the terrain does (seatGlsl).
+ *
+ * Loading. Nothing waits for the trees: the tree index, the chunks near the eye (chooseChunks, CHUNK_CONCURRENCY at a
+ * time, nearest first) and the tree assets load in the background (the assets in a Worker), then prepare() runs a
+ * step each frame. If the assets cannot be loaded or compiled, the forest draws no trees and the tint stands in.
  */
 import {
-  BufferAttribute, BufferGeometry, Color, DoubleSide, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedMesh,
-  MeshDepthMaterial, MeshStandardMaterial, Vector4,
+  DataTexture, Frustum, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, NearestFilter, RedFormat, Box3,
+  UnsignedByteType, Vector3, Vector4, type BufferAttribute, type PerspectiveCamera, type Scene,
+  type WebGLRenderer,
 } from 'three';
-import type { Heightfield } from '../geo/heightfield';
+import { CHUNK_SIZE, type MapMeta, type TreeIndex } from '../data/formats';
+import { fetchTreeChunk, loadTreeIndex, type TreeChunk } from '../data/load';
 import { QUALITY, type Quality } from '../quality';
-import { makeTiles, sampleX, sampleZ, TILE_CELLS, type Tile } from './tiles';
-import { placeTrees, type DensityMap } from './placement';
+import { lodRanges, morphStart } from '../terrain/cdlod';
+import { chooseChunks, chunkShare, FULL_SHARE_DISTANCE, RANK_BAND, takeOf, treeOpacity } from './thinning';
+import {
+  planTreeLevels, treeLevels, treeMiddleMinPx, TREE_MIDDLE_BAND, TREE_MIDDLE_STEEP_PX, TREE_NEAR_BAND, TREE_NEAR_SHARE,
+  TREE_PLAN_EASE, TREE_SWAP_BAND, TREE_SWAP_MIN_PX, type TreeCandidate, type TreeLevelState,
+} from './trees/levels';
+import { TREE_PLANS, type TreePlan } from './trees/textureMemory';
+import { loadTreeAssets, type TreeAssets } from './trees/treeAssets';
+import type { TreeShaderHook } from './trees/treeMaterials';
+import { IMPOSTOR_TRIANGLES, TREE_VARIANTS } from './trees/variants';
 
-/** Triangles in one tree: three open cones of six sides. */
-export const TREE_TRIANGLES = 18;
+/** Snow on the trees (treeMaterials.ts uTreeSnow: 0 green, 1 laden). A later stage drives it. */
+export const TREE_SNOW = 0.5;
 
-/**
- * Trees thin out over the outer FADE_SHARE of treeDistance, measured from the camera target: each
- * shrinks away over TREE_FADE_SHARE of that ring, starting at a distance of its own, so the forest
- * gets sparser towards the edge rather than smaller.
- */
-export const FADE_SHARE = 0.45;
-const TREE_FADE_SHARE = 0.3;
-/** Trees are chosen out to MARGIN_M beyond treeDistance, and chosen again once the target has moved half that. */
-const MARGIN_M = 160;
-/**
- * Ground metres per screen pixel at the camera target below which all trees are drawn, and at
- * which none are: an average tree is then about four and two pixels tall, and the terrain's
- * canopy tint carries the forest on its own.
- */
-export const TREES_FULL_MPP = 5;
-export const TREES_NONE_MPP = 9;
-/**
- * Each tree has a rank in [0, 1), random over the tile. Thinning to threshold s draws the trees
- * ranked below s, each shrinking away over the last RANK_BAND below it; s runs up to 1 + RANK_BAND.
- */
-const RANK_BAND = 0.15;
-/** Resolution of the rank threshold the tree cap imposes. */
-const RANK_BINS = 512;
-/**
- * The cap's threshold is worked out on a grid of this spacing in metres and interpolated between
- * grid points, so it changes smoothly with the target. Each grid point counts the trees within
- * reach plus a cell diagonal of it: that disk holds the disk around any target in the four cells
- * next to it, so the largest threshold of a cell's corners keeps the cap anywhere in the cell.
- */
-const CAP_GRID_M = 100;
-/** Trees ranked up to this far above the current threshold are chosen ahead, at zero size, so zooming in grows them smoothly. */
-const RANK_AHEAD = 0.03;
-/**
- * How much further than the trees' own reach the cap looks: a corner of the target's grid cell lies
- * up to a cell diagonal away, and counts trees a further diagonal out.
- */
-const CAP_REACH_M = 2 * CAP_GRID_M * Math.SQRT2;
-/** When an update has no other tile work, it places or grounds a tile this far beyond what is needed, ahead of a moving camera. */
-const AHEAD_M = 1000;
-/** Placed tiles this far beyond what is placed ahead are let go. */
-const RELEASE_M = 4000;
-/**
- * In live frames, the trees drawn grow in and thin out over no less than this many seconds for the
- * full range, so a forest that becomes ready, or is no longer covered, never appears or goes at once.
- */
-export const TREES_RAMP_S = 0.4;
+/** Cells the forest chooses and fades trees by, in metres: 8 x 8 per chunk. */
+export const CELL_M = CHUNK_SIZE / 8;
+/** Far-set slots per page. */
+export const PAGE = 32;
+/** A cell is chosen while its box, grown by this, meets the view: the trees just off screen cast into it. */
+export const CELL_VIEW_MARGIN_M = 100;
+/** Seconds over which a cell's trees fade in (or all fade out, for a quality change). */
+export const ARRIVAL_S = 1;
+/** Of the treeCap, the share the reach eases towards; the cap itself holds at once. */
+const CAP_SOFT = 0.85;
+/** How fast the reach moves towards what the cap allows, in log distance a second. */
+const REACH_EASE = 0.35;
+/** The reach never comes in closer than this (m). */
+const MIN_REACH_M = 300;
+/** Chunks loaded at once, and the most trees kept in memory (whole chunks, nearest first). */
+const CHUNK_CONCURRENCY = 3;
+const RESIDENT_TREES = 600_000;
+/** A chunk that fails to load is tried this many times in all. */
+const CHUNK_TRIES = 4;
 
 /**
- * Trees are drawn wider and taller than the heights they are placed with, so they read as chunky
- * toy conifers at map scale: TREE_WIDTH times as wide and TREE_HEIGHT times as tall as the tiers
- * below give for a tree 1 m tall.
+ * Below this size on screen (px) every tree is a far card whatever the plan: the bottom of the lowest band any
+ * boundary can reach (the bare tree's near band, TREE_NEAR_SHARE of its smallest middle size).
  */
-const TREE_WIDTH = 1.6;
-const TREE_HEIGHT = 1.3;
-/** Tree tiers, bottom to top, for a tree 1 m tall at the base proportions: base and tip height, base radius, colour. */
-const TIERS = [
-  { y0: 0, y1: 0.5, r: 0.2, colour: '#1f4a22' },
-  { y0: 0.3, y1: 0.76, r: 0.155, colour: '#265a29' },
-  { y0: 0.55, y1: 1, r: 0.105, colour: '#2e6a2f' },
-];
-/** Radius of a tree's bottom rim per metre of its placed height. */
-export const TREE_RIM_RADIUS = TIERS[0].r * TREE_WIDTH;
-/** Trees stand this far into the ground below the lowest corner of their bottom rim. */
-const BASE_SINK_M = 0.3;
-/** Along each tier from base (0) to tip (1), snow covers the branches from here up. */
-const SNOW_FROM = 0.36;
+export const MIN_PLAN_PX = Math.floor(Math.min(
+  TREE_SWAP_MIN_PX * (1 - TREE_SWAP_BAND),
+  TREE_MIDDLE_STEEP_PX * TREE_MIDDLE_BAND[0],
+  TREE_NEAR_SHARE * TREE_MIDDLE_STEEP_PX * (1 - TREE_NEAR_BAND),
+));
+
+/** Bare (leafless broadleaf) trees: at most this share at or below BARE_LOW_M, falling linearly to none at BARE_HIGH_M. */
+export const BARE_SHARE = 0.15;
+export const BARE_LOW_M = 800;
+export const BARE_HIGH_M = 1300;
 /**
- * Metres a screen pixel spans at a tree over which the snow on its branches fades out: once a
- * tree is a few pixels tall, white tips would only speckle the forest.
+ * Crown width. The models' crowns reach crownRadius (0.33–0.44) of their height from the axis; drawn at that they would
+ * be twice the bake's spacing. A tree is drawn with its crown CROWN_PER_HEIGHT of its height from the axis, at most
+ * CROWN_MAX_M, then ± GIRTH_SPREAD by a stable hash: chosen in pictures, so that a forest reads closed from 400 m and
+ * close up the trees stand apart. That is wider than the 3 m the bake kept trunks clear of snow paint for (formats.ts):
+ * the lowest boughs of the largest trees reach up to a few metres over a piste's edge.
  */
-const SNOW_GONE_MPP = [1.5, 3.5] as const;
+export const CROWN_PER_HEIGHT = 0.33;
+export const CROWN_MAX_M = 6.5;
+export const GIRTH_SPREAD = 0.12;
+
+/** The bare share at a trunk base this high above sea level. */
+export function bareShare(y: number): number {
+  return BARE_SHARE * Math.min(Math.max((BARE_HIGH_M - y) / (BARE_HIGH_M - BARE_LOW_M), 0), 1);
+}
+
+/** Stable hashes of a tree from where it stands (its stored centimetre-ish position): three numbers in [0, 1). */
+export function treeHashes(x: number, z: number): [number, number, number] {
+  const qx = Math.round(x * 50) | 0;
+  const qz = Math.round(z * 50) | 0;
+  let h = Math.imul(qx, 0x27d4eb2d) ^ Math.imul(qz, 0x165667b1);
+  const out: number[] = [];
+  for (let k = 0; k < 3; k++) {
+    h = Math.imul(h ^ (h >>> 15), 0x85ebca6b) + k * 0x9e3779b9;
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+    h ^= h >>> 16;
+    out.push((h >>> 0) / 4294967296);
+  }
+  return out as [number, number, number];
+}
+
+/** Which variant (an index into TREE_VARIANTS) a tree is under a plan: a bare tree by height and hash, else a spruce. */
+export function treeVariant(plan: TreePlan, y: number, hashA: number): number {
+  const spruces = plan.impostors.filter((v) => TREE_VARIANTS[v].kind === 'spruce');
+  const bare = plan.impostors.find((v) => TREE_VARIANTS[v].kind === 'bare');
+  const p = bareShare(y);
+  if (bare !== undefined && hashA < p) return bare;
+  // The rest of [p, 1) spread over the spruces.
+  const u = p < 1 ? (hashA - p) / (1 - p) : 0;
+  return spruces[Math.min(spruces.length - 1, Math.floor(u * spruces.length))];
+}
+
+/** The girth (x and z scale over the height) of a tree of height h, crown radius crownR (in heights), girth hash u. */
+export function treeGirth(h: number, crownR: number, u: number): number {
+  const radius = Math.min(CROWN_PER_HEIGHT * h, CROWN_MAX_M) * (1 + GIRTH_SPREAD * (2 * u - 1));
+  return radius / (crownR * h);
+}
+
+/** The coarse terrain grids trees are seated on (m): the drawn grids of render levels 4 and 3 (cdlod.ts). */
+export const SEAT_GRIDS = [20, 40] as const;
+/** Seat offsets are stored in steps of 1 / SEAT_STEPS m, within ± SEAT_MAX_M, two to a float. */
+const SEAT_STEPS = 20;
+const SEAT_MAX_M = 25;
+const SEAT_ZERO = SEAT_MAX_M * SEAT_STEPS;
+const SEAT_BASE = 2 * SEAT_ZERO + 1;
 
 /**
- * The surface trees stand on. Its version under a forest tile changes when the surface there changes; the trees are
- * then grounded again (one tile per update). heightAt gives the surface of that version.
+ * The vertices of a grid of spacing s over a chunk whose north-west corner is (x0, z0) (on the map's grid lines), and its
+ * height at (x, z) in the chunk, split as the terrain's quads are.
  */
-export interface ForestGround {
-  heightAt(x: number, z: number, version: number): number;
+class ChunkGrid {
+  private readonly n: number;
+  private readonly h: Float32Array;
+  constructor(ground: (x: number, z: number) => number, readonly s: number, readonly x0: number, readonly z0: number) {
+    this.n = CHUNK_SIZE / s + 1;
+    this.h = new Float32Array(this.n * this.n);
+    for (let j = 0; j < this.n; j++) for (let i = 0; i < this.n; i++) this.h[j * this.n + i] = ground(x0 + i * s, z0 + j * s);
+  }
+  at(x: number, z: number): number {
+    const fx = Math.min(Math.max((x - this.x0) / this.s, 0), this.n - 1.001);
+    const fz = Math.min(Math.max((z - this.z0) / this.s, 0), this.n - 1.001);
+    const i = Math.floor(fx);
+    const j = Math.floor(fz);
+    const u = fx - i;
+    const v = fz - j;
+    const k = j * this.n + i;
+    const h00 = this.h[k];
+    const h11 = this.h[k + this.n + 1];
+    // Quads split along their north-west to south-east diagonal (terrainRenderer.ts buildNodeGeometry).
+    if (u >= v) { const h10 = this.h[k + 1]; return h00 + u * (h10 - h00) + v * (h11 - h10); }
+    const h01 = this.h[k + this.n];
+    return h00 + v * (h01 - h00) + u * (h11 - h01);
+  }
+}
+
+/** The two seat offsets (m: coarse surface minus the finest) packed into one float, exact in a float32. */
+export function packSeat(o20: number, o40: number): number {
+  const q = (o: number) => Math.round(Math.min(Math.max(o, -SEAT_MAX_M), SEAT_MAX_M) * SEAT_STEPS) + SEAT_ZERO;
+  return q(o20) * SEAT_BASE + q(o40);
+}
+export function unpackSeat(p: number): [number, number] {
+  const a = Math.floor((p + 0.5) / SEAT_BASE);
+  return [(a - SEAT_ZERO) / SEAT_STEPS, (p - a * SEAT_BASE - SEAT_ZERO) / SEAT_STEPS];
+}
+
+/**
+ * The seat's morph constants for a finest LOD range lodD0: (morph start, 1 / morph width) of render level 5 (whose
+ * nodes' 10 m grids morph into the 20 m one) and of level 4 (20 m into 40 m).
+ */
+export function seatMorph(lodD0: number): Vector4 {
+  const r = lodRanges(lodD0);
+  const s5 = morphStart(5, r);
+  const s4 = morphStart(4, r);
+  return new Vector4(s5, 1 / (r[5] - s5), s4, 1 / (r[4] - s4));
+}
+
+/** The uniforms the forest shares with the terrain's tint (terrainMaterial.ts) and its own trees' shaders. */
+export interface ForestTint {
+  /** Per cell (row-major from the north-west, CELL_M square), how far its trees have arrived, 0 to 1 (R8). */
+  cellAlpha: { value: DataTexture };
+  /** West x, north z of the cell grid, 1 / CELL_M, the grid's columns. */
+  cells: { value: Vector4 };
+  /** The share's full distance (FULL_SHARE_DISTANCE of the reach), the reach, 1 + RANK_BAND, RANK_BAND. */
+  fade: { value: Vector4 };
+  /** The eye the distances are measured from. */
+  eye: { value: Vector3 };
+}
+
+/** The forest's part of the trees' shaders: each tree's opacity, its windows scaled by it (see the header). */
+export function forestHook(tint: ForestTint, seat: { value: Vector4 }, lift: { value: number }): TreeShaderHook {
+  return {
+    key: '-forest2',
+    uniforms: { uForestCellAlpha: tint.cellAlpha, uForestCells: tint.cells, uForestFade: tint.fade, uForestEye: tint.eye,
+      uForestSeat: seat, uForestLift: lift },
+    pars: /* glsl */ `
+uniform sampler2D uForestCellAlpha;
+uniform vec4 uForestCells;
+uniform vec4 uForestFade;
+uniform vec3 uForestEye;
+uniform vec4 uForestSeat;
+uniform float uForestLift;`,
+    vertex: /* glsl */ `
+{
+  vec3 forestBase = treeWorld()[3].xyz;
+  #ifdef USE_INSTANCING_COLOR
+    float forestRank = instanceColor.r;
+  #else
+    float forestRank = 0.0;
+  #endif
+  ivec2 forestCell = ivec2(floor((forestBase.xz - uForestCells.xy) * uForestCells.z));
+  float forestArrived = texelFetch(uForestCellAlpha, clamp(forestCell, ivec2(0), textureSize(uForestCellAlpha, 0) - 1), 0).r;
+  float forestShare = 1.0 - smoothstep(uForestFade.x, uForestFade.y, distance(forestBase, uForestEye));
+  float forestOpacity = clamp((forestShare * uForestFade.z - forestRank) / uForestFade.w, 0.0, 1.0) * forestArrived;
+  #ifdef STANDARD
+    // The view (the tree materials are MeshStandardMaterials): the windows.
+    vTreeWindow *= forestOpacity;
+    if (forestOpacity <= 0.0) transformed = vec3(0.0);
+  #else
+    // The shadow pass (a MeshDepthMaterial): the tree shrinks about its base.
+    transformed *= forestOpacity;
+  #endif
+  #ifdef USE_INSTANCING_COLOR
+    // Seated on the surface drawn at its distance: the LOD distance and morphs of cdlod.ts vertexMorph.
+    float forestPacked = instanceColor.b;
+    float forestHi = floor((forestPacked + 0.5) / ${SEAT_BASE.toFixed(1)});
+    vec2 forestSeats = (vec2(forestHi, forestPacked - forestHi * ${SEAT_BASE.toFixed(1)}) - ${SEAT_ZERO.toFixed(1)}) / ${SEAT_STEPS.toFixed(1)};
+    vec2 forestAway = abs(forestBase.xz - uForestEye.xz);
+    float forestLod = length(vec2(max(forestAway.x, forestAway.y), uForestLift));
+    float forestM5 = clamp((forestLod - uForestSeat.x) * uForestSeat.y, 0.0, 1.0);
+    float forestM4 = clamp((forestLod - uForestSeat.z) * uForestSeat.w, 0.0, 1.0);
+    transformed.y += mix(forestSeats.x * forestM5, forestSeats.y, forestM4) / length(treeWorld()[1].xyz);
+  #endif
+}`,
+  };
+}
+
+/** What the forest needs from outside: its data and its assets (tests give their own). */
+export interface ForestSource {
+  index(): Promise<TreeIndex>;
+  chunk(key: string): Promise<TreeChunk>;
+  assets(plan: TreePlan, hook: TreeShaderHook): Promise<TreeAssets>;
+}
+
+export const DEFAULT_SOURCE: ForestSource = {
+  index: () => loadTreeIndex(),
+  chunk: (key) => fetchTreeChunk(key),
+  assets: (plan, hook) => loadTreeAssets(plan, { hook }),
+};
+
+export interface ForestInput {
+  camera: PerspectiveCamera;
+  renderer: WebGLRenderer;
+  scene: Scene;
+  /** Height of the drawing buffer in device pixels: sizes on screen are measured in them. */
+  heightPx: number;
+  /** Seconds since the last frame; Infinity in still mode (no fades: everything at once). */
+  dt: number;
+  /** The camera's pitch below the horizon, degrees. */
+  pitchDeg: number;
+  /** Triangles the trees may take this frame, both passes (the frame's room); Infinity: the plan's. */
+  room?: number;
 }
 
 export interface ForestFrame {
-  /** Tile meshes drawn and trees in them (an upper bound: some may be culled or shrunk to nothing). */
-  meshes: number; trees: number; triangles: number;
-  /** Tile meshes and triangles drawn into the shadow map (an upper bound, as for the view). */
-  casters: number; shadowTriangles: number;
-  /**
-   * Tile work is still needed before the forest is complete here: tiles to place or to ground on a
-   * changed ground, done one tile per update. Until then the trees chosen before are kept
-   * (none at first, the terrain's tint showing the forest), thinned if the frame's room requires.
-   */
+  /** Trees chosen (far-set instances, each a card in the shadow map). */
+  trees: number;
+  /** Triangles the trees ask for, both passes; and draw calls, both passes. */
+  triangles: number;
+  calls: number;
+  /** Something the view needs is still loading or being prepared: the picture is not complete. */
   pending: boolean;
-  /** The trees drawn are still fading in or out towards what this place calls for (live frames only). */
-  fading: boolean;
+  /** The trees on screen still change with time alone (fades, a boundary easing): draw the next frame too. */
+  changing: boolean;
+  /** The tree assets' preparation needs this frame drawn even if the picture is not complete (still mode). */
+  mustDraw: boolean;
 }
 
-/** Most trees, each drawn in the view and into the shadow map, that fit in a triangle budget of which others are already taken. */
-export function treesWithin(budgetTriangles: number, otherTriangles: number): number {
-  return Math.max(0, Math.floor((budgetTriangles - otherTriangles) / (2 * TREE_TRIANGLES)));
+/** A cell of a loaded chunk: its trees in rank order, and while chosen, its pages in the far set. */
+interface Cell {
+  id: number;
+  chunk: ChunkData;
+  /** Indices into the chunk, ascending: rank order. */
+  trees: Uint32Array;
+  /** Their ranks (index / chunk count), ascending. */
+  ranks: Float32Array;
+  x0: number; z0: number; minY: number; maxY: number;
+  /** The tallest tree's height. */
+  maxH: number;
+  pages: number[];
+  /** Trees of the prefix that may show (the rest of the pages hold trees that cannot). */
+  take: number;
 }
 
-/**
- * The tree model, for a tree placed 1 m tall, as non-indexed flat-shaded triangles: position, face
- * normal, tier colour and snow (0 at a tier's base, 1 at its tip).
- */
-export function buildTreeGeometry(): BufferGeometry {
-  const position: number[] = [];
-  const normal: number[] = [];
-  const colour: number[] = [];
-  const snow: number[] = [];
-  const c = new Color();
-  for (const tier of TIERS) {
-    c.set(tier.colour);
-    const y0 = tier.y0 * TREE_HEIGHT;
-    const y1 = tier.y1 * TREE_HEIGHT;
-    const r = tier.r * TREE_WIDTH;
-    const h = y1 - y0;
-    for (let k = 0; k < 6; k++) {
-      const a0 = (k * Math.PI) / 3;
-      const a1 = ((k + 1) * Math.PI) / 3;
-      const am = (a0 + a1) / 2;
-      // Seen from outside, tip then rim at a1 then rim at a0 runs anticlockwise.
-      // The facet's outward normal: its middle lies r cos 30° from the axis.
-      const n = [Math.cos(am) * h, r * Math.cos(Math.PI / 6), Math.sin(am) * h];
-      const len = Math.hypot(n[0], n[1], n[2]);
-      const pts = [[0, y1, 0, 1], [r * Math.cos(a1), y0, r * Math.sin(a1), 0], [r * Math.cos(a0), y0, r * Math.sin(a0), 0]];
-      for (const p of pts) {
-        position.push(p[0], p[1], p[2]);
-        normal.push(n[0] / len, n[1] / len, n[2] / len);
-        colour.push(c.r, c.g, c.b);
-        snow.push(p[3]);
-      }
-    }
-  }
-  const g = new BufferGeometry();
-  g.setAttribute('position', new BufferAttribute(new Float32Array(position), 3));
-  g.setAttribute('normal', new BufferAttribute(new Float32Array(normal), 3));
-  g.setAttribute('color', new BufferAttribute(new Float32Array(colour), 3));
-  g.setAttribute('snow', new BufferAttribute(new Float32Array(snow), 1));
-  g.computeBoundingSphere();
-  return g;
+/** A loaded chunk: per tree x, y, z, height, yaw, three hashes, the packed seat (TREE_STRIDE floats). */
+interface ChunkData { key: string; count: number; trees: Float32Array; cells: Cell[] }
+const TREE_STRIDE = 9;
+
+type ChunkState = { status: 'loading'; tries: number } | { status: 'ready'; data: ChunkData } | { status: 'failed' };
+
+/** The sets the trees are drawn in for one plan. */
+interface TreeSets {
+  far: InstancedMesh;
+  near: InstancedMesh | null;
+  /** Per mesh variant (TREE_VARIANTS index; the pruned mesh's too). */
+  meshes: Map<number, InstancedMesh>;
 }
 
-/**
- * Vertex code shared by the tree and its shadow: shrink the tree about its base as it nears the
- * edge of the trees drawn (each at its own distance there) and as thinning reaches its rank.
- */
-const SHRINK = /* glsl */ `
-vec2 treeBase = vec2(instanceMatrix[3][0], instanceMatrix[3][2]);
-float treeRing = uForestFade.w - uForestFade.z;
-float treeGone = uForestFade.z + instanceColor.b * ${(1 - TREE_FADE_SHARE).toFixed(3)} * treeRing;
-float treeScale = 1.0 - smoothstep(treeGone, treeGone + ${TREE_FADE_SHARE.toFixed(3)} * treeRing, distance(treeBase, uForestFade.xy));
-treeScale *= clamp((uTreeThreshold - instanceColor.r) / ${RANK_BAND.toFixed(3)}, 0.0, 1.0);
-transformed *= treeScale;
-`;
-const SHRINK_PARS = 'uniform vec4 uForestFade;\nuniform float uTreeThreshold;';
-
-/**
- * Per tile: its trees in rank order (x, y, z, height, yaw each); where each stands on each version
- * of the ground, worked out on first need; its mesh while it has trees chosen and the ground
- * version they were stood on.
- */
-interface TileForest { trees: Float32Array; count: number; bases: Map<number, Float32Array>; mesh: InstancedMesh | null; version: number }
+const _frustum = new Frustum();
+const _m = new Matrix4();
+const _box = new Box3();
+const _eye = new Vector3();
 
 export class ForestView {
   readonly object = new Group();
-  /** Centre x and z of the trees drawn, inner and outer fade radius; shared with the terrain's tint. */
-  readonly fade = { value: new Vector4() };
-  /** Share of the forest drawn as trees inside the fade; shared with the terrain's tint. */
-  readonly share = { value: 0 };
-  /** The rank threshold drawn; see RANK_BAND. */
-  private readonly threshold = { value: 0 };
-  /** The threshold the trees chosen allow here, which the one drawn moves towards. */
-  private goal = 0;
-  private readonly hf: Heightfield;
-  private readonly ground: ForestGround;
-  private readonly density: DensityMap;
-  private readonly tiles: Tile[];
-  private readonly forests = new Map<number, TileForest>();
-  private readonly geometry = buildTreeGeometry();
-  private readonly material: MeshStandardMaterial;
-  private readonly depthMaterial: MeshDepthMaterial;
-  private cap: number;
-  private distance: number;
-  /** The cap's rank threshold at grid points, keyed by gridKey; 1 + RANK_BAND where the cap does not bind. */
-  private readonly capThresholds = new Map<number, number>();
-  /** The last choice of trees: where and in which grid cell it was centred, the rank limit it used, and how many trees it took. */
-  private chosen: { x: number; z: number; cell: number; limit: number; wanted: number; room: number; roomBound: boolean; trees: number } | null = null;
+  readonly tint: ForestTint;
+  private readonly hook: TreeShaderHook;
+  private readonly meta: MapMeta;
+  private readonly still: boolean;
+  private readonly source: ForestSource;
+  private quality: Quality;
+  private plan: TreePlan;
+  private index: TreeIndex | null = null;
+  private indexState: 'idle' | 'loading' | 'ready' | 'failed' = 'idle';
+  private readonly chunks = new Map<string, ChunkState>();
+  private readonly chunkCounts = new Map<string, number>();
+  private loading = 0;
+  private assets: TreeAssets | null = null;
+  private assetState: 'idle' | 'loading' | 'preparing' | 'ready' | 'failed' | 'leaving' = 'idle';
+  /** Bumped when assets are dropped, so a load that finishes late is let go. */
+  private assetEpoch = 0;
+  private sets: TreeSets | null = null;
+  private readonly cols: number;
+  private readonly rows: number;
+  /** Per cell: how far its trees have arrived (0 to 1); and its R8 copy for the shaders. */
+  private readonly arrived: Float32Array;
+  private readonly alphaBytes: Uint8Array;
+  private alphaDirty = false;
+  /** Cells whose arrival is not 0, or that hold pages. */
+  private readonly live = new Set<Cell>();
+  /** Far set: pages in use, and the cell holding each. */
+  private pages = 0;
+  private pageOwner: Cell[] = [];
+  /** Slots whose far window is not the whole [0, 1) (planned last frame). */
+  private planned: number[] = [];
+  private reach: number;
+  private levelState: TreeLevelState | null = null;
+  private middleMin = treeMiddleMinPx(0);
+  private lastFrame: ForestFrame = { trees: 0, triangles: 0, calls: 0, pending: true, changing: false, mustDraw: false };
+  /** Triangles and draw calls the renderer counted for the trees in the last frame drawn (both passes). */
+  readonly measured = { triangles: 0, calls: 0 };
+  private readonly retry = new Map<string, number>();
+  private readonly ground: ((x: number, z: number) => number) | null;
+  private readonly seat = { value: new Vector4() };
+  private readonly lift = { value: 0 };
+  private seatGrids: ChunkGrid[] | null = null;
 
-  /**
-   * hf: the heightfield the forest is placed on (its tiles are the forest's tiles). ground: the surface the trees
-   * stand on.
-   */
-  constructor(hf: Heightfield, density: DensityMap, quality: Quality, ground: ForestGround) {
-    this.hf = hf;
+  /** ground: the map's height at (x, z), which trees are seated by (null: on their stored bases). */
+  constructor(meta: MapMeta, quality: Quality, still: boolean, source: ForestSource = DEFAULT_SOURCE,
+    ground: ((x: number, z: number) => number) | null = null) {
+    this.meta = meta;
     this.ground = ground;
-    this.density = density;
-    this.tiles = makeTiles(hf);
-    this.cap = QUALITY[quality].treeCap;
-    this.distance = QUALITY[quality].treeDistance;
+    this.quality = quality;
+    this.plan = TREE_PLANS[quality];
+    this.still = still;
+    this.source = source;
+    this.reach = QUALITY[quality].treeDistance;
     this.object.name = 'forest';
-
-    this.material = new MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9, metalness: 0, side: DoubleSide });
-    const snowColour = { value: new Color('#eef3f8') };
-    this.material.onBeforeCompile = (shader) => {
-      Object.assign(shader.uniforms, { uForestFade: this.fade, uTreeThreshold: this.threshold, uTreeSnow: snowColour });
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', `#include <common>\n${SHRINK_PARS}\nattribute float snow;\nvarying float vTreeSnow;`)
-        .replace('#include <begin_vertex>', `#include <begin_vertex>\n${SHRINK}`)
-        // instanceColor carries rank, shade and where in the ring the tree fades, not a colour.
-        .replace('#include <color_vertex>', 'vColor = vec4(color * instanceColor.g, 1.0);\nvTreeSnow = snow;');
-      shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform vec3 uTreeSnow;\nvarying float vTreeSnow;')
-        // Snow on the branches fades out where a pixel spans metres (see SNOW_GONE_MPP).
-        .replace('#include <color_fragment>', `#include <color_fragment>
-float treeSnow = smoothstep(${SNOW_FROM.toFixed(3)}, ${(SNOW_FROM + 0.06).toFixed(3)}, vTreeSnow);
-treeSnow *= 1.0 - smoothstep(${SNOW_GONE_MPP[0].toFixed(2)}, ${SNOW_GONE_MPP[1].toFixed(2)}, length(fwidth(vViewPosition)));
-diffuseColor.rgb = mix(diffuseColor.rgb, uTreeSnow, treeSnow);`);
+    const sizeX = meta.W * meta.mPerPx;
+    const sizeZ = meta.H * meta.mPerPx;
+    this.cols = Math.ceil(sizeX / CELL_M);
+    this.rows = Math.ceil(sizeZ / CELL_M);
+    this.arrived = new Float32Array(this.cols * this.rows);
+    this.alphaBytes = new Uint8Array(this.cols * this.rows);
+    const alpha = new DataTexture(this.alphaBytes, this.cols, this.rows, RedFormat, UnsignedByteType);
+    alpha.minFilter = NearestFilter;
+    alpha.magFilter = NearestFilter;
+    alpha.generateMipmaps = false;
+    alpha.unpackAlignment = 1;
+    alpha.needsUpdate = true;
+    this.tint = {
+      cellAlpha: { value: alpha },
+      cells: { value: new Vector4(-sizeX / 2, -sizeZ / 2, 1 / CELL_M, this.cols) },
+      fade: { value: new Vector4(FULL_SHARE_DISTANCE * this.reach, this.reach, 1 + RANK_BAND, RANK_BAND) },
+      eye: { value: new Vector3() },
     };
-    this.material.customProgramCacheKey = () => 'garmisch-tree';
-
-    this.depthMaterial = new MeshDepthMaterial();
-    this.depthMaterial.onBeforeCompile = (shader) => {
-      Object.assign(shader.uniforms, { uForestFade: this.fade, uTreeThreshold: this.threshold });
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', `#include <common>\n${SHRINK_PARS}`)
-        .replace('#include <begin_vertex>', `#include <begin_vertex>\n${SHRINK}`);
-    };
-    this.depthMaterial.customProgramCacheKey = () => 'garmisch-tree-depth';
+    this.hook = forestHook(this.tint, this.seat, this.lift);
   }
 
-  /** Switches tree cap and distance; trees are chosen again on the next update. */
+  /** Switches to a quality's plan: the trees fade out, the assets are swapped, and they fade in again. */
   setQuality(q: Quality): void {
-    this.cap = QUALITY[q].treeCap;
-    this.distance = QUALITY[q].treeDistance;
-    // Meshes are sized for the old cap, and its thresholds for the old cap and distance.
-    for (const f of this.forests.values()) this.dropMesh(f);
-    this.capThresholds.clear();
-    this.chosen = null;
+    if (q === this.quality) return;
+    this.quality = q;
+    this.leave();
   }
 
-  /**
-   * Places the forest for a frame. target: the camera target. metresPerPixel: ground metres one
-   * screen pixel spans at the target. versionOf: the version of the ground under each forest tile
-   * (makeTiles order; see ForestGround), so trees stand on the surface as it is now. maxTrees: most
-   * trees the frame has room for, if fewer than the quality's tree cap.
-   *
-   * Placing a tile's trees or grounding them on a new ground takes several milliseconds, so
-   * each update does at most one such tile job: first what the trees here need, otherwise a tile
-   * ahead. The frame says whether needed work remains (pending). While the trees chosen before do
-   * not reach the target, none are drawn there and the terrain's canopy tint shows the forest.
-   *
-   * dtSeconds: time since the previous live frame; the trees drawn then change at most at the
-   * TREES_RAMP_S rate. Infinity, the default and still mode's, shows the final state at once.
-   */
-  update(target: { x: number; z: number }, metresPerPixel: number, versionOf: (k: number) => number, maxTrees = Infinity,
-    dtSeconds = Infinity): ForestFrame {
-    const inner = this.distance * (1 - FADE_SHARE);
-    this.fade.value.set(target.x, target.z, inner, this.distance);
-    const wanted = (1 - smoothstep(TREES_FULL_MPP, TREES_NONE_MPP, metresPerPixel)) * (1 + RANK_BAND);
-    const room = Math.max(0, Math.floor(maxTrees));
-    // How far the target is from where the trees drawn were chosen. Past treeDistance it has jumped:
-    // the trees left behind are out of sight, and the tint takes over at once.
-    const from = this.chosen;
-    const off = from === null ? Infinity : Math.hypot(target.x - from.x, target.z - from.z);
-    if (wanted === 0) {
-      // Too small on screen to draw: the tint carries the forest, and no tile is placed. Trees
-      // still drawn fade out first, within the frame's room.
-      if (this.chosen !== null && this.chosen.trees > room) this.trimTo(room);
-      this.goal = 0;
-      this.show(dtSeconds, off > this.distance);
-      if (this.threshold.value === 0) {
-        for (const f of this.forests.values()) this.dropMesh(f);
-        this.chosen = null;
+  /** After the graphics context is restored: the tree assets are loaded and prepared again. */
+  restoreAfterContextLoss(): void {
+    this.dropAssets();
+  }
+
+  /** Fades the trees out before the assets are dropped (at once in still mode). */
+  private leave(): void {
+    if (this.still || this.sets === null) this.dropAssets();
+    else this.assetState = 'leaving';
+  }
+
+  /** Drops the assets and the sets; the next update loads the current quality's. */
+  private dropAssets(): void {
+    this.assetEpoch++;
+    for (const c of [...this.live]) this.releaseCell(c);
+    this.pages = 0;
+    this.pageOwner = [];
+    this.planned = [];
+    this.levelState = null;
+    if (this.sets) {
+      for (const m of [this.sets.far, this.sets.near, ...this.sets.meshes.values()]) {
+        if (!m) continue;
+        this.object.remove(m);
+        m.geometry.deleteAttribute('treeInstance');
+        m.dispose();
       }
-      return this.frame(false);
+      this.sets = null;
     }
-    const reach = this.distance + MARGIN_M;
-    let worked = false;
-    let pending = false;
-    let cap: { cell: number; here: number; most: number } | null = null;
-
-    // The cap here counts every tree within reach of the corners of the target's cell.
-    const unplaced = this.tilesWithin(target, reach + CAP_REACH_M).filter((k) => !this.forests.has(k));
-    if (unplaced.length > 0) {
-      this.forestOf(this.nearest(unplaced, target));
-      worked = true;
-      pending = unplaced.length > 1;
-    }
-    if (!pending) {
-      cap = this.capAt(target);
-      const c = this.chosen;
-      let stale = c === null || c.cell !== cap.cell
-        || Math.hypot(target.x - c.x, target.z - c.z) > MARGIN_M / 2
-        || (Math.min(wanted, cap.here) > c.limit + 1e-9 && !c.roomBound) || wanted < c.wanted - 2 * RANK_AHEAD
-        // Over the room this frame leaves, or held back by a room that has since grown well.
-        || c.trees > room || (c.room < this.cap && room > c.room * 1.1);
-      // A tile whose ground changed needs its trees put back on it.
-      for (const [k, f] of this.forests) if (f.mesh !== null && f.version !== versionOf(k)) stale = true;
-      if (stale) {
-        const ungrounded = this.tilesWithin(target, reach).filter((k) => !this.grounded(k, versionOf(k)));
-        if (ungrounded.length > 0 && !worked) {
-          const k = this.nearest(ungrounded, target);
-          this.basesOf(k, versionOf(k));
-          worked = true;
-          ungrounded.splice(ungrounded.indexOf(k), 1);
-        }
-        if (ungrounded.length === 0) this.choose(target, wanted, cap, room, versionOf);
-        else pending = true;
-      }
-    }
-    // Meanwhile the trees chosen before stay, within the room this frame leaves.
-    if (this.chosen !== null && this.chosen.trees > room) this.trimTo(room);
-    if (!worked) this.workAhead(target, reach, versionOf);
-
-    // The threshold drawn: as far as screen size and the cap allow here, never past the trees
-    // chosen, and nothing where the trees chosen do not reach.
-    const c = this.chosen;
-    const reaches = c !== null && Math.hypot(target.x - c.x, target.z - c.z) <= MARGIN_M;
-    this.goal = reaches ? Math.min(wanted, cap === null ? this.goal : cap.here, c.limit) : 0;
-    this.show(dtSeconds, off > this.distance);
-    return this.frame(pending);
-  }
-
-  /**
-   * Moves the threshold drawn towards the goal: at once for still frames (dt Infinity), else at
-   * most at the TREES_RAMP_S rate, after a jump starting again from none. Never past the trees
-   * chosen. Sets the tint's share to match.
-   */
-  private show(dtSeconds: number, jump: boolean): void {
-    const step = ((1 + RANK_BAND) / TREES_RAMP_S) * dtSeconds;
-    const t = jump ? 0 : this.threshold.value;
-    let next = t + Math.min(Math.max(this.goal - t, -step), step);
-    if (this.chosen !== null) next = Math.min(next, this.chosen.limit);
-    this.threshold.value = Math.max(next, 0);
-    this.share.value = Math.min(Math.max(this.threshold.value - RANK_BAND / 2, 0), 1);
-  }
-
-  /** Counts what is drawn. */
-  private frame(pending: boolean): ForestFrame {
-    const out: ForestFrame = { meshes: 0, trees: 0, triangles: 0, casters: 0, shadowTriangles: 0, pending,
-      fading: Math.abs(this.threshold.value - this.goal) > 1e-9 };
-    for (const f of this.forests.values()) {
-      if (f.mesh === null) continue;
-      out.meshes++;
-      out.casters++;
-      out.trees += f.mesh.count;
-    }
-    out.triangles = out.trees * TREE_TRIANGLES;
-    out.shadowTriangles = out.triangles;
-    return out;
-  }
-
-  /**
-   * One tile job ahead of a moving camera, if any is left: place the nearest unplaced tile within
-   * AHEAD_M of what is needed, or else ground the nearest placed one in reach of that on its
-   * tile's ground version.
-   */
-  private workAhead(target: { x: number; z: number }, reach: number, versionOf: (k: number) => number): void {
-    const near = this.tilesWithin(target, reach + CAP_REACH_M + AHEAD_M);
-    const unplaced = near.filter((k) => !this.forests.has(k));
-    if (unplaced.length > 0) {
-      this.forestOf(this.nearest(unplaced, target));
-      return;
-    }
-    const ungrounded = this.tilesWithin(target, reach + AHEAD_M).filter((k) => !this.grounded(k, versionOf(k)));
-    if (ungrounded.length > 0) {
-      const k = this.nearest(ungrounded, target);
-      this.basesOf(k, versionOf(k));
-    }
-  }
-
-  /** Whether tile k is placed and its trees grounded on ground version v (a tile without trees needs neither). */
-  private grounded(k: number, v: number): boolean {
-    const f = this.forests.get(k);
-    return f !== undefined && (f.count === 0 || f.bases.has(v));
-  }
-
-  /** Of these tiles, the one whose ground is nearest p. */
-  private nearest(tiles: number[], p: { x: number; z: number }): number {
-    let best = tiles[0];
-    let bestD = Infinity;
-    for (const k of tiles) {
-      const d = this.footprintDistance(this.tiles[k], p);
-      if (d < bestD) { bestD = d; best = k; }
-    }
-    return best;
-  }
-
-  /**
-   * Thins the trees chosen to at most most, without choosing again: each mesh holds its trees in
-   * rank order, so the trees ranked below one threshold are a prefix of every mesh.
-   */
-  private trimTo(most: number): void {
-    const meshes = [...this.forests.values()].flatMap((f) => (f.mesh === null ? [] : [f.mesh]));
-    const bins = new Uint32Array(RANK_BINS);
-    for (const m of meshes) {
-      const col = m.instanceColor!.array;
-      for (let i = 0; i < m.count; i++) bins[Math.min(Math.floor(col[i * 3] * RANK_BINS), RANK_BINS - 1)]++;
-    }
-    let t = 1 + RANK_BAND;
-    for (let b = 0, total = 0; b < RANK_BINS; b++) {
-      total += bins[b];
-      if (total > most) { t = b / RANK_BINS; break; }
-    }
-    let trees = 0;
-    for (const m of meshes) {
-      const col = m.instanceColor!.array;
-      let n = 0;
-      while (n < m.count && col[n * 3] < t) n++;
-      m.count = n;
-      trees += n;
-    }
-    this.chosen = { ...this.chosen!, limit: Math.min(this.chosen!.limit, t), roomBound: true, room: most, trees };
+    this.assets?.dispose();
+    this.assets = null;
+    this.assetState = 'idle';
+    this.plan = TREE_PLANS[this.quality];
+    this.reach = QUALITY[this.quality].treeDistance;
   }
 
   dispose(): void {
-    for (const f of this.forests.values()) this.dropMesh(f);
-    this.forests.clear();
-    this.geometry.dispose();
-    this.material.dispose();
-    this.depthMaterial.dispose();
+    this.dropAssets();
+    this.assetState = 'failed';
+    this.tint.cellAlpha.value.dispose();
   }
 
-  /**
-   * Chooses the trees to draw around target, out to treeDistance plus a margin: those ranked below
-   * the wanted threshold plus a look-ahead, no further than the cap allows anywhere in the target's
-   * grid cell, nor than the room this frame leaves. Writes them into their tiles' meshes, and drops
-   * meshes of tiles left without trees.
-   */
-  private choose(target: { x: number; z: number }, wanted: number, cap: { cell: number; most: number }, room: number,
-    versionOf: (k: number) => number): void {
-    const reach = this.distance + MARGIN_M;
-    let limit = wanted > 0 ? Math.min(wanted + RANK_AHEAD, cap.most) : 0;
-    const near = limit > 0 ? this.tilesWithin(target, reach) : [];
-    let roomBound = false;
-    if (room < this.cap) {
-      const fits = this.rankThreshold(target, reach, room, near);
-      roomBound = fits < limit;
-      limit = Math.min(limit, fits);
-    }
-
-    const keep = new Set(near);
-    for (const [k, f] of this.forests) if (!keep.has(k)) this.dropMesh(f);
-    // Placed tiles well behind a moving camera are let go.
-    for (const k of [...this.forests.keys()]) {
-      if (this.footprintDistance(this.tiles[k], target) > reach + CAP_REACH_M + AHEAD_M + RELEASE_M) this.forests.delete(k);
-    }
-    let trees = 0;
-    for (const k of near) trees += this.write(k, target, reach, limit, versionOf(k));
-    this.chosen = { x: target.x, z: target.z, cell: cap.cell, limit, wanted, room, roomBound, trees };
-  }
-
-  /**
-   * The cap's rank threshold at target, interpolated between the corners of its grid cell, and the
-   * largest of the four, which keeps the cap for any target in the cell.
-   */
-  private capAt(target: { x: number; z: number }): { cell: number; here: number; most: number } {
-    const gx = target.x / CAP_GRID_M;
-    const gz = target.z / CAP_GRID_M;
-    const i = Math.floor(gx);
-    const j = Math.floor(gz);
-    const u = gx - i;
-    const v = gz - j;
-    const t00 = this.capThresholdAt(i, j);
-    const t10 = this.capThresholdAt(i + 1, j);
-    const t01 = this.capThresholdAt(i, j + 1);
-    const t11 = this.capThresholdAt(i + 1, j + 1);
-    const here = (t00 * (1 - u) + t10 * u) * (1 - v) + (t01 * (1 - u) + t11 * u) * v;
-    return { cell: gridKey(i, j), here, most: Math.max(t00, t10, t01, t11) };
-  }
-
-  /** The cap's rank threshold at grid point (i, j), worked out on first need. */
-  private capThresholdAt(i: number, j: number): number {
-    const key = gridKey(i, j);
-    let t = this.capThresholds.get(key);
-    if (t === undefined) {
-      const p = { x: i * CAP_GRID_M, z: j * CAP_GRID_M };
-      const reach = this.distance + MARGIN_M + CAP_GRID_M * Math.SQRT2;
-      t = this.rankThreshold(p, reach, this.cap, this.tilesWithin(p, reach));
-      this.capThresholds.set(key, t);
-    }
-    return t;
-  }
-
-  /**
-   * The highest rank threshold at which no more than most trees within reach of p are ranked
-   * below it; 1 + RANK_BAND when even all of them fit.
-   */
-  private rankThreshold(p: { x: number; z: number }, reach: number, most: number, tiles: number[]): number {
-    const bins = new Uint32Array(RANK_BINS);
-    for (const k of tiles) {
-      const f = this.forestOf(k);
-      for (let i = 0; i < f.count; i++) {
-        if ((f.trees[i * 5] - p.x) ** 2 + (f.trees[i * 5 + 2] - p.z) ** 2 >= reach * reach) continue;
-        bins[Math.min(Math.floor(((i + 0.5) / f.count) * RANK_BINS), RANK_BINS - 1)]++;
+  /** For tests: the trees the far set holds now, as stored and as placed (position from its instance matrix). */
+  sample(most: number): { stored: [number, number, number]; placed: [number, number, number]; variant: number }[] {
+    const out: { stored: [number, number, number]; placed: [number, number, number]; variant: number }[] = [];
+    if (!this.sets) return out;
+    const m = this.sets.far.instanceMatrix.array as Float32Array;
+    for (const cell of this.live) {
+      for (let k = 0; k < cell.take && out.length < most; k += 7) {
+        const slot = cell.pages[k >> 5] * PAGE + (k & (PAGE - 1));
+        const o = cell.trees[k] * TREE_STRIDE;
+        const t = cell.chunk.trees;
+        out.push({ stored: [t[o], t[o + 1], t[o + 2]], placed: [m[slot * 16 + 12], m[slot * 16 + 13], m[slot * 16 + 14]],
+          variant: treeVariant(this.plan, t[o + 1], t[o + 5]) });
       }
     }
-    for (let b = 0, total = 0; b < RANK_BINS; b++) {
-      total += bins[b];
-      if (total > most) return b / RANK_BINS;
-    }
-    return 1 + RANK_BAND;
+    return out;
   }
 
-  /** Indices of the tiles whose ground comes within reach of p. */
-  private tilesWithin(p: { x: number; z: number }, reach: number): number[] {
-    return this.tiles.flatMap((t, k) => (this.footprintDistance(t, p) < reach ? [k] : []));
+  /** Steps the forest for a frame (see the header); call before rendering. */
+  update(input: ForestInput): ForestFrame {
+    const { camera } = input;
+    const still = this.still || !Number.isFinite(input.dt);
+    const dt = still ? Infinity : Math.max(input.dt, 0);
+    camera.updateMatrixWorld();
+    camera.getWorldPosition(_eye);
+    this.tint.eye.value.copy(_eye);
+    this.seat.value.copy(seatMorph(QUALITY[this.quality].lodD0));
+    this.lift.value = Math.max(0, _eye.y - this.meta.maxElev, this.meta.minElev - _eye.y);
+    this.measureReset();
+
+    if (this.indexState === 'idle') this.loadIndex();
+    if (this.assetState === 'idle') this.loadAssets();
+    let mustDraw = false;
+    if (this.assetState === 'preparing' && this.assets) {
+      try {
+        if (this.assets.prepare(input.renderer, input.scene, camera)) this.assetState = 'ready';
+        else mustDraw = true;
+      } catch (e) {
+        this.fail(e);
+      }
+    }
+    if (this.assets && !this.sets && (this.assetState === 'preparing' || this.assetState === 'ready')) this.buildSets();
+
+    // Whatever the far set's windows were planned to last frame goes back to whole before pages move.
+    this.resetPlanned();
+    const pending = this.choose(input, dt);
+    const changing = this.fade(dt);
+    const planChanging = this.planLevels(input, dt);
+    if (this.alphaDirty) {
+      this.tint.cellAlpha.value.needsUpdate = true;
+      this.alphaDirty = false;
+    }
+    // Faded out for a quality change: the new quality's assets load from the next frame.
+    if (this.assetState === 'leaving' && [...this.live].every((c) => this.arrived[c.id] === 0)) this.dropAssets();
+
+    const frame = this.count();
+    frame.pending = pending || this.indexState === 'loading' || this.assetState === 'loading' || this.assetState === 'preparing'
+      || this.assetState === 'idle';
+    frame.changing = changing || planChanging || this.assetState === 'leaving' || this.assetState === 'loading'
+      || this.assetState === 'preparing' || this.loading > 0;
+    frame.mustDraw = mustDraw;
+    this.lastFrame = frame;
+    return frame;
+  }
+
+  /** The last update's figures. */
+  get frame(): ForestFrame {
+    return this.lastFrame;
+  }
+
+  // ------------------------------------------------------------------------------------------ loading
+
+  private loadIndex(): void {
+    this.indexState = 'loading';
+    this.source.index().then((index) => {
+      this.index = index;
+      for (const [tx, tz, count] of index.chunks) this.chunkCounts.set(`${tx}_${tz}`, count);
+      this.indexState = 'ready';
+    }, (e: unknown) => {
+      this.indexState = 'failed';
+      console.warn(`The forest's tree index could not be loaded, so no trees are drawn: ${(e as Error).message}`);
+    });
+  }
+
+  private loadAssets(): void {
+    this.assetState = 'loading';
+    const epoch = this.assetEpoch;
+    const plan = this.plan;
+    this.source.assets(plan, this.hook).then((assets) => {
+      if (epoch !== this.assetEpoch) { assets.dispose(); return; }
+      assets.uniforms.uTreeSnow.value = TREE_SNOW;
+      this.assets = assets;
+      this.assetState = 'preparing';
+    }, (e: unknown) => {
+      if (epoch !== this.assetEpoch) return;
+      this.fail(e);
+    });
+  }
+
+  /** The tree assets could not be loaded or compiled: no trees, the tint stands in. */
+  private fail(e: unknown): void {
+    console.warn(`The tree models could not be loaded, so the forest is drawn as a tint: ${e instanceof Error ? e.message : String(e)}`);
+    this.dropAssets();
+    this.assetState = 'failed';
+  }
+
+  private loadChunk(key: string, tries: number): void {
+    this.chunks.set(key, { status: 'loading', tries });
+    this.loading++;
+    this.source.chunk(key).then((c) => {
+      this.loading--;
+      if (this.chunks.get(key)?.status !== 'loading') return;
+      this.chunks.set(key, { status: 'ready', data: this.prepareChunk(c) });
+    }, (e: unknown) => {
+      this.loading--;
+      if (this.chunks.get(key)?.status !== 'loading') return;
+      if (tries + 1 < CHUNK_TRIES) { this.chunks.delete(key); this.retry.set(key, tries + 1); return; }
+      this.chunks.set(key, { status: 'failed' });
+      console.warn(`Tree chunk ${key} could not be loaded; its forest is drawn as a tint: ${(e as Error).message}`);
+    });
+  }
+
+  /** A chunk's trees with their hashes, sorted into cells. */
+  private prepareChunk(c: TreeChunk): ChunkData {
+    const [tx, tz] = c.key.split('_').map(Number);
+    const trees = new Float32Array(c.count * TREE_STRIDE);
+    const perCell: number[][] = Array.from({ length: 64 }, () => []);
+    const x0 = this.tint.cells.value.x + tx * CHUNK_SIZE;
+    const z0 = this.tint.cells.value.y + tz * CHUNK_SIZE;
+    const grids = this.ground ? SEAT_GRIDS.map((s) => new ChunkGrid(this.ground!, s, x0, z0)) : null;
+    for (let i = 0; i < c.count; i++) {
+      const x = c.data[i * 5];
+      const z = c.data[i * 5 + 2];
+      const o = i * TREE_STRIDE;
+      trees.set(c.data.subarray(i * 5, i * 5 + 5), o);
+      const [a, b, s] = treeHashes(x, z);
+      trees[o + 5] = a; trees[o + 6] = b; trees[o + 7] = s;
+      trees[o + 8] = packSeat(...this.seatOf(x, c.data[i * 5 + 1], z, grids));
+      const cx = Math.min(7, Math.max(0, Math.floor((x - x0) / CELL_M)));
+      const cz = Math.min(7, Math.max(0, Math.floor((z - z0) / CELL_M)));
+      perCell[cz * 8 + cx].push(i);
+    }
+    const data: ChunkData = { key: c.key, count: c.count, trees, cells: [] };
+    perCell.forEach((list, k) => {
+      if (list.length === 0) return;
+      const cx = k % 8;
+      const cz = Math.floor(k / 8);
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let maxH = 0;
+      for (const i of list) {
+        minY = Math.min(minY, trees[i * TREE_STRIDE + 1]);
+        maxY = Math.max(maxY, trees[i * TREE_STRIDE + 1] + trees[i * TREE_STRIDE + 3]);
+        maxH = Math.max(maxH, trees[i * TREE_STRIDE + 3]);
+      }
+      const cell: Cell = {
+        id: (tz * 8 + cz) * this.cols + tx * 8 + cx, chunk: data, trees: Uint32Array.from(list),
+        ranks: Float32Array.from(list, (i) => i / c.count), x0: x0 + cx * CELL_M, z0: z0 + cz * CELL_M, minY, maxY, maxH, pages: [], take: 0,
+      };
+      data.cells.push(cell);
+    });
+    return data;
   }
 
   /**
-   * Writes the trees of tile k ranked below take and within reach of target into its mesh,
-   * standing on ground version v. Returns how many.
+   * How far a tree with this stored base must move up to stand on the 20 m and the 40 m grid's surface (m). grids: its
+   * chunk's (made here if not given).
    */
-  private write(k: number, target: { x: number; z: number }, reach: number, take: number, v: number): number {
-    const f = this.forestOf(k);
-    const tile = this.tiles[k];
-    const n = Math.min(f.count, Math.ceil(take * f.count));
-    const bases = this.basesOf(k, v);
-    let mesh = f.mesh;
-    let count = 0;
-    for (let i = 0; i < n; i++) {
-      const o = i * 5;
-      const x = f.trees[o];
-      const z = f.trees[o + 2];
-      if ((i + 0.5) / f.count >= take) break;
-      if ((x - target.x) ** 2 + (z - target.z) ** 2 >= reach * reach) continue;
-      if (mesh === null) mesh = f.mesh = this.makeMesh(Math.min(f.count, this.cap), tile);
-      const h = f.trees[o + 3];
-      const yaw = f.trees[o + 4];
-      const y = bases[i];
-      const cs = Math.cos(yaw) * h;
-      const sn = Math.sin(yaw) * h;
-      const m = mesh.instanceMatrix.array as Float32Array;
-      const e = count * 16;
-      m[e] = cs; m[e + 1] = 0; m[e + 2] = -sn; m[e + 3] = 0;
-      m[e + 4] = 0; m[e + 5] = h; m[e + 6] = 0; m[e + 7] = 0;
-      m[e + 8] = sn; m[e + 9] = 0; m[e + 10] = cs; m[e + 11] = 0;
-      m[e + 12] = x; m[e + 13] = y; m[e + 14] = z; m[e + 15] = 1;
-      const col = mesh.instanceColor!.array as Float32Array;
-      col[count * 3] = (i + 0.5) / f.count;
-      col[count * 3 + 1] = 0.84 + 0.24 * ((yaw * 7.31) % 1);
-      col[count * 3 + 2] = (yaw * 13.7) % 1;
-      count++;
+  seatOf(x: number, y: number, z: number, grids: ChunkGrid[] | null = null): [number, number] {
+    const g = this.ground;
+    if (!g) return [0, 0];
+    const { x: mapX, y: mapZ } = this.tint.cells.value;
+    const x0 = mapX + Math.floor((x - mapX) / CHUNK_SIZE) * CHUNK_SIZE;
+    const z0 = mapZ + Math.floor((z - mapZ) / CHUNK_SIZE) * CHUNK_SIZE;
+    if (!grids && (this.seatGrids?.[0].x0 !== x0 || this.seatGrids[0].z0 !== z0)) {
+      this.seatGrids = SEAT_GRIDS.map((s) => new ChunkGrid(g, s, x0, z0));
     }
-    f.version = v;
-    if (mesh === null) return 0;
-    if (count === 0) { this.dropMesh(f); return 0; }
-    mesh.count = count;
-    for (const attr of [mesh.instanceMatrix, mesh.instanceColor!]) {
-      attr.clearUpdateRanges();
-      attr.addUpdateRange(0, count * attr.itemSize);
+    const [g20, g40] = grids ?? this.seatGrids!;
+    // The bake's base is 0.5 m under the finest surface.
+    const fine = y + 0.5;
+    return [g20.at(x, z) - fine, g40.at(x, z) - fine];
+  }
+
+  // ------------------------------------------------------------------------------------------ the sets
+
+  private buildSets(): void {
+    const a = this.assets!;
+    const cap = QUALITY[this.quality].treeCap;
+    const far = a.createImpostors(cap);
+    far.name = 'trees-far';
+    const near = this.plan.nearCards ? a.createNearImpostors(this.plan.nearCap) : null;
+    if (near) near.name = 'trees-near';
+    const meshes = new Map<number, InstancedMesh>();
+    const middle = this.plan.middle;
+    for (const v of [...this.plan.meshes, ...(middle ? [middle.variant] : [])]) {
+      const capacity = v === middle?.variant ? middle.cap
+        : Math.floor((this.plan.meshTriangles + (middle ? middle.cap * TREE_VARIANTS[middle.variant].triangles : 0)) / TREE_VARIANTS[v].triangles);
+      const m = a.createMeshes(v, capacity);
+      m.name = `trees-${TREE_VARIANTS[v].name}`;
+      meshes.set(v, m);
+    }
+    for (const m of [far, near, ...meshes.values()]) {
+      if (!m) continue;
+      m.count = 0;
+      m.frustumCulled = false;
+      m.matrixAutoUpdate = false;
+      this.meterOn(m);
+      this.object.add(m);
+    }
+    this.sets = { far, near, meshes };
+    this.pages = 0;
+    this.pageOwner = [];
+  }
+
+  /** Counts what the renderer draws of a set, view and shadow pass (WebGLRenderer.info, not reset within a frame). */
+  private meterOn(m: InstancedMesh): void {
+    let t = 0;
+    let c = 0;
+    const before = (r: WebGLRenderer) => { t = r.info.render.triangles; c = r.info.render.calls; };
+    const after = (r: WebGLRenderer) => {
+      this.measured.triangles += r.info.render.triangles - t;
+      this.measured.calls += r.info.render.calls - c;
+    };
+    m.onBeforeRender = before;
+    m.onAfterRender = after;
+    m.onBeforeShadow = before;
+    m.onAfterShadow = after;
+  }
+
+  private measureReset(): void {
+    this.measured.triangles = 0;
+    this.measured.calls = 0;
+  }
+
+  // ------------------------------------------------------------------------------------------ choosing the trees
+
+  /**
+   * Chooses the cells and the trees each may show (see the header), and lays out the far set's pages. Returns whether a
+   * chunk the view needs is still loading.
+   */
+  private choose(input: ForestInput, dt: number): boolean {
+    const index = this.index;
+    if (!index) return false;
+    const td = QUALITY[this.quality].treeDistance;
+    const halfX = -this.tint.cells.value.x;
+    const halfZ = -this.tint.cells.value.y;
+    const eye = { x: _eye.x, y: _eye.y, z: _eye.z };
+
+    // Chunks to hold: nearest first within the full distance, as many trees as memory allows.
+    const wanted = chooseChunks(index, eye, td + CELL_VIEW_MARGIN_M, RESIDENT_TREES, { halfX, halfZ });
+    const keep = new Set(wanted.map((w) => w.key));
+    for (const [key, s] of this.chunks) {
+      if (keep.has(key)) continue;
+      if (s.status === 'ready') for (const c of s.data.cells) this.releaseCell(c);
+      if (s.status !== 'loading') this.chunks.delete(key);
+    }
+    for (const { key } of wanted) {
+      if (this.loading >= CHUNK_CONCURRENCY) break;
+      if (!this.chunks.has(key)) this.loadChunk(key, this.retry.get(key) ?? 0);
+    }
+
+    const cam = input.camera;
+    _frustum.setFromProjectionMatrix(_m.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+    let pending = false;
+    const inView: { cell: Cell; d: number }[] = [];
+    for (const { key } of wanted) {
+      const s = this.chunks.get(key);
+      if (!s || s.status === 'loading') {
+        const [tx, tz] = key.split('_').map(Number);
+        _box.min.set(-halfX + tx * CHUNK_SIZE - CELL_VIEW_MARGIN_M, this.meta.minElev, -halfZ + tz * CHUNK_SIZE - CELL_VIEW_MARGIN_M);
+        _box.max.set(_box.min.x + CHUNK_SIZE + 2 * CELL_VIEW_MARGIN_M, this.meta.maxElev, _box.min.z + CHUNK_SIZE + 2 * CELL_VIEW_MARGIN_M);
+        if (_frustum.intersectsBox(_box)) pending = true;
+        continue;
+      }
+      if (s.status !== 'ready') continue;
+      for (const cell of s.data.cells) {
+        const dx = Math.max(cell.x0 - eye.x, 0, eye.x - cell.x0 - CELL_M);
+        const dz = Math.max(cell.z0 - eye.z, 0, eye.z - cell.z0 - CELL_M);
+        const dy = Math.max(cell.minY - eye.y, 0, eye.y - cell.maxY);
+        const d = Math.hypot(dx, dy, dz);
+        if (d >= td) continue;
+        _box.min.set(cell.x0 - CELL_VIEW_MARGIN_M, cell.minY, cell.z0 - CELL_VIEW_MARGIN_M);
+        _box.max.set(cell.x0 + CELL_M + CELL_VIEW_MARGIN_M, cell.maxY, cell.z0 + CELL_M + CELL_VIEW_MARGIN_M);
+        if (!_frustum.intersectsBox(_box)) continue;
+        inView.push({ cell, d });
+      }
+    }
+
+    // The reach: as far as the quality's distance, in as far as the cap needs (at once), eased towards the soft cap.
+    const cap = QUALITY[this.quality].treeCap;
+    const pagesAt = (reach: number) => {
+      let n = 0;
+      for (const { cell, d } of inView) n += Math.ceil(cellTake(cell, d, reach) / PAGE);
+      return n * PAGE;
+    };
+    const fit = (most: number) => {
+      if (pagesAt(td) <= most) return td;
+      let lo = MIN_REACH_M;
+      let hi = td;
+      for (let k = 0; k < 14; k++) {
+        const mid = (lo + hi) / 2;
+        if (pagesAt(mid) <= most) lo = mid; else hi = mid;
+      }
+      return lo;
+    };
+    const soft = fit(CAP_SOFT * cap);
+    if (dt === Infinity) this.reach = soft;
+    else if (pagesAt(this.reach) > cap) this.reach = fit(cap);
+    else {
+      const step = Math.exp(REACH_EASE * dt);
+      this.reach = soft > this.reach ? Math.min(soft, this.reach * step) : Math.max(soft, this.reach / step);
+      if (pagesAt(this.reach) > cap) this.reach = fit(cap);
+    }
+    this.reachTarget = soft;
+    this.tint.fade.value.set(FULL_SHARE_DISTANCE * this.reach, this.reach, 1 + RANK_BAND, RANK_BAND);
+
+    // The pages: cells no longer chosen give theirs up; chosen ones grow or shrink to their take.
+    // While the trees fade out for a quality change, the pages stay as they are.
+    if (this.sets === null || this.assetState === 'leaving') return pending;
+    const chosen = new Set<Cell>();
+    for (const { cell, d } of inView) {
+      cell.take = cellTake(cell, d, this.reach);
+      if (cell.take > 0) chosen.add(cell);
+    }
+    for (const c of [...this.live]) if (!chosen.has(c)) this.releaseCell(c);
+    for (const c of chosen) this.layoutCell(c);
+    return pending;
+  }
+  private reachTarget = 0;
+
+  /** Gives up a cell's pages and its arrival: it fades in again when it is chosen again. */
+  private releaseCell(c: Cell): void {
+    while (c.pages.length > 0) this.freePage(c);
+    c.take = 0;
+    if (this.arrived[c.id] !== 0 || this.alphaBytes[c.id] !== 0) this.alphaDirty = true;
+    this.arrived[c.id] = 0;
+    this.alphaBytes[c.id] = 0;
+    this.live.delete(c);
+  }
+
+  /** Grows or shrinks a chosen cell's pages to its take, writing new pages. */
+  private layoutCell(c: Cell): void {
+    this.live.add(c);
+    const need = Math.ceil(c.take / PAGE);
+    while (c.pages.length > need) this.freePage(c);
+    const far = this.sets!.far;
+    while (c.pages.length < need) {
+      const p = this.pages++;
+      if ((p + 1) * PAGE > far.instanceMatrix.count) { this.pages--; break; }
+      this.pageOwner[p] = c;
+      c.pages.push(p);
+      this.writePage(c, c.pages.length - 1, p);
+    }
+    far.count = this.pages * PAGE;
+  }
+
+  /** Frees a cell's last page; the far set's last page takes its place. */
+  private freePage(c: Cell): void {
+    const p = c.pages.pop()!;
+    const last = --this.pages;
+    if (p !== last && this.sets) {
+      const owner = this.pageOwner[last];
+      owner.pages[owner.pages.indexOf(last)] = p;
+      this.pageOwner[p] = owner;
+      const far = this.sets.far;
+      for (const attr of [far.instanceMatrix, far.instanceColor!, far.geometry.getAttribute('treeInstance') as InstancedBufferAttribute]) {
+        const n = attr.itemSize * PAGE;
+        const arr = attr.array as Float32Array;
+        arr.copyWithin(p * n, last * n, last * n + n);
+        attr.addUpdateRange(p * n, n);
+        attr.needsUpdate = true;
+      }
+    }
+    this.pageOwner.length = this.pages;
+    if (this.sets) this.sets.far.count = this.pages * PAGE;
+  }
+
+  /** Writes page k of cell c into far-set page p: its trees from k · PAGE on, and beyond the cell's trees, none. */
+  private writePage(c: Cell, k: number, p: number): void {
+    const far = this.sets!.far;
+    const assets = this.assets!;
+    const mat = far.instanceMatrix.array as Float32Array;
+    const col = far.instanceColor!.array as Float32Array;
+    const inst = far.geometry.getAttribute('treeInstance') as InstancedBufferAttribute;
+    const win = inst.array as Float32Array;
+    const t = c.chunk.trees;
+    for (let j = 0; j < PAGE; j++) {
+      const slot = p * PAGE + j;
+      const i = k * PAGE + j;
+      const tree = c.trees[Math.min(i, c.trees.length - 1)] * TREE_STRIDE;
+      const x = t[tree];
+      const y = t[tree + 1];
+      const z = t[tree + 2];
+      const h = t[tree + 3];
+      const yaw = t[tree + 4];
+      const v = treeVariant(this.plan, y, t[tree + 5]);
+      const w = h * treeGirth(h, assets.models[v].crownRadius, t[tree + 6]);
+      const cs = Math.cos(yaw);
+      const sn = Math.sin(yaw);
+      const e = slot * 16;
+      mat[e] = cs * w; mat[e + 1] = 0; mat[e + 2] = -sn * w; mat[e + 3] = 0;
+      mat[e + 4] = 0; mat[e + 5] = h; mat[e + 6] = 0; mat[e + 7] = 0;
+      mat[e + 8] = sn * w; mat[e + 9] = 0; mat[e + 10] = cs * w; mat[e + 11] = 0;
+      mat[e + 12] = x; mat[e + 13] = y; mat[e + 14] = z; mat[e + 15] = 1;
+      // Rank (past the cell's trees: past every share, so nothing shows), shade, seat.
+      col[slot * 3] = i < c.trees.length ? c.ranks[i] : 2;
+      col[slot * 3 + 1] = 0.9 + 0.16 * t[tree + 7];
+      col[slot * 3 + 2] = t[tree + 8];
+      win[slot * 3] = assets.stripOf(v);
+      win[slot * 3 + 1] = 0;
+      win[slot * 3 + 2] = 1;
+    }
+    for (const attr of [far.instanceMatrix, far.instanceColor!, inst] as BufferAttribute[]) {
+      attr.addUpdateRange(p * PAGE * attr.itemSize, PAGE * attr.itemSize);
       attr.needsUpdate = true;
     }
-    mesh.computeBoundingSphere();
-    return count;
   }
 
-  private makeMesh(capacity: number, tile: Tile): InstancedMesh {
-    const mesh = new InstancedMesh(this.geometry, this.material, capacity);
-    mesh.name = `trees-${tile.ix}-${tile.iz}`;
-    mesh.instanceMatrix.setUsage(DynamicDrawUsage);
-    mesh.instanceColor = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3).setUsage(DynamicDrawUsage);
-    mesh.customDepthMaterial = this.depthMaterial;
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.matrixAutoUpdate = false;
-    this.object.add(mesh);
-    return mesh;
-  }
+  // ------------------------------------------------------------------------------------------ arrival
 
-  private dropMesh(f: TileForest): void {
-    if (f.mesh === null) return;
-    this.object.remove(f.mesh);
-    f.mesh.dispose();
-    f.mesh = null;
-  }
-
-  /** The placed trees of tile k, placed on first use. */
-  private forestOf(k: number): TileForest {
-    let f = this.forests.get(k);
-    if (!f) {
-      const placed = placeTrees(this.hf, this.density, this.tiles[k], Number.MAX_SAFE_INTEGER);
-      const trees = new Float32Array(placed.length * 5);
-      placed.forEach((t, i) => trees.set([t.x, t.y, t.z, t.height, t.yaw], i * 5));
-      f = { trees, count: placed.length, bases: new Map(), mesh: null, version: -1 };
-      this.forests.set(k, f);
+  /** Moves each live cell's arrival towards its target; returns whether any is still moving. */
+  private fade(dt: number): boolean {
+    const target = this.assetState === 'ready' ? 1 : 0;
+    const step = dt === Infinity ? 1 : dt / ARRIVAL_S;
+    let moving = false;
+    for (const c of [...this.live]) {
+      const goal = c.pages.length > 0 ? target : 0;
+      const a = this.arrived[c.id];
+      const next = goal > a ? Math.min(goal, a + step) : Math.max(goal, a - step);
+      if (next !== a) {
+        this.arrived[c.id] = next;
+        const byte = Math.round(next * 255);
+        if (byte !== this.alphaBytes[c.id]) { this.alphaBytes[c.id] = byte; this.alphaDirty = true; }
+      }
+      if (next !== goal) moving = true;
+      if (next === 0 && c.pages.length === 0) this.live.delete(c);
     }
-    return f;
+    return moving;
+  }
+
+  // ------------------------------------------------------------------------------------------ levels
+
+  /** Plans the levels of the trees large on screen and fills the sets; returns whether a boundary is still easing. */
+  private planLevels(input: ForestInput, dt: number): boolean {
+    const sets = this.sets;
+    const assets = this.assets;
+    if (!sets || !assets) return false;
+    const focal = input.heightPx / (2 * Math.tan((input.camera.fov * Math.PI) / 360));
+    const reach = this.reach;
+    const full = FULL_SHARE_DISTANCE * reach;
+    const far = sets.far;
+    const mat = far.instanceMatrix.array as Float32Array;
+    const col = far.instanceColor!.array as Float32Array;
+    const farInst = far.geometry.getAttribute('treeInstance') as InstancedBufferAttribute;
+    const win = farInst.array as Float32Array;
+    const ex = _eye.x;
+    const ey = _eye.y;
+    const ez = _eye.z;
+
+    // The candidates: trees larger than MIN_PLAN_PX on screen, at their size times their opacity.
+    const cands: (TreeCandidate & { slot: number })[] = [];
+    for (const cell of this.live) {
+      const arrived = this.alphaBytes[cell.id] / 255;
+      if (arrived <= 0 || cell.take === 0) continue;
+      const dx = Math.max(cell.x0 - ex, 0, ex - cell.x0 - CELL_M);
+      const dz = Math.max(cell.z0 - ez, 0, ez - cell.z0 - CELL_M);
+      const dy = Math.max(cell.minY - ey, 0, ey - cell.maxY);
+      if (cell.maxH * focal < MIN_PLAN_PX * Math.hypot(dx, dy, dz)) continue;
+      for (let k = 0; k < cell.take; k++) {
+        const slot = cell.pages[k >> 5] * PAGE + (k & (PAGE - 1));
+        const e = slot * 16;
+        const d = Math.hypot(mat[e + 12] - ex, mat[e + 13] - ey, mat[e + 14] - ez);
+        const px = (mat[e + 5] * focal) / d;
+        if (px < MIN_PLAN_PX) continue;
+        const share = d <= full ? 1 : chunkShare(d, reach);
+        const size = px * treeOpacity(col[slot * 3], 1, share) * arrived;
+        if (size < MIN_PLAN_PX) continue;
+        cands.push({ px: size, variant: this.variantOfStrip(win[slot * 3]), slot });
+      }
+    }
+
+    // The frame's room for meshes: what the cards leave of it, shared out as the plan shares its own.
+    const plan = this.roomPlan(input.room ?? Infinity, far.count);
+    // The middle size's floor: lowered at once as the view steepens, raised no faster than a boundary falls.
+    const floor = treeMiddleMinPx(input.pitchDeg);
+    this.middleMin = dt === Infinity || floor <= this.middleMin ? floor : Math.min(floor, this.middleMin * Math.exp(TREE_PLAN_EASE * dt));
+    const prev = dt === Infinity ? null : this.levelState;
+    const levels = planTreeLevels(cands, plan, prev, { dt: dt === Infinity ? 0 : dt, middleMinPx: this.middleMin });
+    this.levelState = levels.state;
+    const easing = this.middleMin !== floor || levels.easing;
+
+    // Windows: the far set's for the candidates, and the near and mesh sets filled from scratch.
+    const fills = new Map<InstancedMesh, number>();
+    const middleVariant = this.plan.middle?.variant ?? -1;
+    const midOf = middleVariant >= 0 ? TREE_VARIANTS[middleVariant].middleOf! : -1;
+    const dirtyPages = new Set<number>();
+    const put = (m: InstancedMesh | null | undefined, slot: number, strip: number, lo: number, hi: number) => {
+      if (!m) return;
+      const n = fills.get(m) ?? 0;
+      if (n >= m.instanceMatrix.count) return;
+      (m.instanceMatrix.array as Float32Array).set(mat.subarray(slot * 16, slot * 16 + 16), n * 16);
+      (m.instanceColor!.array as Float32Array).set(col.subarray(slot * 3, slot * 3 + 3), n * 3);
+      const w = (m.geometry.getAttribute('treeInstance') as InstancedBufferAttribute).array as Float32Array;
+      w[n * 3] = strip; w[n * 3 + 1] = lo; w[n * 3 + 2] = hi;
+      fills.set(m, n + 1);
+    };
+    for (const m of [sets.near, ...sets.meshes.values()]) if (m) fills.set(m, 0);
+    for (const c of cands) {
+      const l = treeLevels(c.px, levels.sizes[c.variant]);
+      const strip = win[c.slot * 3];
+      win[c.slot * 3 + 1] = l.far[0];
+      win[c.slot * 3 + 2] = l.far[1];
+      this.planned.push(c.slot);
+      dirtyPages.add(Math.floor(c.slot / PAGE));
+      if (l.near[0] < l.near[1]) put(sets.near, c.slot, strip, l.near[0], l.near[1]);
+      if (l.mesh[0] < l.mesh[1]) put(sets.meshes.get(c.variant), c.slot, strip, l.mesh[0], l.mesh[1]);
+      if (l.middle[0] < l.middle[1] && c.variant === midOf) put(sets.meshes.get(middleVariant), c.slot, strip, l.middle[0], l.middle[1]);
+    }
+    for (const p of dirtyPages) {
+      farInst.addUpdateRange(p * PAGE * 3, PAGE * 3);
+      farInst.needsUpdate = true;
+    }
+    for (const [m, n] of fills) {
+      m.count = n;
+      for (const attr of [m.instanceMatrix, m.instanceColor!, m.geometry.getAttribute('treeInstance') as InstancedBufferAttribute]) {
+        attr.clearUpdateRanges();
+        attr.addUpdateRange(0, Math.max(n, 1) * attr.itemSize);
+        attr.needsUpdate = true;
+      }
+    }
+    return easing;
+  }
+
+  /** Puts the far windows planned last frame back to whole. */
+  private resetPlanned(): void {
+    if (!this.sets || this.planned.length === 0) { this.planned = []; return; }
+    const inst = this.sets.far.geometry.getAttribute('treeInstance') as InstancedBufferAttribute;
+    const win = inst.array as Float32Array;
+    const pages = new Set<number>();
+    for (const slot of this.planned) {
+      if (slot >= this.pages * PAGE) continue;
+      win[slot * 3 + 1] = 0;
+      win[slot * 3 + 2] = 1;
+      pages.add(Math.floor(slot / PAGE));
+    }
+    for (const p of pages) inst.addUpdateRange(p * PAGE * 3, PAGE * 3);
+    if (pages.size > 0) inst.needsUpdate = true;
+    this.planned = [];
+  }
+
+  private variantOfStrip(strip: number): number {
+    return this.plan.impostors[Math.round(strip)];
   }
 
   /**
-   * Base heights of tile k's trees on ground version v: each sunk so that no corner of
-   * its bottom rim floats above a slope.
+   * The plan this frame can afford: what the room leaves after the cards (each far card in both passes, the near cap in
+   * the view) for the meshes and the pruned meshes, shared between them as the plan shares its own.
    */
-  private basesOf(k: number, v: number): Float32Array {
-    const f = this.forestOf(k);
-    let bases = f.bases.get(v);
-    if (!bases) {
-      bases = new Float32Array(f.count);
-      for (let i = 0; i < f.count; i++) {
-        const x = f.trees[i * 5];
-        const z = f.trees[i * 5 + 2];
-        const rim = TREE_RIM_RADIUS * f.trees[i * 5 + 3];
-        const yaw = f.trees[i * 5 + 4];
-        let y = this.ground.heightAt(x, z, v);
-        for (let c = 0; c < 6; c++) {
-          const a = (c * Math.PI) / 3 - yaw;
-          y = Math.min(y, this.ground.heightAt(x + rim * Math.cos(a), z + rim * Math.sin(a), v));
-        }
-        bases[i] = y - BASE_SINK_M;
-      }
-      f.bases.set(v, bases);
-    }
-    return bases;
+  private roomPlan(room: number, farCount: number): TreePlan {
+    const p = this.plan;
+    if (!Number.isFinite(room)) return p;
+    const middleTris = p.middle ? p.middle.cap * TREE_VARIANTS[p.middle.variant].triangles : 0;
+    const want = p.meshTriangles + middleTris;
+    const left = room - farCount * IMPOSTOR_TRIANGLES * 2 - (p.nearCards ? p.nearCap * IMPOSTOR_TRIANGLES : 0);
+    const k = Math.min(1, Math.max(0, left / want));
+    if (k >= 1) return p;
+    return {
+      ...p,
+      meshTriangles: Math.floor(p.meshTriangles * k),
+      middle: p.middle ? { ...p.middle, cap: Math.floor(p.middle.cap * k) } : null,
+    };
   }
 
-  /** Horizontal distance from p to the ground tile t's trees stand on (0 inside it). */
-  private footprintDistance(t: Tile, p: { x: number; z: number }): number {
-    const x0 = sampleX(this.hf, t.i0);
-    const x1 = sampleX(this.hf, t.i0 + TILE_CELLS);
-    const z0 = sampleZ(this.hf, t.j0);
-    const z1 = sampleZ(this.hf, t.j0 + TILE_CELLS);
-    return Math.hypot(Math.max(x0 - p.x, 0, p.x - x1), Math.max(z0 - p.z, 0, p.z - z1));
+  /** What the sets ask the renderer for, both passes. */
+  private count(): ForestFrame {
+    const out: ForestFrame = { trees: 0, triangles: 0, calls: 0, pending: false, changing: false, mustDraw: false };
+    const sets = this.sets;
+    if (!sets) return out;
+    out.trees = sets.far.count;
+    if (sets.far.count > 0) { out.triangles += 2 * sets.far.count * IMPOSTOR_TRIANGLES; out.calls += 2; }
+    if (sets.near && sets.near.count > 0) { out.triangles += sets.near.count * IMPOSTOR_TRIANGLES; out.calls++; }
+    for (const [v, m] of sets.meshes) if (m.count > 0) { out.triangles += m.count * TREE_VARIANTS[v].triangles; out.calls++; }
+    return out;
+  }
+
+  /** The reach this frame (for tests), and the one it eases towards. */
+  get reachNow(): { reach: number; target: number } {
+    return { reach: this.reach, target: this.reachTarget };
+  }
+
+  /** For tests: the sets as drawn. */
+  get drawSets(): Readonly<TreeSets> | null {
+    return this.sets;
+  }
+
+  /** For tests: the last frame's figures, the reach, cells part way through arriving, and chunks held. */
+  stats(): ForestFrame & { reach: number; arriving: number; chunks: number } {
+    let arriving = 0;
+    for (const c of this.live) if (this.arrived[c.id] > 0 && this.arrived[c.id] < 1) arriving++;
+    const chunks = [...this.chunks.values()].filter((c) => c.status === 'ready').length;
+    return { ...this.lastFrame, reach: this.reach, arriving, chunks };
   }
 }
 
-/** One number per grid point, for map keys. */
-function gridKey(i: number, j: number): number {
-  return (i + 0x8000) * 0x10000 + (j + 0x8000);
+/** How many of a cell's trees (its prefix) can show at its nearest point, d from the eye, with the trees reaching `reach`. */
+function cellTake(cell: Cell, d: number, reach: number): number {
+  const share = chunkShare(d, reach);
+  if (share <= 0) return 0;
+  const limit = takeOf(cell.chunk.count, share) / cell.chunk.count;
+  // The trees whose rank is below the limit: a binary search in the ascending ranks.
+  let lo = 0;
+  let hi = cell.ranks.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cell.ranks[mid] < limit) lo = mid + 1; else hi = mid;
+  }
+  return lo;
 }
 
-function smoothstep(a: number, b: number, v: number): number {
-  const t = Math.min(Math.max((v - a) / (b - a), 0), 1);
-  return t * t * (3 - 2 * t);
-}

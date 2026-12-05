@@ -47,3 +47,9 @@ Tilezen's full list, as published, for completeness:
 
 ETOPO1, GMTED2010 and SRTM are U.S. Government works, not subject to copyright protection within
 the United States. The data is provided as is, without warranty.
+
+## Tree models
+
+Tree models: Quaternius (CC0). The forest's spruces and bare trees (`src/forest/trees/`) are made from
+Quaternius's low-poly nature models, released into the public domain (CC0 1.0); no attribution is
+required, and it is given anyway.

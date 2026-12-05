@@ -85,14 +85,21 @@ function coarser(px: number, lo: number, hi: number): number {
 /** The windows of a tree `px` high on screen. */
 export function treeLevels(px: number, s: TreeLevelSizes): TreeLevels {
   // q[k]: the share of [0, 1) taken by every representation coarser than boundary k (mesh | middle | near | far).
-  const swap = Number.isFinite(s.swapPx) ? coarser(px, s.swapPx * (1 - TREE_SWAP_BAND), s.swapPx * (1 + TREE_SWAP_BAND)) : 1;
-  const mid = s.middlePx !== null ? coarser(px, s.middlePx * TREE_MIDDLE_BAND[0], s.middlePx * TREE_MIDDLE_BAND[1]) : swap;
+  const swap = swapShare(px, s);
+  const mid = middleShare(px, s, swap);
   const far = s.nearPx !== null ? coarser(px, s.nearPx * (1 - TREE_NEAR_BAND), s.nearPx * (1 + TREE_NEAR_BAND)) : mid;
   // Coarser shares never exceed finer ones' (bands that overlap, at odd sizes, still split [0, 1) exactly).
   const q2 = far;
   const q1 = Math.max(mid, q2);
   const q0 = Math.max(swap, q1);
   return { mesh: [q0, 1], middle: [q1, q0], near: [q2, q1], far: [0, q2] };
+}
+
+function swapShare(px: number, s: TreeLevelSizes): number {
+  return Number.isFinite(s.swapPx) ? coarser(px, s.swapPx * (1 - TREE_SWAP_BAND), s.swapPx * (1 + TREE_SWAP_BAND)) : 1;
+}
+function middleShare(px: number, s: TreeLevelSizes, swap: number): number {
+  return s.middlePx !== null ? coarser(px, s.middlePx * TREE_MIDDLE_BAND[0], s.middlePx * TREE_MIDDLE_BAND[1]) : swap;
 }
 
 /** Whether a window draws anything. */
@@ -120,6 +127,8 @@ export interface TreeLevelPlan {
   sizes: TreeLevelSizes[];
   /** Triangles the full meshes may take this frame: plan.meshTriangles and the pruned slots no bare tree holds. */
   meshBudget: number;
+  /** A boundary is still easing down towards what its cap needs: the next frame's plan differs with time alone. */
+  easing: boolean;
 }
 
 export interface TreePlanOptions {
@@ -135,12 +144,37 @@ export function treeMiddleMinPx(pitchDeg: number): number {
   return TREE_MIDDLE_PX + (TREE_MIDDLE_STEEP_PX - TREE_MIDDLE_PX) * steep;
 }
 
-/** The boundary for this frame: `prev` held, or eased down towards what the cap needs; never below that or `floor`. */
-function hold(prev: number | undefined, need: number, floor: number, dt: number): number {
+/**
+ * The boundary for this frame: `prev` held, or eased down towards what the cap needs; never below that or `floor`.
+ * eased: whether it is still on its way down (above where it would hold).
+ */
+function hold(prev: number | undefined, need: number, floor: number, dt: number): { px: number; eased: boolean } {
   const hard = Math.max(floor, need);
-  if (prev === undefined || !Number.isFinite(prev) || prev <= hard) return hard;
+  if (prev === undefined || !Number.isFinite(prev) || prev <= hard) return { px: hard, eased: false };
   const top = Math.max(floor, need * (1 + TREE_PLAN_HOLD));
-  return prev <= top ? prev : Math.max(top, prev * Math.exp(-TREE_PLAN_EASE * dt));
+  if (prev <= top) return { px: prev, eased: false };
+  const px = Math.max(top, prev * Math.exp(-TREE_PLAN_EASE * dt));
+  return { px, eased: px > top };
+}
+
+/** The k-th largest (0: the largest) of xs, which it reorders: a selection, linear on average. */
+function kthLargest(xs: number[], k: number): number {
+  let lo = 0;
+  let hi = xs.length - 1;
+  while (lo < hi) {
+    const pivot = xs[(lo + hi) >> 1];
+    let i = lo;
+    let j = hi;
+    while (i <= j) {
+      while (xs[i] > pivot) i++;
+      while (xs[j] < pivot) j--;
+      if (i <= j) { const t = xs[i]; xs[i] = xs[j]; xs[j] = t; i++; j--; }
+    }
+    if (k <= j) hi = j;
+    else if (k >= i) lo = i;
+    else return xs[k];
+  }
+  return xs[k];
 }
 
 /**
@@ -149,7 +183,8 @@ function hold(prev: number | undefined, need: number, floor: number, dt: number)
  * it, the near size at which the far card's share reaches m. 0 if it is no card.
  */
 function nearLimit(px: number, s: TreeLevelSizes): number {
-  const m = treeLevels(px, { ...s, nearPx: null }).far[1];
+  // The far card's share without a near band (treeLevels' q2 with nearPx null).
+  const m = s.nearPx === null ? middleShare(px, s, swapShare(px, s)) : treeLevels(px, { ...s, nearPx: null }).far[1];
   if (!(m > 0)) return 0;
   // Inverse smoothstep: where it reaches m.
   const t = m >= 1 ? 1 : 0.5 - Math.sin(Math.asin(1 - 2 * m) / 3);
@@ -159,8 +194,7 @@ function nearLimit(px: number, s: TreeLevelSizes): number {
 /** The size that leaves at most `cap` of these above the bottom of its band (`low` of it); 0 if they all fit. */
 function capSize(px: number[], cap: number, low: number): number {
   if (px.length <= cap) return 0;
-  px.sort((a, b) => b - a);
-  return px[cap] / low;
+  return kthLargest(px, cap) / low;
 }
 
 /**
@@ -180,22 +214,39 @@ export function planTreeLevels(trees: readonly TreeCandidate[], plan: TreePlan, 
   const middleMin = options.middleMinPx ?? TREE_MIDDLE_PX;
   let middlePx = middleMin;
   let pruned = 0;
+  let easing = false;
   if (plan.middle) {
     const bare = trees.filter((t) => t.variant === midOf).map((t) => t.px);
-    middlePx = hold(prev?.middlePx, capSize(bare, plan.middle.cap, TREE_MIDDLE_BAND[0]), middleMin, dt);
+    const h = hold(prev?.middlePx, capSize(bare, plan.middle.cap, TREE_MIDDLE_BAND[0]), middleMin, dt);
+    middlePx = h.px;
+    easing ||= h.eased;
     for (const px of bare) if (px > middlePx * TREE_MIDDLE_BAND[0]) pruned++;
   }
 
   // The full meshes, largest first, within the pooled triangles.
   const meshBudget = plan.meshTriangles + (plan.middle ? (plan.middle.cap - pruned) * TREE_VARIANTS[plan.middle.variant].triangles : 0);
-  const meshed = trees.filter((t) => hasMesh[t.variant]).sort((a, b) => b.px - a.px);
+  // Every mesh costs at least the fewest triangles of any: the budget runs out within the largest `most`, so only they
+  // are sorted.
+  const meshed = trees.filter((t) => hasMesh[t.variant]);
+  const fewest = Math.min(...plan.meshes.map((v) => TREE_VARIANTS[v].triangles));
+  const most = Math.floor(meshBudget / fewest) + 1;
+  let largest = meshed;
+  if (meshed.length > most) {
+    const sizes = meshed.map((t) => t.px);
+    const cut = kthLargest(sizes, most - 1);
+    largest = meshed.filter((t) => t.px > cut);
+    for (const t of meshed) if (largest.length < most && t.px === cut) largest.push(t);
+  }
+  largest.sort((a, b) => b.px - a.px);
   let spent = 0;
   let swapNeed = 0;
-  for (const t of meshed) {
+  for (const t of largest) {
     spent += TREE_VARIANTS[t.variant].triangles;
     if (spent > meshBudget) { swapNeed = t.px / (1 - TREE_SWAP_BAND); break; }
   }
-  const swapPx = hold(prev?.swapPx, swapNeed, TREE_SWAP_MIN_PX, dt);
+  const swapHold = hold(prev?.swapPx, swapNeed, TREE_SWAP_MIN_PX, dt);
+  const swapPx = swapHold.px;
+  easing ||= swapHold.eased;
 
   // Each variant's sizes but the near size, and its own near size: TREE_NEAR_SHARE of where its card takes over.
   const sizes = TREE_VARIANTS.map((_, v): TreeLevelSizes => ({
@@ -215,8 +266,10 @@ export function planTreeLevels(trees: readonly TreeCandidate[], plan: TreePlan, 
       if (l > ownNear[t.variant]) limits.push(l);
     }
     // (A hair above the limit of the first card left out, so rounding never leaves it a sliver.)
-    nearCapPx = hold(prev?.nearCapPx, capSize(limits, plan.nearCap, 1) * (1 + 1e-9), 0, dt);
+    const h = hold(prev?.nearCapPx, capSize(limits, plan.nearCap, 1) * (1 + 1e-9), 0, dt);
+    nearCapPx = h.px;
+    easing ||= h.eased;
     sizes.forEach((s, v) => { s.nearPx = Math.max(ownNear[v], nearCapPx); });
   }
-  return { state: { swapPx, middlePx, nearCapPx }, sizes, meshBudget };
+  return { state: { swapPx, middlePx, nearCapPx }, sizes, meshBudget, easing };
 }

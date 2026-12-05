@@ -111,6 +111,31 @@ test('the last frame drawn after the trees fade back in is the settled picture',
   expect((await page.evaluate(() => window.__garmisch.stats())).trees).toBeGreaterThan(0);
 });
 
+test('trees streaming in and fading in keep the loop drawing until all have arrived; then it rests with none half faded', async ({ page }) => {
+  await open(page, { quality: 'medium', view: 'classic', time: TIME });
+  await settle(page);
+  // Down to 400 m over the Kreuzeck forest: chunks load, cells fade in, trees cross-fade to their meshes.
+  await page.evaluate(() => window.__garmisch.setCamera({ tx: -210.9, tz: 1994.4, distance: 400, azimuth: 3.4907, tilt: 0.6109 }));
+  let sawArriving = false;
+  const t0 = Date.now();
+  while (Date.now() - t0 < 120_000) {
+    const f = await page.evaluate(() => window.__garmisch.forestStats());
+    if (f.arriving > 0) sawArriving = true;
+    if (!f.pending && !f.changing && f.trees > 0) break;
+    // Something is still changing: the loop is drawing.
+    expect(await rendersOver(page, 3)).toBeGreaterThan(0);
+  }
+  console.log(`cells seen part way through fading in: ${sawArriving}`);
+  await settle(page);
+  const f = await page.evaluate(() => window.__garmisch.forestStats());
+  expect(f).toMatchObject({ pending: false, changing: false, arriving: 0 });
+  expect(f.trees).toBeGreaterThan(1000);
+  const shown = await canvasShot(page);
+  await page.evaluate(() => window.__garmisch.frame());
+  expect(changed(shown, await canvasShot(page))).toBe(0);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
 test('the last frame drawn after a flick and its glide is the settled picture', async ({ page }) => {
   await open(page, { quality: 'low', view: 'classic', time: TIME });
   await settle(page);

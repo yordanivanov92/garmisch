@@ -285,6 +285,7 @@ test('hooks draw nothing yet', async ({ page }) => {
   expect((await page.locator('canvas').screenshot()).equals(picture)).toBe(true);
 });
 
+const TREE_MODEL_CREDIT = 'Tree models: Quaternius (CC0)';
 const WEATHER_CREDIT = 'Weather and snow data: Deutscher Wetterdienst (DWD), CC BY 4.0, via Bright Sky';
 const BUILT_IN_CREDITS = {
   bvv: 'Terrain and buildings: Bayerische Vermessungsverwaltung – www.geodaten.bayern.de (CC BY 4.0)',
@@ -297,8 +298,8 @@ test('attribution', async ({ page }) => {
   const attribution = JSON.parse(readFileSync(`${FIXTURE_DIR}/attribution.json`, 'utf8')) as Attribution;
   await open(page, { still: '1' }, { fixture: true });
   await openSettings(page);
-  // The file's lines, then the weather service's credit, which the app always adds.
-  await expect(page.locator('#attribution p')).toHaveText([...attribution.lines.map((l) => l.text), WEATHER_CREDIT]);
+  // The file's lines, then the tree models' and the weather service's credits, which the app always adds.
+  await expect(page.locator('#attribution p')).toHaveText([...attribution.lines.map((l) => l.text), TREE_MODEL_CREDIT, WEATHER_CREDIT]);
   // One Credits block: software, the first version's terrain, the map data, and the weather credit last.
   await expect(page.locator('#settings h3', { hasText: 'Credits' })).toHaveCount(1);
   await expect(page.locator('#settings .credits p').last()).toHaveText(WEATHER_CREDIT);
@@ -309,12 +310,12 @@ test('attribution', async ({ page }) => {
 const brokenFiles: { name: string; body: string; contentType: string; want: string[] }[] = [
   // What the preview server answers for a file it does not have: the app's page, not JSON.
   { name: 'cannot be loaded', contentType: 'text/html', body: '<!doctype html><html></html>',
-    want: [BUILT_IN_CREDITS.bvv, BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, WEATHER_CREDIT] },
+    want: [BUILT_IN_CREDITS.bvv, BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, TREE_MODEL_CREDIT, WEATHER_CREDIT] },
   { name: 'is malformed', contentType: 'application/json', body: JSON.stringify({ format: 'garmisch-attribution-1', lines: 'none' }),
-    want: [BUILT_IN_CREDITS.bvv, BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, WEATHER_CREDIT] },
+    want: [BUILT_IN_CREDITS.bvv, BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, TREE_MODEL_CREDIT, WEATHER_CREDIT] },
   { name: 'lacks required credits', contentType: 'application/json',
     body: JSON.stringify({ format: 'garmisch-attribution-1', lines: [{ id: 'bvv', text: 'BVV from the file', url: 'https://www.geodaten.bayern.de' }] }),
-    want: ['BVV from the file', BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, WEATHER_CREDIT] },
+    want: ['BVV from the file', BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, TREE_MODEL_CREDIT, WEATHER_CREDIT] },
 ];
 
 for (const file of brokenFiles) {

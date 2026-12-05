@@ -4,14 +4,12 @@ import { expect, test, vi } from 'vitest';
 import { placeCamera } from '../../src/app';
 import { clampState, FOV_DEG, PRESETS, presetState, type CameraState, type PresetName } from '../../src/camera/mapCamera';
 import type { TerrainIndex } from '../../src/data/formats';
-import { ForestView, treesWithin } from '../../src/forest/forestView';
-import { buildDensityMap } from '../../src/forest/placement';
 import { QUALITY, type Quality } from '../../src/quality';
 import { SkyRig } from '../../src/sky/skyRig';
 import { GARMISCH, lightingFor, sunPosition } from '../../src/sky/sun';
 import { dataLevelFor, type TileRef } from '../../src/terrain/cdlod';
 import { planTerrain, type TerrainPlan } from '../../src/terrain/terrainRenderer';
-import { drawn, hf, meta } from './terrain';
+import { hf, meta } from './terrain';
 
 // Real data, CPU only: the plan the renderer draws, for every view the app starts from, all day.
 vi.setConfig({ testTimeout: 300_000 });
@@ -22,7 +20,6 @@ const exists = new Set(index.tiles.map(([l, x, z]) => `${l}/${x}/${z}`));
 const resident = (r: TileRef) => exists.has(`${r.level}/${r.tx}/${r.tz}`);
 
 const ASPECTS = { portrait: 412 / 915, landscape: 915 / 412 };
-const HEIGHT_PX = new Map([[ASPECTS.portrait, 915], [ASPECTS.landscape, 412]]);
 /** The sun at every hour of both solstices, day and night. */
 const TIMES: Date[] = [];
 for (const day of ['2026-12-21', '2026-06-21']) {
@@ -92,34 +89,7 @@ test('close up, the finest data is drawn where the camera looks', () => {
   }
 });
 
-test('terrain and forest together stay within the whole-frame budget in every preset, both orientations, all day', () => {
-  const density = buildDensityMap(hf);
-  const ground = { heightAt: (x: number, z: number) => hf.heightAt(x, z) };
-  for (const q of QUALITIES) {
-    const forest = new ForestView(drawn, density, q, ground);
-    const sky = new SkyRig(new Scene(), QUALITY[q].shadowMap);
-    for (const { name, state } of presets) {
-      for (const aspect of Object.values(ASPECTS)) {
-        for (const date of TIMES.filter((_, k) => k % 3 === 0)) {
-          const p = plan(q, sky, state, aspect, date);
-          const terrain = p.triangles + p.shadowTriangles;
-          // As the app does it: ground metres per pixel at the target, and the room the terrain leaves.
-          const mpp = (2 * Math.tan((32 * Math.PI) / 360) * state.distance) / HEIGHT_PX.get(aspect)!;
-          const room = treesWithin(QUALITY[q].budget.triangles * 0.97, terrain);
-          const label = `${q} ${name} ${aspect} ${date.toISOString()}`;
-          for (let step = 0; step < 200; step++) {
-            const trees = forest.update(p.target, mpp, () => 0, room);
-            expect(terrain + trees.triangles + trees.shadowTriangles, label).toBeLessThanOrEqual(QUALITY[q].budget.triangles);
-            // Terrain and floor in both passes, tree meshes in both passes, and the sky dome and table.
-            expect(p.calls + p.shadowCalls + trees.meshes + trees.casters + 2, label).toBeLessThanOrEqual(QUALITY[q].budget.calls);
-            if (!trees.pending) break;
-          }
-        }
-      }
-    }
-    forest.dispose();
-  }
-});
+// Terrain and trees together against 75 % of the whole-frame budget: measured from the renderer in tests/e2e/forest.spec.ts.
 
 test('the paint masks every preset view draws fit their texture layers, both orientations', () => {
   // The drawn nodes' masks and parent masks (the shadow pass draws no paint), as distinct tiles. Views of the presets

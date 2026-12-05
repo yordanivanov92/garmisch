@@ -7,10 +7,8 @@ import {
 import { isMoving } from './camera/flyTo';
 import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, type CameraState } from './camera/mapCamera';
 import type { MapFeatures } from './data/formats';
-import { DataError, loadCore, loadFeatures, type CoreData } from './data/load';
-import { ForestView, treesWithin } from './forest/forestView';
-import { buildDensityMap } from './forest/placement';
-import { halfResolution } from './forest/tiles';
+import { DataError, loadCore, loadFeatures, loadLandcover, type CoreData } from './data/load';
+import { ForestView } from './forest/forestView';
 import { Heightfield } from './geo/heightfield';
 import type { LiveClient } from './live/client';
 import { lateLive, type LiveContext } from './live/late';
@@ -44,8 +42,8 @@ export interface AppOptions {
   live?: (ctx: LiveContext) => LiveClient;
 }
 
-/** Share of the triangle budget kept for everything but terrain and trees (sky dome, base block). */
-const OTHER_TRIANGLES_SHARE = 0.03;
+/** Share of the triangle budget terrain and trees may take together (buildings, lifts and huts take the rest). */
+const TERRAIN_AND_TREES_SHARE = 0.75;
 
 /** Near plane as a share of the camera distance, and of the camera's height above the ground. */
 const NEAR_PER_DISTANCE = 0.04;
@@ -57,6 +55,16 @@ async function loadCoreData(): Promise<CoreData> {
     return await loadCore();
   } catch (e) {
     throw new DataError(`Map data could not be loaded: ${(e as Error).message}`);
+  }
+}
+
+/** landcover.zl, for the forest tint and the built-up speckle; without it a warning says so and the ground is not tinted. */
+async function loadLandcoverOrNull(core: CoreData): Promise<Uint8Array | null> {
+  try {
+    return await loadLandcover(core.meta);
+  } catch (e) {
+    console.warn(`The map's land cover (landcover.zl) could not be loaded, so forest and town are not tinted: ${(e as Error).message}`);
+    return null;
   }
 }
 
@@ -129,7 +137,6 @@ export class App {
   private contextLost = false;
   /** The drawing buffer was resized (which clears it) and nothing has been drawn into it since. */
   private cleared = false;
-  private readonly cssSize = new Vector2();
   /** Trees drawn in the last frame (an upper bound, see ForestFrame). */
   private lastTrees = 0;
   /** Set once the level-0 terrain tiles are in: until then nothing schedules a frame (see create). */
@@ -143,8 +150,9 @@ export class App {
     const canvas = document.createElement('canvas');
     const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance' });
     if (!gl) throw new NoWebGL2Error('WebGL 2 is not available');
-    const [core, { features, paint }] = await Promise.all([loadCoreData(), loadFeaturesOrNull()]);
-    const app = new App(host, canvas, gl, core, features, paint, opts);
+    const [[core, landcover], { features, paint }] = await Promise.all([
+      loadCoreData().then(async (c) => [c, await loadLandcoverOrNull(c)] as const), loadFeaturesOrNull()]);
+    const app = new App(host, canvas, gl, core, features, paint, landcover, opts);
     // The level-0 terrain tiles are needed before anything can be drawn: no frame runs before they are in, so a frame
     // that fails always has its caller waiting (none asked for while loading, such as the first resize's).
     await app.terrain.ready();
@@ -154,7 +162,7 @@ export class App {
   }
 
   private constructor(host: HTMLElement, canvas: HTMLCanvasElement, gl: WebGL2RenderingContext, core: CoreData,
-    features: MapFeatures | null, paint: MapFeatures | null, opts: AppOptions) {
+    features: MapFeatures | null, paint: MapFeatures | null, landcover: Uint8Array | null, opts: AppOptions) {
     const hf = new Heightfield(core.meta, core.logic);
     this.host = host;
     this.hf = hf;
@@ -181,14 +189,10 @@ export class App {
 
     this.sky = new SkyRig(this.scene, QUALITY[this.level].shadowMap,
       { floorY: hf.meta.minElev - BASE_DEPTH, halfX: hf.proj.sizeX / 2, halfZ: hf.proj.sizeZ / 2 });
-    // The forest's density map is a stand-in derived from the terrain until real forest outlines
-    // arrive; the forest view places trees from it and the terrain tints the ground from it. The
-    // trees are placed on a half-resolution copy of the logic grid (5 km tiles) and stand on the
-    // logic grid itself, which the terrain drawn close up follows to within about half a metre.
-    const density = buildDensityMap(hf);
-    this.forest = new ForestView(halfResolution(hf), density, this.level, { heightAt: (x, z) => hf.heightAt(x, z) });
-    this.terrain = new TerrainRenderer(core, this.level, this.still,
-      { forest: { density, fade: this.forest.fade, share: this.forest.share }, paint });
+    // The baked trees, and the terrain's tint of forest ground where they are not drawn (the two share the forest's
+    // fade); the trees load in the background, after the first frame.
+    this.forest = new ForestView(core.meta, this.level, this.still, undefined, (x, z) => hf.heightAt(x, z));
+    this.terrain = new TerrainRenderer(core, this.level, this.still, { forest: this.forest.tint, paint, landcover });
     this.scene.add(this.terrain.object, this.forest.object);
     if (this.debug === 'cracks') {
       // Wherever the terrain leaves a gap, the clear colour shows: nothing else is drawn behind it.
@@ -219,6 +223,7 @@ export class App {
       // buffer size and viewport are set again.
       this.sky.resetShadowMap();
       this.terrain.restoreAfterContextLoss();
+      this.forest.restoreAfterContextLoss();
       this.resize(true);
       this.contextLost = false;
       this.frame().then(() => { for (const cb of this.contextCallbacks) cb(false); });
@@ -290,19 +295,20 @@ export class App {
 
   /**
    * Whole-frame figures for the last frame, shadow pass and post-processing included; parts: the triangles each part of
-   * the scene asked for, both passes (buildings and lifts are not drawn yet). renders: frames drawn so far; loop: whether
+   * the scene asked for, both passes (buildings and lifts are not drawn yet; the trees' as the renderer counted them).
+   * trees: trees drawn, treeCalls: their draw calls (both passes, as counted). renders: frames drawn so far; loop: whether
    * every animation frame is drawn (diagnostics shown) or only those something asks for; textures: those held on the
    * graphics chip.
    */
   stats(): { triangles: number; calls: number; pixels: number; fps: number; gpu: string; quality: Quality; post: PostPath | null;
     parts: { terrain: number; trees: number; buildings: number; lifts: number };
-    trees: number; renders: number; loop: 'continuous' | 'on demand'; textures: number } {
+    trees: number; treeCalls: number; renders: number; loop: 'continuous' | 'on demand'; textures: number } {
     const { render } = this.renderer.info;
     const c = this.renderer.domElement;
     return { triangles: render.triangles, calls: render.calls, pixels: c.width * c.height, fps: this.frameTimes.length,
       gpu: this.gpu, quality: this.level, post: this.post?.path ?? null,
-      parts: { terrain: this.parts.terrain, trees: this.parts.trees, buildings: 0, lifts: 0 },
-      trees: this.lastTrees, renders: this.renders, loop: this.continuous ? 'continuous' : 'on demand',
+      parts: { terrain: this.parts.terrain, trees: this.forest.measured.triangles, buildings: 0, lifts: 0 },
+      trees: this.lastTrees, treeCalls: this.forest.measured.calls, renders: this.renders, loop: this.continuous ? 'continuous' : 'on demand',
       textures: this.renderer.info.memory.textures };
   }
 
@@ -318,6 +324,11 @@ export class App {
   /** The terrain as drawn: its statistics, the height it draws at a point, and when it has settled. */
   get terrainView(): Pick<TerrainRenderer, 'stats' | 'heightAt' | 'whenSettled' | 'lodScale'> {
     return this.terrain;
+  }
+
+  /** The forest as drawn (for tests). */
+  get forestView(): Pick<ForestView, 'stats'> {
+    return this.forest;
   }
 
   /** Where world point (x, y, z) appears in the view, in CSS pixels; visible: in front of the camera and on screen. */
@@ -436,20 +447,17 @@ export class App {
       minY: hf.meta.minElev, maxY: hf.meta.maxElev,
     });
     const ground = this.terrain.update(this.view, this.sky.shadowCamera, performance.now() / 1000);
-    // Trees get what the frame budget leaves after the terrain, up to the quality's tree cap. The
-    // logic grid they stand on never changes: one ground version.
-    const budget = QUALITY[this.level].budget.triangles;
-    // Per CSS pixel, not drawing-buffer pixel: what is worth drawing depends on how big it looks,
-    // which is the same on a phone at 2.6 device pixels per CSS pixel as on a screen at 1.
-    const metresPerPixel = (2 * Math.tan((FOV_DEG * Math.PI) / 360) * this.state.distance) / this.renderer.getSize(this.cssSize).y;
-    const trees = this.forest.update(target, metresPerPixel, () => 0,
-      treesWithin(budget * (1 - OTHER_TRIANGLES_SHARE), ground.triangles), this.still ? Infinity : dt);
-    this.parts = { terrain: ground.triangles, trees: trees.triangles + trees.shadowTriangles };
+    // Trees get what the frame budget leaves of the terrain's and trees' share after the terrain, at most their plan.
+    const room = QUALITY[this.level].budget.triangles * TERRAIN_AND_TREES_SHARE - ground.triangles;
+    const trees = this.forest.update({ camera: this.view, renderer: this.renderer, scene: this.scene,
+      heightPx: this.renderer.domElement.height, dt: this.still ? Infinity : dt, pitchDeg: (this.state.tilt * 180) / Math.PI, room });
+    this.parts = { terrain: ground.triangles, trees: trees.triangles };
     // The terrain is unsettled while a tile it asked for is loading or a level is fading or morphing in.
     const complete = !trees.pending && this.terrain.isSettled;
-    const busy = trees.fading || !this.terrain.isSettled;
-    // Still mode draws only complete pictures, except right after a resize: a cleared canvas would show black.
-    if (this.still && !complete && !this.cleared) return { settled: false, busy: true };
+    const busy = trees.changing || !this.terrain.isSettled;
+    // Still mode draws only complete pictures, except right after a resize (a cleared canvas would show black) and while
+    // the tree assets need a frame drawn to get ready.
+    if (this.still && !complete && !this.cleared && !trees.mustDraw) return { settled: false, busy: true };
     this.cleared = false;
     this.lastTrees = trees.trees;
 

@@ -300,13 +300,15 @@ test('live mode: a round every 30 min while visible, no timer while hidden, a ro
     const now = performance.now.bind(performance);
     performance.now = () => now() + w.skew;
     const Base = w.Worker;
+    // Only the snow's worker counts: the one asked for rounds (the trees' loader is a worker too, ended once it is done).
     w.Worker = class extends Base {
+      private snow = false;
       postMessage(msg: unknown, opts?: unknown) {
-        if ((msg as { type?: string })?.type === 'refresh') w.refreshes++;
+        if ((msg as { type?: string })?.type === 'refresh') { w.refreshes++; this.snow = true; }
         super.postMessage(msg, opts as Transferable[]);
       }
       terminate() {
-        w.terminated++;
+        if (this.snow) w.terminated++;
         super.terminate();
       }
     };

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import type { Attribution } from '../../src/data/formats';
-import { BUILT_IN_CREDITS, creditLines, WEATHER_CREDIT } from '../../src/ui/attribution';
+import { BUILT_IN_CREDITS, creditLines, TREE_MODEL_CREDIT, WEATHER_CREDIT } from '../../src/ui/attribution';
 import { FIXTURE_DIR } from '../fixtures/serve';
 
 const fixture = JSON.parse(readFileSync(`${FIXTURE_DIR}/attribution.json`, 'utf8')) as Attribution;
@@ -13,19 +13,20 @@ test('the built-in Copernicus credit is the licence wording, the same as the fix
   expect(BUILT_IN_CREDITS.copernicus).toContain('produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence '
     + 'and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved');
   expect(WEATHER_CREDIT).toBe('Weather and snow data: Deutscher Wetterdienst (DWD), CC BY 4.0, via Bright Sky');
+  expect(TREE_MODEL_CREDIT).toBe('Tree models: Quaternius (CC0)');
 });
 
 test('a complete file: its lines, then the weather credit', () => {
-  expect(creditLines(fixture)).toEqual({ lines: [...fixture.lines.map((l) => l.text), WEATHER_CREDIT], builtIn: [] });
+  expect(creditLines(fixture)).toEqual({ lines: [...fixture.lines.map((l) => l.text), TREE_MODEL_CREDIT, WEATHER_CREDIT], builtIn: [] });
   // In the fixed order bvv, osm, copernicus whatever the file's order.
   const reversed = { ...fixture, lines: [...fixture.lines].reverse() };
-  expect(creditLines(reversed).lines).toEqual([text('bvv'), text('osm'), text('copernicus'), WEATHER_CREDIT]);
+  expect(creditLines(reversed).lines).toEqual([text('bvv'), text('osm'), text('copernicus'), TREE_MODEL_CREDIT, WEATHER_CREDIT]);
 });
 
 test('no file, or a malformed one: the built-in lines, then the weather credit', () => {
   for (const file of [null, undefined, '<!doctype html>', 42, {}, { format: 'garmisch-attribution-1', lines: 'x' },
     { format: 'garmisch-attribution-1', lines: [] }, { format: 'garmisch-attribution-1', lines: [null, 3, 'bvv'] }]) {
-    expect(creditLines(file)).toEqual({ lines: [...BUILT_IN, WEATHER_CREDIT], builtIn: ['bvv', 'osm', 'copernicus'] });
+    expect(creditLines(file)).toEqual({ lines: [...BUILT_IN, TREE_MODEL_CREDIT, WEATHER_CREDIT], builtIn: ['bvv', 'osm', 'copernicus'] });
   }
 });
 
@@ -35,5 +36,5 @@ test('a required credit missing from the file keeps its built-in line', () => {
     { id: 'osm', text: '', url: 'https://www.openstreetmap.org/copyright' },     // empty: as good as missing
   ] };
   expect(creditLines(partial)).toEqual({
-    lines: [text('bvv'), BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, WEATHER_CREDIT], builtIn: ['osm', 'copernicus'] });
+    lines: [text('bvv'), BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, TREE_MODEL_CREDIT, WEATHER_CREDIT], builtIn: ['osm', 'copernicus'] });
 });

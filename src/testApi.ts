@@ -28,6 +28,8 @@ export interface TestApi {
   /** Draws frames until the terrain (later: every view) has nothing pending and no fade running. */
   settle(): Promise<void>;
   terrainStats(): ReturnType<App['terrainView']['stats']>;
+  /** The forest's figures: its last frame, the trees' reach, cells part way through fading in, chunks held. */
+  forestStats(): ReturnType<App['forestView']['stats']>;
   /**
    * Scales the terrain's level-of-detail ranges (1: the quality's), leaving the camera where it is; resolves once a
    * frame is drawn with them, and rejects if it throws.
@@ -90,6 +92,7 @@ export function createTestApi(appReady: Promise<App>): TestApi {
       await a.frame();
     },
     terrainStats: () => need().terrainView.stats(),
+    forestStats: () => need().forestView.stats(),
     setTerrainLodScale: async (k) => {
       const a = need();
       a.terrainView.lodScale = k;

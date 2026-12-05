@@ -360,6 +360,8 @@ export interface TerrainStats {
 export interface TerrainRendererOptions {
   /** Tints forest ground (see createTerrainMaterial). */
   forest?: ForestTint | null;
+  /** Land cover (landcover.zl: W x H x [forest, builtUp]) for the forest tint and the built-up speckle; none if null. */
+  landcover?: Uint8Array | null;
   /** Loads a tile's heights; the default fetches it from data/. */
   load?: (ref: TileRef) => Promise<Uint16Array>;
   /** The map's features: with them the ground is painted (paint.ts); without, it is not. */
@@ -442,7 +444,7 @@ export class TerrainRenderer {
       uPaintDetail: { value: paintDetail(quality) } };
 
     const hf = new Heightfield(core.meta, core.logic);
-    const map = buildMapTextures(hf);
+    const map = buildMapTextures(hf, opts.landcover ?? null);
     this.mapTextures = map;
     this.material = createTerrainMaterial(hf, this.uniforms, map, opts.forest ?? null, this.paintUniforms);
     this.depthMaterial = createTerrainDepthMaterial(this.casterUniforms);

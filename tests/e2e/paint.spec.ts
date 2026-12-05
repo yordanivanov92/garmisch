@@ -77,8 +77,9 @@ test('pistes are painted', async ({ page }) => {
   for (const c of await coloursAt(page, centre, 1)) expect(luma(c)).toBeGreaterThan(215);
   for (const c of await coloursAt(page, edge, 1)) expect(luma(c)).toBeLessThan(90);
 
-  // The Red Area, seen from the north: its north edge (z = 125), 0.8 m inside, clear of the Fixture Blue.
-  await look(page, { tx: 1250, tz: 180, distance: 450, azimuth: 180 * DEG, tilt: 40 * DEG });
+  // The Red Area, seen from the south: its north edge (z = 125), 0.8 m inside, clear of the Fixture Blue. (Seen from
+  // the north, the trees standing just beyond that edge are in front of it.)
+  await look(page, { tx: 1250, tz: 180, distance: 450, azimuth: 0, tilt: 40 * DEG });
   for (const [r, g] of await coloursAt(page, [[1230, 125.8], [1250, 125.8], [1270, 125.8]], 1, true)) expect(r - g).toBeGreaterThan(60);
 });
 

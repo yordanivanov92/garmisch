@@ -1,7 +1,7 @@
 /**
  * The credit lines of the settings sheet: those of attribution.json, a built-in line for each required credit the
- * file does not give (or for all of them when it cannot be loaded), and the weather service's credit, which the app
- * owns and always shows last.
+ * file does not give (or for all of them when it cannot be loaded), the tree models' credit, and the weather service's
+ * credit, which the app owns and always shows last.
  */
 import type { Attribution } from '../data/formats';
 
@@ -18,6 +18,9 @@ export const BUILT_IN_CREDITS: Readonly<Record<CreditId, string>> = {
   copernicus: 'Terrain outside Bavaria produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space '
     + 'GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.',
 };
+
+/** The tree models' credit (src/forest/trees/): not part of attribution.json, shown after the map-data lines. */
+export const TREE_MODEL_CREDIT = 'Tree models: Quaternius (CC0)';
 
 /** The weather service's credit: not part of attribution.json, always shown after the map-data lines. */
 export const WEATHER_CREDIT = 'Weather and snow data: Deutscher Wetterdienst (DWD), CC BY 4.0, via Bright Sky';
@@ -37,5 +40,5 @@ export function creditLines(file: unknown): { lines: string[]; builtIn: CreditId
   }
   const builtIn = REQUIRED.filter((id) => !given.has(id));
   const lines = REQUIRED.map((id) => given.get(id) ?? BUILT_IN_CREDITS[id]);
-  return { lines: [...lines, WEATHER_CREDIT], builtIn };
+  return { lines: [...lines, TREE_MODEL_CREDIT, WEATHER_CREDIT], builtIn };
 }
