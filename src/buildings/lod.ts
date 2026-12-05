@@ -3,10 +3,10 @@
  *
  * Two levels: near (the LoD2 roofs) and far (simplified blocks). Opacity falls with distance d from the eye:
  * near is 1 below FADE_FROM·near and falls linearly to 0 at near; far is 1 − near up to FADE_FROM·far and then falls
- * linearly to 0 at far. Both are drawn with complementary screen-door patterns, so in the hand-over every pixel shows
- * one of the two. The material applies these per building, by the distance of its reference point (both levels of a
- * building agree on it; each building takes its own turn within the band, see buildingMaterial.ts), so the hand-over
- * runs as a ring around the eye and never along chunk or cell edges; a chunk is drawn at a level if any part of it
+ * linearly to 0 at far. These bands are where the view (buildingView.ts) places each building's thresholds: a
+ * building is drawn wholly at one level, by the distance of its reference point (both levels of a building agree on
+ * it), and goes to the other over a fixed time through complementary screen-door patterns. So the hand-over runs as an
+ * irregular ring around the eye and never along chunk or cell edges; a chunk is drawn at a level if any part of it
  * needs that level.
  *
  * The ranges a quality asks for do not fit the frame budget over a town (central Garmisch alone holds 100 000 near

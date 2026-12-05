@@ -15,15 +15,20 @@
  * has a fixed capacity per quality, allocated when the first cell is uploaded, the packed data waiting for its upload is
  * held within DATA_CAP, and the raw bytes within RAW_CACHE: the memory held is bounded (buildingCapacity).
  *
- * In live frames the drawn ranges ease to the fit over EASE_S, growing or shrinking, and every building that changes
- * level on the way does so in its own turn of the ease (buildingMaterial.ts): nothing switches in one frame. While
- * they ease, the buildings may draw more than their share of the budget (both the old ranges and the new are drawn);
- * once settled they draw what the fit allows. The view steps by the app's frame time, which is 0 for the first frame
- * after a rest: what starts then starts from where it stood.
+ * Each building is drawn at one level, by the distance from the eye to its reference point: near within its near
+ * threshold, a place in the last 15 % of the near range seeded by the building (SEED_NEAR), far beyond it up to its far
+ * threshold (SEED_FAR); a building crossing its threshold, as the camera moves or the ranges move, goes to its new level
+ * over FADE_S through the screen-door (buildingMaterial.ts), and is then wholly that level; HYSTERESIS keeps one at its
+ * threshold from going to and fro. The view keeps each building's state and writes it into a texture the materials read.
+ * The drawn ranges follow the fit linearly over EASE_S, and a new fit retargets the ease from where it stands. While they
+ * move the buildings may draw more than their share of the budget; once settled they draw what the fit allows. The far
+ * level casts shadows by whole cells, as many as the frame's own count leaves of the share, nearest first (castCells);
+ * a cell's shadow comes and goes over FADE_S, each building in its own turn. The view steps by the app's frame time,
+ * which is 0 for the first frame after a rest: what starts then starts from where it stood.
  *
  * Render on demand: update() reports `pending` while a chunk the view needs is on its way or a cell it needs waits for
- * its upload, and `changing` while the ranges ease or a drawn cell level still fades in; the loop draws on while either
- * holds.
+ * its upload, and `changing` while the ranges move or anything drawn fades (a cell arriving, a building changing level,
+ * a far cell's shadow); the loop draws on while either holds.
  * In still mode nothing fades or eases: a cell is drawn at once, and pictures wait until every cell they need is in.
  */
 import {
@@ -33,13 +38,16 @@ import {
 import { CHUNK_SIZE, type BuildingIndex, type MapMeta } from '../data/formats';
 import { fetchBuildingBytes, loadBuildingIndex, parseBuildingChunk } from '../data/load';
 import { QUALITY, type Quality } from '../quality';
-import { createBuildingCasterMaterial, createBuildingMaterial, createBuildingUniforms, type BuildingUniforms } from './buildingMaterial';
+import {
+  createBuildingCasterMaterial, createBuildingMaterial, createBuildingStateTexture, createBuildingUniforms, SEED_FAR, SEED_NEAR,
+  type BuildingUniforms,
+} from './buildingMaterial';
 import type { DecodeReply, DecodeRequest } from './buildingWorker';
 import {
-  CELL_SIZE, CELLS, packBuildingChunk, packedLodBytes, type ChunkPlace, type LodSize, type PackedChunk, type PackedLod, type PackWant,
+  buildingSeed, CELL_SIZE, CELLS, packBuildingChunk, packedLodBytes, type ChunkPlace, type LodSize, type PackedChunk, type PackedLod, type PackWant,
 } from './chunkGeometry';
 import {
-  BUILDING_SHARE, boxReach, chooseBuildingLods, chunkBox, drawsFar, drawsNear, fitBuildingRanges, nearOpacity,
+  BUILDING_SHARE, boxReach, chooseBuildingLods, chunkBox, FADE_FROM, fitBuildingRanges,
   type Box, type LodItem, type MapCorner,
 } from './lod';
 
@@ -63,8 +71,18 @@ const ATTEMPTS = 3;
 const UPLOAD_VERTICES_PER_FRAME = 120_000;
 /** A cell that arrives where it is seen fades in over this many seconds (live frames only). */
 export const ARRIVAL_S = 0.35;
-/** The drawn ranges ease to a new fit over this many seconds (live frames only). */
+/** The drawn ranges move to a new fit over this many seconds (live frames only). */
 export const EASE_S = 0.75;
+/** A building that crosses its threshold goes to its new level over this many seconds (live frames only). */
+export const FADE_S = 0.4;
+/**
+ * A building's thresholds lie in the last 15 % of its range (from FADE_FROM of it), at least this share of the range
+ * inside it; a building goes to the far level once this share of the range beyond its threshold, and back once as far
+ * within it: a camera hovering about a threshold does not flip the building to and fro.
+ */
+export const HYSTERESIS = 0.015;
+/** A far cell starts to cast only where the frame, with it, stays within this share of what is left (its shadow stays while within all). */
+const CAST_JOIN = 0.97;
 /** A fit within this many metres of the ranges drawn is the same. */
 const RANGE_EPS_M = 0.01;
 /**
@@ -84,8 +102,8 @@ const MAX_DT_S = 0.1;
  */
 const OUTSIDE_RAMP_M = 200;
 /**
- * The casters draw a cell only where its shadow may fall into the view: within this distance of the view's frustum
- * (a 40 m building's shadow with the light at its lowest, 8°, is 285 m long).
+ * The meshes draw a cell only where it or its shadow may fall into the view: within this distance of the view's
+ * frustum (a 40 m building's shadow with the light at its lowest, 8°, is 285 m long).
  */
 const CASTER_REACH_M = 300;
 /** Whether the far level casts shadows, per quality (the near level always does). */
@@ -265,11 +283,24 @@ interface LevelState {
   waitFor: number;
   /** Its slot was released to make room in a full mesh: it is fetched again only once within its upload reach. */
   roomed: boolean;
-  /** What the meshes were last told: drawn or not, and the instance colour (both fades), to skip unchanged updates. */
+  /** What the meshes were last told: drawn or not, and the instance colour, to skip unchanged updates. */
   shown: boolean; colour: string;
+  /** The far level: whether its cell casts (see castCells), and its shadow's fade, 0..1. */
+  casts: boolean; cast: number;
 }
 
-interface CellState { cell: number; box: Box; dMin: number; dMax: number; near: LevelState; far: LevelState }
+/** What a cell's buildings ask for, this frame (CellState.flags). */
+const SOME_NEAR = 1;        // some building drawn at the near level, if only in part
+const SOME_FAR = 2;         // some building drawn at the far level, if only in part (where the near level is in)
+const SOME_SHOWN = 4;       // some building drawn at all
+const NEEDS_NEAR = 8;       // some building headed for the near level
+const NEEDS_FAR = 16;       // some building headed for the far level
+
+interface CellState {
+  cell: number; box: Box; dMin: number; dMax: number; near: LevelState; far: LevelState;
+  /** What its buildings ask for this frame (SOME_NEAR...), and how many of them are on their way between levels. */
+  flags: number; fading: number;
+}
 
 interface ChunkState {
   entry: BuildingIndex['chunks'][number];
@@ -279,6 +310,12 @@ interface ChunkState {
   box: Box; sphere: Sphere; dMin: number; dMax: number;
   /** Cells once decoded; null before. */
   cells: CellState[] | null;
+  /** Its first building's id on the map (buildings counted in index order). */
+  base: number;
+  /** Once decoded: each building's reference point and lowest vertex (x, y, z), and its cell (into cellAt). */
+  refs: Float32Array | null; cellOf: Uint8Array | null; cellAt: (CellState | null)[];
+  /** The frame its buildings were last stepped in (a chunk not stepped in the last frame starts where its buildings should be). */
+  stepped: number;
   loading: boolean; failed: boolean; attempts: number;
 }
 
@@ -287,15 +324,20 @@ export interface BuildingFrame {
   triangles: number;
   /** A chunk the view needs is on its way, or a cell it needs waits for its upload. */
   pending: boolean;
-  /** The ranges ease, or a drawn cell level is still fading in. */
+  /** The ranges move, or something drawn fades (a cell level arriving, a building changing level, a far shadow). */
   changing: boolean;
 }
 
 export interface BuildingStats {
-  /** The ranges eased to (the fit, once settled), and from, in metres; how far the ease has come, 0..1. */
-  near: number; far: number; fromNear: number; fromFar: number; ease: number;
-  /** How far the far level casts shadows, eased to and from (0 where it casts none). */
-  cast: number; fromCast: number;
+  /**
+   * The ranges moving to (the fit, once settled), from, and drawn now, in metres; how far the move has come, 0..1 (a
+   * new fit starts a new move from where the ranges stand).
+   */
+  near: number; far: number; fromNear: number; fromFar: number; nowNear: number; nowFar: number; ease: number;
+  /** Far cells inside the shadow box (in the view's reach), those that cast, and those whose shadow still fades. */
+  castCandidates: number; castCells: number; castFading: number;
+  /** Buildings in drawn cells on their way between levels (or in or out). */
+  fading: number;
   /** Triangles and draw calls submitted in the last frame (shadow pass included), and the shadow pass's triangles. */
   triangles: number; calls: number; shadowTriangles: number;
   /** Of the shadow pass's triangles, the far level's. */
@@ -493,10 +535,25 @@ export class BuildingView {
   private readonly farMaterial = createBuildingMaterial('far', this.uniforms);
   private readonly nearCasterMaterial = createBuildingCasterMaterial('near', this.uniforms);
   private readonly farCasterMaterial = createBuildingCasterMaterial('far', this.uniforms);
-  /** The ranges eased from and to, and how far the ease has come. */
-  private from = { near: 0, far: 0, cast: 0 };
-  private to = { near: 0, far: 0, cast: 0 };
+  /** The ranges moving from and to, how far the move has come, and the ranges drawn now. */
+  private from = { near: 0, far: 0 };
+  private to = { near: 0, far: 0 };
   private ease = 1;
+  private now = { near: 0, far: 0 };
+  /**
+   * Each building's state, by id: the share drawn at the near level and how far it is drawn at all (0..1, eased over
+   * FADE_S), whether it is headed for each (1 or 0), and its thresholds' places in their bands (from its seed). The
+   * texture holds the first two for the materials.
+   */
+  private nearAt = new Float32Array(0);
+  private farAt = new Float32Array(0);
+  private nearTo = new Uint8Array(0);
+  private farTo = new Uint8Array(0);
+  private seedNear = new Float32Array(0);
+  private seedFar = new Float32Array(0);
+  private frame = 0;
+  private fading = 0;
+  private cast = { candidates: 0, cells: 0, fading: 0 };
   private lastEye: Vector3 | null = null;
   private lastLens = '';
   private loading = 0;
@@ -563,8 +620,27 @@ export class BuildingView {
     this.chunks = this.index.chunks.map((entry) => ({
       entry, asked: 0, box: chunkBox(entry, this.corner), sphere: sphereOf(chunkBox(entry, this.corner)), dMin: Infinity, dMax: Infinity, cells: null, loading: false, failed: false,
       attempts: 0, place: { tx: entry.tx, tz: entry.tz, x0: this.corner.x + entry.tx * CHUNK_SIZE, z0: this.corner.z + entry.tz * CHUNK_SIZE },
+      base: 0, refs: null, cellOf: null, cellAt: [], stepped: -1,
     }));
     this.byKey = new Map(this.chunks.map((c) => [c.entry.key, c]));
+    let count = 0;
+    for (const c of this.chunks) {
+      c.base = count;
+      count += c.entry.buildings;
+    }
+    this.nearAt = new Float32Array(count);
+    this.farAt = new Float32Array(count);
+    this.nearTo = new Uint8Array(count);
+    this.farTo = new Uint8Array(count);
+    this.seedNear = new Float32Array(count);
+    this.seedFar = new Float32Array(count);
+    for (let id = 0; id < count; id++) {
+      const seed = buildingSeed(id);
+      this.seedNear[id] = (seed * SEED_NEAR) % 1;
+      this.seedFar[id] = (seed * SEED_FAR) % 1;
+    }
+    this.uniforms.uState.value.dispose();
+    this.uniforms.uState.value = createBuildingStateTexture(count);
   }
 
   private disposeMeshes(): void {
@@ -637,7 +713,6 @@ export class BuildingView {
     }
     camera.getWorldPosition(_v);
     const eye = { x: _v.x, y: _v.y, z: _v.z };
-    this.uniforms.uEye.value.copy(_v);
     const farCasts = FAR_CASTS[this.quality];
 
     // The meshes cull each cell level by its sphere against each pass's frustum: the fit weighs them so, and so is
@@ -675,36 +750,35 @@ export class BuildingView {
     }
     const preset = QUALITY[this.quality];
     const share = BUILDING_SHARE * preset.budget.triangles;
-    const fitted = fitBuildingRanges(nearItems, farItems, preset.buildingNear, preset.buildingFar, share);
-    const fit = { near: fitted.near, far: fitted.far, cast: farCasts && shadow ? this.castReach(fitted, share - fitted.triangles, shadow) : 0 };
-    // The ranges drawn ease to the fit: in still mode, and after a jump, at once; in live frames over EASE_S, one ease
-    // at a time (a new fit waits for the running ease to end).
+    const fit = fitBuildingRanges(nearItems, farItems, preset.buildingNear, preset.buildingFar, share);
+    // The ranges drawn follow the fit: in still mode, and after a jump, at once; in live frames linearly over EASE_S,
+    // and a new fit retargets the move from where the ranges stand (no move waits for another to end).
     const lens = `${camera.aspect} ${camera.fov}`;
     const jumpM = JUMP_PER_DISTANCE * Math.max(1, distance ?? eye.y - this.minElev);
     const jumped = this.lastEye === null || this.lastEye.distanceTo(_v) > jumpM || lens !== this.lastLens;
     this.lastEye = (this.lastEye ?? new Vector3()).copy(_v);
     this.lastLens = lens;
-    if (this.still || jumped) {
-      this.from = this.to = fit;
+    const fresh = this.still || jumped;
+    if (fresh) {
+      this.from = { near: fit.near, far: fit.far };
+      this.to = { near: fit.near, far: fit.far };
       this.ease = 1;
     } else {
       this.ease = Math.min(1, this.ease + dt / EASE_S);
-      if (this.ease >= 1) {
-        this.from = this.to;
-        if (Math.abs(fit.near - this.to.near) > RANGE_EPS_M || Math.abs(fit.far - this.to.far) > RANGE_EPS_M
-          || Math.abs(fit.cast - this.to.cast) > RANGE_EPS_M) {
-          this.to = fit;
-          this.ease = 0;
-        }
-      }
     }
-    // Drawn at all: what either the old ranges or the new draw.
-    const N = Math.max(this.from.near, this.to.near);
-    const F = Math.max(this.from.far, this.to.far);
-    const C = Math.max(this.from.cast, this.to.cast);
-    this.uniforms.uRanges.value.set(this.from.near, this.to.near, this.from.far, this.to.far);
-    this.uniforms.uCast.value.set(this.from.cast, this.to.cast);
-    this.uniforms.uEase.value = this.ease;
+    const lerp = (a: number, b: number) => a + (b - a) * this.ease;
+    this.now = { near: lerp(this.from.near, this.to.near), far: lerp(this.from.far, this.to.far) };
+    if (!fresh && (Math.abs(fit.near - this.to.near) > RANGE_EPS_M || Math.abs(fit.far - this.to.far) > RANGE_EPS_M)) {
+      this.from = { ...this.now };
+      this.to = { near: fit.near, far: fit.far };
+      this.ease = 0;
+    }
+    // Held and fetched for: what the ranges drawn now or those they move to draw.
+    const N = Math.max(this.now.near, this.to.near);
+    const F = Math.max(this.now.far, this.to.far);
+
+    // Each building's level, at the ranges drawn now.
+    this.stepBuildings(eye, fresh, dt);
 
     // Fetches: the chunks within reach of the ranges (for their cells' sizes), and the cell levels coming within reach
     // of their uploads, nearest first.
@@ -744,11 +818,11 @@ export class BuildingView {
       if (!c.cells) continue;
       for (const cell of c.cells) {
         const n = cell.near;
-        if (n.slot && cell.dMin > N + 2 * NEAR_AHEAD_M) this.release(n, this.pools!.near);
+        if (n.slot && cell.dMin > N + 2 * NEAR_AHEAD_M && !(cell.flags & SOME_NEAR)) this.release(n, this.pools!.near);
         else if (!n.slot && n.data && n.weight > 0 && cell.dMin < N + NEAR_AHEAD_M && !this.waits(n, 'near')) uploads.push({ cell, level: 'near' });
         else if (!n.slot && n.data && cell.dMin > N + 2 * NEAR_AHEAD_M + PREFETCH_M) n.data = null;
         const f = cell.far;
-        if (f.slot && cell.dMin > F + 2 * FAR_AHEAD_M) this.release(f, this.pools!.far);
+        if (f.slot && cell.dMin > F + 2 * FAR_AHEAD_M && !(cell.flags & SOME_SHOWN)) this.release(f, this.pools!.far);
         else if (!f.slot && f.data && f.weight > 0 && cell.dMin < F + FAR_AHEAD_M && !this.waits(f, 'far')) uploads.push({ cell, level: 'far' });
         else if (!f.slot && f.data && cell.dMin > F + 2 * FAR_AHEAD_M + PREFETCH_M) f.data = null;
       }
@@ -759,35 +833,39 @@ export class BuildingView {
       if (budget <= 0) break;
       const level = u.cell[u.level];
       budget -= level.vertices;
-      this.upload(u.cell, u.level, N, F);
+      this.upload(u.cell, u.level);
     }
     this.trimData(N, F);
 
-    // What each held cell draws, its fade, and what the frame costs.
+    // What each held cell draws, its fades, and what the frame costs.
     let triangles = 0;
     let shadowTriangles = 0;
     let farShadowTriangles = 0;
     let changing = this.ease < 1;
     const calls = { near: 0, far: 0, nearCaster: 0, farCaster: 0 };
     this.drawn = { near: 0, far: 0, partFaded: 0 };
+    this.fading = 0;
     const step = this.still ? 1 : dt / ARRIVAL_S;
-    const noShadow: number[] = [];
+    const held: { cell: CellState; base: number; showNear: boolean; showFar: boolean }[] = [];
+    const candidates: CellState[] = [];
     for (const c of this.chunks) {
       if (!c.cells) continue;
       for (const cell of c.cells) {
         const n = cell.near;
         const f = cell.far;
-        const wantNear = drawsNear(cell, N);
-        const showNear = n.slot !== null && wantNear;
+        if (!n.slot && !f.slot) continue;
         if (n.slot) n.fade = Math.min(1, n.fade + step);
         if (f.slot) f.fade = Math.min(1, f.fade + step);
-        // The far level also fills in where the near level is wanted but has not fully arrived.
-        const showFar = f.slot !== null && (drawsFar(cell, N, F) || (wantNear && n.triangles > 0 && !(n.slot && n.fade >= 1)));
-        // Both levels read both fades (see buildingMaterial.ts): far draws where near does not.
-        _colour.set(showNear ? n.fade : 0, f.slot ? f.fade : 0, 0, 1);
-        if (n.slot) this.show(this.pools!.near, n, showNear);
-        if (f.slot) this.show(this.pools!.far, f, showFar);
-        for (const [l, shown, key, casts] of [[n, showNear, 'near', true], [f, showFar, 'far', farCasts]] as const) {
+        const showNear = n.slot !== null && (cell.flags & SOME_NEAR) !== 0;
+        // The far level draws its buildings' far parts, and stands in for the near level until that has fully arrived.
+        const showFar = f.slot !== null
+          && ((cell.flags & SOME_FAR) !== 0 || ((cell.flags & SOME_SHOWN) !== 0 && !(showNear && n.fade >= 1)));
+        held.push({ cell, base: c.base, showNear, showFar });
+        if ((showNear || showFar) && cell.fading > 0) {
+          changing = true;
+          this.fading += cell.fading;
+        }
+        for (const [l, shown, key] of [[n, showNear, 'near'], [f, showFar, 'far']] as const) {
           if (!shown) continue;
           this.drawn[key]++;
           // Drawn and still fading in: the picture changes, in view or in a shadow cast into it.
@@ -800,23 +878,49 @@ export class BuildingView {
             triangles += l.triangles;
             calls[key]++;
           }
-          // The far level casts within the far casters' reach only.
-          if (key === 'far' && casts && cell.dMin >= C) {
-            noShadow.push(l.slot!.instanceId);
-            continue;
-          }
-          if (casts && shadow?.intersectsSphere(l.slot!.sphere)) {
+          if (!shadow?.intersectsSphere(l.slot!.sphere)) continue;
+          if (key === 'near') {
             triangles += l.triangles;
             shadowTriangles += l.triangles;
-            if (key === 'far') farShadowTriangles += l.triangles;
-            calls[key === 'near' ? 'nearCaster' : 'farCaster']++;
-          }
+            calls.nearCaster++;
+          } else if (farCasts) candidates.push(cell);
         }
         // Needed and not yet drawn: the picture is not complete.
         // (A level waiting for room does not hold the picture up: it may wait until the view moves on.)
-        if ((n.weight > 0 && n.triangles > 0 && wantNear && !n.slot && !this.waits(n, 'near'))
-          || (f.weight > 0 && f.triangles > 0 && drawsFar(cell, N, F) && !f.slot && !this.waits(f, 'far'))) pending = true;
+        if ((n.weight > 0 && n.triangles > 0 && (cell.flags & NEEDS_NEAR) && !n.slot && !this.waits(n, 'near'))
+          || (f.weight > 0 && f.triangles > 0 && (cell.flags & NEEDS_FAR) && !f.slot && !this.waits(f, 'far'))) pending = true;
       }
+    }
+
+    // Far shadows: the cells inside the shadow box cast, nearest first, as many as the frame's count leaves of the share
+    // (all of them, wherever they fit).
+    const left = share - triangles;
+    this.castCells(candidates, left, fresh);
+    const castStep = this.still || fresh ? 1 : dt / FADE_S;
+    const noShadow: number[] = [];
+    this.cast = { candidates: candidates.length, cells: 0, fading: 0 };
+    for (const h of held) {
+      const f = h.cell.far;
+      if (!f.slot) continue;
+      f.cast = f.casts ? Math.min(1, f.cast + castStep) : Math.max(0, f.cast - castStep);
+      if (!h.showFar) continue;
+      if (f.cast > 0 && f.cast < 1) {
+        changing = true;
+        this.cast.fading++;
+      }
+      if (f.cast > 0 && f.casts) this.cast.cells++;
+      if (f.cast > 0 && f.reaches && farCasts && shadow?.intersectsSphere(f.slot.sphere)) {
+        triangles += f.triangles;
+        shadowTriangles += f.triangles;
+        farShadowTriangles += f.triangles;
+        calls.farCaster++;
+      } else noShadow.push(f.slot.instanceId);
+    }
+    for (const h of held) {
+      const { cell } = h;
+      _colour.set(h.showNear ? cell.near.fade : 0, cell.far.slot ? cell.far.fade : 0, h.base, cell.far.cast);
+      if (cell.near.slot) this.show(this.pools!.near, cell.near, h.showNear);
+      if (cell.far.slot) this.show(this.pools!.far, cell.far, h.showFar);
     }
     if (this.pools) this.pools.far.mesh.noShadow = noShadow;
     const count = (k: number) => (this.multiDraw ? Math.min(k, 1) : k);
@@ -827,27 +931,91 @@ export class BuildingView {
   }
 
   /**
-   * How far the far level casts shadows, for these fitted ranges: far shadows take what the fit leaves of the share
-   * (left), never the ranges' part. The far cells the fit draws, inside the shadow box and reaching the view, cast
-   * nearest first while their triangles fit; the reach ends at the first that does not (the far range if all do).
+   * Steps every decoded chunk's buildings: each one's thresholds at the ranges drawn now (its places in the bands, with
+   * HYSTERESIS about them unless the picture starts afresh), where it is headed, and its fades by dt over FADE_S (at
+   * once where the picture starts afresh, or its chunk was not stepped in the last frame: nothing of it was drawn);
+   * and each cell's flags. Writes the state texture where it changed.
    */
-  private castReach(fit: { near: number; far: number }, left: number, shadow: Frustum): number {
-    const cast: { d: number; t: number }[] = [];
+  private stepBuildings(eye: { x: number; y: number; z: number }, fresh: boolean, dt: number): void {
+    const { near: N, far: F } = this.now;
+    const hN = HYSTERESIS * N;
+    const hF = HYSTERESIS * F;
+    const nearFrom = FADE_FROM * N + hN;
+    const nearBand = Math.max(0, N - hN - nearFrom);
+    const farFrom = FADE_FROM * F + hF;
+    const farBand = Math.max(0, F - hF - farFrom);
+    const step = dt / FADE_S;
+    const tex = this.uniforms.uState.value;
+    const bytes = tex.image.data as Uint8Array;
+    let dirty = false;
+    this.frame++;
     for (const c of this.chunks) {
-      for (const cell of c.cells ?? []) {
-        const f = cell.far;
-        if (f.triangles > 0 && f.sphere && f.reaches && drawsFar(cell, fit.near, fit.far) && shadow.intersectsSphere(f.sphere)) {
-          cast.push({ d: cell.dMin, t: f.triangles });
+      if (!c.cells || !c.refs || !c.cellOf) continue;
+      for (const cell of c.cells) {
+        cell.flags = 0;
+        cell.fading = 0;
+      }
+      const snap = fresh || c.stepped !== this.frame - 1;
+      c.stepped = this.frame;
+      const refs = c.refs;
+      for (let i = 0; i < c.cellOf.length; i++) {
+        const id = c.base + i;
+        const d = Math.hypot(refs[3 * i] - eye.x, refs[3 * i + 1] - eye.y, refs[3 * i + 2] - eye.z);
+        const tn = nearFrom + nearBand * this.seedNear[id];
+        const tf = farFrom + farBand * this.seedFar[id];
+        const toNear = snap ? d < tn : this.nearTo[id] ? d < tn + hN : d < tn - hN;
+        const toFar = toNear || (snap ? d < tf : this.farTo[id] ? d < tf + hF : d < tf - hF);
+        this.nearTo[id] = toNear ? 1 : 0;
+        this.farTo[id] = toFar ? 1 : 0;
+        let a = this.nearAt[id];
+        let b = this.farAt[id];
+        if (snap) {
+          a = toNear ? 1 : 0;
+          b = toFar ? 1 : 0;
+        } else {
+          a = toNear ? Math.min(1, a + step) : Math.max(0, a - step);
+          b = toFar ? Math.min(1, b + step) : Math.max(0, b - step);
         }
+        this.nearAt[id] = a;
+        this.farAt[id] = b;
+        const r = Math.round(a * 255);
+        const g = Math.round(b * 255);
+        const o = 4 * id;
+        if (bytes[o] !== r || bytes[o + 1] !== g) {
+          bytes[o] = r;
+          bytes[o + 1] = g;
+          dirty = true;
+        }
+        const cell = c.cellAt[c.cellOf[i]];
+        if (!cell) continue;
+        let flags = (toNear ? NEEDS_NEAR : 0) | (toFar && !toNear ? NEEDS_FAR : 0);
+        if (a > 0) flags |= SOME_NEAR;
+        if (b > 0) flags |= SOME_SHOWN;
+        if (b > 0 && a < 1) flags |= SOME_FAR;
+        cell.flags |= flags;
+        if (a !== (toNear ? 1 : 0) || b !== (toFar ? 1 : 0)) cell.fading++;
       }
     }
-    cast.sort((a, b) => a.d - b.d);
+    if (dirty) tex.needsUpdate = true;
+  }
+
+  /**
+   * Which far cells cast (LevelState.casts): of the candidates (drawn, reaching the view, inside the shadow box), the
+   * nearest, as many as fit what the frame leaves of the share (left): all of them wherever they fit. A cell casting
+   * already stays while the frame fits; one that does not starts only within CAST_JOIN of it (unless the picture
+   * starts afresh), so a frame near the limit does not switch a cell's shadow on and off.
+   */
+  private castCells(candidates: CellState[], left: number, fresh: boolean): void {
+    const now = new Set(candidates);
+    for (const c of this.chunks) for (const cell of c.cells ?? []) cell.far.casts &&= now.has(cell);
+    candidates.sort((a, b) => a.dMin - b.dMin);
     let used = 0;
-    for (const c of cast) {
-      if (used + c.t > left) return c.d;
-      used += c.t;
+    let full = false;
+    for (const cell of candidates) {
+      used += cell.far.triangles;
+      full ||= used > (cell.far.casts || fresh ? left : CAST_JOIN * left);
+      cell.far.casts = !full;
     }
-    return fit.far;
   }
 
   /**
@@ -859,7 +1027,7 @@ export class BuildingView {
     const drawn = shown && level.reaches;
     if (pool.mesh.getVisibleAt(slot.instanceId) !== drawn) pool.mesh.setVisibleAt(slot.instanceId, drawn);
     level.shown = shown;
-    const colour = `${_colour.x} ${_colour.y}`;
+    const colour = `${_colour.x} ${_colour.y} ${_colour.z} ${_colour.w}`;
     if (level.colour !== colour) {
       level.colour = colour;
       pool.mesh.setColorAt(slot.instanceId, _colour);
@@ -985,8 +1153,14 @@ export class BuildingView {
     const eye = this.lastEye ?? new Vector3();
     if (!c.cells) {
       const level = (size: LodSize | null): LevelState => ({ data: null, triangles: size?.triangles ?? 0, vertices: size?.vertices ?? 0,
-        slot: null, sphere: size ? sphereOf(size.box) : null, reaches: false, weight: 0, fade: 0, waitFor: -1, roomed: false, shown: false, colour: '' });
-      c.cells = packed.cells.map((p) => ({ cell: p.cell, box: p.box, ...boxReach(p.box, eye), near: level(p.nearSize), far: level(p.farSize) }));
+        slot: null, sphere: size ? sphereOf(size.box) : null, reaches: false, weight: 0, fade: 0, waitFor: -1, roomed: false, shown: false, colour: '',
+        casts: false, cast: 0 });
+      c.cells = packed.cells.map((p) => ({ cell: p.cell, box: p.box, ...boxReach(p.box, eye), near: level(p.nearSize), far: level(p.farSize),
+        flags: 0, fading: 0 }));
+      c.refs = packed.refs;
+      c.cellOf = packed.cellOf;
+      c.cellAt = Array.from({ length: CELLS * CELLS }, (_, k) => c.cells!.find((cell) => cell.cell === k) ?? null);
+      c.stepped = -1;
     }
     const keep = { near: this.lastRanges.N + 2 * NEAR_AHEAD_M + PREFETCH_M, far: this.lastRanges.F + 2 * FAR_AHEAD_M + PREFETCH_M };
     for (const p of packed.cells) {
@@ -1006,13 +1180,14 @@ export class BuildingView {
   }
 
   /** Puts a cell's level into its mesh; waits if the mesh is full. */
-  private upload(cell: CellState, which: 'near' | 'far', N: number, F: number): void {
+  private upload(cell: CellState, which: 'near' | 'far'): void {
     const level = cell[which];
     const data = level.data!;
     const sphere = sphereOf(data.box);
     const pool = this.meshes()[which];
     const g = geometryOf(data);
     let slot = pool.add(g, sphere);
+    const { N, F } = this.lastRanges;
     if (!slot && this.makeRoom(which, cell.dMin, which === 'near' ? N + NEAR_AHEAD_M : F + FAR_AHEAD_M)) slot = pool.add(g, sphere);
     if (!slot) {
       // The mesh is full of cells that are drawn: this one waits (the far level stands in) until a slot is freed.
@@ -1024,7 +1199,7 @@ export class BuildingView {
     level.data = null;
     level.roomed = false;
     // Arriving where it is not drawn yet (ahead of its range), it is in at once; where it is, it fades in.
-    const seen = which === 'near' ? nearOpacity(cell.dMin, N) > 0 : drawsFar(cell, N, F);
+    const seen = (cell.flags & (which === 'near' ? SOME_NEAR : SOME_SHOWN)) !== 0;
     level.fade = this.still || !seen ? 1 : 0;
   }
 
@@ -1077,6 +1252,8 @@ export class BuildingView {
     level.fade = 0;
     level.colour = '';
     level.shown = false;
+    level.casts = false;
+    level.cast = 0;
   }
 
   /** Lets a chunk go: its slots are freed and its data dropped; it is fetched again when it comes back into reach. */
@@ -1086,6 +1263,9 @@ export class BuildingView {
       if (cell.far.slot) this.release(cell.far, this.pools!.far);
     }
     c.cells = null;
+    c.refs = null;
+    c.cellOf = null;
+    c.cellAt = [];
   }
 
   /** Whether, as of the last update, nothing is on its way and nothing fades or eases. */
@@ -1109,8 +1289,9 @@ export class BuildingView {
     const cap = buildingCapacity(this.quality);
     const p = this.pools;
     return {
-      near: this.to.near, far: this.to.far, fromNear: this.from.near, fromFar: this.from.far, ease: this.ease,
-      cast: this.to.cast, fromCast: this.from.cast,
+      near: this.to.near, far: this.to.far, fromNear: this.from.near, fromFar: this.from.far, nowNear: this.now.near,
+      nowFar: this.now.far, ease: this.ease, castCandidates: this.cast.candidates, castCells: this.cast.cells,
+      castFading: this.cast.fading, fading: this.fading,
       triangles: this.last.triangles, calls: this.lastCalls, shadowTriangles: this.lastShadowTriangles,
       farShadowTriangles: this.lastFarShadowTriangles,
       chunks, loading: this.loading, failed, fetches: this.fetches,
@@ -1122,6 +1303,14 @@ export class BuildingView {
       dropped: this.dropped, compactions: (p?.near.compactions ?? 0) + (p?.far.compactions ?? 0),
       updateMs: this.updateMs, worstUpdateMs: this.worstUpdateMs, pending: this.last.pending, changing: this.last.changing,
     };
+  }
+
+  /**
+   * Each building's state, by id (its chunk's first id in index order plus its index in the chunk): the share drawn at
+   * the near level and how far it is drawn at all, 0..1, and whether it is headed for each, 1 or 0. Live arrays.
+   */
+  buildingStates(): { near: Float32Array; far: Float32Array; toNear: Uint8Array; toFar: Uint8Array } {
+    return { near: this.nearAt, far: this.farAt, toNear: this.nearTo, toFar: this.farTo };
   }
 
   /** Starts a new worst-update and worst-data measurement. */

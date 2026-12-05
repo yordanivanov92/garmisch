@@ -1,19 +1,19 @@
 /**
  * The buildings' materials: lit walls and roofs in fixed colours, snow on the shallow roof faces, lit windows at night,
- * and the screen-door fade between the near and far levels (lod.ts). Reads the attributes chunkGeometry.ts packs and,
- * per drawn cell, the BatchedMesh's instance colour: (near arrival fade, far arrival fade, 0, 1).
+ * and the screen-door fade between the near and far levels. Reads the attributes chunkGeometry.ts packs; per drawn
+ * cell, the BatchedMesh's instance colour: (near arrival fade, far arrival fade, the chunk's first building id, far
+ * shadow fade); and per building, its fades in the state texture (uState, written by buildingView.ts): the share of it
+ * drawn at the near level (R) and how far it is drawn at all (G), 0..255.
  *
- * Fading: each building fades as a whole, by the distance from the eye to its reference point (see chunkGeometry.ts).
- * A pixel of a building at near amount a (its near opacity times its cell's arrival fade) draws its near level where
- * the 4 × 4 Bayer threshold t at that pixel is below a, and its far level where t is at least a (and below the far
- * level's own amount): the two patterns are exact complements, stable from frame to frame while the camera stands
- * still. When the ranges change (buildingView.ts eases them over EASE_S), every building goes from its amounts at the
- * old ranges to those at the new ones in its own turn within the ease (EASE_TURN): nothing switches in one frame.
- * The casters draw the same pattern into the shadow map, so a building's shadow fades with it.
+ * Each building is on one level, decided by the view; it goes to the other over a fixed time (buildingView.ts FADE_S)
+ * through the screen-door: a pixel of a building at near amount a (its near fade times its cell's arrival fade) draws
+ * its near level where the 4 × 4 Bayer threshold t at that pixel is below a, and its far level where t is at least a
+ * (and below its far amount). The two patterns are exact complements. Once a fade has run its time, the building is
+ * wholly one level: a resting camera shows no building part-drawn. The casters draw the same pattern into the shadow
+ * map, so a building's shadow goes with it; a far cell's shadow comes and goes in each building's own turn (SEED_CAST).
  */
-import { Color, MeshDepthMaterial, MeshStandardMaterial, Vector2, Vector3, Vector4 } from 'three';
+import { Color, DataTexture, MeshDepthMaterial, MeshStandardMaterial, NearestFilter, RGBAFormat, UnsignedByteType } from 'three';
 import { KIND_BRIDGE, KIND_WOOD } from './chunkGeometry';
-import { FADE_FROM } from './lod';
 
 /** Roof faces whose normal points up more steeply than this (ny) carry snow; steeper ones show their tiles. */
 export const ROOF_SNOW_MIN_NY = 0.42;
@@ -48,100 +48,75 @@ export const WINDOW = { width: 1.2, height: 1.0, spacing: 3, storey: 2.8, sill: 
 export const DARK_BUILDINGS = 0.35;
 /** The walls' foot lies this far below the ground (the bake's plinth): storeys count from here up. */
 const PLINTH_M = 1.0;
-/**
- * Share of a fade band (lod.ts) over which each building fades on its own, at a place in the band its seed picks: the
- * opacities of lod.ts hold for the buildings of a band on average, each building passing in its own tenth of it.
- */
-export const BUILDING_TURN = 0.1;
-/** Share of a range ease (buildingView.ts EASE_S) over which each building goes from the old ranges to the new. */
-export const EASE_TURN = 0.4;
+/** Texels per row of the state texture (one per building, by id). */
+export const STATE_WIDTH = 256;
 
 export interface BuildingUniforms {
-  /** The eye, world metres. */
-  uEye: { value: Vector3 };
-  /** The ranges eased from and to (see lod.ts): near from, near to, far from, far to, in metres. */
-  uRanges: { value: Vector4 };
-  /** How far the ease from the old ranges to the new has come, 0..1. */
-  uEase: { value: number };
   /**
-   * How far the far level casts shadows (eased with the ranges): from, to, in metres. Each far building's shadow
-   * fades out over the band below it in its own turn (the far casters' share of the budget, buildingView.ts).
+   * Each building's fades, by id (texel id % STATE_WIDTH, row id / STATE_WIDTH): R the share drawn at the near level, G
+   * how far it is drawn at all, 0..255 (buildingView.ts writes it).
    */
-  uCast: { value: Vector2 };
+  uState: { value: DataTexture };
   /** How far night has come for the windows: 0 by day (none lit), 1 at night (WINDOW.lit of them lit). */
   uWindows: { value: number };
   /** The roof snow's slope threshold (see buildingRoofSnow): a later stage drives it from the snow model. */
   uRoofSnowMinNy: { value: number };
 }
 
+/** A state texture for this many buildings, all 0. */
+export function createBuildingStateTexture(buildings: number): DataTexture {
+  const rows = Math.max(1, Math.ceil(buildings / STATE_WIDTH));
+  const t = new DataTexture(new Uint8Array(STATE_WIDTH * rows * 4), STATE_WIDTH, rows, RGBAFormat, UnsignedByteType);
+  t.magFilter = NearestFilter;
+  t.minFilter = NearestFilter;
+  t.generateMipmaps = false;
+  t.needsUpdate = true;
+  return t;
+}
+
 export function createBuildingUniforms(): BuildingUniforms {
-  return { uEye: { value: new Vector3() }, uRanges: { value: new Vector4() }, uEase: { value: 1 }, uCast: { value: new Vector2() }, uWindows: { value: 0 },
-    uRoofSnowMinNy: { value: ROOF_SNOW_MIN_NY } };
+  return { uState: { value: createBuildingStateTexture(1) }, uWindows: { value: 0 }, uRoofSnowMinNy: { value: ROOF_SNOW_MIN_NY } };
 }
 
 const f = (v: number) => v.toFixed(4);
 
 /**
- * Golden-ratio steps that turn a building's seed into its places in the near and far fade bands and in a range ease.
- * The TS twin (buildingAmounts) uses the same.
+ * Golden-ratio steps that turn a building's seed into its place in the near and far hand-over bands (buildingView.ts)
+ * and its turn as a far cell's shadow comes or goes.
  */
-const SEED_NEAR = 0.618034;
-const SEED_FAR = 0.7548777;
-const SEED_EASE = 0.4142136;
-const SEED_CAST = 0.3247180;
+export const SEED_NEAR = 0.618034;
+export const SEED_FAR = 0.7548777;
+export const SEED_CAST = 0.3247180;
 
-/** Fading by distance and by the range ease, levels and casters alike. */
+/** A building's draw range from its fades and its cell's, levels and casters alike. */
 const FADE_PARS = /* glsl */ `
 attribute vec4 aInfo;
 attribute vec2 aRef;
-uniform vec3 uEye;
-uniform vec4 uRanges;
-uniform float uEase;
-uniform vec2 uCast;
-// Opacity in a range's fade band: 1 up to FADE_FROM of the range, 0 from the range on.
-float buildingBand(float range, float d) {
-  if (range <= 0.0) return 0.0;
-  return clamp((range - d) / (range * ${f(1 - FADE_FROM)}), 0.0, 1.0);
-}
-// Within a fade (a band, or the ease) each building takes its turn: its own value runs from 0 to 1 over width of the
-// fade, at a place its seed picks (0..1). So at any moment few buildings are part-drawn (screen-door), the rest whole.
-float buildingTurn(float a, float seed, float width) {
-  return clamp((a - seed * (1.0 - width)) / width, 0.0, 1.0);
-}
-// The near and far amounts of a building d from the eye: at the old ranges, at the new, and between in its turn.
-vec2 buildingAmounts(float d, float seed) {
-  float sn = fract(seed * ${SEED_NEAR.toFixed(7)});
-  float sf = fract(seed * ${SEED_FAR.toFixed(7)});
-  vec2 from = vec2(buildingTurn(buildingBand(uRanges.x, d), sn, ${f(BUILDING_TURN)}), buildingTurn(buildingBand(uRanges.z, d), sf, ${f(BUILDING_TURN)}));
-  vec2 to = vec2(buildingTurn(buildingBand(uRanges.y, d), sn, ${f(BUILDING_TURN)}), buildingTurn(buildingBand(uRanges.w, d), sf, ${f(BUILDING_TURN)}));
-  return mix(from, to, buildingTurn(uEase, fract(seed * ${SEED_EASE.toFixed(7)}), ${f(EASE_TURN)}));
-}
-// The drawn cell's arrival fades: x near, y far.
+uniform sampler2D uState;
+// The drawn cell: x its near arrival fade, y its far one, z its chunk's first building id, w its far shadow fade.
 vec4 buildingCellState() {
 #ifdef USE_BATCHING_COLOR
   return getBatchingColor(getIndirectIndex(gl_DrawID));
 #else
-  return vec4(1.0);
+  return vec4(1.0, 1.0, 0.0, 1.0);
 #endif
 }
-// The building's seed (12 bits).
-float buildingSeed() { return mod(aInfo.y, 4096.0); }
-// Where the vertex's building draws in the Bayer range: from x to y.
-vec2 buildingDraw(bool far) {
-  vec4 state = buildingCellState();
-  vec3 ref = vec3(position.x + aRef.x / 32.0, position.y - aInfo.x / 32.0, position.z + aRef.y / 32.0);
-  vec2 a = buildingAmounts(distance(ref, uEye), buildingSeed());
-  float near = a.x * state.x;
-  return far ? vec2(near, a.y * state.y) : vec2(0.0, near);
+// The vertex's building id on the map: its chunk's first id plus its index in the chunk (12 bits of aInfo.y).
+float buildingId(vec4 cell) { return cell.z + mod(aInfo.y, 4096.0); }
+// Its seed, 0..4095 (chunkGeometry.ts buildingSeed is the twin).
+float buildingSeedOf(float id) {
+  uint h = (uint(id + 0.5) ^ 0x9e3779b9u) * 0x85ebca6bu;
+  h ^= h >> 13u;
+  h *= 0xc2b2ae35u;
+  h ^= h >> 16u;
+  return float(h & 4095u);
 }
-// A far building's shadow, 0..1: whole within the far casters' reach, fading out in its turn over the band below it.
-float buildingCast() {
-  vec3 ref = vec3(position.x + aRef.x / 32.0, position.y - aInfo.x / 32.0, position.z + aRef.y / 32.0);
-  float d = distance(ref, uEye);
-  float sc = fract(buildingSeed() * ${SEED_CAST.toFixed(7)});
-  float from = buildingTurn(buildingBand(uCast.x, d), sc, ${f(BUILDING_TURN)});
-  float to = buildingTurn(buildingBand(uCast.y, d), sc, ${f(BUILDING_TURN)});
-  return mix(from, to, buildingTurn(uEase, fract(buildingSeed() * ${SEED_EASE.toFixed(7)}), ${f(EASE_TURN)}));
+// Where the vertex's building draws in the Bayer range: from x to y.
+vec2 buildingDraw(bool far, vec4 cell, float id) {
+  int i = int(id + 0.5);
+  vec2 a = texelFetch(uState, ivec2(i % ${STATE_WIDTH}, i / ${STATE_WIDTH}), 0).rg;
+  float near = a.x * cell.x;
+  return far ? vec2(near, a.y * cell.y) : vec2(0.0, near);
 }`;
 
 const BAYER = /* glsl */ `
@@ -174,10 +149,12 @@ const VERTEX = (far: boolean) => /* glsl */ `
 #if defined( USE_COLOR_ALPHA ) || defined( USE_COLOR )
 vColor = vec4(1.0);
 #endif
-vDraw = buildingDraw(${far});
+vec4 bCell = buildingCellState();
+float bId = buildingId(bCell);
+vDraw = buildingDraw(${far}, bCell, bId);
 float bPart = mod(floor(aInfo.y / 4096.0), 2.0);
 float bKind = floor(aInfo.y / 8192.0);
-vBuilding = vec4(buildingSeed(), bPart, bKind, buildingRoofSnow(normal.y, bPart, bKind, bPart > 0.5 ? aInfo.z : 0.0));
+vBuilding = vec4(buildingSeedOf(bId), bPart, bKind, buildingRoofSnow(normal.y, bPart, bKind, bPart > 0.5 ? aInfo.z : 0.0));
 vWall = vec4(aInfo.z / 16.0, aInfo.w / 16.0, aInfo.x / 32.0, aEave / 4.0);`;
 
 const FRAGMENT_PARS = /* glsl */ `
@@ -280,9 +257,9 @@ totalEmissiveRadiance += uWindowColour * (${f(WINDOW_INTENSITY)} * bGlow);`);
 
 /**
  * A level's caster depth material: each fragment is kept where its building draws that level (the same pattern as the
- * level's material, at the shadow map's pixels), so a building's shadow fades with its building, whichever level it is
- * drawn at. It reads position, the building's height and seed, its reference point and the cell's fades: no normals.
- * The far level's shadows also end at the far casters' reach (uCast), each building's in its own turn.
+ * level's material, at the shadow map's pixels), so a building's shadow goes with its building, whichever level it is
+ * drawn at. It reads position, the building's index, the state texture and the cell's fades: no normals. A far cell's
+ * shadow comes and goes with its cell's far shadow fade (instance colour w), each building in its own turn.
  */
 export function createBuildingCasterMaterial(level: 'near' | 'far', u: BuildingUniforms): MeshDepthMaterial {
   const material = new MeshDepthMaterial();
@@ -290,38 +267,15 @@ export function createBuildingCasterMaterial(level: 'near' | 'far', u: BuildingU
     Object.assign(shader.uniforms, u);
     shader.vertexShader = shader.vertexShader
       .replace('#include <batching_pars_vertex>', `#include <batching_pars_vertex>\n${FADE_PARS}\nvarying vec2 vDraw;`)
-      .replace('#include <begin_vertex>', level === 'far'
-        ? '#include <begin_vertex>\nvDraw = buildingDraw(true);\nvDraw.y = mix(vDraw.x, vDraw.y, buildingCast());'
-        : '#include <begin_vertex>\nvDraw = buildingDraw(false);');
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+vec4 bCell = buildingCellState();
+float bId = buildingId(bCell);
+vDraw = buildingDraw(${level === 'far'}, bCell, bId);
+${level === 'far' ? `if (fract(buildingSeedOf(bId) * ${SEED_CAST.toFixed(7)}) >= bCell.w) vDraw.y = vDraw.x;` : ''}`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${BAYER}\nvarying vec2 vDraw;`)
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${DISCARD}`);
   };
   material.customProgramCacheKey = () => `garmisch-building-caster-${level}`;
   return material;
-}
-
-/** The TS twin of the shader's buildingTurn. */
-export function buildingTurn(a: number, seed: number, width: number): number {
-  return Math.min(1, Math.max(0, (a - seed * (1 - width)) / width));
-}
-
-/** The TS twin of the shader's buildingBand. */
-function band(range: number, d: number): number {
-  return range <= 0 ? 0 : Math.min(1, Math.max(0, (range - d) / (range * (1 - FADE_FROM))));
-}
-
-/**
- * The TS twin of the shader's buildingAmounts: a building's near and far amounts (before its cell's arrival fades) at
- * distance d, with its 12-bit seed, ranges as uRanges (near from, near to, far from, far to), at ease 0..1.
- */
-export function buildingAmounts(d: number, seed: number, ranges: { x: number; y: number; z: number; w: number }, ease: number): { near: number; far: number } {
-  const fr = (v: number) => v - Math.floor(v);
-  const sn = fr(seed * SEED_NEAR);
-  const sf = fr(seed * SEED_FAR);
-  const t = buildingTurn(ease, fr(seed * SEED_EASE), EASE_TURN);
-  const at = (n: number, fa: number) => ({ near: buildingTurn(band(n, d), sn, BUILDING_TURN), far: buildingTurn(band(fa, d), sf, BUILDING_TURN) });
-  const a = at(ranges.x, ranges.z);
-  const b = at(ranges.y, ranges.w);
-  return { near: a.near + (b.near - a.near) * t, far: a.far + (b.far - a.far) * t };
 }

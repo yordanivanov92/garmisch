@@ -1,12 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { Box3, Frustum, Matrix4, OrthographicCamera, PerspectiveCamera, Sphere, Vector3 } from 'three';
 import { expect, test, vi } from 'vitest';
-import { buildingAmounts } from '../../src/buildings/buildingMaterial';
 import {
-  ARRIVAL_S, BuildingView, buildingCapacity, chunkLoader, DATA_CAP, EASE_S, MAX_LEVEL_BYTES, RAW_CACHE,
+  ARRIVAL_S, BuildingView, buildingCapacity, chunkLoader, DATA_CAP, EASE_S, FADE_S, MAX_LEVEL_BYTES, RAW_CACHE,
 } from '../../src/buildings/buildingView';
 import { decode, type DecodeRequest } from '../../src/buildings/buildingWorker';
-import { HUT_MAX_M2, KIND_WOOD, packBuildingChunk, packedLodBytes, type PackedChunk, type PackWant } from '../../src/buildings/chunkGeometry';
+import { HUT_MAX_M2, KIND_WOOD, packBuildingChunk, packedLodBytes, type PackWant } from '../../src/buildings/chunkGeometry';
 import { BUILDING_SHARE } from '../../src/buildings/lod';
 import { placeCamera } from '../../src/app';
 import { FOV_DEG, type CameraState } from '../../src/camera/mapCamera';
@@ -91,8 +90,10 @@ test('standing still over Garmisch, the buildings load, fade in and then stay as
   expect(frames * DT).toBeGreaterThan(Math.max(ARRIVAL_S, EASE_S));
   // Asleep: no ease running, nothing drawn part-faded, in view or casting into it.
   expect(s.ease).toBe(1);
-  expect([s.fromNear, s.fromFar]).toEqual([s.near, s.far]);
+  expect([s.nowNear, s.nowFar]).toEqual([s.near, s.far]);
   expect(s.partFaded).toBe(0);
+  expect(s.fading, 'buildings drawn part-way between levels').toBe(0);
+  expect(s.castFading, 'far shadows part-way in').toBe(0);
   // The next frame, whenever it comes, draws the same and changes nothing.
   const later = view.update(cam, shadow, 0, 0);
   expect(later).toEqual(f);
@@ -329,79 +330,131 @@ test('both levels of a building name the same reference point and lowest vertex;
   expect(bridges).toBeGreaterThan(0);
 }, 60_000);
 
-/** Every building of the chunks loaded so far: its reference point (at its lowest vertex) and its seed. */
-function buildingsOf(chunks: PackedChunk[]): { ref: Vector3; seed: number }[] {
-  const seen = new Map<string, { ref: Vector3; seed: number }>();
-  for (const c of chunks) {
-    for (const cell of c.cells) {
-      const l = cell.near ?? cell.far!;
-      for (let v = 0; v < l.position.length / 3; v++) {
-        const x = l.position[v * 3] + l.ref[v * 2] / 32;
-        const z = l.position[v * 3 + 2] + l.ref[v * 2 + 1] / 32;
-        const key = `${x.toFixed(1)} ${z.toFixed(1)}`;
-        if (!seen.has(key)) seen.set(key, { ref: new Vector3(x, l.position[v * 3 + 1] - l.info[v * 4] / 32, z), seed: l.info[v * 4 + 1] & 0xfff });
+/** Frames of DT with the camera held, until the loop sleeps; then the buildings drawn part-way, by the view's own count and by its states. */
+async function settledFades(view: BuildingView, cam: PerspectiveCamera, shadow: OrthographicCamera) {
+  const { f, frames } = await settle(view, cam, shadow);
+  const st = view.buildingStates();
+  let partway = 0;
+  for (let i = 0; i < st.near.length; i++) {
+    if (st.near[i] !== st.toNear[i] || st.far[i] !== st.toFar[i]) partway++;
+  }
+  return { f, frames, fading: view.stats().fading, partway, castFading: view.stats().castFading };
+}
+
+test('settled at Garmisch from 1500 m and at the hand-over views, no building is drawn part-way between levels, and the loop sleeps', async () => {
+  const views: [string, CameraState][] = [
+    ['Garmisch 1500 m', { tx: 800, tz: -2100, distance: 1500, azimuth: 200 * DEG, tilt: 35 * DEG }],
+    ['hand-over a', { tx: 800, tz: -2100, distance: 1100, azimuth: 20 * DEG, tilt: 22 * DEG }],
+    ['hand-over b', { tx: 800, tz: -2140, distance: 1100, azimuth: 20 * DEG, tilt: 22 * DEG }],
+  ];
+  const view = await makeView('medium');
+  for (const [name, s] of views) {
+    // Flown there in 40 frames (not a jump: the ranges move and buildings change level on the way), then held.
+    const from = view.stats();
+    const start = { ...s, tx: s.tx - 300, tz: s.tz + 200 };
+    for (let k = 0; k <= 40; k++) {
+      const t = k / 40;
+      const c = cameras({ ...s, tx: start.tx + (s.tx - start.tx) * t, tz: start.tz + (s.tz - start.tz) * t });
+      await settleTicks();
+      view.update(c.view, c.shadow, 0, DT, s.distance);
+    }
+    const c = cameras(s);
+    const r = await settledFades(view, c.view, c.shadow);
+    console.log(`${name}: asleep after ${r.frames} frames; buildings part-way ${r.fading} (drawn) / ${r.partway} (all), far shadows part-way ${r.castFading}; ranges ${from.near.toFixed(0)} → ${view.stats().near.toFixed(0)} m`);
+    expect(r.f.pending || r.f.changing, name).toBe(false);
+    expect(r.fading, `${name}: drawn buildings part-way`).toBe(0);
+    expect(r.partway, `${name}: buildings part-way`).toBe(0);
+    expect(r.castFading, `${name}: far shadows part-way`).toBe(0);
+    // Asleep, the next frame changes nothing.
+    expect(view.update(c.view, c.shadow, 0, 0)).toEqual(r.f);
+  }
+}, 120_000);
+
+test('a camera hovering at the hand-over does not switch buildings to and fro', async () => {
+  const view = await makeView('medium');
+  const s: CameraState = { tx: 800, tz: -2100, distance: 1100, azimuth: 20 * DEG, tilt: 22 * DEG };
+  const c = cameras(s);
+  await settle(view, c.view, c.shadow);
+  const st = view.buildingStates();
+  const to = Uint8Array.from(st.toNear);
+  const flips = new Uint16Array(to.length);
+  // Hovering: 3 m to and fro, in and out, for 6 s.
+  for (let k = 1; k <= 180; k++) {
+    const w = 3 * Math.sin(k * 0.7);
+    const h = cameras({ ...s, tx: s.tx + w, distance: s.distance + w });
+    await settleTicks();
+    view.update(h.view, h.shadow, 0, DT, s.distance + w);
+    for (let i = 0; i < to.length; i++) {
+      if (st.toNear[i] !== to[i]) {
+        flips[i]++;
+        to[i] = st.toNear[i];
       }
     }
   }
-  return [...seen.values()];
-}
+  const flipped = flips.filter((n) => n > 0).length;
+  const twice = flips.filter((n) => n > 1).length;
+  console.log(`hovering: ${flipped} buildings changed level, ${twice} more than once`);
+  expect(twice, 'buildings switched to and fro').toBe(0);
+}, 60_000);
 
-test('turning towards the town, the ranges ease: no frame switches more than a few of the buildings in view, and the settled state is the fit', async () => {
-  const loaded: PackedChunk[] = [];
-  const view = new BuildingView(meta, 'medium', false, { loadIndex: async () => index, loadChunk: async (k, p, want) => {
-    loaded.push(await loadChunk(k, p));   // every building, to look at
-    return loadChunk(k, p, want);
-  } });
-  await settleTicks();
+test('turning towards the town, each building changes level over FADE_S, and the ranges follow the fit, a new fit retargeting the move', async () => {
+  const view = await makeView('medium');
   // Over Partenkirchen from 400 m, facing north-east (the fit allows the quality's full ranges, 2000 / 6000 m), turned
   // towards the town (north: 444 / 3394 m) at 45° a second, and back.
   const p = hf.proj.toWorld(47.4975, 11.1075);
   const start: CameraState = { tx: p.x, tz: p.z, distance: 400, azimuth: 45 * DEG, tilt: 15 * DEG };
   const a = cameras(start);
   await settle(view, a.view, a.shadow);
-  const buildings = buildingsOf(loaded);
-  const frustum = new Frustum();
-  const amounts = (cam: PerspectiveCamera) => {
-    const s = view.stats();
-    const ranges = { x: s.fromNear, y: s.near, z: s.fromFar, w: s.far };
-    frustum.setFromProjectionMatrix(new Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
-    return buildings.map((b) => (frustum.containsPoint(b.ref) ? buildingAmounts(b.ref.distanceTo(cam.position), b.seed, ranges, s.ease) : null));
-  };
-  let prev = amounts(a.view);
-  let worst = 0;
-  let worstEase = 0;
-  let easing = 0;
+  const st = view.buildingStates();
+  const prevNear = Float32Array.from(st.near);
+  const prevFar = Float32Array.from(st.far);
+  let worstStep = 0;
+  let changed = 0;
+  let moving = 0;
+  let retargets = 0;
+  let worstMove = 0;
+  let lastRetarget = -1;
+  let restedAt = -1;
+  let prev = view.stats();
   const turnFrames = Math.round(1 / DT);
   const heading = (k: number) => (k <= turnFrames ? 45 - 45 * (k / turnFrames) : k <= 2 * turnFrames + 60 && k > turnFrames + 60
     ? 45 * ((k - turnFrames - 60) / turnFrames) : k <= turnFrames + 60 ? 0 : 45);
-  for (let k = 1; k <= 2 * turnFrames + 180; k++) {
-    const az = heading(k);
-    const c = cameras({ ...start, azimuth: az * DEG });
+  for (let k = 1; k <= 2 * turnFrames + 240; k++) {
+    const c = cameras({ ...start, azimuth: heading(k) * DEG });
     await settleTicks();
     const f = view.update(c.view, c.shadow, 0, DT, start.distance);
-    if (view.stats().ease < 1) easing++;
-    const now = amounts(c.view);
-    let seen = 0;
-    let switched = 0;
-    for (let i = 0; i < buildings.length; i++) {
-      const p = prev[i];
-      const n = now[i];
-      if (!p || !n || (p.near === 0 && p.far === 0 && n.near === 0 && n.far === 0)) continue;
-      seen++;
-      if (Math.abs(n.near - p.near) > 0.5 || Math.abs(n.far - p.far) > 0.5) switched++;
+    const s = view.stats();
+    // A building's fades step by the frame's time: nothing switches in one frame.
+    for (let i = 0; i < st.near.length; i++) {
+      const step = Math.max(Math.abs(st.near[i] - prevNear[i]), Math.abs(st.far[i] - prevFar[i]));
+      if (step > 0) changed++;
+      worstStep = Math.max(worstStep, step);
+      prevNear[i] = st.near[i];
+      prevFar[i] = st.far[i];
     }
-    if (seen > 30) {
-      worst = Math.max(worst, switched / seen);
-      if (view.stats().ease < 1) worstEase = Math.max(worstEase, switched / seen);
+    // The ranges drawn move linearly, at most what the move under way allows per frame; a new fit starts a new move from
+    // where they stand.
+    worstMove = Math.max(worstMove, Math.abs(s.nowNear - prev.nowNear) - Math.abs(prev.near - prev.fromNear) * DT / EASE_S);
+    if (s.near !== prev.near || s.far !== prev.far) {
+      retargets++;
+      lastRetarget = k;
+      expect(s.fromNear).toBe(s.nowNear);
+      expect(s.ease).toBe(0);
     }
-    prev = now;
+    if (s.ease < 1) moving++;
+    if (restedAt < 0 && k > lastRetarget && s.ease === 1 && lastRetarget > 0 && k > 2 * turnFrames + 60) restedAt = k;
+    prev = s;
     if (k > 2 * turnFrames + 60 && !f.pending && !f.changing) break;
   }
-  console.log(`turning: at most ${(100 * worst).toFixed(2)} % of the buildings in view switched in one frame (${(100 * worstEase).toFixed(2)} % while easing)`);
-  expect(worst, 'share of the buildings in view switching level in one frame').toBeLessThan(0.02);
-  // The ranges did ease, over EASE_S at a time (with the app's near and far planes, which move every frame).
-  expect(easing * DT, 'seconds of easing').toBeGreaterThanOrEqual(EASE_S - DT);
-  // Settled, the ranges are the fit: those a still view settles at, there.
+  console.log(`turning: ${changed} building-frames changed, the largest step ${worstStep.toFixed(4)} (DT / FADE_S = ${(DT / FADE_S).toFixed(4)}); `
+    + `${retargets} retargets, ${moving} frames moving; the last move ended ${restedAt - lastRetarget} frames after the last retarget`);
+  expect(changed, 'buildings changed level').toBeGreaterThan(0);
+  expect(worstStep, 'a building\'s largest change in one frame').toBeLessThanOrEqual(DT / FADE_S + 1e-6);
+  expect(worstMove, 'the ranges moved faster than their move').toBeLessThanOrEqual(1e-6);
+  expect(retargets, 'the ranges moved').toBeGreaterThan(0);
+  // Once the fit stops changing, the ranges reach it within EASE_S.
+  expect(restedAt - lastRetarget).toBeLessThanOrEqual(Math.ceil(EASE_S / DT) + 1);
+  // Settled, the ranges are the fit: those a still view settles at, there; no building part-way.
   const end = cameras(start);
   const { f } = await settle(view, end.view, end.shadow);
   expect(f.pending || f.changing).toBe(false);
@@ -412,6 +465,7 @@ test('turning towards the town, the ranges ease: no frame switches more than a f
   expect(s.near).toBeCloseTo(t.near, 3);
   expect(s.far).toBeCloseTo(t.far, 3);
   expect(s.ease).toBe(1);
+  expect(s.fading).toBe(0);
   expect(f.triangles).toBeLessThanOrEqual(BUILDING_SHARE * QUALITY.medium.budget.triangles);
   expect(s.dropped, 'cell levels that found their mesh full').toBe(0);
 }, 300_000);

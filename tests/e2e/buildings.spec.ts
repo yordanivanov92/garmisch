@@ -75,19 +75,23 @@ test('windows light up at night', async ({ page }) => {
   expect(await windowPixels(page), 'at noon').toBe(0);
 });
 
-// Real data: each preset and two views over the towns, at each quality. Winter-solstice noon, as budgets.spec.ts.
+// Real data: each preset and views over the towns (Garmisch also at a low sun, and the hand-over views), at each
+// quality. Winter-solstice noon, as budgets.spec.ts, unless a time is given.
 const BUDGET_TRIANGLES = { low: 420_000, medium: 1_050_000, high: 2_100_000 } as const;
 const DEG = Math.PI / 180;
-const VIEWS: Record<string, Partial<CameraState> | null> = {
+const VIEWS: Record<string, { camera: Partial<CameraState>; time?: string } | null> = {
   overview: null, classic: null, zugspitze: null, farchant: null,
-  'Garmisch 1500 m': { tx: 800, tz: -2100, distance: 1500, azimuth: 200 * DEG, tilt: 35 * DEG },
-  'Partenkirchen 400 m': { tx: 2800, tz: -2350, distance: 400, azimuth: 160 * DEG, tilt: 30 * DEG },
+  'Garmisch 1500 m': { camera: { tx: 800, tz: -2100, distance: 1500, azimuth: 200 * DEG, tilt: 35 * DEG } },
+  'Garmisch 1500 m low sun': { camera: { tx: 800, tz: -2100, distance: 1500, azimuth: 200 * DEG, tilt: 35 * DEG }, time: '2026-12-21T14:15:00Z' },
+  'Partenkirchen 400 m': { camera: { tx: 2800, tz: -2350, distance: 400, azimuth: 160 * DEG, tilt: 30 * DEG } },
+  'hand-over a': { camera: { tx: 800, tz: -2100, distance: 1100, azimuth: 20 * DEG, tilt: 22 * DEG } },
+  'hand-over b': { camera: { tx: 800, tz: -2140, distance: 1100, azimuth: 20 * DEG, tilt: 22 * DEG } },
 };
 for (const [name, view] of Object.entries(VIEWS)) {
   test(`buildings within 20% of the budget: ${name}`, async ({ page }) => {
     test.setTimeout(180_000);
-    await open(page, { still: '1', quality: 'low', time: '2026-12-21T12:00:00Z', ...(view ? {} : { view: name }) });
-    if (view) await page.evaluate((v) => window.__garmisch.setCamera(v), view);
+    await open(page, { still: '1', quality: 'low', time: view?.time ?? '2026-12-21T12:00:00Z', ...(view ? {} : { view: name }) });
+    if (view) await page.evaluate((v) => window.__garmisch.setCamera(v), view.camera);
     for (const q of ['low', 'medium', 'high'] as const) {
       await page.evaluate((quality) => { window.__garmisch.setQuality(quality); return window.__garmisch.settle(); }, q);
       const s = await page.evaluate(() => window.__garmisch.stats());
@@ -101,15 +105,16 @@ for (const [name, view] of Object.entries(VIEWS)) {
       console.log(`BUDGET ${name} ${q}: frame ${s.triangles} triangles ${s.calls} calls; buildings ${a.triangles} triangles `
         + `(${(100 * a.triangles / BUDGET_TRIANGLES[q]).toFixed(1)} % of the budget, ${b.shadowTriangles} in the shadow pass, `
         + `${b.farShadowTriangles} of them far) ${a.calls} calls; ranges ${b.near.toFixed(0)} / ${b.far.toFixed(0)} m, `
-        + `far shadows to ${b.cast.toFixed(0)} m`);
+        + `far cells casting ${b.castCells} of ${b.castCandidates} in the shadow box`);
     }
   });
 }
 
 // In the running app (the live loop on the page's own clock, paused, stepped 1/30 s at a time): turning towards
-// Partenkirchen, the drawn ranges ease to each new fit over about 0.75 s, frame by frame, as the app's near and far
-// planes move with the camera; they do not follow the fit in one frame.
-test('in the app, turning, the ranges ease over about 0.75 s', async ({ page }, info) => {
+// Partenkirchen, the drawn ranges move to each new fit, a new fit retargeting the move from where they stand; once the
+// fit stops changing they reach it in about 0.75 s, and the buildings that changed level on the way end their fades
+// (0.4 s) soon after: then the buildings stop asking for frames, with no building part-way.
+test('in the app, turning, the ranges follow the fit over about 0.75 s, and the buildings settle whole', async ({ page }, info) => {
   test.skip(info.project.name === 'landscape', 'portrait');
   test.setTimeout(300_000);
   await page.clock.install();
@@ -124,31 +129,36 @@ test('in the app, turning, the ranges ease over about 0.75 s', async ({ page }, 
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
   const settled = await page.evaluate(() => window.__garmisch.buildingStats());
   // Turned north towards the town at 45° a second, then held.
-  const frames: { near: number; fromNear: number; ease: number; renders: number }[] = [];
-  for (let k = 1; k <= 75; k++) {
+  const frames: { near: number; nowNear: number; ease: number; fading: number; busy: string; renders: number }[] = [];
+  for (let k = 1; k <= 90; k++) {
     await page.evaluate((a) => window.__garmisch.setCamera({ azimuth: a }), (45 - 45 * Math.min(1, k / 30)) * DEG);
     await page.clock.runFor(1000 / 30);
     const b = await page.evaluate(() => window.__garmisch.buildingStats());
-    frames.push({ near: b.near, fromNear: b.fromNear, ease: b.ease, renders: await page.evaluate(() => window.__garmisch.stats().renders) });
+    frames.push({ near: b.near, nowNear: b.nowNear, ease: b.ease, fading: b.fading,
+      busy: `${b.pending ? 'p' : ''}${b.changing ? 'c' : ''}${b.partFaded ? `a${b.partFaded}` : ''}${b.castFading ? `s${b.castFading}` : ''}`,
+      renders: await page.evaluate(() => window.__garmisch.stats().renders) });
   }
-  const log = `settled near ${settled.near.toFixed(0)} m; then per 1/30 s (from → to, ease, renders): `
-    + frames.map((f, k) => `${k + 1}: ${f.fromNear.toFixed(0)}→${f.near.toFixed(0)} ${f.ease.toFixed(2)} r${f.renders}`).join(', ');
+  const log = `settled near ${settled.near.toFixed(0)} m; then per 1/30 s (drawn → fit, move, buildings fading, renders): `
+    + frames.map((f, k) => `${k + 1}: ${f.nowNear.toFixed(0)}→${f.near.toFixed(0)} ${f.ease.toFixed(2)} b${f.fading}${f.busy} r${f.renders}`).join(', ');
   console.log(`TURN ${log}`);
   await info.attach('turn', { body: log });
-  // Each ease: the frames that draw the same pair of ranges, from → to (the next fit waits for the ease to end). Each
-  // one that ends within the frames took about EASE_S, and its ease stepped by the frames' time.
-  const eases: { from: number; to: number; frames: number }[] = [];
-  for (const f of frames) {
-    const e = eases[eases.length - 1];
-    if (e && e.from === f.fromNear && e.to === f.near) e.frames++;
-    else eases.push({ from: f.fromNear, to: f.near, frames: 1 });
+  // The drawn range moves, not jumps: no frame moves it by more than a fifth of the whole change.
+  const total = Math.abs(frames[frames.length - 1].nowNear - settled.nowNear);
+  expect(total, `the near range changes; ${log}`).toBeGreaterThan(50);
+  for (let k = 1; k < frames.length; k++) {
+    expect(Math.abs(frames[k].nowNear - frames[k - 1].nowNear), `frame ${k + 1} moves the range; ${log}`).toBeLessThan(0.2 * total);
   }
-  const ended = eases.slice(0, -1).filter((e) => e.from !== e.to);
-  expect(ended.length, `eases that ended; ${log}`).toBeGreaterThanOrEqual(1);
-  for (const e of ended) {
-    expect(e.frames / 30, `seconds the ease ${e.from.toFixed(0)} → ${e.to.toFixed(0)} m took; ${log}`).toBeGreaterThanOrEqual(0.7);
-    expect(e.frames / 30, `seconds the ease ${e.from.toFixed(0)} → ${e.to.toFixed(0)} m took; ${log}`).toBeLessThanOrEqual(0.8);
-  }
-  const first = frames.findIndex((f) => f.fromNear !== f.near);
-  expect(Math.abs(frames[first].near - frames[first].fromNear), 'the near range changes').toBeGreaterThan(50);
+  // The last new fit, and the frame the move to it ended: about EASE_S later.
+  let last = 0;
+  for (let k = 1; k < frames.length; k++) if (frames[k].near !== frames[k - 1].near) last = k;
+  const end = frames.findIndex((f, k) => k >= last && f.ease === 1);
+  expect(end, `the move ended; ${log}`).toBeGreaterThan(last);
+  expect((end - last) / 30, `seconds from the last new fit to the end of the move; ${log}`).toBeGreaterThanOrEqual(0.7);
+  expect((end - last) / 30, `seconds from the last new fit to the end of the move; ${log}`).toBeLessThanOrEqual(0.8);
+  // Then the buildings end their fades: they no longer keep the loop drawing (the trees and the terrain may, a while),
+  // and none is part-way.
+  const rest = frames.findIndex((f, k) => k > end && f.fading === 0 && f.busy === '');
+  expect(rest, `the buildings settled; ${log}`).toBeGreaterThan(end);
+  expect((rest - end) / 30, `seconds from the end of the move until the buildings settled; ${log}`).toBeLessThanOrEqual(0.5);
+  expect(frames.slice(rest).every((f) => f.fading === 0 && f.busy === ''), `buildings at rest; ${log}`).toBe(true);
 });

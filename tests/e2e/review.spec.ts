@@ -131,7 +131,7 @@ test.describe('phone density', () => {
 // away, and the hand-over between the levels from two camera positions 40 m apart. In world metres (x east, z south).
 // Then, in the live loop on a paused clock: a turn towards Partenkirchen as five frames 0.2 s apart, a zoom into it from
 // 3 km to 400 m as five frames 0.3 s apart, and the first three frames after a 10 s rest, as the view moves on and new
-// cells arrive.
+// cells arrive; and a slow pan across the hand-over ring as five frames 0.1 s apart, then settled.
 test.describe('buildings', () => {
   test.use({ deviceScaleFactor: 2 });
   const NIGHT = '2026-12-21T21:00:00Z';
@@ -198,8 +198,8 @@ test.describe('buildings', () => {
       }
       if (k % 6 === 0) {
         const b = await page.evaluate(() => window.__garmisch.buildingStats());
-        console.log(`TURN ${(k / 30).toFixed(1)} s: heading ${(45 - 45 * Math.min(1, k / 30)).toFixed(0)}°, near ${b.fromNear.toFixed(0)} → `
-          + `${b.near.toFixed(0)} m, far ${b.fromFar.toFixed(0)} → ${b.far.toFixed(0)} m, ease ${b.ease.toFixed(2)}`);
+        console.log(`TURN ${(k / 30).toFixed(1)} s: heading ${(45 - 45 * Math.min(1, k / 30)).toFixed(0)}°, near ${b.nowNear.toFixed(0)} → `
+          + `${b.near.toFixed(0)} m, far ${b.nowFar.toFixed(0)} → ${b.far.toFixed(0)} m, move ${b.ease.toFixed(2)}, buildings fading ${b.fading}`);
         await page.screenshot({ path: `${dir}/buildings-turn-${k / 6}-${info.project.name}.png` });
       }
     }
@@ -218,11 +218,42 @@ test.describe('buildings', () => {
       }
       if (k % 9 === 0) {
         const b = await page.evaluate(() => window.__garmisch.buildingStats());
-        console.log(`ZOOM ${(k / 30).toFixed(1)} s: ${(3000 * (400 / 3000) ** (k / 36)).toFixed(0)} m, near ${b.fromNear.toFixed(0)} → `
-          + `${b.near.toFixed(0)} m, far ${b.fromFar.toFixed(0)} → ${b.far.toFixed(0)} m, ease ${b.ease.toFixed(2)}`);
+        console.log(`ZOOM ${(k / 30).toFixed(1)} s: ${(3000 * (400 / 3000) ** (k / 36)).toFixed(0)} m, near ${b.nowNear.toFixed(0)} → `
+          + `${b.near.toFixed(0)} m, far ${b.nowFar.toFixed(0)} → ${b.far.toFixed(0)} m, move ${b.ease.toFixed(2)}, buildings fading ${b.fading}`);
         await page.screenshot({ path: `${dir}/buildings-zoom-${k / 9}-${info.project.name}.png` });
       }
     }
+  });
+
+  test('review screenshot buildings-pan', async ({ page }, info) => {
+    test.skip(info.project.name === 'landscape', 'portrait');
+    test.setTimeout(300_000);
+    // A slow pan across the hand-over ring (the first hand-over view, moving 60 m a second towards the town): five frames
+    // 0.1 s apart, as buildings cross their thresholds and fade over 0.4 s; then held until the loop sleeps.
+    const v: View = { tx: 800, tz: -2100, distance: 1100, azimuthDeg: 20, tiltDeg: 22 };
+    await live(page, v);
+    const log = async (what: string) => {
+      const b = await page.evaluate(() => window.__garmisch.buildingStats());
+      console.log(`PAN ${what}: near ${b.nowNear.toFixed(0)} → ${b.near.toFixed(0)} m, move ${b.ease.toFixed(2)}, buildings fading ${b.fading}, `
+        + `far cells casting ${b.castCells} of ${b.castCandidates}, shadow pass ${b.shadowTriangles} (${b.farShadowTriangles} far)`);
+    };
+    for (let k = 0; k <= 12; k++) {
+      if (k > 0) {
+        await page.evaluate((z) => window.__garmisch.setCamera({ tz: z }), v.tz - 60 * (k / 30));
+        await page.clock.runFor(1000 / 30);
+      }
+      if (k % 3 === 0) {
+        await log(`${(k / 30).toFixed(1)} s`);
+        await page.screenshot({ path: `${dir}/buildings-pan-${k / 3}-${info.project.name}.png` });
+      }
+    }
+    for (let quiet = 0, k = 0; quiet < 10 && k < 300; k++) {
+      const before = await page.evaluate(() => window.__garmisch.stats().renders);
+      await page.clock.runFor(1000 / 30);
+      quiet = (await page.evaluate(() => window.__garmisch.stats().renders)) === before ? quiet + 1 : 0;
+    }
+    await log('settled');
+    await page.screenshot({ path: `${dir}/buildings-pan-settled-${info.project.name}.png` });
   });
 
   test('review screenshot buildings-rest', async ({ page }, info) => {
@@ -238,7 +269,7 @@ test.describe('buildings', () => {
       await page.clock.runFor(1000 / 30);
       const b = await page.evaluate(() => window.__garmisch.buildingStats());
       const r = await page.evaluate(() => window.__garmisch.stats().renders);
-      console.log(`REST frame ${k}: renders ${r}, held ${b.nearHeld} / ${b.farHeld}, part-faded ${b.partFaded}, ease ${b.ease.toFixed(2)}`);
+      console.log(`REST frame ${k}: renders ${r}, held ${b.nearHeld} / ${b.farHeld}, part-faded ${b.partFaded}, buildings fading ${b.fading}, move ${b.ease.toFixed(2)}`);
       await page.screenshot({ path: `${dir}/buildings-rest-${k}-${info.project.name}.png` });
     }
   });
