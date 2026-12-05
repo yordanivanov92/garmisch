@@ -648,8 +648,9 @@ export class SnowEngine {
     if (moving.length === 0) return;
     const rec = w.records.find((x) => x.hour === hour);
     if (rec) rec.applied = true;
-    // A quiet station anchors its height at the model's depth: its point is made factor 1, nothing added. Where a moving
-    // station stands at the same height (Garmisch's daily and hourly readings), the moving one holds that height.
+    // A quiet station anchors its height at the model's depth: its point is made factor 1, nothing added, and its water
+    // content (the cap, applyCorrection) is the model's. Where a moving station stands at the same height (Garmisch's
+    // daily and hourly readings), the moving one holds that height.
     const anchors = new Set(quiet.filter((q) => !moving.some((m) => Math.abs(m.elev - q.elev) < 1)).map((q) => q.station));
     const cellOf = (station: string): Cell | null => {
       const p = c.points[POINT_STATIONS.indexOf(station)];

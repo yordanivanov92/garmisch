@@ -25,11 +25,12 @@ const DAY = 24 * HOUR;
  * A correction at time `at`: per station height (sorted by height, at most one per metre), the factor on the SWE and
  * the SWE (mm) added after it; a negative addition removes thin snow (never below none). `newMm` (0..addMm) is the part
  * of a positive addition the station measured as new snow since its previous reading: it falls on every cell, whatever
- * its exposure (applyCorrection); the rest is snow the station still has that the model lost.
+ * its exposure (applyCorrection); the rest is snow the station still has that the model lost. `stationMm` is the water
+ * content (mm SWE) the correction brings the station point to: the rest never lifts a cell above it.
  */
 export interface Correction {
   at: number;
-  points: { elev: number; factor: number; addMm: number; newMm: number; station: string }[];
+  points: { elev: number; factor: number; addMm: number; newMm: number; stationMm: number; station: string }[];
 }
 
 /**
@@ -57,18 +58,20 @@ export function replayHorizonH(station: string): number | null {
  * is measured new snow (`newMm`), `riseCm` being the station's rise in depth since its previous reading (cm, 0 without
  * one).
  */
-function stationChange(mCm: number, cell: Cell, riseCm: number): { factor: number; addMm: number; newMm: number } {
+function stationChange(mCm: number, cell: Cell, riseCm: number):
+  { factor: number; addMm: number; newMm: number; stationMm: number } {
   const m = mCm / 100;
   const s = cell.swe > 0 ? cell.swe : 0;
   const d = s > 0 ? depthM(cell) : 0;
-  if (d === m) return { factor: 1, addMm: 0, newMm: 0 };
+  if (d === m) return { factor: 1, addMm: 0, newMm: 0, stationMm: s };
   const beta = Math.min(1, Math.max(0, (s - P.correctFactorMinSwe) / (P.correctFactorFullSwe - P.correctFactorMinSwe)));
   const addMm = d > m ? -s * (1 - m / d) : (m - d) * P.correctAddRho;
   const factor = beta > 0 ? Math.min(P.correctFactorMax, m / d) : 1;
   const add = (1 - beta) * addMm;
   // Of a positive addition, the share the station's own rise since its previous reading explains is new snow.
   const newMm = add > 0 && riseCm > 0 ? add * Math.min(1, riseCm / (mCm - 100 * d)) : 0;
-  return { factor: 1 + beta * (factor - 1), addMm: add === 0 ? 0 : add, newMm };
+  const f = 1 + beta * (factor - 1);
+  return { factor: f, addMm: add === 0 ? 0 : add, newMm, stationMm: Math.max(0, s * f + add) };
 }
 
 /** How long (ms) before a reading of `station` its previous reading may be and still count for the rise. */
@@ -86,7 +89,7 @@ const riseGap = (station: string): number =>
  */
 export function correctionFor(readings: Reading[], modelAtStation: (station: string, at: number) => Cell | null, at: number):
   Correction | null {
-  const found: { elev: number; factor: number; addMm: number; newMm: number; station: string; readAt: number }[] = [];
+  const found: { elev: number; factor: number; addMm: number; newMm: number; stationMm: number; station: string; readAt: number }[] = [];
   for (const [station, info] of Object.entries(STATIONS)) {
     if (info.use !== 'correct') continue;
     let newest: Reading | null = null;
@@ -104,15 +107,16 @@ export function correctionFor(readings: Reading[], modelAtStation: (station: str
     }
     const cell = modelAtStation(station, at);
     if (!cell || !(Number.isFinite(cell.swe) && Number.isFinite(cell.rho))) continue;
-    const { factor, addMm, newMm } = stationChange(newest.depthCm, cell, previous ? newest.depthCm - previous.depthCm : 0);
-    if (!(Number.isFinite(factor) && factor >= 0 && Number.isFinite(addMm) && Number.isFinite(newMm))) continue;
-    found.push({ elev: info.elev, factor, addMm, newMm, station, readAt: newest.at });
+    const rise = previous ? newest.depthCm - previous.depthCm : 0;
+    const { factor, addMm, newMm, stationMm } = stationChange(newest.depthCm, cell, rise);
+    if (!(Number.isFinite(factor) && factor >= 0 && Number.isFinite(addMm) && Number.isFinite(newMm) && Number.isFinite(stationMm))) continue;
+    found.push({ elev: info.elev, factor, addMm, newMm, stationMm, station, readAt: newest.at });
   }
   found.sort((a, b) => a.elev - b.elev || b.readAt - a.readAt || (a.station < b.station ? -1 : 1));
   const points: Correction['points'] = [];
   for (const p of found) {
     if (points.length > 0 && p.elev - points[points.length - 1].elev < 1) continue;
-    points.push({ elev: p.elev, factor: p.factor, addMm: p.addMm, newMm: p.newMm, station: p.station });
+    points.push({ elev: p.elev, factor: p.factor, addMm: p.addMm, newMm: p.newMm, stationMm: p.stationMm, station: p.station });
   }
   if (points.every((p) => p.factor === 1 && p.addMm === 0)) return null;
   return { at, points };
@@ -122,7 +126,9 @@ export function correctionFor(readings: Reading[], modelAtStation: (station: str
 const smoothFade = (u: number): number => (u >= 1 ? 0 : u <= 0 ? 1 : 1 - u * u * (3 - 2 * u));
 
 /**
- * The factor, the addition (mm SWE) and the measured new snow in it (`newMm`, mm SWE) of `c` at height `elev` (m).
+ * The factor, the addition (mm SWE), the measured new snow in it (`newMm`, mm SWE) and the stations' water content
+ * (`stationMm`, mm SWE) of `c` at height `elev` (m). The stations' water content is linear in height between the points
+ * and held beyond them (it only caps, applyCorrection).
  * - The factor, the positive additions and their new snow: linear in height between the points; beyond the lowest and
  *   the highest point, fading linearly from that point's values to none (factor 1, nothing added) over
  *   P.correctFadeM. The plan
@@ -135,24 +141,27 @@ const smoothFade = (u: number): number => (u >= 1 ? 0 : u <= 0 ? 1 : 1 - u * u *
  *   model has between two stations far apart is left alone.
  * A height that is not a number gets no correction.
  */
-export function correctionAt(c: Correction, elev: number): { factor: number; addMm: number; newMm: number } {
+export function correctionAt(c: Correction, elev: number): { factor: number; addMm: number; newMm: number; stationMm: number } {
   const pts = c.points;
-  if (pts.length === 0 || !Number.isFinite(elev)) return { factor: 1, addMm: 0, newMm: 0 };
+  if (pts.length === 0 || !Number.isFinite(elev)) return { factor: 1, addMm: 0, newMm: 0, stationMm: 0 };
   const n = pts.length;
   const fade = P.correctFadeM;
   let factor: number;
   let add: number;
   let newSnow: number;
+  let station: number;
   if (elev <= pts[0].elev) {
     const w = Math.max(0, 1 - (pts[0].elev - elev) / fade);
     factor = 1 + (pts[0].factor - 1) * w;
     add = Math.max(0, pts[0].addMm) * w;
     newSnow = pts[0].newMm * w;
+    station = pts[0].stationMm;
   } else if (elev >= pts[n - 1].elev) {
     const w = Math.max(0, 1 - (elev - pts[n - 1].elev) / fade);
     factor = 1 + (pts[n - 1].factor - 1) * w;
     add = Math.max(0, pts[n - 1].addMm) * w;
     newSnow = pts[n - 1].newMm * w;
+    station = pts[n - 1].stationMm;
   } else {
     let k = 1;
     while (pts[k].elev < elev) k++;
@@ -162,6 +171,7 @@ export function correctionAt(c: Correction, elev: number): { factor: number; add
     factor = a.factor + (b.factor - a.factor) * w;
     add = Math.max(0, a.addMm) + (Math.max(0, b.addMm) - Math.max(0, a.addMm)) * w;
     newSnow = a.newMm + (b.newMm - a.newMm) * w;
+    station = a.stationMm + (b.stationMm - a.stationMm) * w;
   }
   for (let k = 0; k < n; k++) {
     const p = pts[k];
@@ -173,7 +183,7 @@ export function correctionAt(c: Correction, elev: number): { factor: number; add
     const w = gap <= fade ? Math.max(0, 1 - dist / gap) : smoothFade(dist / fade);
     add += p.addMm * w;
   }
-  return { factor, addMm: add, newMm: newSnow };
+  return { factor, addMm: add, newMm: newSnow, stationMm: station };
 }
 
 /**
@@ -270,6 +280,9 @@ function changeCell(mm: number): void {
  *   station's flat meadow stays bare, so a melt-out does not turn sunny slopes white each morning, while a snowfall the
  *   model missed still whitens them. Removals and the factor are not limited so. The light is kept per grid and day,
  *   so the grid must not change after its first correction.
+ * - Cap: that rest repairs cells that lost snow, so it never lifts a layer above the station's water content at its
+ *   height (`stationMm`, correctionAt): a layer holding as much after the factor and the measured new snow gets none
+ *   of it. The piste's layer is held against its own water content. The measured new snow is not capped.
  * `fresh` is left alone: the correction is not snowfall. Throws RangeError when the state does not fit the grid, and
  * DataError when a point is not finite, a factor is negative, or the points are not sorted by height, one per metre.
  */
@@ -281,7 +294,7 @@ export function applyCorrection(g: SnowGrid, s: SnowState, c: Correction): void 
   for (let k = 0; k < c.points.length; k++) {
     const p = c.points[k];
     if (!(Number.isFinite(p.elev) && p.factor >= 0 && Number.isFinite(p.factor) && Number.isFinite(p.addMm) &&
-      p.newMm >= 0 && Number.isFinite(p.newMm))) {
+      p.newMm >= 0 && Number.isFinite(p.newMm) && p.stationMm >= 0 && Number.isFinite(p.stationMm))) {
       throw new DataError(`snow correction: point ${p.station} is ${JSON.stringify(p)}`);
     }
     if (k > 0 && !(p.elev - c.points[k - 1].elev >= 1)) {
@@ -292,21 +305,28 @@ export function applyCorrection(g: SnowGrid, s: SnowState, c: Correction): void 
   let today: ExposureDay | null = null;
   for (let i = 0; i < n; i++) {
     if (!Number.isFinite(g.elev[i])) continue;
-    const { factor, addMm, newMm } = correctionAt(c, g.elev[i]);
+    const { factor, addMm, newMm, stationMm } = correctionAt(c, g.elev[i]);
     if (factor === 1 && addMm === 0) continue;
 
     const swe0 = swe[i];
     const onPiste = g.piste[i] > 0;
-    // Exposure (above): bare ground takes the measured new snow, and of the rest its exposure's share.
+    // Exposure and cap (above): every layer takes the measured new snow; of the rest, bare ground its exposure's
+    // share, and no layer more than lifts it to the station's water content.
     let addNatural = addMm;
-    if (addMm > 0 && !(swe0 > 0)) {
+    let addPiste = addMm;
+    if (addMm > 0) {
       const measured = Math.min(newMm, addMm);
-      if (measured < addMm) {
+      const rest = addMm - measured;
+      const capN = Math.max(0, stationMm - (swe0 * factor + measured));
+      const capP = Math.max(0, stationMm - (Math.max(0, sweP[i] + swe0 * (factor - 1)) + measured));
+      let share = 1;
+      if (rest > 0 && !(swe0 > 0) && (capN > 0 || (onPiste && !(sweP[i] > 0) && capP > 0))) {
         today ??= exposureDay(g, Math.floor(c.at / DAY) * DAY);
-        addNatural = measured + (addMm - measured) * exposureAt(today, g, i);
+        share = exposureAt(today, g, i);
       }
+      addNatural = measured + Math.min(rest * (swe0 > 0 ? 1 : share), capN);
+      addPiste = measured + Math.min(rest * (sweP[i] > 0 || swe0 > 0 ? 1 : share), capP);
     }
-    const addPiste = sweP[i] > 0 ? addMm : addNatural;
 
     CELL.swe = swe0 * factor;
     CELL.rho = rho[i];

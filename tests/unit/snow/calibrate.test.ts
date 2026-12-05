@@ -67,8 +67,8 @@ test('factor and addition by altitude', () => {
   expect(P.correctFadeM).toBe(500);
   expect(correctionAt(c, 500).factor).toBeCloseTo(1 - 0.5 * (1 - 219 / 500), 6);
   expect(correctionAt(c, 2050).factor).toBeCloseTo(1.25, 6);
-  expect(correctionAt(c, 2300)).toEqual({ factor: 1, addMm: 0, newMm: 0 });
-  expect(correctionAt(c, 3000)).toEqual({ factor: 1, addMm: 0, newMm: 0 });
+  expect(correctionAt(c, 2300)).toMatchObject({ factor: 1, addMm: 0, newMm: 0 });
+  expect(correctionAt(c, 3000)).toMatchObject({ factor: 1, addMm: 0, newMm: 0 });
   // Continuous in height: no step anywhere.
   for (let e = 0; e < 3500; e += 1) {
     const a = correctionAt(c, e);
@@ -83,7 +83,7 @@ test('factor and addition by altitude', () => {
 test('zero and missing readings', () => {
   // Reading 0 with model 80 mm: factor 0 at that height, the snow there becomes 0, no NaN.
   const zero = correctionFor([reading('01550', 0)], model({ '01550': [80, 0.3] }), T) as Correction;
-  expect(zero.points).toEqual([{ elev: 719, factor: 0, addMm: 0, newMm: 0, station: '01550' }]);
+  expect(zero.points).toEqual([{ elev: 719, factor: 0, addMm: 0, newMm: 0, stationMm: 0, station: '01550' }]);
   const g = flatPoint(719);
   const s = stateWith(g, 80, 80 / 0.3);
   applyCorrection(g, s, zero);
@@ -108,8 +108,8 @@ test('zero and missing readings', () => {
   }
   // ... but that station still keeps another station's addition from reaching its own height.
   const both = correctionFor([reading('01550', 0), reading('Z917_', 30)], model({ '01550': [0, 0], Z917_: [0, 0] }), T) as Correction;
-  expect(correctionAt(both, 719)).toEqual({ factor: 1, addMm: 0, newMm: 0 });
-  expect(correctionAt(both, 600)).toEqual({ factor: 1, addMm: 0, newMm: 0 });
+  expect(correctionAt(both, 719)).toMatchObject({ factor: 1, addMm: 0, newMm: 0 });
+  expect(correctionAt(both, 600)).toMatchObject({ factor: 1, addMm: 0, newMm: 0 });
   expect(correctionAt(both, 1259.5).addMm).toBeCloseTo(37.5, 9);
   expect(correctionAt(both, 1800).addMm).toBeCloseTo(75, 9);
 
@@ -156,7 +156,7 @@ test('a reading is applied once: an earlier one does not erase snow that fell si
   };
   const c = correctionFor(readings, (id) => cells[id] ?? null, at);
   expect(c?.points.map((p) => p.station)).toEqual(['Z917_']);
-  expect(correctionAt(c as Correction, 719)).toEqual({ factor: 1, addMm: 0, newMm: 0 });
+  expect(correctionAt(c as Correction, 719)).toMatchObject({ factor: 1, addMm: 0, newMm: 0 });
   expect(correctionFor(readings, (id) => cells[id] ?? null, at + HOUR)).toBeNull();
 
   // One station alone: its change fades to none 500 m below and above it, continuously.
@@ -165,8 +165,8 @@ test('a reading is applied once: an earlier one does not erase snow that fell si
   expect(correctionAt(one, 1800).factor).toBeCloseTo(1.5, 12);
   expect(correctionAt(one, 1550).factor).toBeCloseTo(1.25, 12);
   expect(correctionAt(one, 2050).factor).toBeCloseTo(1.25, 12);
-  expect(correctionAt(one, 1300)).toEqual({ factor: 1, addMm: 0, newMm: 0 });
-  expect(correctionAt(one, 2300)).toEqual({ factor: 1, addMm: 0, newMm: 0 });
+  expect(correctionAt(one, 1300)).toMatchObject({ factor: 1, addMm: 0, newMm: 0 });
+  expect(correctionAt(one, 2300)).toMatchObject({ factor: 1, addMm: 0, newMm: 0 });
   for (let e = 1000; e < 2600; e += 0.5) {
     expect(Math.abs(correctionAt(one, e + 0.5).factor - correctionAt(one, e).factor)).toBeLessThanOrEqual(0.5 / 500 * 0.5 + 1e-12);
   }
@@ -214,8 +214,8 @@ test('shallow snow is corrected by depth, without a step in the reading', () => 
   }
   // Thin snow is removed by its amount, not by a factor of 0 that would spread to the deep snow above.
   const c = correctionFor([reading('01550', 0), reading('Z917_', 40)], model({ '01550': [3, 0.03], Z917_: [100, 0.4] }), T) as Correction;
-  expect(c.points[0]).toEqual({ elev: 719, factor: 1, addMm: -3, newMm: 0, station: '01550' });
-  expect(correctionAt(c, 1259.5)).toEqual({ factor: 1, addMm: 0, newMm: 0 });
+  expect(c.points[0]).toEqual({ elev: 719, factor: 1, addMm: -3, newMm: 0, stationMm: 0, station: '01550' });
+  expect(correctionAt(c, 1259.5)).toMatchObject({ factor: 1, addMm: 0, newMm: 0 });
 });
 
 test('a removal stays near its station', () => {
@@ -240,8 +240,8 @@ test('a removal stays near its station', () => {
   expect(Math.abs(near(719 - P.correctFadeM + 1))).toBeLessThan(19.99 * 1e-4);
   for (let e = 0; e < 2500; e += 0.5) expect(Math.abs(near(e + 0.5) - near(e)), `${e} m`).toBeLessThan(0.05);
   // Towards a point closer than P.correctFadeM it falls linearly to none at that point, as before.
-  const close: Correction = { at: T, points: [{ elev: 719, factor: 1, addMm: -10, newMm: 0, station: 'a' },
-    { elev: 1008, factor: 1, addMm: 0, newMm: 0, station: 'b' }] };
+  const close: Correction = { at: T, points: [{ elev: 719, factor: 1, addMm: -10, newMm: 0, stationMm: 0, station: 'a' },
+    { elev: 1008, factor: 1, addMm: 0, newMm: 0, stationMm: 0, station: 'b' }] };
   expect(correctionAt(close, 863.5).addMm).toBeCloseTo(-5, 9);
   expect(correctionAt(close, 1008).addMm).toBe(0);
   expect(correctionAt(close, 1100).addMm).toBe(0);
@@ -284,7 +284,8 @@ test('the hand-over from millimetres to the factor is continuous in the model\'s
 test('two stations at one height give one point, the newer', () => {
   const c = correctionFor([reading('01550', 20, 0.5), reading('10963', 30, 0.25)],
     model({ '01550': [100, 0.4], '10963': [100, 0.4] }), T) as Correction;
-  expect(c.points).toEqual([{ elev: 719, factor: expect.closeTo(0.75, 12), addMm: 0, newMm: 0, station: '10963' }]);
+  expect(c.points).toEqual([{ elev: 719, factor: expect.closeTo(0.75, 12), addMm: 0, newMm: 0,
+    stationMm: expect.closeTo(75, 12), station: '10963' }]);
 });
 
 test('correction is applied once and station points follow', () => {
@@ -353,15 +354,19 @@ test('the corrected map stays sane', () => {
         expect(s.swe[i]).toBeCloseTo(60, 4);
         expect(s.sweP[i + 3]).toBeCloseTo(120, 4);
       }
-      // The forest gets the forest's share of the change, steep ground keeps its cap, the piste keeps its lead.
-      const { factor, addMm } = correctionAt(c, elevs[i]);
+      // The forest gets the forest's share of the change, steep ground keeps its cap, the piste keeps its lead. An
+      // addition (none measured as new here) lifts a layer no higher than the stations' water content.
+      const { factor, addMm, stationMm } = correctionAt(c, elevs[i]);
       const scaled = 60 * factor;
-      const open = Math.max(0, scaled + addMm);
-      const forest = Math.max(0, scaled + addMm * (1 - P.forestSnowHeld));
+      const pisteScaled = 120 + scaled - 60;
+      const addN = addMm > 0 ? Math.min(addMm, Math.max(0, stationMm - scaled)) : addMm;
+      const addP = addMm > 0 ? Math.min(addMm, Math.max(0, stationMm - pisteScaled)) : addMm;
+      const open = Math.max(0, scaled + addN);
+      const forest = Math.max(0, scaled + addN * (1 - P.forestSnowHeld));
       expect(s.swe[i]).toBeCloseTo(open, 3);
       expect(s.swe[i + 1]).toBeCloseTo(forest, 3);
-      if (addMm > 0) expect(s.swe[i] - s.swe[i + 1]).toBeCloseTo(P.forestSnowHeld * addMm, 3);
-      expect(s.sweP[i + 3]).toBeCloseTo(Math.max(0, 120 + scaled - 60 + addMm), 3);
+      if (addMm > 0) expect(s.swe[i] - s.swe[i + 1]).toBeCloseTo(P.forestSnowHeld * addN, 3);
+      expect(s.sweP[i + 3]).toBeCloseTo(Math.max(0, pisteScaled + addP), 3);
       expect(depth(i + 2)).toBeLessThanOrEqual(steepCapM(65 * DEG) * (1 + 1e-6));
       expect(s.sweP[i + 3]).toBeGreaterThanOrEqual(s.swe[i + 3]);                      // pistes: by water content
       // No step in height: 5 m higher, the depth changes by little.
@@ -377,7 +382,8 @@ test('the corrected map stays sane', () => {
 
 test('a correction that is not well formed is refused; a cell without a height is left alone', () => {
   const g = row([700, 1000, 1500]);
-  const pt = (elev: number, factor = 0.5, addMm = 0, newMm = 0) => ({ elev, factor, addMm, newMm, station: `${elev}` });
+  const pt = (elev: number, factor = 0.5, addMm = 0, newMm = 0, stationMm = 100) =>
+    ({ elev, factor, addMm, newMm, stationMm, station: `${elev}` });
   const bad: Correction[] = [
     { at: T, points: [pt(1800), pt(719)] },                              // not sorted by height
     { at: T, points: [pt(719), pt(719)] },                               // two at one height
@@ -388,6 +394,8 @@ test('a correction that is not well formed is refused; a cell without a height i
     { at: T, points: [pt(719, 1, Infinity)] },
     { at: T, points: [pt(719, 1, 5, -1)] },                              // negative new snow
     { at: T, points: [pt(719, 1, 5, NaN)] },
+    { at: T, points: [pt(719, 1, 5, 0, -1)] },                           // a negative water content
+    { at: T, points: [pt(719, 1, 5, 0, NaN)] },
   ];
   for (const c of bad) {
     const s = stateWith(g, 60, 250);
@@ -399,7 +407,7 @@ test('a correction that is not well formed is refused; a cell without a height i
   applyCorrection(g, s, { at: T, points: [pt(719, 0.5)] });
   expect(s.swe[0]).toBeCloseTo(30 * (1 + 19 / 500), 3);
   expect([s.swe[1], s.rho[1], s.sweP[1], s.rhoP[1]]).toEqual([60, 250, 120, 450]);
-  expect(correctionAt({ at: T, points: [pt(719, 0.5)] }, NaN)).toEqual({ factor: 1, addMm: 0, newMm: 0 });
+  expect(correctionAt({ at: T, points: [pt(719, 0.5)] }, NaN)).toEqual({ factor: 1, addMm: 0, newMm: 0, stationMm: 0 });
 });
 
 test('machine-made and groomed piste snow is not scaled by a station', () => {
@@ -420,14 +428,20 @@ test('machine-made and groomed piste snow is not scaled by a station', () => {
     expect(s.rhoP[0]).toBe(500);
     expectSane(s);
   }
-  // Natural snow added: the piste gets the same water, as snow of the addition's density.
+  // Natural snow added (none of it measured as new): the station is brought to 75 mm. A thin piste is lifted to it, a
+  // 200 mm base already holds more and gets none; the natural snow beside both gets the 75 mm.
   const add = correctionFor([reading('Z917_', 30)], model({ Z917_: [0, 0] }), T) as Correction;
+  expect(add.points.map((p) => [p.addMm, p.newMm, p.stationMm])).toEqual([[75, 0, 75]]);
   const g = row([1800]);
   g.piste[0] = 1;
   const s = stateWith(g, 0, P.rhoEmpty, 200, 500);
   applyCorrection(g, s, add);
   expect(s.swe[0]).toBeCloseTo(75, 6);
-  expect(s.sweP[0]).toBeCloseTo(275, 6);
+  expect(s.sweP[0]).toBe(200);
+  const sThin = stateWith(g, 0, P.rhoEmpty, 20, 500);
+  applyCorrection(g, sThin, add);
+  expect(sThin.swe[0]).toBeCloseTo(75, 6);
+  expect(sThin.sweP[0]).toBeCloseTo(75, 6);
   // A factor above 1 gives the piste the natural snow's gain, not its own SWE × the factor.
   const up = correctionFor([reading('Z917_', 60)], model({ Z917_: [100, 0.4] }), T) as Correction;
   const s2 = stateWith(g, 100, 250, 200, 500);
@@ -447,7 +461,7 @@ test('machine-made and groomed piste snow is not scaled by a station', () => {
   expect(sf.rhoP[0]).toBe(100);                                                       // its own density
   // The same where a factor above 1 comes with a removal: the forest's natural snow ends with more than the piste's
   // absolute change would leave.
-  const mixed: Correction = { at: T, points: [{ elev: 719, factor: 1.1, addMm: -12, newMm: 0, station: '01550' }] };
+  const mixed: Correction = { at: T, points: [{ elev: 719, factor: 1.1, addMm: -12, newMm: 0, stationMm: 98, station: '01550' }] };
   const sm = stateWith(gf, 100, 250, 100, 450);
   applyCorrection(gf, sm, mixed);
   expect(sm.swe[0]).toBeCloseTo(110 - 12 * (1 - P.forestSnowHeld), 4);
@@ -510,7 +524,8 @@ test('a positive correction leaves a bare sunny slope bare', () => {
   expect(s.swe[NORTH]).toBeCloseTo(added(c, NORTH), 3);                     // shadier than flat: all of it
   expect(s.swe[SOUTH]).toBe(0);
   expectSane(s);
-  // A piste on the sunny slope: bare, it stays bare; with groomed snow on bare natural ground, only the piste gains.
+  // A piste on the sunny slope: bare, it stays bare. With groomed snow on bare natural ground only the piste gains, and
+  // no more than lifts it to the station's water content: a 100 mm base gets nothing, a 10 mm one rises to it.
   const withPiste: SnowGrid = { ...ridge, piste: ridge.piste.slice() };
   withPiste.piste[SOUTH] = 1;
   const p = newState(withPiste, SPRING);
@@ -520,7 +535,11 @@ test('a positive correction leaves a bare sunny slope bare', () => {
   p.rhoP[SOUTH] = 500;
   applyCorrection(withPiste, p, c);
   expect(p.swe[SOUTH]).toBe(0);
-  expect(p.sweP[SOUTH]).toBeCloseTo(100 + added(c, SOUTH), 3);
+  expect(p.sweP[SOUTH]).toBe(100);
+  p.sweP[SOUTH] = 10;
+  applyCorrection(withPiste, p, c);
+  expect(p.swe[SOUTH]).toBe(0);
+  expect(p.sweP[SOUTH]).toBeCloseTo(correctionAt(c, ridge.elev[SOUTH]).stationMm, 3);
 });
 
 test('a measured rise reaches a bare sunny slope; the rest goes by exposure', () => {
@@ -543,12 +562,13 @@ test('a measured rise reaches a bare sunny slope; the rest goes by exposure', ()
   const u = newState(ridge, SPRING);
   applyCorrection(ridge, u, old);
   expect(u.swe[SOUTH]).toBe(0);
-  // A sunny slope that still has snow gets the whole addition; a removal takes from it as from any other.
+  // A sunny slope that still has snow is lifted to the station's water content, whatever its exposure; a removal
+  // takes from it as from any other.
   const v = newState(ridge, SPRING);
   v.swe[SOUTH] = 10;
   v.rho[SOUTH] = 300;
   applyCorrection(ridge, v, old);
-  expect(v.swe[SOUTH]).toBeCloseTo(10 + added(old, SOUTH), 3);
+  expect(v.swe[SOUTH]).toBeCloseTo(correctionAt(old, ridge.elev[SOUTH]).stationMm, 3);
   const off = correctionFor([garmisch(0)], model({ '01550': [10, 0.04] }), SPRING) as Correction;
   const w = newState(ridge, SPRING);
   w.swe.fill(10);
@@ -664,6 +684,109 @@ test('after a spring snowfall the sunny slope melts out once and stays out', () 
   const [a, b] = [onTime.fieldsNow(), late.fieldsNow()];
   expect(a.at).toBe(b.at);
   for (const key of ['depthMm', 'pisteDepthMm', 'sweMm', 'pisteSweMm', 'freshMm'] as const) expect(b[key], key).toEqual(a[key]);
+});
+
+test('a shady slope does not grow in a melt-out', () => {
+  // The spring scenario above. Each morning's correction finds the station holding snow the model lost; the 30° north
+  // slope, shadier than the station's meadow, must not be topped up beyond what the station holds. Only 9 April's
+  // reading measures new snow (0 to 12 cm). The model melts the north slope too, so a morning may repair it, but only up
+  // to the station's own water content: never above the flat open cell beside it (the station's meadow, corrected),
+  // never deeper than the reading, less each morning while the readings fall, and at the end no more than it started
+  // with plus the measured snowfall.
+  const t0 = Date.parse('2027-04-08T00:00:00Z');
+  const snowFrom = t0 + DAY;
+  const clearFrom = snowFrom + 6 * HOUR;
+  const n = 8 * DAY / HOUR + 12;
+  const forcing = forcingOf(t0, n, (ms) => {
+    if (ms < snowFrom) return { t: -3, cloud: 1 };
+    if (ms < clearFrom) return { t: -2, precip: 2, cloud: 1, rh: 0.95 };
+    const h = new Date(ms).getUTCHours();
+    return { t: h >= 7 && h < 17 ? 6 : -1 };
+  });
+  const readings = [0, 12, 11, 10, 9, 8, 7, 6].map((cm, d) => garmisch(cm, t0 + d * DAY + 6 * HOUR));
+  const engine = new SnowEngine(ridge, t0);
+  const mornings: { at: number; north: number; flat: number; northDepth: number; readingCm: number }[] = [];
+  let first = NaN;
+  let last = NaN;
+  for (let t = t0 + HOUR; t <= t0 + n * HOUR; t += HOUR) {
+    const status = engine.update(forcing, readings.filter((r) => r.at <= t), t);
+    const f = engine.fieldsNow();
+    if (t === t0 + HOUR) first = f.sweMm[NORTH];
+    last = f.sweMm[NORTH];
+    const reading = readings.find((r) => r.at === t);
+    if (reading && status.correctedAt === t) {
+      mornings.push({ at: t, north: f.sweMm[NORTH], flat: f.sweMm[FLAT], northDepth: f.depthMm[NORTH], readingCm: reading.depthCm });
+    }
+  }
+  expect(mornings.length).toBeGreaterThanOrEqual(6);                                // the mornings were corrected
+  for (const m of mornings) {
+    const at = new Date(m.at).toISOString();
+    expect(m.north, at).toBeLessThanOrEqual(m.flat + 1);                             // + 1: whole millimetres
+    expect(m.northDepth, at).toBeLessThanOrEqual(10 * m.readingCm + 1);
+  }
+  const falling = mornings.filter((m) => m.at > readings[1].at);
+  for (let k = 1; k < falling.length; k++) expect(falling[k].north).toBeLessThanOrEqual(falling[k - 1].north);
+  const snowfall = mornings.find((m) => m.at === readings[1].at);
+  expect(snowfall).toBeDefined();
+  expect(last).toBeLessThanOrEqual(first + (snowfall as { flat: number }).flat + 1);
+});
+
+test('the cap only takes away from a correction', () => {
+  // The ridge with pistes, forest and snow of several amounts, under Garmisch's corrections: none, part or all of the
+  // addition measured as new snow, a bare or a snowy station point. Against the same corrections with no cap (the
+  // stations' water content out of reach), no layer of any cell ends with more water, some end with less, and an
+  // addition lifts no layer above the station's water content but by measured new snow.
+  const g: SnowGrid = { ...ridge, piste: ridge.piste.slice(), forest: ridge.forest.slice() };
+  for (let i = 0; i < g.elev.length; i++) {
+    if (i % 3 === 0) g.piste[i] = 1;
+    if (i % 7 === 0) g.forest[i] = i % 2 ? 1 : 0.5;
+  }
+  const fill = (): SnowState => {
+    const st = newState(g, SPRING);
+    for (let i = 0; i < g.elev.length; i++) {
+      st.swe[i] = [0, 5, 20, 60, 200][i % 5];
+      st.rho[i] = st.swe[i] > 0 ? 300 : P.rhoEmpty;
+      st.sweP[i] = g.piste[i] > 0 ? Math.max(st.swe[i], [0, 10, 100, 300][(i >> 3) % 4]) : 0;
+      st.rhoP[i] = st.sweP[i] > 0 ? 450 : P.rhoEmpty;
+    }
+    return st;
+  };
+  const cases: Correction[] = [
+    correctionFor([garmisch(10, SPRING - DAY), garmisch(10)], bare, SPRING) as Correction,
+    correctionFor([garmisch(6, SPRING - DAY), garmisch(10)], bare, SPRING) as Correction,
+    correctionFor([garmisch(0, SPRING - DAY), garmisch(10)], bare, SPRING) as Correction,
+    correctionFor([garmisch(20, SPRING - DAY), garmisch(20)], model({ '01550': [10, 0.1] }), SPRING) as Correction,
+    correctionFor([garmisch(30, SPRING - DAY), garmisch(30)], model({ '01550': [30, 0.2] }), SPRING) as Correction,
+  ];
+  let bound = 0;
+  for (const c of cases) {
+    const free: Correction = { at: c.at, points: c.points.map((p) => ({ ...p, stationMm: 1e9 })) };
+    const [capped, ref] = [fill(), fill()];
+    applyCorrection(g, capped, c);
+    applyCorrection(g, ref, free);
+    expectSane(capped);
+    const start = fill();
+    let [sum, sumRef] = [0, 0];
+    for (let i = 0; i < g.elev.length; i++) {
+      expect(capped.swe[i], `${i}`).toBeLessThanOrEqual(ref.swe[i] + 1e-4);
+      expect(capped.sweP[i], `${i}`).toBeLessThanOrEqual(ref.sweP[i] + 1e-4);
+      sum += capped.swe[i] + capped.sweP[i];
+      sumRef += ref.swe[i] + ref.sweP[i];
+      if (capped.swe[i] < ref.swe[i] - 1 || capped.sweP[i] < ref.sweP[i] - 1) bound++;
+      const { factor, addMm, newMm, stationMm } = correctionAt(c, g.elev[i]);
+      if (addMm > 0) {
+        const measured = Math.min(newMm, addMm);
+        expect(capped.swe[i], `${i}`).toBeLessThanOrEqual(Math.max(start.swe[i] * factor + measured, stationMm) + 1e-3);
+        if (g.piste[i] > 0) {
+          const pisteScaled = Math.max(0, start.sweP[i] + start.swe[i] * (factor - 1));
+          expect(capped.sweP[i], `${i}`).toBeLessThanOrEqual(
+            Math.max(pisteScaled + measured, stationMm, capped.swe[i]) + 1e-3);
+        }
+      }
+    }
+    expect(sum).toBeLessThanOrEqual(sumRef + 1e-2);
+  }
+  expect(bound).toBeGreaterThan(0);
 });
 
 test('near-flat ground is treated alike', () => {
