@@ -2,13 +2,7 @@
 # Installs the Android SDK pieces Capacitor 9 builds against into $HOME/android-sdk and points the
 # Android project at it. Safe to run again: whatever is already installed is left alone.
 #
-# Build the debug APK from a clean checkout (needs Node 24+, Java 21, and access to dl.google.com,
-# Maven Central and services.gradle.org):
-#
-#   npm ci && tools/android/setup-sdk.sh
-#   npm run android:build
-#
-# The APK lands in android/app/build/outputs/apk/debug/app-debug.apk; tools/android/verify-apk.sh checks it.
+# How to build and install the APK: tools/android/README.md.
 set -euo pipefail
 
 sdk="${ANDROID_HOME:-$HOME/android-sdk}"
@@ -17,8 +11,9 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # Command-line tools 24.0 (Linux). The SHA-1 is the one Google publishes in repository2-3.xml.
 tools_zip="commandlinetools-linux-17093898_latest.zip"
 tools_sha1="004febf4fc1c08a429c3a8bb9811ce5b48c69652"
-# What Capacitor 9 asks for: compileSdk/targetSdk 37 (see android/variables.gradle).
-packages=("platform-tools" "platforms;android-37.0" "build-tools;37.0.0")
+# What the build uses: compileSdk/targetSdk 37 (Capacitor 9, android/variables.gradle) and the
+# build-tools version Android Gradle Plugin 9.4.1 defaults to (36.0.0).
+packages=("platform-tools" "platforms;android-37.0" "build-tools;36.0.0")
 
 sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
 

@@ -13,9 +13,15 @@ const config: CapacitorConfig = {
     zoomEnabled: false,
   },
   plugins: {
-    // The page asks for viewport-fit=cover: the map runs under the display cut-out and the page keeps
-    // its controls clear of it with env(safe-area-inset-*). Saying so up front avoids a layout jump.
-    SystemBars: { initialViewportFitValueHint: 'cover' },
+    SystemBars: {
+      // The page asks for viewport-fit=cover: the map runs under the display cut-out and the page keeps
+      // its controls clear of it with env(safe-area-inset-*). Saying so up front avoids a layout jump.
+      initialViewportFitValueHint: 'cover',
+      // Start with the bars hidden (MainActivity hides them too; without this the plugin shows them
+      // again right after start). DARK = light icons when a swipe brings the bars in over the map.
+      hidden: true,
+      style: 'DARK',
+    },
   },
 };
 
