@@ -1,0 +1,314 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { deflateSync } from 'node:zlib';
+import { describe, expect, test } from 'vitest';
+import { lonLatToWorld, radarToLonLat } from '../../../src/live/geo';
+import {
+  MM_PER_H, RADAR_BOX, WORLD_TO_CELL_MAX_ERROR_M, decodeRadar, frameAt, isForecast, precipKind, rateAt, worldToCell,
+  type RadarSeries,
+} from '../../../src/live/radar';
+
+const { rows: ROWS, cols: COLS } = RADAR_BOX;
+const N = ROWS * COLS;
+const STEP = 5 * 60_000;
+const T0 = Date.UTC(2026, 11, 5, 10, 0);
+const EMPTY = 'eF7twTEBAAAAwiD7p7bGDmAAABByCqAAAQ==';
+const FIXTURES = join(__dirname, '../../fixtures/live');
+
+/** Small seeded generator (mulberry32) so the random checks are the same on every run. */
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const iso = (ms: number): string => new Date(ms).toISOString().replace('.000Z', '+00:00');
+
+/** A frame as Bright Sky sends it: base64 of zlib of uint16 little-endian. */
+function encode(values: ArrayLike<number>): string {
+  const bytes = new Uint8Array(values.length * 2);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < values.length; i++) view.setUint16(i * 2, values[i], true);
+  return deflateSync(bytes).toString('base64');
+}
+
+/** A response like the real one: frames 5 minutes apart from T0, measured up to frame `analysisIndex`. */
+function response(frames: (string | ArrayLike<number>)[], opts: { times?: number[]; analysisIndex?: number } = {}): unknown {
+  const times = opts.times ?? frames.map((_, i) => T0 + i * STEP);
+  const ai = Math.min(opts.analysisIndex ?? Math.floor(frames.length / 2), frames.length - 1);
+  return {
+    radar: frames.map((f, i) => ({
+      timestamp: iso(times[i]),
+      source: `RADARCOMP::RV::${iso(times[Math.min(i, ai)])}`,
+      precipitation_5: typeof f === 'string' ? f : encode(f),
+    })),
+    geometry: { type: 'Polygon', coordinates: [] },
+  };
+}
+
+async function decodeOk(json: unknown): Promise<RadarSeries> {
+  const r = await decodeRadar(json);
+  if (!r.ok) throw new Error(`refused: ${r.reason}`);
+  return r.series;
+}
+
+/** A gaussian shower centred on box-local (col, row), peak value `peak` (0.01 mm per 5 min). */
+function blob(col: number, row: number, peak: number, sigma = 3): Uint16Array {
+  const f = new Uint16Array(N);
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      f[r * COLS + c] = Math.round(peak * Math.exp(-((c - col) ** 2 + (r - row) ** 2) / (2 * sigma * sigma)));
+    }
+  }
+  return f;
+}
+
+/** World position of the centre of box-local cell (col, row). */
+function cellWorld(col: number, row: number): { x: number; z: number } {
+  const ll = radarToLonLat(RADAR_BOX.left + col, RADAR_BOX.top + row);
+  return lonLatToWorld(ll.lonDeg, ll.latDeg);
+}
+
+function centroid(field: ArrayLike<number>): { col: number; row: number; sum: number } {
+  let sum = 0, sc = 0, sr = 0;
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const v = field[r * COLS + c];
+      sum += v; sc += v * c; sr += v * r;
+    }
+  }
+  return { col: sc / sum, row: sr / sum, sum };
+}
+
+const motionOf = (s: RadarSeries, i: number): [number, number] => [s.motion[2 * i], s.motion[2 * i + 1]];
+
+describe('radar', () => {
+  test('decodes the documented empty frame', async () => {
+    const s = await decodeOk(response(Array(25).fill(EMPTY)));
+    expect(s.frames).toHaveLength(25);
+    expect(s.timesMs).toHaveLength(25);
+    for (const f of s.frames) {
+      expect(f).toHaveLength(1360);
+      expect(f.every((v) => v === 0)).toBe(true);
+    }
+    expect(s.maxRate).toBe(0);
+    expect(s.motion).toHaveLength(48);
+    expect(s.motion.every((v) => v === 0)).toBe(true);
+  });
+
+  test('scale and orientation', async () => {
+    const f = new Uint16Array(N);
+    f[3 * COLS + 30] = 100;
+    const s = await decodeOk(response([f, f]));
+    expect(MM_PER_H).toBe(0.12);
+    expect(s.maxRate).toBeCloseTo(12, 9);
+    const w = cellWorld(30, 3);
+    expect(Math.abs(rateAt(s, w.x, w.z, T0) - 12)).toBeLessThan(0.5);
+    expect(Math.abs(rateAt(s, w.x, w.z, T0 + STEP / 2) - 12)).toBeLessThan(0.5);
+    const centre = cellWorld((COLS - 1) / 2, (ROWS - 1) / 2);
+    expect(w.x).toBeGreaterThan(centre.x + 10_000);   // east
+    expect(w.z).toBeLessThan(centre.z - 10_000);      // north is -z
+    const cell = worldToCell(w.x, w.z);
+    expect(Math.abs(cell.col - 30)).toBeLessThan(0.03);
+    expect(Math.abs(cell.row - 3)).toBeLessThan(0.03);
+    // The texture view agrees with the point query.
+    const out = new Float32Array(N);
+    frameAt(s, T0, out);
+    expect(out[3 * COLS + 30]).toBeCloseTo(12, 5);
+    expect(out.reduce((a, b) => a + b, 0)).toBeCloseTo(12, 5);
+  });
+
+  test('affine fit is tight', () => {
+    expect(WORLD_TO_CELL_MAX_ERROR_M).toBeGreaterThan(0);
+    expect(WORLD_TO_CELL_MAX_ERROR_M).toBeLessThan(30);
+  });
+
+  test('a moving shower moves, not fades', async () => {
+    const v = [2.4, 1.2];
+    const start = [6, 8];
+    const centre = (k: number): [number, number] => [start[0] + k * v[0], start[1] + k * v[1]];
+    // σ = 2 cells: narrow enough that a cross-fade of two frames shows clearly as a lower, smeared peak.
+    const frames = Array.from({ length: 8 }, (_, k) => blob(...centre(k), 200, 2));
+    const s = await decodeOk(response(frames));
+    for (let i = 0; i < 7; i++) {
+      const [dc, dr] = motionOf(s, i);
+      expect(Math.abs(dc - v[0])).toBeLessThan(0.25);
+      expect(Math.abs(dr - v[1])).toBeLessThan(0.25);
+    }
+    const out = new Float32Array(N);
+    const still: RadarSeries = { ...s, motion: new Float32Array(s.motion.length) };
+    for (let k = 0; k < 7; k++) {
+      const t = T0 + k * STEP + STEP / 2;
+      const framesPeak = Math.max(...frames[k], ...frames[k + 1]) * MM_PER_H;
+      frameAt(s, t, out);
+      const c = centroid(out);
+      const mid = centre(k + 0.5);
+      expect(Math.abs(c.col - mid[0])).toBeLessThan(0.3);
+      expect(Math.abs(c.row - mid[1])).toBeLessThan(0.3);
+      expect(Math.max(...out)).toBeGreaterThanOrEqual(0.9 * framesPeak);
+      // The same frames cross-faded (no motion) fail that bar: the test tells the two apart.
+      frameAt(still, t, out);
+      expect(Math.max(...out)).toBeLessThan(0.85 * framesPeak);
+    }
+  });
+
+  test('no flicker: the rate is continuous in time across frame times', async () => {
+    const rand = rng(7);
+    // A moving shower whose motion changes from pair to pair, plus an independent wet patch.
+    const frames = Array.from({ length: 8 }, (_, k) => {
+      const a = blob(5 + 2.5 * k, 6 + (k % 3), 300);
+      const b = blob(25, 30 - k, 120, 2);
+      return a.map((x, i) => x + b[i]);
+    });
+    const s = await decodeOk(response(frames));
+    for (let k = 1; k < 7; k++) {
+      const t = T0 + k * STEP;
+      for (let q = 0; q < 200; q++) {
+        const w = cellWorld(-1 + rand() * (COLS + 1), -1 + rand() * (ROWS + 1));
+        const before = rateAt(s, w.x, w.z, t - 1);
+        const at = rateAt(s, w.x, w.z, t);
+        const after = rateAt(s, w.x, w.z, t + 1);
+        expect(Math.abs(before - after)).toBeLessThan(1e-3);
+        expect(Math.abs(at - after)).toBeLessThan(1e-3);
+      }
+    }
+  });
+
+  test('stationary rain and noise do not invent motion', async () => {
+    const rand = rng(3);
+    // Stationary rain whose intensity wobbles by ±20 % from frame to frame.
+    const still = Array.from({ length: 8 }, () => blob(17, 20, 150, 5).map((x) => Math.round(x * (0.8 + 0.4 * rand()))));
+    const s1 = await decodeOk(response(still));
+    for (let i = 0; i < 7; i++) expect(Math.hypot(...motionOf(s1, i))).toBeLessThan(0.25);
+
+    // Nearly dry: 15 isolated wet cells per frame, unrelated from frame to frame.
+    const specks = (): Uint16Array => {
+      const f = new Uint16Array(N);
+      for (let n = 0; n < 15; n++) f[Math.floor(rand() * N)] = 5 + Math.floor(rand() * 60);
+      return f;
+    };
+    const s2 = await decodeOk(response(Array.from({ length: 8 }, specks)));
+    expect(s2.motion.every((x) => x === 0)).toBe(true);
+
+    // A few wet cells only (below the 12 needed): no motion either.
+    const few = Array.from({ length: 6 }, (_, k) => {
+      const f = new Uint16Array(N);
+      for (let n = 0; n < 8; n++) f[(5 + n) * COLS + 3 + 2 * k] = 50;
+      return f;
+    });
+    const s3 = await decodeOk(response(few));
+    expect(s3.motion.every((x) => x === 0)).toBe(true);
+
+    // A shower moves, then dries out to specks: the specks keep the last good motion, never a wild vector.
+    const moving = Array.from({ length: 4 }, (_, k) => blob(6 + 2.4 * k, 8 + 1.2 * k, 200));
+    const s4 = await decodeOk(response([...moving, ...Array.from({ length: 5 }, specks)]));
+    for (let i = 0; i < 8; i++) {
+      const [dc, dr] = motionOf(s4, i);
+      expect(Math.abs(dc - 2.4)).toBeLessThan(0.3);
+      expect(Math.abs(dr - 1.2)).toBeLessThan(0.3);
+    }
+  });
+
+  test('dry, short and out-of-range', async () => {
+    const dry = await decodeOk(response(Array.from({ length: 5 }, () => new Uint16Array(N))));
+    expect(dry.maxRate).toBe(0);
+    const out = new Float32Array(N).fill(7);
+    frameAt(dry, T0 + STEP, out);
+    expect(out.every((v) => v === 0)).toBe(true);
+    const w = cellWorld(10, 10);
+    expect(rateAt(dry, w.x, w.z, T0 + STEP)).toBe(0);
+
+    const refused = async (json: unknown): Promise<string> => {
+      const r = await decodeRadar(json);
+      expect(r.ok).toBe(false);
+      return r.ok ? '' : r.reason;
+    };
+    expect(await refused(null)).toMatch(/object/);
+    expect(await refused('rubbish')).toMatch(/object/);
+    expect(await refused({ weather: [] })).toMatch(/radar/);
+    expect(await refused(response([EMPTY]))).toMatch(/2 frames/);
+    expect(await refused(response([EMPTY, encode(new Uint16Array(N - 1))]))).toMatch(/bytes/);
+    expect(await refused(response([EMPTY, 'not base64 at all!']))).toMatch(/frame 1/);
+    expect(await refused(response([EMPTY, deflateSync(new Uint8Array(4)).toString('base64').slice(0, 6)]))).toMatch(/frame 1/);
+    expect(await refused(response([EMPTY, EMPTY], { times: [T0 + STEP, T0] }))).toMatch(/ascending/);
+    expect(await refused(response([EMPTY, EMPTY], { times: [T0, T0] }))).toMatch(/ascending/);
+    const noTime = response([EMPTY, EMPTY]) as { radar: { timestamp: unknown }[] };
+    noTime.radar[1].timestamp = 'yesterday';
+    expect(await refused(noTime)).toMatch(/timestamp/);
+
+    // A gap in the 5-minute spacing is kept with the real times.
+    const gap = await decodeOk(response([EMPTY, EMPTY, EMPTY], { times: [T0, T0 + STEP, T0 + 4 * STEP] }));
+    expect(Array.from(gap.timesMs)).toEqual([T0, T0 + STEP, T0 + 4 * STEP]);
+
+    // Wet series: zero outside the box and outside the time span, never NaN or negative.
+    const frames = Array.from({ length: 6 }, (_, k) => blob(3 + 5 * k, 37 - 6 * k, 400, 4));
+    const s = await decodeOk(response(frames));
+    expect(s.maxRate).toBeCloseTo(400 * MM_PER_H, 9);
+    const corner = cellWorld(3, 37);
+    expect(rateAt(s, corner.x, corner.z, T0)).toBeGreaterThan(40);
+    expect(rateAt(s, corner.x, corner.z, T0 - 1)).toBe(0);
+    expect(rateAt(s, corner.x, corner.z, T0 + 5 * STEP + 1)).toBe(0);
+    expect(rateAt(s, corner.x, corner.z, T0 + 5 * STEP)).toBeGreaterThanOrEqual(0);
+    for (const [c, r] of [[-2, 20], [COLS + 1, 20], [17, -2], [17, ROWS + 1], [-50, -50]]) {
+      const p = cellWorld(c, r);
+      for (let k = 0; k <= 10; k++) expect(rateAt(s, p.x, p.z, T0 + k * STEP / 2)).toBe(0);
+    }
+    frameAt(s, T0 - 1, out);
+    expect(out.every((v) => v === 0)).toBe(true);
+    const rand = rng(11);
+    const lo = cellWorld(-5, ROWS + 5), hi = cellWorld(COLS + 5, -5);
+    for (let q = 0; q < 10_000; q++) {
+      const x = lo.x + rand() * (hi.x - lo.x);
+      const z = hi.z + rand() * (lo.z - hi.z);
+      const t = T0 - STEP + rand() * 7 * STEP;
+      const v = rateAt(s, x, z, t);
+      expect(Number.isFinite(v)).toBe(true);
+      expect(v).toBeGreaterThanOrEqual(0);
+    }
+    expect(rateAt(s, NaN, 0, T0)).toBe(0);
+    expect(rateAt(s, 0, 0, NaN)).toBe(0);
+  });
+
+  test('forecast flag', async () => {
+    const s = await decodeOk(response(Array(25).fill(EMPTY), { analysisIndex: 12 }));
+    expect(s.analysisMs).toBe(T0 + 12 * STEP);
+    expect(isForecast(s, T0)).toBe(false);
+    expect(isForecast(s, T0 + 12 * STEP)).toBe(false);
+    expect(isForecast(s, T0 + 12 * STEP + 1)).toBe(true);
+    expect(isForecast(s, T0 + 24 * STEP)).toBe(true);
+  });
+
+  test('rain and snow split follows the snow model', () => {
+    expect(precipKind(2, -3)).toEqual({ rain: 0, snow: 2 });
+    expect(precipKind(2, 4)).toEqual({ rain: 2, snow: 0 });
+    let lastSnow = 2;
+    for (let tw = -3; tw <= 4; tw += 0.25) {
+      const k = precipKind(2, tw);
+      expect(k.rain + k.snow).toBeCloseTo(2, 12);
+      expect(k.rain).toBeGreaterThanOrEqual(0);
+      expect(k.snow).toBeGreaterThanOrEqual(0);
+      expect(k.snow).toBeLessThanOrEqual(lastSnow);
+      lastSnow = k.snow;
+    }
+    expect(precipKind(0, 0)).toEqual({ rain: 0, snow: 0 });
+  });
+
+  test('recorded real response decodes', async () => {
+    const files = readdirSync(FIXTURES).filter((f) => /^radar-.*\.json$/.test(f));
+    expect(files.length).toBeGreaterThan(0);
+    for (const f of files) {
+      const s = await decodeOk(JSON.parse(readFileSync(join(FIXTURES, f), 'utf8')));
+      expect(s.frames.length).toBeGreaterThanOrEqual(20);
+      expect(s.frames.length).toBeLessThanOrEqual(30);
+      for (let i = 1; i < s.timesMs.length; i++) expect(s.timesMs[i] - s.timesMs[i - 1]).toBe(STEP);
+      expect(s.analysisMs).toBeGreaterThan(s.timesMs[0]);
+      expect(s.analysisMs).toBeLessThan(s.timesMs[s.timesMs.length - 1]);
+      expect(Number.isFinite(s.maxRate)).toBe(true);
+    }
+  });
+});
