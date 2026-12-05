@@ -154,8 +154,9 @@ for (const [name, v] of Object.entries(PAINT)) {
   }
 }
 
-// Paint either side of a level change: the town, Farchant and Zugspitzplatt views with the terrain's level ranges doubled, so the
-// ground under them is drawn one level finer (with the finer masks where there are any), to compare with the views above.
+// Paint either side of a terrain level change: the town, Farchant and Zugspitzplatt views with the terrain's level ranges
+// doubled, so the ground under them is drawn one level finer, to compare with the views above. Their masks stay at the
+// finest level (2) either way: the mask level changes only 6 km or more away (the fix1-rail views).
 for (const name of ['paint-town', 'paint-farchant', 'paint-platt'] as const) {
   test(`review screenshot ${name} a level finer`, async ({ page }, info) => {
     await open(page, { still: '1', quality: 'medium', time: PAINT_TIMES.noon });
@@ -174,4 +175,35 @@ test('review screenshot paint-town night', async ({ page }, info) => {
   const s = { tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG };
   await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, s);
   await page.screenshot({ path: `${dir}/paint-town-night-${info.project.name}.png` });
+});
+
+/**
+ * Paint at a phone's density (2.625 device pixels per CSS pixel), named fix1-: the Olympia's pistes from 250 m (the
+ * camera's closest, where the corduroy shows), 600 m, 2 km and 8 km (where pistes are drawn filled), and from 250 m
+ * straight down; a freeride edge on a curve; and the railway north of Farchant either side of each mask level change
+ * (level 2 to 1 between about 6.3 and 9 km from the camera, 1 to 0 between about 12.5 and 18 km).
+ */
+const FIX1 = {
+  'fix1-olympia-250m': { tx: 194, tz: 930, distance: 250, azimuthDeg: 200, tiltDeg: 35 },
+  'fix1-olympia-600m': { tx: 194, tz: 930, distance: 600, azimuthDeg: 200, tiltDeg: 35 },
+  'fix1-olympia-2km': { tx: 194, tz: 930, distance: 2000, azimuthDeg: 200, tiltDeg: 35 },
+  'fix1-olympia-8km': { tx: 194, tz: 930, distance: 8000, azimuthDeg: 200, tiltDeg: 35 },
+  'fix1-olympia-250m-top': { tx: 190, tz: 913, distance: 250, azimuthDeg: 200, tiltDeg: 89 },
+  'fix1-freeride-curve-250m': { tx: -9890, tz: 9440, distance: 250, azimuthDeg: 200, tiltDeg: 50 },
+  'fix1-freeride-curve-600m': { tx: -9890, tz: 9440, distance: 600, azimuthDeg: 200, tiltDeg: 50 },
+  'fix1-rail-level2-6000m': { tx: 2957, tz: -6652, distance: 6000, azimuthDeg: 270, tiltDeg: 30 },
+  'fix1-rail-level1-9500m': { tx: 2957, tz: -6652, distance: 9500, azimuthDeg: 270, tiltDeg: 30 },
+  'fix1-rail-level1-12000m': { tx: 2957, tz: -6652, distance: 12000, azimuthDeg: 270, tiltDeg: 30 },
+  'fix1-rail-level0-18500m': { tx: 2957, tz: -6652, distance: 18500, azimuthDeg: 270, tiltDeg: 30 },
+};
+test.describe('paint at phone density', () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  for (const [name, v] of Object.entries(FIX1)) {
+    test(`review screenshot ${name}`, async ({ page }, info) => {
+      await open(page, { still: '1', quality: 'medium', time: PAINT_TIMES.noon });
+      const s = { tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG };
+      await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, s);
+      await page.screenshot({ path: `${dir}/${name}-dsf2.625-${info.project.name}.png` });
+    });
+  }
 });

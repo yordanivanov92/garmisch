@@ -441,7 +441,7 @@ if (vWall > 0.5) {
   terrainOpen = mix(1.0, texture2D(uMapCover, terrainMapUv()).r, 1.0 - ${(1 - STEEP_OPENNESS).toFixed(3)} * steep);
   // Stages: the terrain's albedo, then the paint on it; the lighting follows.
   vec3 terrainAlbedo = forestTint(terrainColour(slopeN, terrainN), terrainCover);
-  terrainAlbedo = terrainPaint(terrainAlbedo, terrainN);
+  terrainAlbedo = terrainPaint(terrainAlbedo, slopeN);
   float paintCover = max(paintSnowCover, paintInfraCover);
   terrainForestShade *= 1.0 - paintCover;
   terrainCover *= 1.0 - paintCover;

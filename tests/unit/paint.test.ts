@@ -5,8 +5,8 @@ import {
   type Difficulty, type MapFeatures, type PaintKind,
 } from '../../src/data/formats';
 import {
-  DIFFICULTY_CODE, EDGE_BAND_M, KIND_CODE, MASK_CODE_GLSL, PAINT_COLOURS, PAINT_FLAG, PAINT_FRAGMENT, decodeMaskCodes, decodeSdf,
-  maskBlend, paintInfo, thresholdLikeShader,
+  DIFFICULTY_CODE, EDGE_BAND_M, KIND_CODE, MASK_CODE_GLSL, PAINT_COLOURS, PAINT_FLAG, PAINT_FRAGMENT, PAINT_G, decodeMaskCodes,
+  decodeSdf, halfWidthCode, maskBlend, paintInfo, thresholdLikeShader,
 } from '../../src/terrain/paint';
 import { BORN_MISSING, maskSlotsFor } from '../../src/terrain/terrainRenderer';
 import { BORN_SETTLED, FADE_SECONDS, type NodeSel, type TileRef } from '../../src/terrain/cdlod';
@@ -25,10 +25,11 @@ const contrast = (a: string, b: string) => {
   return (hi + 0.05) / (lo + 0.05);
 };
 
-/** Pixel (x, y) of the paint-info table. */
-function entry(info: ReturnType<typeof paintInfo>, id: number): [number, number, number, number] {
+/** A paint id's entry in the paint-info table: kind, difficulty, flags, highlight, and half the ribbon's width (m). */
+function entry(info: ReturnType<typeof paintInfo>, id: number): [number, number, number, number, number] {
   const o = id * 4;
-  return [info.data[o], info.data[o + 1], info.data[o + 2], info.data[o + 3]];
+  const g = info.data[o + 1];
+  return [info.data[o], g & PAINT_G.difficultyMask, info.data[o + 2], info.data[o + 3], g >> PAINT_G.halfWidthShift];
 }
 
 test('paint info encodes the fixture table', () => {
@@ -36,28 +37,32 @@ test('paint info encodes the fixture table', () => {
   expect(info.width).toBe(1024);
   expect(info.height).toBe(Math.ceil(features.paint.length / 1024));
   expect(info.data.length).toBe(info.width * info.height * 4);
-  expect(entry(info, 0)).toEqual([KIND_CODE.none, 0, 0, 0]);
+  expect(entry(info, 0)).toEqual([KIND_CODE.none, 0, 0, 0, 0]);
 
   const kandahar = features.pistes.find((p) => p.name === 'Fixture Kandahar')!;
   expect(kandahar.segments.length).toBe(3);
   for (const s of kandahar.segments) {
     const seg = features.segments[s];
-    const [kind, difficulty, flags, highlight] = entry(info, seg.paintId);
+    const [kind, difficulty, flags, highlight, half] = entry(info, seg.paintId);
     expect(kind).toBe(KIND_CODE.piste);
     expect(difficulty).toBe(DIFFICULTY_CODE.advanced);
+    expect(half).toBe(Math.round(seg.widthM / 2));
     expect(flags & PAINT_FLAG.groomed).toBe(PAINT_FLAG.groomed);
     expect(flags & PAINT_FLAG.area).toBe(0);
     expect(highlight).toBe(0);
   }
   const red = features.pistes.find((p) => p.name === 'Fixture Red Area')!;
-  const [kind, difficulty, flags] = entry(info, features.segments[red.segments[0]].paintId);
+  const [kind, difficulty, flags, , half] = entry(info, features.segments[red.segments[0]].paintId);
   expect(kind).toBe(KIND_CODE.piste);
   expect(difficulty).toBe(DIFFICULTY_CODE.intermediate);
   expect(flags & PAINT_FLAG.area).toBe(PAINT_FLAG.area);
+  expect(half, 'an area: as wide as the field holds').toBe(PAINT_G.halfWidthMax);
 
   const loipe = features.nordic[0];
-  const [nk, , nflags] = entry(info, loipe.paintId);
+  const [nk, nd, nflags, , nhalf] = entry(info, loipe.paintId);
   expect(nk).toBe(KIND_CODE.nordic);
+  expect(nd).toBe(0);
+  expect(nhalf).toBe(PAINT_MIN_WIDTH_M.nordic / 2);
   expect(nflags & PAINT_FLAG.classic).toBe(PAINT_FLAG.classic);
   expect(nflags & PAINT_FLAG.skating).toBe(0);
 });
@@ -81,6 +86,19 @@ test('paint info marks groomed pistes as the snow bake does', () => {
     expect(Boolean(flags & PAINT_FLAG.snowmaking)).toBe(s.snowmaking);
     expect(entry(info, s.paintId)[1]).toBe(DIFFICULTY_CODE[s.difficulty]);
   });
+});
+
+test('paint info holds half a ribbon width in whole metres, up to the largest the field holds', () => {
+  expect(PAINT_G.difficultyMask).toBeGreaterThanOrEqual(Math.max(...Object.values(DIFFICULTY_CODE)));
+  expect((PAINT_G.halfWidthMax << PAINT_G.halfWidthShift) | PAINT_G.difficultyMask).toBeLessThanOrEqual(255);
+  expect([5, 15, 25, 30, 35, 61, 62, 63, 200].map(halfWidthCode)).toEqual([3, 8, 13, 15, 18, 31, 31, 31, 31]);
+  for (const widthM of [5, 15, 25, 30, 35]) {
+    const f: MapFeatures = { ...features, paint: [{ kind: 'none', ref: null }, { kind: 'piste', ref: 'seg:0' }],
+      segments: [{ ...features.segments[0], difficulty: 'freeride', area: false, widthM, paintId: 1 }] };
+    const [, difficulty, , , half] = entry(paintInfo(f), 1);
+    expect(difficulty).toBe(DIFFICULTY_CODE.freeride);
+    expect(half).toBe(halfWidthCode(widthM));
+  }
 });
 
 test('paint info refuses entries it cannot place', () => {

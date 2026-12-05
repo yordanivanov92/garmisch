@@ -1,7 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import { FIXTURE_VIEWS } from '../fixtures/makeFixtures';
-import { serveFixture } from '../fixtures/serve';
+import { FIXTURE_BASE, serveFixture } from '../fixtures/serve';
 import { open } from './helpers';
 
 // Ground paint on the fixture map (tests/fixtures/makeFixtures.ts), still mode, medium quality, winter noon at Garmisch.
@@ -58,7 +59,7 @@ async function coloursAt(page: Page, points: [number, number][], r = 0, darkest 
 
 test('pistes are painted', async ({ page }) => {
   await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
-  // The Kandahar's first segment, (700, −450) to (300, 200), 25 m wide, from 150 m above it.
+  // The Kandahar's first segment, (700, −450) to (300, 200), 25 m wide, from 250 m (the camera's closest; 150 m asked).
   const a = [700, -450];
   const b = [300, 200];
   const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -162,4 +163,29 @@ test('paint adds no draw calls', async ({ page }) => {
   expect(bare.warnings.some((w) => w.includes('features.json'))).toBe(true);
   expect(painted.calls).toBe(bare.calls);
   expect(painted.triangles).toBe(bare.triangles);
+});
+
+test('a paint table that cannot be read leaves the ground bare and the overlays their features', async ({ page }) => {
+  const warnings: string[] = [];
+  page.on('console', (m) => { if (m.type() === 'warning') warnings.push(m.text()); });
+  await serveFixture(page);
+  // The fixture's features with one piste paint entry that refers to no segment.
+  const json = JSON.parse(readFileSync(`${FIXTURE_BASE}features.json`, 'utf8')) as { paint: { kind: string; ref: string | null }[] };
+  json.paint.push({ kind: 'piste', ref: 'seg:99999' });
+  await page.route('**/data/features.json', (route) => route.fulfill({ json }));
+  await page.goto(`/?still=1&quality=medium&snow=baked&time=${NOON}`);
+  await page.evaluate(() => window.__garmisch.ready);
+  expect(warnings.some((w) => w.includes('paint table') && w.includes('seg:99999')), warnings.join('\n')).toBe(true);
+  // The overlays still check ids against the features: a car park the map does not have is dropped.
+  const kept = await page.evaluate(() => {
+    const layer = window.__garmisch.overlays.carParks;
+    layer.set({ 'parking:fixture-parking': 'free', 'parking:no-such': 'occupied' });
+    return Object.keys(layer.get() ?? {});
+  });
+  expect(kept).toEqual(['parking:fixture-parking']);
+  // The ground is not painted: the Kandahar's edge band is as bright as the snow beside it.
+  await look(page, { tx: 600, tz: -287.5, distance: 250, azimuth: 180 * DEG, tilt: 70 * DEG });
+  // 11.7 m from its line at a quarter of the way (as in 'pistes are painted'): inside the band when painted.
+  const [edge] = await coloursAt(page, [[590.0, -293.6]], 1);
+  expect(luma(edge)).toBeGreaterThan(150);
 });

@@ -23,7 +23,8 @@ export interface QualityPreset {
   /** Texture-array layers for terrain tiles: the most tiles resident at once. */
   terrainLayers: number;
   /**
-   * Texture-array layers for the paint mask tiles (258² RGBA8, 266 kB each): the most resident at once. Enough for the
+   * Texture-array layers for the paint mask tiles (258² RGBA8, 266 kB each, held on the GPU and once in the array's CPU
+   * copy: 17 / 26 / 34 MB each at low / medium / high): the most resident at once. Enough for the
    * masks of every preset view, both orientations (tests/unit/terrainBudget.test.ts); past it, far nodes paint from a
    * coarser mask level.
    */

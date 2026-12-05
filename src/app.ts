@@ -57,17 +57,24 @@ async function loadCoreData(): Promise<CoreData> {
 }
 
 /**
- * features.json. The map can be drawn without it: then, or if its paint table cannot be read, a warning says so and the
- * ground is not painted.
+ * features.json: the features for the overlays, and the same for the ground's paint if its paint table can be read.
+ * The map can be drawn without it: then a warning says so and the ground is not painted; if only the paint table
+ * cannot be read, a warning says so, the ground is not painted, and the overlays keep the features.
  */
-async function loadFeaturesOrNull(): Promise<MapFeatures | null> {
+async function loadFeaturesOrNull(): Promise<{ features: MapFeatures | null; paint: MapFeatures | null }> {
+  let features: MapFeatures;
   try {
-    const features = await loadFeatures();
-    paintInfo(features);
-    return features;
+    features = await loadFeatures();
   } catch (e) {
     console.warn(`The map's features (features.json) could not be loaded, so the ground is not painted: ${(e as Error).message}`);
-    return null;
+    return { features: null, paint: null };
+  }
+  try {
+    paintInfo(features);
+    return { features, paint: features };
+  } catch (e) {
+    console.warn(`The map's paint table (features.json) could not be read, so the ground is not painted: ${(e as Error).message}`);
+    return { features, paint: null };
   }
 }
 
@@ -130,8 +137,8 @@ export class App {
     const canvas = document.createElement('canvas');
     const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance' });
     if (!gl) throw new NoWebGL2Error('WebGL 2 is not available');
-    const [core, features] = await Promise.all([loadCoreData(), loadFeaturesOrNull()]);
-    const app = new App(host, canvas, gl, core, features, opts);
+    const [core, { features, paint }] = await Promise.all([loadCoreData(), loadFeaturesOrNull()]);
+    const app = new App(host, canvas, gl, core, features, paint, opts);
     // The level-0 terrain tiles are needed before anything can be drawn: no frame runs before they are in, so a frame
     // that fails always has its caller waiting (none asked for while loading, such as the first resize's).
     await app.terrain.ready();
@@ -141,7 +148,7 @@ export class App {
   }
 
   private constructor(host: HTMLElement, canvas: HTMLCanvasElement, gl: WebGL2RenderingContext, core: CoreData,
-    features: MapFeatures | null, opts: AppOptions) {
+    features: MapFeatures | null, paint: MapFeatures | null, opts: AppOptions) {
     const hf = new Heightfield(core.meta, core.logic);
     this.host = host;
     this.hf = hf;
@@ -172,7 +179,7 @@ export class App {
     const density = buildDensityMap(hf);
     this.forest = new ForestView(halfResolution(hf), density, this.level, { heightAt: (x, z) => hf.heightAt(x, z) });
     this.terrain = new TerrainRenderer(core, this.level, this.still,
-      { forest: { density, fade: this.forest.fade, share: this.forest.share }, paint: features });
+      { forest: { density, fade: this.forest.fade, share: this.forest.share }, paint });
     this.scene.add(this.terrain.object, this.forest.object);
     if (this.debug === 'cracks') {
       // Wherever the terrain leaves a gap, the clear colour shows: nothing else is drawn behind it.

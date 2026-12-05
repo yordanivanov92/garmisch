@@ -401,7 +401,7 @@ export class TerrainRenderer {
   private readonly mapTextures: { normal: { dispose(): void }; cover: { dispose(): void } };
   /** Paint: the mask tiles (null without features), the tiles that exist, and when each resident tile arrived (NaN:
    *  just now, stamped at the next update). */
-  private maskCache: TileCache<Uint8Array> | null = null;
+  private maskCache: TileCache<MaskTile> | null = null;
   private readonly loadMask: (ref: TileRef) => Promise<Uint8Array>;
   private readonly maskExists = new Set<number>();
   private readonly maskBorn = new Map<number, number>();
@@ -588,7 +588,7 @@ export class TerrainRenderer {
       // The mask tiles at hand move over likewise, keeping their arrival times (nothing fades in again).
       const oldCache = this.maskCache;
       const oldMasks = this.masks;
-      const seed: { ref: TileRef; value: Uint8Array }[] = [];
+      const seed: { ref: TileRef; value: MaskTile }[] = [];
       const inUse = [...this.maskSlots.values()].flatMap((m) => [m.fine.ref, m.coarse.ref]).filter((r): r is TileRef => r !== null);
       for (const ref of inUse.concat(oldCache.residents())) {
         const value = oldCache.get(ref);
@@ -669,11 +669,14 @@ export class TerrainRenderer {
     return cache;
   }
 
-  private makeMaskCache(layers: number, seed: { ref: TileRef; value: Uint8Array }[] = []): TileCache<Uint8Array> {
-    const cache = new TileCache<Uint8Array>(layers, this.loadMask, { pinned: [], concurrency: MASK_CONCURRENCY, seed });
-    cache.onLoaded((ref, value, slot) => {
-      if (cache !== this.maskCache) return;
-      (this.masks.image.data as Uint8Array).set(value, slot * MASK_SAMPLES * MASK_SAMPLES * 4);
+  private makeMaskCache(layers: number, seed: { ref: TileRef; value: MaskTile }[] = []): TileCache<MaskTile> {
+    const load = async (ref: TileRef): Promise<MaskTile> => ({ bytes: await this.loadMask(ref) });
+    const cache = new TileCache<MaskTile>(layers, load, { pinned: [], concurrency: MASK_CONCURRENCY, seed });
+    cache.onLoaded((ref, tile, slot) => {
+      const bytes = tile.bytes;
+      tile.bytes = null;
+      if (cache !== this.maskCache || !bytes) return;
+      (this.masks.image.data as Uint8Array).set(bytes, slot * MASK_SAMPLES * MASK_SAMPLES * 4);
       this.masks.addLayerUpdate(slot);
       this.masks.needsUpdate = true;
       this.maskBorn.set(tileKeyOf(ref), NaN);
@@ -830,6 +833,12 @@ function makeNormalArray(layers: number): DataArrayTexture {
   t.needsUpdate = true;
   return t;
 }
+
+/**
+ * A mask tile as the mask cache holds it: its bytes only until they are copied into the masks' array (whose CPU copy
+ * restores the layers after a context loss and moves them on a quality change); after that the entry is a marker.
+ */
+interface MaskTile { bytes: Uint8Array | null }
 
 /** The paint masks: RGBA8 [b0, b1, sdfSnow, sdfInfra], filtered for the distances, fetched as bytes for the codes. */
 function makeMaskArray(layers: number): DataArrayTexture {
