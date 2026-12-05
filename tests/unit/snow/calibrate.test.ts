@@ -93,10 +93,16 @@ test('zero and missing readings', () => {
   // Both (almost) 0: nothing to correct.
   expect(correctionFor([reading('01550', 0)], model({ '01550': [0, 0] }), T)).toBeNull();
   expect(correctionFor([reading('01550', 4)], model({ '01550': [10, 0.04] }), T)).toBeNull();
-  expect(correctionFor([reading('01550', 2)], model({ '01550': [3, 0.01] }), T)).toBeNull();      // under 2 cm: none added
-  // From 2 cm to 5 cm the addition grows to all the missing depth: 4 cm against none adds 2/3 of 4 cm.
-  expect(correctionFor([reading('01550', 4)], model({ '01550': [0, 0] }), T)?.points[0].addMm).toBeCloseTo(0.04 * P.correctAddRho * 2 / 3, 9);
-  expect([P.correctAddFromCm, P.correctAddMinCm]).toEqual([2, 5]);
+  // Any reading above the model is added in full: 3 cm over bare model ground is 3 cm of white ground, 2 cm over 1 cm
+  // adds 1 cm.
+  for (const [cm, swe, depth] of [[1, 0, 0], [2, 3, 0.01], [3, 0, 0], [4, 0, 0]]) {
+    const add = correctionFor([reading('01550', cm)], model({ '01550': [swe, depth] }), T) as Correction;
+    expect(add.points[0].addMm, `${cm} cm`).toBeCloseTo((cm / 100 - depth) * P.correctAddRho, 9);
+    const g = flatPoint(719);
+    const st = stateWith(g, swe, swe > 0 ? swe / depth : P.rhoEmpty);
+    applyCorrection(g, st, add);
+    expect((st.swe[0] / st.rho[0]) * 100, `${cm} cm`).toBeCloseTo(cm, 4);
+  }
   // ... but that station still keeps another station's addition from reaching its own height.
   const both = correctionFor([reading('01550', 0), reading('Z917_', 30)], model({ '01550': [0, 0], Z917_: [0, 0] }), T) as Correction;
   expect(correctionAt(both, 719)).toEqual({ factor: 1, addMm: 0 });
@@ -169,7 +175,8 @@ test('a reading is applied once: an earlier one does not erase snow that fell si
 
 test('shallow snow is corrected by depth, without a step in the reading', () => {
   // Fixed model states at Garmisch (SWE mm, depth m): none, thin and light, thin and dense, at the factor threshold, deep.
-  const states: [number, number][] = [[0, 0], [3, 0.03], [10, 0.03], [19, 0.25], [19.99, 0.1], [20, 0.1], [60, 0.3], [5, 0.02]];
+  // In the hand-over from millimetres to the factor (P.correctFactorMinSwe to P.correctFactorFullSwe) too.
+  const states: [number, number][] = [[0, 0], [3, 0.03], [10, 0.03], [19, 0.25], [19.99, 0.1], [20, 0.1], [30, 0.1], [60, 0.3], [5, 0.02]];
   const step = 0.01;                                                      // cm of reading
   for (const [swe, depth] of states) {
     let prev: { factor: number; addMm: number; depth: number } | null = null;
@@ -183,17 +190,15 @@ test('shallow snow is corrected by depth, without a step in the reading', () => 
       const now = { ...ch, depth: s.swe[0] > 0 ? (s.swe[0] / s.rho[0]) * 100 : 0 };
       if (prev) {
         const what = `${swe} mm, ${depth} m, reading ${m.toFixed(2)} cm`;
-        // The steepest the correction may move: factor m / d per cm (d ≥ 2 cm here), the ramped addition ≤ 7.5 mm per
-        // cm, the station's depth ≤ 3 cm per cm of reading.
-        expect(Math.abs(now.factor - prev.factor), what).toBeLessThanOrEqual(step * 0.5 + 1e-9);
-        expect(Math.abs(now.addMm - prev.addMm), what).toBeLessThanOrEqual(step * 7.5 + 1e-9);
-        expect(Math.abs(now.depth - prev.depth), what).toBeLessThanOrEqual(step * 3 + 1e-9);
+        // The steepest the correction may move: the factor by β / d per cm (d ≥ 10 cm where β > 0), a removal by
+        // s / d ≤ 3.4 mm and an addition by 2.5 mm per cm, the station's depth as the reading.
+        expect(Math.abs(now.factor - prev.factor), what).toBeLessThanOrEqual(step * 0.1 + 1e-9);
+        expect(Math.abs(now.addMm - prev.addMm), what).toBeLessThanOrEqual(step * 3.4 + 1e-9);
+        expect(Math.abs(now.depth - prev.depth), what).toBeLessThanOrEqual(step * 1.001 + 1e-6);
       }
       prev = now;
-      // Where the model has more than the reading, the station ends at the reading.
-      if (swe > 0 && depth * 100 > m) expect(now.depth, `${swe} mm, ${depth} m, reading ${m} cm`).toBeCloseTo(m, 4);
-      // From P.correctAddMinCm, the station ends at the reading whatever it had.
-      if (m >= P.correctAddMinCm && swe < P.correctFactorMinSwe) expect(now.depth).toBeCloseTo(m, 4);
+      // The station ends at the reading (the factor's cap is not reached in this sweep).
+      expect(now.depth, `${swe} mm, ${depth} m, reading ${m} cm`).toBeCloseTo(m, 4);
     }
   }
   // A reading of 0 removes the model's snow at the station, deep or thin, light or dense.
@@ -207,7 +212,69 @@ test('shallow snow is corrected by depth, without a step in the reading', () => 
   // Thin snow is removed by its amount, not by a factor of 0 that would spread to the deep snow above.
   const c = correctionFor([reading('01550', 0), reading('Z917_', 40)], model({ '01550': [3, 0.03], Z917_: [100, 0.4] }), T) as Correction;
   expect(c.points[0]).toEqual({ elev: 719, factor: 1, addMm: -3, station: '01550' });
-  expect(correctionAt(c, 1259.5)).toEqual({ factor: 1, addMm: -1.5 });
+  expect(correctionAt(c, 1259.5)).toEqual({ factor: 1, addMm: 0 });
+});
+
+test('a removal stays near its station', () => {
+  // Garmisch reads 0 against 19.99 mm lying 25 cm deep; Osterfelderkopf agrees with the model. Thin real snow at 1260 m
+  // and 1500 m (a snow line above the valley) is kept; the valley's is removed.
+  const c = correctionFor([reading('01550', 0), reading('Z917_', 40)], model({ '01550': [19.99, 0.25], Z917_: [100, 0.4] }), T) as Correction;
+  expect(c.points.map((p) => [p.station, p.factor])).toEqual([['01550', 1], ['Z917_', 1]]);
+  expect(c.points[0].addMm).toBeCloseTo(-19.99, 9);
+  const g = row([719, 900, 1260, 1500]);
+  const s = stateWith(g, 10, 100);
+  s.swe[0] = 19.99; s.rho[0] = 19.99 / 0.25;
+  applyCorrection(g, s, c);
+  expect(s.swe[0]).toBe(0);
+  expect(correctionAt(c, 900).addMm).toBeCloseTo(-19.99 * (1 - (181 / 500) ** 2 * (3 - 2 * 181 / 500)), 9);
+  expect(s.swe[1]).toBeCloseTo(Math.max(0, 10 + correctionAt(c, 900).addMm), 4);
+  expect([s.swe[2], s.swe[3]]).toEqual([10, 10]);
+  // C¹-smooth to none at P.correctFadeM from the station, on both sides; continuous everywhere.
+  const near = (e: number) => correctionAt(c, e).addMm;
+  expect(near(719 + P.correctFadeM)).toBe(0);
+  expect(near(719 - P.correctFadeM)).toBe(0);
+  expect(Math.abs(near(719 + P.correctFadeM - 1))).toBeLessThan(19.99 * 1e-4);
+  expect(Math.abs(near(719 - P.correctFadeM + 1))).toBeLessThan(19.99 * 1e-4);
+  for (let e = 0; e < 2500; e += 0.5) expect(Math.abs(near(e + 0.5) - near(e)), `${e} m`).toBeLessThan(0.05);
+  // Towards a point closer than P.correctFadeM it falls linearly to none at that point, as before.
+  const close: Correction = { at: T, points: [{ elev: 719, factor: 1, addMm: -10, station: 'a' }, { elev: 1008, factor: 1, addMm: 0, station: 'b' }] };
+  expect(correctionAt(close, 863.5).addMm).toBeCloseTo(-5, 9);
+  expect(correctionAt(close, 1008).addMm).toBe(0);
+  expect(correctionAt(close, 1100).addMm).toBe(0);
+  expect(correctionAt(close, 619).addMm).toBeCloseTo(-10 * (1 - 0.2 * 0.2 * (3 - 0.4)), 9);
+  // Additions keep their interpolation across the whole gap.
+  const add = correctionFor([reading('01550', 0), reading('Z917_', 30)], model({ '01550': [3, 0.03], Z917_: [0, 0] }), T) as Correction;
+  expect(correctionAt(add, 1259.5).addMm).toBeCloseTo(37.5, 9);
+  expect(correctionAt(add, 800).addMm).toBeCloseTo(75 * 81 / 1081 - 3 * (1 - (81 / 500) ** 2 * (3 - 2 * 81 / 500)), 9);
+});
+
+test('the hand-over from millimetres to the factor is continuous in the model\'s snow', () => {
+  // Model SWE at Garmisch 0…60 mm (at 150 kg/m³) against fixed readings; the field at the station's height and 300 m
+  // above (40 mm of its own) moves by little for each 0.01 mm, with Osterfelderkopf agreeing with the model or absent.
+  const g = row([719, 1019]);
+  for (const cm of [0, 5, 20]) {
+    for (const withTop of [false, true]) {
+      let prev: number[] | null = null;
+      for (let k = 0; k <= 6000; k++) {
+        const swe = k * 0.01;
+        const readings = withTop ? [reading('01550', cm), reading('Z917_', 40)] : [reading('01550', cm)];
+        const c = correctionFor(readings, model({ '01550': [swe, swe / 150], Z917_: [100, 0.4] }), T);
+        const s = stateWith(g, 40, 200);
+        s.swe[0] = swe; s.rho[0] = swe > 0 ? 150 : P.rhoEmpty;
+        if (c) applyCorrection(g, s, c);
+        const now = [s.swe[0], s.swe[1]];
+        if (prev) {
+          for (const j of [0, 1]) {
+            expect(Math.abs(now[j] - prev[j]), `${cm} cm, ${swe.toFixed(2)} mm, cell ${j}`).toBeLessThan(0.05);
+          }
+        }
+        prev = now;
+        // The station ends at the reading.
+        expect(s.swe[0] > 0 ? (s.swe[0] / s.rho[0]) * 100 : 0, `${cm} cm, ${swe} mm`).toBeCloseTo(cm, 4);
+      }
+    }
+  }
+  expect([P.correctFactorMinSwe, P.correctFactorFullSwe]).toEqual([20, 40]);
 });
 
 test('two stations at one height give one point, the newer', () => {
@@ -335,7 +402,8 @@ test('machine-made and groomed piste snow is not scaled by a station', () => {
   // (40 cm) loses what the natural snow beside it loses, no more.
   const c = correctionFor([reading('10963', 0), reading('Z917_', 100)],
     model({ '10963': [30, 0.1], Z917_: [400, 1] }), T) as Correction;
-  expect(c.points.map((p) => [p.station, p.factor, p.addMm])).toEqual([['10963', 0, 0], ['Z917_', 1, 0]]);
+  // 30 mm is halfway through the hand-over: half by a factor of 0, half removed in millimetres.
+  expect(c.points.map((p) => [p.station, p.factor, p.addMm])).toEqual([['10963', 0.5, -15], ['Z917_', 1, 0]]);
   for (const elev of [719, 750, 900, 1000, 1200]) {
     const g = row([elev]);
     g.piste[0] = 1;
@@ -373,4 +441,14 @@ test('machine-made and groomed piste snow is not scaled by a station', () => {
   expect(sf.sweP[0] / sf.rhoP[0]).toBeGreaterThanOrEqual(sf.swe[0] / sf.rho[0] - 1e-9);
   expect(sf.sweP[0]).toBeLessThanOrEqual(16);
   expectSane(sf);
+  // A removal takes from the piste no more than the natural snow beside it has: bare natural ground, nothing; 5 mm, 5 mm.
+  const removal = correctionFor([reading('01550', 0)], model({ '01550': [19.99, 0.25] }), T) as Correction;
+  const gr = row([719, 800, 800]);
+  gr.piste.fill(1);
+  const sr = stateWith(gr, 0, P.rhoEmpty, 200, 500);
+  sr.swe[2] = 5; sr.rho[2] = 100;
+  applyCorrection(gr, sr, removal);
+  expect(correctionAt(removal, 800).addMm).toBeLessThan(-5);
+  expect(Array.from(sr.sweP)).toEqual([200, 200, 195]);
+  expect(sr.swe[2]).toBe(0);
 });

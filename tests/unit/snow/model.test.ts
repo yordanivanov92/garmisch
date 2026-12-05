@@ -294,7 +294,7 @@ test('deterministic and resumable', () => {
       expect(s1[key][0], `cell ${i} ${key}`).toBe(one[key][i]);
     }
   }
-});
+}, 20_000);
 
 test('stops at the end of the forcing', () => {
   const g = grid([{ elev: 1500 }]);

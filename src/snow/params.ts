@@ -176,20 +176,15 @@ export const P = Object.freeze({
   /** The same for an hourly reading. Plan, Task 4. */
   correctMaxAgeHourlyH: 3,
   /**
-   * Model SWE (mm) at a station from which it is corrected by a factor on the SWE (measured / model depth); below it,
-   * thin snow, by adding or removing SWE. Plan, Task 4.
+   * Model SWE (mm) at a station from which the correction by a factor on the SWE (measured / model depth) starts to take
+   * over from the correction in millimetres (thin snow added or removed). Plan, Task 4 (there a hard switch; a linear
+   * hand-over from fix round 3).
    */
   correctFactorMinSwe: 20,
+  /** Model SWE (mm) from which the correction is by the factor alone. Task 4, fix round 3. */
+  correctFactorFullSwe: 40,
   /** Largest correction factor. Plan, Task 4. */
   correctFactorMax: 4,
-  /**
-   * Reading (cm) below which no snow is added at a station that has less in the model (the readings' noise). From it
-   * the addition grows linearly from none to all the missing depth at correctAddMinCm, so the correction has no step
-   * in the reading. Task 4, fix round 2.
-   */
-  correctAddFromCm: 2,
-  /** Reading (cm) from which snow the model lacks at a station is added up to the measured depth. Plan, Task 4. */
-  correctAddMinCm: 5,
   /** Density (kg/m³) of the snow the correction adds. Plan, Task 4. */
   correctAddRho: 250,
   /**

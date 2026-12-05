@@ -36,27 +36,28 @@ export function replayHorizonH(station: string): number | null {
 }
 
 /**
- * The change at one station: measured depth `mCm` (cm) against the model point `cell`. With model depth d and SWE s
- * (m the reading in m):
- * - d > m (the model has too much): s ≥ P.correctFactorMinSwe, factor m / d; thin snow, the excess s·(1 − m / d) is
- *   removed as a negative addition (so thin, light model snow is removed at the station even under a reading of 0,
- *   without a factor of 0 spreading to the deep snow above);
- * - d < m: s ≥ P.correctFactorMinSwe, factor m / d (at most P.correctFactorMax); thin snow, the missing depth
- *   (m − d) as snow of P.correctAddRho: none for readings under P.correctAddFromCm, growing linearly to all of it at
- *   P.correctAddMinCm and above.
- * The station ends at m (but for the factor's cap and the ramp of the addition), and the change is continuous in the
- * reading. A point with factor 1 and nothing added (little snow measured and no more modelled) still keeps another
- * station's addition from spreading to its height: a station that measures no snow is not given snow.
+ * The change at one station: measured depth `mCm` (cm) against the model point `cell`, with model depth d, model SWE s
+ * and the reading m (in m). Two rules, both bringing the station to m:
+ * - thin snow, in millimetres: where the model has too much (d > m), the excess s·(1 − m / d) is removed as a negative
+ *   addition, which acts only near the station (correctionAt); where it has too little, the missing depth (m − d) is
+ *   added as snow of P.correctAddRho. A station that reads 3 cm over bare model ground gets 3 cm.
+ * - deeper snow, by a factor m / d on the SWE (at most P.correctFactorMax, so a large rise may stop short of m).
+ * The factor rule takes over from the millimetre rule linearly as s goes from P.correctFactorMinSwe to
+ * P.correctFactorFullSwe: factor 1 + β·(F − 1) and addition (1 − β)·A, which still ends at m at the station, and makes
+ * the change continuous in the model's SWE as well as in the reading. Where d = m nothing changes. A point with factor 1
+ * and nothing added (no snow measured and none modelled) still keeps another station's addition from spreading to its
+ * height: a station that measures no snow is not given snow.
  */
 function stationChange(mCm: number, cell: Cell): { factor: number; addMm: number } {
   const m = mCm / 100;
   const s = cell.swe > 0 ? cell.swe : 0;
   const d = s > 0 ? depthM(cell) : 0;
-  if (d > m) return s >= P.correctFactorMinSwe ? { factor: m / d, addMm: 0 } : { factor: 1, addMm: -s * (1 - m / d) };
   if (d === m) return { factor: 1, addMm: 0 };
-  if (s >= P.correctFactorMinSwe) return { factor: Math.min(P.correctFactorMax, m / d), addMm: 0 };
-  const ramp = Math.min(1, Math.max(0, (mCm - P.correctAddFromCm) / (P.correctAddMinCm - P.correctAddFromCm)));
-  return { factor: 1, addMm: (m - d) * P.correctAddRho * ramp };
+  const beta = Math.min(1, Math.max(0, (s - P.correctFactorMinSwe) / (P.correctFactorFullSwe - P.correctFactorMinSwe)));
+  const addMm = d > m ? -s * (1 - m / d) : (m - d) * P.correctAddRho;
+  const factor = beta > 0 ? Math.min(P.correctFactorMax, m / d) : 1;
+  const add = (1 - beta) * addMm;
+  return { factor: 1 + beta * (factor - 1), addMm: add === 0 ? 0 : add };
 }
 
 /**
@@ -95,31 +96,57 @@ export function correctionFor(readings: Reading[], modelAtStation: (station: str
   return { at, points };
 }
 
+/** 1 at 0, falling C¹-smoothly to 0 at 1 and beyond: 1 − smoothstep(u). */
+const smoothFade = (u: number): number => (u >= 1 ? 0 : u <= 0 ? 1 : 1 - u * u * (3 - 2 * u));
+
 /**
- * The factor and the addition (mm SWE) of `c` at height `elev` (m): linear in height between its points; beyond the
- * lowest and the highest point, fading linearly from that point's values to none (factor 1, nothing added) over
- * P.correctFadeM. The plan holds them there instead; but a correction made every day at the valley stations, held
- * without end, multiplies day after day at heights no station brings back to a measurement: in the recorded season the
- * daily factors at Grainau-Eibsee (1008 m), held up to 2420 m, made 157 cm there by 4 December where 38 cm were measured.
+ * The factor and the addition (mm SWE) of `c` at height `elev` (m).
+ * - The factor and the positive additions: linear in height between the points; beyond the lowest and the highest
+ *   point, fading linearly from that point's values to none (factor 1, nothing added) over P.correctFadeM. The plan
+ *   holds them there instead; but a correction made every day at the valley stations, held without end, multiplies day
+ *   after day at heights no station brings back to a measurement: in the recorded season the daily factors at
+ *   Grainau-Eibsee (1008 m), held up to 2420 m, made 157 cm there by 4 December where 38 cm were measured.
+ * - A removal (negative addition, thin snow the model has and the station has not) acts only near its station: towards
+ *   a neighbouring point at most P.correctFadeM away it falls linearly to none at that point, as the additions; on a
+ *   side with no point that close it falls C¹-smoothly to none at P.correctFadeM from its station. A thin cover the
+ *   model has between two stations far apart is left alone.
  * A height that is not a number gets no correction.
  */
 export function correctionAt(c: Correction, elev: number): { factor: number; addMm: number } {
   const pts = c.points;
   if (pts.length === 0 || !Number.isFinite(elev)) return { factor: 1, addMm: 0 };
-  const first = pts[0];
-  const last = pts[pts.length - 1];
-  const faded = (p: Correction['points'][number], beyond: number) => {
-    const w = Math.max(0, 1 - beyond / P.correctFadeM);
-    return { factor: 1 + (p.factor - 1) * w, addMm: p.addMm * w };
-  };
-  if (elev <= first.elev) return faded(first, first.elev - elev);
-  if (elev >= last.elev) return faded(last, elev - last.elev);
-  let k = 1;
-  while (pts[k].elev < elev) k++;
-  const a = pts[k - 1];
-  const b = pts[k];
-  const w = (elev - a.elev) / (b.elev - a.elev);
-  return { factor: a.factor + (b.factor - a.factor) * w, addMm: a.addMm + (b.addMm - a.addMm) * w };
+  const n = pts.length;
+  const fade = P.correctFadeM;
+  let factor: number;
+  let add: number;
+  if (elev <= pts[0].elev) {
+    const w = Math.max(0, 1 - (pts[0].elev - elev) / fade);
+    factor = 1 + (pts[0].factor - 1) * w;
+    add = Math.max(0, pts[0].addMm) * w;
+  } else if (elev >= pts[n - 1].elev) {
+    const w = Math.max(0, 1 - (elev - pts[n - 1].elev) / fade);
+    factor = 1 + (pts[n - 1].factor - 1) * w;
+    add = Math.max(0, pts[n - 1].addMm) * w;
+  } else {
+    let k = 1;
+    while (pts[k].elev < elev) k++;
+    const a = pts[k - 1];
+    const b = pts[k];
+    const w = (elev - a.elev) / (b.elev - a.elev);
+    factor = a.factor + (b.factor - a.factor) * w;
+    add = Math.max(0, a.addMm) + (Math.max(0, b.addMm) - Math.max(0, a.addMm)) * w;
+  }
+  for (let k = 0; k < n; k++) {
+    const p = pts[k];
+    if (!(p.addMm < 0)) continue;
+    const below = elev < p.elev;
+    const dist = Math.abs(elev - p.elev);
+    const next = below ? (k > 0 ? pts[k - 1] : null) : (k < n - 1 ? pts[k + 1] : null);
+    const gap = next ? Math.abs(next.elev - p.elev) : Infinity;
+    const w = gap <= fade ? Math.max(0, 1 - dist / gap) : smoothFade(dist / fade);
+    add += p.addMm * w;
+  }
+  return { factor, addMm: add };
 }
 
 const CELL: Cell = { swe: 0, rho: P.rhoEmpty, albedo: P.albedoFresh };
@@ -138,8 +165,8 @@ function changeCell(mm: number): void {
  *   — added as snow of P.correctAddRho, or, negative, removed — then the steep-ground depth cap. A snowpack brought to
  *   nothing is emptied.
  * - The piste snowpack (groomed, with any machine snow) is not what a station measures, so it is not scaled: it gets
- *   the same absolute change of SWE as open natural snow of this cell, SWE·(factor − 1) + the addition, floored at
- *   none. Where that change is a loss and would leave the piste shallower than the natural snow beside it, the piste
+ *   the same absolute change of SWE as open natural snow of this cell, SWE·(factor − 1) + the addition, but never a
+ *   loss larger than the natural snow it has, floored at none. Where that change is a loss and would leave the piste shallower than the natural snow beside it, the piste
  *   keeps that depth (at its own density; never more than it had).
  * `fresh` is left alone: the correction is not snowfall. Throws RangeError when the state does not fit the grid, and
  * DataError when a point is not finite, a factor is negative, or the points are not sorted by height, one per metre.
@@ -178,7 +205,7 @@ export function applyCorrection(g: SnowGrid, s: SnowState, c: Correction): void 
     const natDepth = CELL.swe > 0 ? CELL.swe / CELL.rho : 0;
 
     if (g.piste[i] > 0) {
-      const change = swe0 * (factor - 1) + addMm;
+      const change = Math.max(-swe0, swe0 * (factor - 1) + addMm);
       const before = sweP[i];
       const rhoBefore = rhoP[i];
       const albedoBefore = albedoP[i];
