@@ -123,12 +123,16 @@ export interface SnowEngineOptions {
 }
 
 const CAP_MM = 65535;
+/** The arrays of a SnowFields. */
+const FIELD_ARRAYS = ['depthMm', 'pisteDepthMm', 'sweMm', 'pisteSweMm', 'freshMm'] as const;
 /** Snapshots are taken at this hour of each day (UTC): the daily stations' morning reading, the one that arrives late. */
 const SNAPSHOT_HOUR = 6 * HOUR;
 /** The snapshots reach at least this far behind the computed hour: the daily replay horizon. */
 const SNAPSHOT_REACH = P.correctMaxAgeDailyH * HOUR;
 /** The station points' depths before correction are kept this far back: the hourly replay horizon. */
 const RECORD_REACH = P.correctMaxAgeHourlyH * HOUR;
+/** How far before a reading its station's previous reading may be and still give the rise (calibrate.ts correctionFor). */
+const RISE_REACH = Math.max(P.correctRiseGapDailyH, P.correctRiseGapHourlyH) * HOUR;
 
 /** One point per station, in STATIONS order. */
 const POINT_STATIONS = Object.keys(STATIONS);
@@ -433,7 +437,8 @@ export class SnowEngine {
   /**
    * Like forecast(), but hands each time's fields to `each` and reuses one SnowFields object: copy what you keep. `index`
    * is the time's place in `timesMs`; the times forecast() drops are not handed over. The checks (and what they throw)
-   * are forecast()'s, all made before the first call of `each`; the engine does not change.
+   * are forecast()'s, all made before the first call of `each`; the engine does not change. `each` may transfer the
+   * arrays (postMessage with a transfer list): an array found detached is made anew before the next fill.
    */
   forecastEach(forcing: Forcing, timesMs: number[], each: (fields: SnowFields, index: number) => void): void {
     checkForcing(forcing);
@@ -651,9 +656,19 @@ export class SnowEngine {
       return p ? { swe: p.swe[0], rho: p.rho[0], albedo: p.albedo[0] } : null;
     };
     const anchored = quiet.filter((q) => anchors.has(q.station)).map((q) => ({ ...q, depthCm: pointCm(q.station) }));
-    const found = correctionFor([...moving, ...anchored], cellOf, hour);
+    // The moving stations' readings (those not skipped) from the rise window up to this hour: their newest in the hour
+    // is the one applied, the one before it gives the rise in measured depth, the new snow (correctionFor). Taken from
+    // the season's readings alone, so a re-run splits the same way.
+    const movingIds = new Set(moving.map((r) => r.station));
+    const own: Reading[] = [];
+    for (let k = firstAfter(readings, hour - HOUR - RISE_REACH - 1); k < readings.length && readings[k].at <= hour; k++) {
+      const r = readings[k];
+      if (movingIds.has(r.station) && !skipped.has(keyOf(r))) own.push(r);
+    }
+    const found = correctionFor([...own, ...anchored], cellOf, hour);
     if (!found) return;
-    const corr = { at: found.at, points: found.points.map((p) => (anchors.has(p.station) ? { ...p, factor: 1, addMm: 0 } : p)) };
+    const corr = { at: found.at,
+      points: found.points.map((p) => (anchors.has(p.station) ? { ...p, factor: 1, addMm: 0, newMm: 0 } : p)) };
     if (corr.points.every((p) => p.factor === 1 && p.addMm === 0)) return;
     applyCorrection(this.grid, c.s, corr);
     for (const [k, p] of c.points.entries()) applyCorrection(this.pointGrids[k], p, corr);
@@ -683,12 +698,16 @@ export class SnowEngine {
     };
   }
 
-  /** The fields of `s`: new, or written into `into` (every value of it) and returned. */
+  /**
+   * The fields of `s`: new, or written into `into` (every value of it) and returned. An array of `into` that is not of
+   * the grid's length (transferred away, so detached) is replaced by a new one.
+   */
   private fields(s: SnowState, into?: SnowFields): SnowFields {
     const g = this.grid;
     const n = g.w * g.h;
     const out = into ?? { at: 0, w: g.w, h: g.h, depthMm: new Uint16Array(n), pisteDepthMm: new Uint16Array(n),
       sweMm: new Uint16Array(n), pisteSweMm: new Uint16Array(n), freshMm: new Uint16Array(n) };
+    for (const key of FIELD_ARRAYS) if (out[key].length !== n) out[key] = new Uint16Array(n);
     out.at = s.hour;
     const { depthMm, pisteDepthMm, sweMm, pisteSweMm, freshMm } = out;
     const lo = P.freshTraceFromMm;

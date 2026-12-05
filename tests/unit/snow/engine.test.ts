@@ -676,6 +676,16 @@ test('forecastEach gives what forecast gives and allocates one fields object', (
   expect(want[4].freshMm[0]).toBe(0);
   // forecast hands out its own arrays: no two times share one.
   expect(want[0].depthMm).not.toBe(want[1].depthMm);
+  // A caller that transfers the arrays it is handed (as a worker posting them does) gets full fields every time.
+  const sent: SnowFields[] = [];
+  e.forecastEach(f, times, (fields) => {
+    const keys = ['depthMm', 'pisteDepthMm', 'sweMm', 'pisteSweMm', 'freshMm'] as const;
+    const moved = structuredClone(fields, { transfer: keys.map((key) => fields[key].buffer) });
+    for (const key of keys) expect(fields[key].length, key).toBe(0);                  // detached here
+    sent.push(moved);
+  });
+  expect(sent.length).toBe(want.length);
+  sent.forEach((x, k) => expectSameFields(x, want[k]));
   // The same checks as forecast, before any call.
   let calls = 0;
   expect(() => e.forecastEach(f, [CU + DAY, CU], () => calls++)).toThrow(RangeError);

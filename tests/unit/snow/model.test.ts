@@ -278,10 +278,12 @@ test('no snowmaking in October, in March or when it is warm', () => {
 
 test('snow guns stay off by day and while it snows', () => {
   // A wet-bulb of −8 °C all day (saturated air: the wet-bulb is the air temperature); snow in some hours of the night
-  // and of the day, a trace in one. Machine snow only where the sun stood below −3° at mid-hour and less than 0.1 mm fell.
+  // and of the day, a trace in one. Machine snow only where the sun stood below P.snowmakingMaxSunDeg at mid-hour and
+  // less than P.snowmakingMaxPrecipMm fell.
   const g = grid([{ elev: 1500, piste: 1, snowmaking: 1 }]);
   const t0 = at('2026-12-10T00:00:00Z');
-  const precip = (k: number) => (k === 2 || k === 3 || k === 11 ? 0.5 : k === 4 || k === 20 ? 0.05 : 0);
+  const most = P.snowmakingMaxPrecipMm;
+  const precip = (k: number) => (k === 2 || k === 3 || k === 11 ? 5 * most : k === 4 || k === 20 ? most / 2 : 0);
   const f = forcing(t0, 24, (k) => ({ ...flat(-8), rhV: 1, rhS: 1, precipV: precip(k) }));
   const s = newState(g, t0);
   const seen = { night: 0, day: 0, twilight: 0, snowing: 0, trace: 0 };
@@ -300,8 +302,6 @@ test('snow guns stay off by day and while it snows', () => {
   }
   // Every case came up: guns running at night (also in a trace of snow), off by day, in twilight and while it snows.
   for (const [key, count] of Object.entries(seen)) expect(count, key).toBeGreaterThan(0);
-  expect(P.snowmakingMaxSunDeg).toBe(-3);
-  expect(P.snowmakingMaxPrecipMm).toBe(0.1);
 });
 
 test('machine snow covers only the piste share that has snow guns', () => {

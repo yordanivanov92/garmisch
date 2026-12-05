@@ -213,6 +213,16 @@ export const P = Object.freeze({
   /** Density (kg/m³) of the snow the correction adds. Plan, Task 4. */
   correctAddRho: 250,
   /**
+   * Clear-sky direct light over a day on bare ground, over flat open ground's at its height, from which the ground takes
+   * none of the snow a correction adds beyond the station's measured new snow; from a ratio of 1 down it takes all of
+   * it, smoothly between (calibrate.ts exposureShare). Stage 3B, Task 1, fix round 1.
+   */
+  correctSunnyLimit: 1.12,
+  /** A daily station's previous reading counts for its rise in depth (its measured new snow) up to this age (h). Stage 3B, Task 1, fix round 1. */
+  correctRiseGapDailyH: 30,
+  /** The same for an hourly station. Stage 3B, Task 1, fix round 1. */
+  correctRiseGapHourlyH: 3,
+  /**
    * Height (m) over which the correction fades to none beyond the lowest and the highest station that gives one (the
    * plan held it there; held, daily corrections multiply at heights no station anchors). Task 4.
    */
