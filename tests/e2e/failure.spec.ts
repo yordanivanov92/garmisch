@@ -66,3 +66,23 @@ test('a frame that throws shows a message instead of hanging', async ({ page }) 
   const outcome = await page.evaluate(() => window.__garmisch.ready.then(() => 'resolved', (e: Error) => e.message));
   expect(outcome).toBe('draw failed');
 });
+
+test('in the live loop, a frame that throws stops the loop: the error is reported once, not every frame', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.addInitScript(() => {
+    const w = window as unknown as { draws: number };
+    w.draws = 0;
+    WebGL2RenderingContext.prototype.drawElements = () => { w.draws++; throw new Error('draw failed'); };
+  });
+  await page.goto('/');
+  await expect(page.locator('#error')).toHaveText('The 3D map could not start.');
+  await expect(page.locator('#loading')).toBeHidden();
+  const draws = () => page.evaluate(() => (window as unknown as { draws: number }).draws);
+  const first = await draws();
+  expect(first).toBeGreaterThan(0);
+  await page.waitForTimeout(1000);
+  expect(await draws()).toBe(first);
+  expect(errors).toHaveLength(1);
+});

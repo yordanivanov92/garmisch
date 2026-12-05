@@ -145,7 +145,10 @@ export class App {
     this.invalidate();
   }
 
-  /** Renders exactly one frame and resolves after it; rejects if the frame throws. */
+  /**
+   * Renders a frame and resolves once it is drawn complete, after any tile work it needed (spread
+   * over several animation frames); rejects if a frame throws.
+   */
   frame(): Promise<void> {
     return new Promise((resolve, reject) => {
       this.waiters.push({ resolve, reject });
@@ -197,29 +200,32 @@ export class App {
     this.lastFrameMs = nowMs;
     this.frameTimes.push(nowMs);
     while (this.frameTimes[0] <= nowMs - 1000) this.frameTimes.shift();
-    let failed = false;
-    let failure: unknown;
+    let settled = true;
     try {
       for (const cb of this.frameCallbacks) cb(dt);
-      this.render();
+      settled = this.render(dt);
     } catch (e) {
-      failed = true;
-      failure = e;
-    } finally {
-      if (!this.still) this.schedule();
+      // The loop stops here: a frame that failed would most likely fail again, every frame.
+      // Whoever waits for this frame learns how it went; with nobody waiting, the failure is
+      // rethrown so it still reaches the console.
+      const waiters = this.waiters.splice(0);
+      for (const w of waiters) w.reject(e);
+      if (waiters.length === 0) throw e;
+      return;
     }
-    // Whoever waits for this frame learns how it went; with nobody waiting, a failure is rethrown
-    // so it still reaches the console.
-    const waiters = this.waiters.splice(0);
-    for (const w of waiters) {
-      if (failed) w.reject(failure);
-      else w.resolve();
-    }
-    if (failed && waiters.length === 0) throw failure;
+    if (!this.still || !settled) this.schedule();
+    // A frame counts as done once the scene is complete: while tile work is pending, waiters wait.
+    if (!settled) return;
+    for (const w of this.waiters.splice(0)) w.resolve();
   }
 
-  private render(): void {
-    if (this.contextLost) return;
+  /**
+   * Draws a frame dt seconds after the previous one; returns false while the scene still has tile
+   * work pending (see ForestView). In still mode such a frame is not drawn, only stepped: the
+   * picture is drawn once it is complete, and shows its final state (no fade in progress).
+   */
+  private render(dt: number): boolean {
+    if (this.contextLost) return true;
     const hf = this.hf;
     const { target, domeRadius } = placeCamera(this.view, this.state, hf);
     const date = this.time ?? new Date();
@@ -232,11 +238,14 @@ export class App {
     // Trees get what the frame budget leaves after the terrain, up to the quality's tree cap.
     const budget = QUALITY[this.quality].budget.triangles;
     const metresPerPixel = (2 * Math.tan((FOV_DEG * Math.PI) / 360) * this.state.distance) / this.renderer.domElement.height;
-    this.forest.update(target, metresPerPixel, (k) => this.terrain.lodOf(k),
-      treesWithin(budget * (1 - OTHER_TRIANGLES_SHARE), ground.triangles + ground.shadowTriangles));
+    const trees = this.forest.update(target, metresPerPixel, (k) => this.terrain.lodOf(k),
+      treesWithin(budget * (1 - OTHER_TRIANGLES_SHARE), ground.triangles + ground.shadowTriangles),
+      this.still ? Infinity : dt);
+    if (this.still && trees.pending) return false;
 
     this.renderer.info.reset();
     this.renderer.render(this.scene, this.view);
+    return !trees.pending;
   }
 }
 
