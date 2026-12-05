@@ -6,7 +6,8 @@ import {
 } from '../../src/data/formats';
 import {
   DIFFICULTY_CODE, EDGE_BAND_M, KIND_CODE, MASK_CODE_GLSL, PAINT_COLOURS, PAINT_FLAG, PAINT_FRAGMENT, PAINT_G, decodeMaskCodes,
-  decodeSdf, halfWidthCode, maskBlend, paintInfo, thresholdLikeShader,
+  FILL_FULL_PX, FILL_NONE_PX, FREERIDE_MAX_SEGMENTS, decodeSdf, freerideDashLines, halfWidthCode, infraKindAt, maskBlend, paintInfo, pixelPull,
+  pisteAmount, thresholdLikeShader,
 } from '../../src/terrain/paint';
 import { BORN_MISSING, maskSlotsFor } from '../../src/terrain/terrainRenderer';
 import { BORN_SETTLED, FADE_SECONDS, type NodeSel, type TileRef } from '../../src/terrain/cdlod';
@@ -111,6 +112,107 @@ test('edges stand out from snow', () => {
     expect(contrast(colour, PAINT_COLOURS.groomed), difficulty).toBeGreaterThanOrEqual(difficulty === 'freeride' ? 2 : 3);
   }
   expect(EDGE_BAND_M).toBe(1.6);
+});
+
+describe('a piste\'s difficulty colour', () => {
+  // Half widths of real pistes (15 to 35 m wide), every mask pixel size, screen pixels from 5 cm to 40 m.
+  const halves = [7, 10, 17];
+  const pixels = [0.05, 0.2, 0.6, 1.5, 3, 5, 8, 12, 20, 40];
+  const levels = Array.from({ length: MASK_LEVELS }, (_, level) => levelSpacing(level));   // mask pixels: 20, 10, 5 m
+
+  test('over the ribbon\'s middle, where d dips between mask pixels, it is one even value: no beads, no holes', () => {
+    for (const halfW of halves) for (const s of levels) for (const pxm of pixels) {
+      const fw = pxm;
+      // The middle: from half a pixel below the dips (halfW - s/2) to the ridge.
+      const lo = halfW - 0.5 * s - 0.5 * pxm + 0.5 * fw + 1e-6;
+      const values = [0, 0.25, 0.5, 0.75, 1].map((f) => pisteAmount(halfW, lo + f * (halfW - lo), fw, pxm, s));
+      for (const v of values) expect(v, `half ${halfW} m, pixel ${s} m, ${pxm} m a screen pixel`).toBeCloseTo(values[0], 6);
+    }
+  });
+
+  test('the fill is absent on a ribbon over FILL_NONE_PX pixels wide, and an even tint of the whole ribbon under FILL_FULL_PX', () => {
+    for (const halfW of halves) for (const s of levels) for (const pxm of pixels) {
+      const thr = thresholdLikeShader(KIND_CODE.piste, s);
+      const px = (2 * (halfW - thr)) / pxm;
+      const across = Array.from({ length: 21 }, (_, i) => thr + (i / 20) * (halfW - thr)).map((d) => pisteAmount(halfW, d, pxm, pxm, s));
+      const middle = pisteAmount(halfW, halfW, pxm, pxm, s);
+      if (px >= FILL_NONE_PX && halfW - 0.5 * s - 0.5 * pxm > thr + 2 * pxm) expect(middle, `${px} px`).toBe(0);
+      if (px <= FILL_FULL_PX) for (const v of across) expect(v, `${px} px`).toBeCloseTo(middle, 6);
+    }
+  });
+
+  test('each piste\'s amount comes from its own width, weighted; widths are never blended', () => {
+    expect(PAINT_FRAGMENT).toMatch(/float a = paintPisteAmount\(halfW, d, fw, pxm, s\);\s[^]*?L\.amount \+= w \* a;/);
+    expect(PAINT_FRAGMENT).not.toMatch(/L\.halfW/);
+  });
+
+  test('close up the band is soft and 1.6 m wide as drawn; far away a band of at least 1.25 pixels', () => {
+    const s = 5;
+    const thr = thresholdLikeShader(KIND_CODE.piste, s);
+    // Close up: 0 at the drawn edge, at most 0.8, gone 1.6 m inside it.
+    expect(pisteAmount(15, thr, 0.05, 0.05, s)).toBeCloseTo(0, 6);
+    expect(pisteAmount(15, thr + 0.8, 0.05, 0.05, s)).toBeCloseTo(0.8, 6);
+    expect(pisteAmount(15, thr + 1.6, 0.05, 0.05, s)).toBeCloseTo(0, 6);
+    // At 2 m a pixel: from the true edge, 2.5 m wide, solid.
+    expect(pisteAmount(15, 1, 2, 2, s)).toBeGreaterThan(0.6);
+    expect(pisteAmount(15, 4, 2, 2, s)).toBe(0);
+  });
+});
+
+describe('where two infrastructure kinds meet', () => {
+  const [A, B] = [KIND_CODE.railway, KIND_CODE.parking];
+  // A 4 x 4 block of pixels, row by row, from a function of the pixel's column and row (-1..2; the point lies in 0..1).
+  const block = (kind: (c: number, r: number) => number) =>
+    Array.from({ length: 16 }, (_, n) => kind((n % 4) - 1, Math.floor(n / 4) - 1));
+  test('the kind at a point between pixels follows the weights: a smooth line, not the pixel grid', () => {
+    // A straight boundary between two columns runs through the middle of the cell.
+    const columns = block((c) => (c <= 0 ? A : B));
+    for (const tz of [0, 0.3, 0.7, 1]) {
+      expect(infraKindAt(columns, [0.45, tz]).top).toBe(A);
+      expect(infraKindAt(columns, [0.55, tz]).top).toBe(B);
+      expect(infraKindAt(columns, [0.5, tz]).share).toBeCloseTo(0.5, 9);
+    }
+    // A staircase at 45 degrees (B where c > r): the line where the kinds meet is the straight line half a pixel off
+    // the diagonal, c - r = 1/2, between pixels as well as through them: it does not step along the pixel grid.
+    const stairs = block((c, r) => (c > r ? B : A));
+    for (const x of [0.3, 0.4, 0.5, 0.6, 0.7]) {
+      expect(infraKindAt(stairs, [x + 0.3, x - 0.3]).top).toBe(B);
+      expect(infraKindAt(stairs, [x + 0.2, x - 0.2]).top).toBe(A);
+      expect(infraKindAt(stairs, [x + 0.25, x - 0.25]).share).toBeCloseTo(0.5, 1);
+    }
+    // Pixels without a kind do not count; a kind alone has all of the share.
+    expect(infraKindAt(block(() => A).map((k, n) => (n === 10 ? 0 : k)), [0.9, 0.9])).toEqual({ top: A, second: A, share: 1 });
+  });
+  test('a railway much narrower than a coarse pixel keeps its line beside a road', () => {
+    const [rail, road] = [KIND_CODE.railway, KIND_CODE.road_minor];
+    // The railway on a diagonal of 20 m pixels, the road all round: the railway runs on unbroken along the diagonal.
+    const diagonal = block((c, r) => (c === r ? rail : road));
+    for (const x of [0, 0.25, 0.5, 0.75, 1]) expect(infraKindAt(diagonal, [x, x], 20).top).toBe(rail);
+    expect(pixelPull(rail, 20)).toBeGreaterThan(pixelPull(road, 20));
+    // At the finest level every kind counts as it is, so where kinds meet is where the weights say.
+    for (const k of [rail, road, KIND_CODE.road_major, KIND_CODE.parking]) expect(pixelPull(k, 5)).toBe(1);
+    expect(PAINT_FRAGMENT).toMatch(/if \(kind == kt\) \{ wT \+= pT \* w;/);
+  });
+  test('the shader decides the same way, blending only the two kinds\' colours where they meet', () => {
+    expect(PAINT_FRAGMENT).toMatch(/L\.infraBase = mix\(PAINT_INFRA\[ks\], PAINT_INFRA\[kt\], blend\)/);
+    expect(PAINT_FRAGMENT).toMatch(/vec2 sh = paintKindShare\(b, t, kt, ks, m\.w, dpx, dpy\)/);
+  });
+});
+
+describe('freeride dashes are measured along the edge', () => {
+  test('the length along each edge runs on round a bend, mitred: shorter inside, longer outside', () => {
+    const seg = { ...features.segments[0], difficulty: 'freeride' as const, area: false, widthM: 20.0,
+      line: [0, 0, 0, 100, 0, 0, 100, 0, 100] };   // east 100 m, then south 100 m: a turn towards +z, the left side as defined
+    const { count, data } = freerideDashLines({ ...features, segments: [seg] });
+    expect(count).toBe(2);
+    expect(Array.from(data.slice(0, 4))).toEqual([0, 0, 100, 0]);
+    const h = 10 - EDGE_BAND_M / 2;
+    // The inner (left) edge is 2h shorter round the corner than the outer one is longer; on the second segment u starts
+    // where its projection would put the corner's perpendicular: the edge's length to the corner, less (inside) or plus h.
+    expect(data[12]).toBeCloseTo(100 - 2 * h, 4);
+    expect(data[13]).toBeCloseTo(100 + 2 * h, 4);
+    expect(FREERIDE_MAX_SEGMENTS).toBeGreaterThanOrEqual(64);
+  });
 });
 
 describe('the shader reads masks as formats.ts says', () => {

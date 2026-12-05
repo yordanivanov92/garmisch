@@ -258,3 +258,92 @@ test.describe('paint at phone density, part 2', () => {
     });
   }
 });
+
+/**
+ * Fix round 2 (fix2-): the Classic preset; a zoom from 1 to 12 km over the Hausberg and Kreuzeck pistes (the Classic
+ * target, looking down more steeply) in eight steps; and the views of the round's other findings, each at phone density.
+ */
+const FIX2: Record<string, { tx: number; tz: number; distance: number; azimuthDeg: number; tiltDeg: number }> = {
+  'fix2-kreuzeck-450m': PAINT['paint-kreuzeck-450m'],
+  'fix2-kreuzeck-250m': { tx: -850, tz: 140, distance: 250, azimuthDeg: 180, tiltDeg: 50 },
+  'fix2-hausberg-450m': PAINT['paint-hausberg'],
+  'fix2-station-yard-300m': { tx: 1747, tz: -2012, distance: 300, azimuthDeg: 170, tiltDeg: 45 },
+  'fix2-road-parking-250m': { tx: 1850, tz: -2150, distance: 250, azimuthDeg: 170, tiltDeg: 45 },
+  'fix2-freeride-curve-250m': { tx: -9890, tz: 9440, distance: 250, azimuthDeg: 200, tiltDeg: 50 },
+  'fix2-freeride-curve-600m': { tx: -9890, tz: 9440, distance: 600, azimuthDeg: 200, tiltDeg: 50 },
+  'fix2-overview': { tx: 0, tz: 0, distance: 26000, azimuthDeg: 212, tiltDeg: 32 },
+  ...Object.fromEntries([150, 250, 400, 600].map((distance) =>
+    [`fix2-olympia-${distance}m`, { tx: 194, tz: 930, distance, azimuthDeg: 200, tiltDeg: 35 }])),
+  ...Object.fromEntries([6000, 9500, 12000, 14000, 18500].map((distance) =>
+    [`fix2-rail-${distance}m`, { tx: 2957, tz: -6652, distance, azimuthDeg: 270, tiltDeg: 30 }])),
+  ...Object.fromEntries([12000, 14000, 18500].map((distance) =>
+    [`fix2-loisach-${distance}m`, { tx: 2300, tz: -4200, distance, azimuthDeg: 200, tiltDeg: 30 }])),
+  // On the masks closed as drawn in both channels: the parallel tracks and the junctions east of Farchant, the thin car
+  // park north of it (dropped from the coarser levels), the Kreuzeck car parks, and the Farchant tracks at level 0.
+  ...Object.fromEntries([250, 400, 1500].map((distance) =>
+    [`fix2-nordic-parallel-${distance}m`, { ...NORDIC.parallel, distance, azimuthDeg: 200, tiltDeg: 45 }])),
+  ...Object.fromEntries((['junction-a', 'junction-b', 'junction-c'] as const).flatMap((n) => [250, 1500].map((distance) =>
+    [`fix2-nordic-${n}-${distance}m`, { ...NORDIC[n], distance, azimuthDeg: 200, tiltDeg: 45 }]))),
+  ...Object.fromEntries([300, 1500, 4000].map((distance) =>
+    [`fix2-thin-parking-${distance}m`, { tx: 3375, tz: -6680, distance, azimuthDeg: 180, tiltDeg: 45 }])),
+  'fix2-kreuzeck-parking-600m': { tx: -850, tz: 115, distance: 600, azimuthDeg: 180, tiltDeg: 45 },
+  // A gap between two pistes closed by the bake at the finest level (a pixel 8 m inside the union, 20 m from its own
+  // piste's middle): the edge bands along the closed edge.
+  'fix2-piste-gap-250m': { tx: 512, tz: 1957, distance: 250, azimuthDeg: 180, tiltDeg: 50 },
+  ...Object.fromEntries([14000, 20000].map((distance) =>
+    [`fix2-farchant-tracks-${distance}m`, { tx: 3600, tz: -7300, distance, azimuthDeg: 200, tiltDeg: 35 }])),
+};
+for (const name of ['paint-kreuzeck-450m', 'paint-town', 'paint-hausberg', 'paint-overview'] as const) {
+  test(`review screenshot fix2 ${name}`, async ({ page }, info) => {
+    await open(page, { still: '1', quality: 'medium', time: PAINT_TIMES.noon });
+    const v = PAINT[name];
+    const s = { tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG };
+    await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, s);
+    await page.screenshot({ path: `${dir}/fix2-${name}-noon-${info.project.name}.png` });
+  });
+}
+test('review screenshot fix2-classic at scale 1', async ({ page }, info) => {
+  await open(page, { still: '1', quality: 'medium', time: PAINT_TIMES.noon, view: 'classic' });
+  await page.screenshot({ path: `${dir}/fix2-classic-${info.project.name}.png` });
+});
+const ZOOM_M = [1000, 1430, 2030, 2900, 4140, 5900, 8410, 12000];
+for (const distance of ZOOM_M) {
+  test(`review screenshot fix2-classic-zoom-${distance}m at scale 1`, async ({ page }, info) => {
+    test.skip(info.project.name !== 'portrait', 'the phone held upright');
+    await open(page, { still: '1', quality: 'medium', time: PAINT_TIMES.noon, view: 'classic' });
+    await page.evaluate((d) => {
+      const c = window.__garmisch.getCamera();
+      window.__garmisch.setCamera({ ...c, distance: d, tilt: 35 * Math.PI / 180 });
+      return window.__garmisch.settle();
+    }, distance);
+    await page.screenshot({ path: `${dir}/fix2-classic-zoom-${distance}m-${info.project.name}.png` });
+  });
+}
+test.describe('paint at phone density, round 2', () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  test('review screenshot fix2-classic', async ({ page }, info) => {
+    await open(page, { still: '1', quality: 'medium', time: PAINT_TIMES.noon, view: 'classic' });
+    await page.screenshot({ path: `${dir}/fix2-classic-dsf2.625-${info.project.name}.png` });
+  });
+  for (const distance of ZOOM_M) {
+    test(`review screenshot fix2-classic-zoom-${distance}m`, async ({ page }, info) => {
+      test.skip(info.project.name !== 'portrait', 'the phone held upright');
+      await open(page, { still: '1', quality: 'medium', time: PAINT_TIMES.noon, view: 'classic' });
+      await page.evaluate((d) => {
+        const c = window.__garmisch.getCamera();
+        window.__garmisch.setCamera({ ...c, distance: d, tilt: 35 * Math.PI / 180 });
+        return window.__garmisch.settle();
+      }, distance);
+      await page.screenshot({ path: `${dir}/fix2-classic-zoom-${distance}m-dsf2.625-${info.project.name}.png` });
+    });
+  }
+  for (const [name, v] of Object.entries(FIX2)) {
+    test(`review screenshot ${name}`, async ({ page }, info) => {
+      test.skip(info.project.name !== 'portrait', 'the phone held upright');
+      await open(page, { still: '1', quality: 'medium', time: PAINT_TIMES.noon });
+      const s = { tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG };
+      await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, s);
+      await page.screenshot({ path: `${dir}/${name}-dsf2.625-${info.project.name}.png` });
+    });
+  }
+});

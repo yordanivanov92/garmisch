@@ -76,7 +76,8 @@ test('pistes are painted', async ({ page }) => {
     for (const side of [-1, 1]) edge.push([c[0] + side * (12.5 - 0.3) * across[0], c[1] + side * (12.5 - 0.3) * across[1]]);
   }
   for (const c of await coloursAt(page, centre, 1)) expect(luma(c)).toBeGreaterThan(215);
-  for (const c of await coloursAt(page, edge, 1)) expect(luma(c)).toBeLessThan(90);
+  // Close up the band is soft, at most 0.8 of the difficulty colour: dark, but not black.
+  for (const c of await coloursAt(page, edge, 1)) expect(luma(c)).toBeLessThan(130);
 
   // The Red Area, seen from the north: its north edge (z = 125), 0.3 m inside, clear of the Fixture Blue.
   await look(page, { tx: 1250, tz: 180, distance: 450, azimuth: 180 * DEG, tilt: 40 * DEG });

@@ -388,6 +388,9 @@ export interface PaintUniforms {
   uPaintInfo: { value: Texture };
   /** 1: fine detail drawn; 0 (quality low): not. */
   uPaintDetail: { value: number };
+  /** The freeride centrelines the dashes are measured along (paint.ts freerideDashLines), and how many segments. */
+  uFreeride: { value: Texture };
+  uFreerideCount: { value: number };
 }
 
 /**
