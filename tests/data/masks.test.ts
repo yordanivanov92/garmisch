@@ -1,20 +1,23 @@
 // The baked ground-paint masks (npm run bake:masks): public/data/terrain/{0,1,2}/*.mask.zl and the hasMask flags of
 // terrain/index.json against the contract in src/data/formats.ts, features.json, the extract and
-// tools/bake/reports/masks.json (or GARMISCH_DATA_DIR's). While the extract is provisional, the parts that need a
-// category whose query has no answer yet (lakes, rivers, parking) are skipped, and switch on once the real freeze lands.
+// tools/bake/reports/masks.json (or GARMISCH_DATA_DIR's). The extract is the real frozen one (lib/osm.ts extractChoice
+// refuses anything else), so lakes, rivers and parking are always checked.
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { describe, expect, test } from 'vitest';
 import {
-  INFRA_KINDS, MASK_LEVELS, MASK_SAMPLES, SDF_UNIT, SDF_ZERO, TILE_CELLS, levelSpacing, maskInfraKind, maskSnowId, paintThresholdM, tileKey,
+  INFRA_KINDS, MASK_LEVELS, MASK_SAMPLES, SDF_UNIT, SDF_ZERO, TILE_CELLS, levelSpacing, maskInfraKind, maskSnowId, paintThresholdM, tileKey, tileSize,
   type MapFeatures, type PaintKind, type TerrainIndex,
 } from '../../src/data/formats';
 import { selectInfrastructure, type InfraElement } from '../../tools/bake/features/paint';
 import { DATA_DIR, TERRAIN_REPORTS_DIR } from '../../tools/bake/lib/dataDir';
-import { extractChoice, linesOf, readExtract, ringsOf, type OsmElement, type OsmQueryName, type XZ } from '../../tools/bake/lib/osm';
-import { idReachM, polygonDistance, polylineDistance } from '../../tools/bake/lib/sdf';
+import { extractChoice, linesOf, osmId, readExtract, ringsOf, type OsmElement, type OsmQueryName, type XZ } from '../../tools/bake/lib/osm';
+import { idReachM, polygonDistance, polylineDistance, type PaintShape } from '../../tools/bake/lib/sdf';
+import { EASE_M, riverRibbons, type RiverPolygon } from '../../tools/bake/features/riverWidth';
+import { PARKING_PAINT_M2 } from '../../tools/bake/features/paint';
+import { paintShapes, riverWidthM } from '../../tools/bake/masks';
 import { LOGIC, insideMap } from '../../tools/bake/lib/world';
 
 const HALF_W = (LOGIC.W * LOGIC.mPerPx) / 2;
@@ -36,12 +39,8 @@ const index = (): TerrainIndex => readJson<TerrainIndex>(join(DATA_DIR, 'terrain
 let featuresCache: MapFeatures | null = null;
 const features = (): MapFeatures => (featuresCache ??= readJson<MapFeatures>(join(DATA_DIR, 'features.json'), 'bake:features'));
 
-/** Category -> the queries it is made from (as in features.test.ts). */
-const SOURCES: Record<string, OsmQueryName[]> = { water: ['water'], waterways: ['waterways'], parking: ['parking'], roads: ['roads'],
-  railways: ['railways'] };
 const CHOICE = extractChoice();
-const pending = (...categories: string[]): boolean => categories.some((c) => SOURCES[c].some((q) => CHOICE.missing.includes(q)));
-const elements = (q: OsmQueryName): OsmElement[] => (CHOICE.missing.includes(q) ? [] : readExtract(q, CHOICE.dir).elements);
+const elements = (q: OsmQueryName): OsmElement[] => readExtract(q, CHOICE.dir).elements;
 let infraCache: InfraElement[] | null = null;
 /** The infrastructure the masks bake paints (features/paint.ts selectInfrastructure on the extract). */
 const infrastructure = (): InfraElement[] => (infraCache ??= selectInfrastructure({ roads: elements('roads'), railways: elements('railways'),
@@ -363,10 +362,19 @@ describe('ground-paint masks', () => {
   });
 
   test('every fragment the drawing rule paints finds a code at its nearest pixel', () => {
+    const shapes = paintShapes(features(), infrastructure());
+    const shapesOf = (ch: number): PaintShape[] => shapes.filter((sh) => SNOW.includes(sh.kind) === (ch === 0));
+    /** A shape's own signed distance at p, positive inside (ribbons: half width minus the distance to the centreline). */
+    const ownSd = (sh: PaintShape, p: XZ): number => (sh.rings
+      ? polygonDistance(p, sh.rings[0], sh.rings.slice(1))
+      : sh.halfWidth! - Math.min(...sh.lines!.map((l) => polylineDistance(p, l))));
     // Per level, 4 x 4 points per core pixel of every mask: where the bilinear distance of a channel exceeds the
     // threshold of any kind of that channel present among the 4 pixels the bilinear reads (none present: the most
     // negative of the channel), the rule may paint there, and the nearest pixel (the one containing the point) must
-    // have a code of that channel.
+    // have a code of that channel. That bound mixes kinds: beside an area (threshold 0) a thin line's code in a
+    // neighbouring pixel (threshold down to -10 m at level 0) lends its threshold to a bilinear value the area raised.
+    // So a point found without a code is checked against the shapes themselves: it fails only if some shape of the
+    // channel has its own signed distance there above its kind's threshold (paint belongs there and would be missing).
     const paint = features().paint;
     const summary: string[] = [];
     const short: string[] = [];
@@ -403,9 +411,16 @@ describe('ground-paint masks', () => {
                   const present = [kindAt(i, j, ch), kindAt(i + 1, j, ch), kindAt(i, j + 1, ch), kindAt(i + 1, j + 1, ch)].filter((k) => k !== 'none');
                   const t = present.length ? Math.min(...present.map(threshold)) : minThreshold[ch];
                   if (!(val > t)) continue;
+                  if (!nearCoded) {
+                    const at = { x: -HALF_W + tx * tileSize(level) + (c + (a + 0.5) / 4) * s, z: -HALF_H + tz * tileSize(level) + (r + (b + 0.5) / 4) * s };
+                    const owed = shapesOf(ch).find((sh) => ownSd(sh, at) > threshold(sh.kind));
+                    if (!owed) continue;   // no shape paints here: the bound above was too wide, nothing is missing
+                    if (short.length < 20) {
+                      short.push(`level ${level} ${tx}_${tz} (${c}, ${r}) ${ch ? 'infrastructure' : 'snow'} sdf ${val.toFixed(2)} > ${t}; ${owed.kind} ${owed.id} reaches it`);
+                    }
+                  }
                   tally[ch].painted++;
                   if (nearCoded) tally[ch].coded++;
-                  else if (short.length < 20) short.push(`level ${level} ${tx}_${tz} (${c}, ${r}) ${ch ? 'infrastructure' : 'snow'} sdf ${val.toFixed(2)} > ${t}`);
                 }
               }
             }
@@ -420,7 +435,7 @@ describe('ground-paint masks', () => {
     expect(short, summary.join('; ')).toEqual([]);
   });
 
-  test.skipIf(pending('water', 'waterways'))('rivers are painted', () => {
+  test('rivers are painted', () => {
     let good = 0;
     let all = 0;
     for (const { kind, element, polygon } of infrastructure()) {
@@ -434,7 +449,7 @@ describe('ground-paint masks', () => {
     expect(good / all).toBeGreaterThanOrEqual(0.95);
   });
 
-  test.skipIf(pending('parking'))('parking is painted', () => {
+  test('parking is painted', () => {
     let painted = 0;
     let area = 0;
     for (const { kind, element } of infrastructure()) {
@@ -449,10 +464,11 @@ describe('ground-paint masks', () => {
     expect(Math.abs((painted * L2.s * L2.s) / area - 1)).toBeLessThanOrEqual(0.1);
   });
 
-  test.skipIf(pending('water'))('Eibsee is ice', () => {
+  test('Eibsee is ice', () => {
     const eibsee = elements('water').filter((e) => e.tags.name === 'Eibsee' && ringsOf(e).outer.length > 0);
     expect(eibsee.length).toBe(1);
-    expect(infrastructure().find((p) => p.element === eibsee[0])?.kind).toBe('lake');
+    // By id: infrastructure() selects from its own read of the extract, so the element objects differ.
+    expect(infrastructure().find((p) => osmId(p.element) === osmId(eibsee[0]))?.kind).toBe('lake');
     const { outer, inner } = ringsOf(eibsee[0]);
     const area = outer.reduce((s, r) => s + ringArea(r), 0) - inner.reduce((s, r) => s + ringArea(r), 0);
     // Painted: pixels inside infrastructure paint whose kind is lake (a track across the ice keeps its own channel).
@@ -466,6 +482,303 @@ describe('ground-paint masks', () => {
       }
     }
     expect(Math.abs((painted * L2.s * L2.s) / area - 1), `painted ${painted * 25} m² of ${area.toFixed(0)} m²`).toBeLessThanOrEqual(0.05);
+  });
+
+  // ---- river width (features/riverWidth.ts): measured on level 2 across the line, every 20 m.
+  /** Neighbouring samples may differ by at most this (the ruled continuity bound). */
+  const RIVER_STEP_M = 3;
+  const riverPolygons = (): RiverPolygon[] => infrastructure().filter((e) => e.kind === 'river' && e.polygon)
+    .map((e) => ({ ...ringsOf(e.element), rivers: e.rivers }));
+  const inRiverPolygon = (q: XZ, polys: RiverPolygon[]) => polys.some((g) => insideRings(q, g.outer) && !(g.inner.length && insideRings(q, g.inner)));
+  const lineAt = (line: XZ[]) => {
+    const cum = [0];
+    for (let i = 1; i < line.length; i++) cum.push(cum[i - 1] + Math.hypot(line[i].x - line[i - 1].x, line[i].z - line[i - 1].z));
+    const at = (d: number): XZ => {
+      const c = Math.max(0, Math.min(cum.at(-1)!, d));
+      let i = 1;
+      while (i < line.length - 1 && cum[i] < c) i++;
+      const t = (c - cum[i - 1]) / (cum[i] - cum[i - 1] || 1);
+      return { x: line[i - 1].x + t * (line[i].x - line[i - 1].x), z: line[i - 1].z + t * (line[i].z - line[i - 1].z) };
+    };
+    return { at, length: cum.at(-1)! };
+  };
+  /**
+   * The painted river width across the line at distance s along it: walk both ways along the normal while the
+   * infrastructure distance is positive. Null when the walk meets another painted kind (a bridge, a road on the bank),
+   * or, with `alone`, another river shape: a river polygon (`alone.polys`, e.g. where a tributary meets its main river
+   * at an angle) or another river line (`alone.lines`, within its half width and a pixel).
+   */
+  const riverWidthAcross = (line: XZ[], s: number, alone?: { polys: RiverPolygon[]; lines: { line: XZ[]; half: number }[] }): number | null => {
+    const { at } = lineAt(line);
+    const p = at(s);
+    const a = at(s - 5), b = at(s + 5);
+    const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+    const n = { x: -(b.z - a.z) / len, z: (b.x - a.x) / len };
+    const near = alone?.lines.filter((o) => o.line.some((q) => Math.abs(q.x - p.x) < 400 && Math.abs(q.z - p.z) < 400)) ?? [];
+    let width = 0;
+    for (const sign of [1, -1]) {
+      for (let k = sign === 1 ? 0 : 0.25; k < 300; k += 0.25) {
+        const q = { x: p.x + sign * k * n.x, z: p.z + sign * k * n.z };
+        if (L2.sdf(q.x, q.z, 3) <= 0) break;
+        const kind = L2.at(q.x, q.z)[1];
+        if (kind !== 0 && kind !== code('river')) return null;
+        if (alone && (inRiverPolygon(q, alone.polys) || near.some((o) => polylineDistance(q, o.line) < o.half + L2.s))) return null;
+        width += 0.25;
+      }
+    }
+    return width;
+  };
+  const steps = (widths: (number | null)[]): { worst: number; at: number; skipped: number } => {
+    let worst = 0, at = -1;
+    for (let i = 1; i < widths.length; i++) {
+      const [u, v] = [widths[i - 1], widths[i]];
+      if (u === null || v === null) continue;
+      if (Math.abs(u - v) > worst) { worst = Math.abs(u - v); at = i; }
+    }
+    return { worst, at, skipped: widths.filter((w) => w === null).length };
+  };
+
+  /** The length of the cut through p along n that lies inside the river polygons (0 when p is outside them). */
+  const polygonCut = (p: XZ, n: XZ, polys: RiverPolygon[]): number => {
+    if (!inRiverPolygon(p, polys)) return 0;
+    let cut = 0;
+    for (const sign of [1, -1]) {
+      for (let k = sign === 1 ? 0 : 0.25; k < 300 && inRiverPolygon({ x: p.x + sign * k * n.x, z: p.z + sign * k * n.z }, polys); k += 0.25) cut += 0.25;
+    }
+    return cut;
+  };
+  const normalAt = (line: XZ[], s: number): XZ => {
+    const { at } = lineAt(line);
+    const a = at(s - 5), b = at(s + 5);
+    const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+    return { x: -(b.z - a.z) / len, z: (b.x - a.x) / len };
+  };
+  /** Painted-width resolution: the bilinear distance on 5 m pixels reads a plain 14 m ribbon as 13.75 to 14.25 m. */
+  const WIDTH_RESOLUTION_M = 0.5;
+
+  test('river width is continuous where a river line meets a riverbank polygon', () => {
+    // Every junction, from 100 m inside the polygon to 100 m past the easing (or the piece's other end), every 20 m,
+    // painted widths across the line. Asserted: never below the line's own width, no gap, and neighbouring samples
+    // within 3 m. A bigger step is excused only when the exact drawn width (the run through the line point of the
+    // polygons, the line's ribbon and its eased ribbon, computed from the geometry) steps by more than 3 m too and a
+    // polygon's outline is wider than the ribbon at one of the two samples: then the mapped outline changes there.
+    // The painted width is checked against that exact width at every sample.
+    const polys = riverPolygons();
+    const lines = infrastructure().filter((e) => e.kind === 'river' && !e.polygon)
+      .flatMap((e) => linesOf(e.element).map((line) => ({ id: osmId(e.element), line, half: riverWidthM(e.element.tags) / 2 })));
+    const report: string[] = [];
+    let ends = 0, skipped = 0, sampled = 0, tributaries = 0, polygonLed = 0, worstMismatch = 0;
+    const excused: string[] = [];
+    for (const { kind, element, polygon } of infrastructure()) {
+      if (kind !== 'river' || polygon) continue;
+      const own = riverWidthM(element.tags);
+      for (const line of linesOf(element)) {
+        const others = lines.filter((o) => o.id !== osmId(element));
+        const { length, at } = lineAt(line);
+        const pieces = riverRibbons(line, polys, own, EASE_M, riverWidthM({}), element.tags.name);
+        /** The eased ribbon at s, across the line: its width and its centre's offset along the normal (0 inside). */
+        const easedAt = (q: number): { width: number; offset: number } => {
+          for (const p of pieces) {
+            if (q < p.s[0] || q > p.s.at(-1)! || p.s.length < 2) continue;
+            const i = Math.min(p.s.length - 2, Math.max(0, p.s.findIndex((x) => x >= q) - 1));
+            const t = (q - p.s[i]) / (p.s[i + 1] - p.s[i] || 1);
+            const c = { x: p.centre[i].x + t * (p.centre[i + 1].x - p.centre[i].x), z: p.centre[i].z + t * (p.centre[i + 1].z - p.centre[i].z) };
+            const n = normalAt(line, q), o = at(q);
+            return { width: 2 * (p.halfWidth[i] + t * (p.halfWidth[i + 1] - p.halfWidth[i])), offset: (c.x - o.x) * n.x + (c.z - o.z) * n.z };
+          }
+          return { width: 0, offset: 0 };
+        };
+        const ribbonAt = (q: number): number => Math.max(own, easedAt(q).width);
+        /** The exact width of the river drawn across the line at s: the run through the line point of the polygons, the
+         *  line's own ribbon and its eased ribbon. */
+        const unionAt = (q: number): number => {
+          const p = at(q), n = normalAt(line, q), e2 = easedAt(q);
+          const inside = (k: number) => Math.abs(k) <= own / 2 || Math.abs(k - e2.offset) <= e2.width / 2
+            || inRiverPolygon({ x: p.x + k * n.x, z: p.z + k * n.z }, polys);
+          let w = 0;
+          for (const sign of [1, -1]) for (let k = sign === 1 ? 0 : 0.25; k < 300 && inside(sign * k); k += 0.25) w += 0.25;
+          return w;
+        };
+        for (const piece of pieces) {
+          piece.atPolygon.forEach((touches, e) => {
+            if (!touches) return;
+            ends++;
+            const tributary = !piece.eased[e];
+            if (tributary) tributaries++;
+            const s0 = e === 0 ? piece.s[0] : piece.s.at(-1)!;
+            const out = e === 0 ? 1 : -1;
+            const span = Math.min(EASE_M + 100, piece.s.at(-1)! - piece.s[0]);
+            const rows: { d: number; w: number | null; ribbon: number; cut: number; union: number }[] = [];
+            for (let d = -100; d <= span; d += 20) {
+              const q = s0 + out * d;
+              if (q < 0 || q > length || !insideMap(at(q).x, at(q).z)) continue;
+              const inside = inRiverPolygon(at(q), polys);
+              // Outside, a cut that runs into a polygon or another river line is not this ribbon's width.
+              const w = riverWidthAcross(line, q, { polys: inside ? [] : polys, lines: others });
+              rows.push({ d, w, ribbon: ribbonAt(q), cut: polygonCut(at(q), normalAt(line, q), polys), union: unionAt(q) });
+            }
+            const led = (r: { ribbon: number; cut: number }) => (r.cut > r.ribbon ? 'polygon' : 'ribbon');
+            skipped += rows.filter((r) => r.w === null).length;
+            sampled += rows.length;
+            polygonLed += rows.filter((r) => led(r) === 'polygon').length;
+            report.push(`${osmId(element)} ${element.tags.name ?? '(unnamed)'}${tributary ? ' (tributary)' : ''} ${e ? 'end' : 'start'} at ${s0.toFixed(0)} m: `
+              + rows.map((r) => `${r.d}:${r.w === null ? '-' : r.w.toFixed(1)}${led(r) === 'polygon' ? 'P' : ''}`).join(' '));
+            for (const r of rows) {
+              if (r.w === null) continue;
+              if (r.w === 0) report.push(`  GAP at ${r.d} m`);
+              else if (r.w < own - WIDTH_RESOLUTION_M) report.push(`  NARROW ${r.w} m at ${r.d} m`);
+              if (tributary && r.d > 0 && Math.abs(r.w - own) > RIVER_STEP_M) report.push(`  TRIBUTARY ${r.w} m at ${r.d} m, not its own ${own} m`);
+            }
+            for (let i = 1; i < rows.length; i++) {
+              const [u, v] = [rows[i - 1], rows[i]];
+              if (u.w === null || v.w === null || Math.abs(u.w - v.w) <= RIVER_STEP_M) continue;
+              // Excused only when the exact drawn width (polygons and ribbons) steps as much and a polygon's outline is
+              // part of it at one of the two samples: the mapped outline changes there.
+              const outline = Math.abs(u.union - v.union) > RIVER_STEP_M && (u.union > u.ribbon || v.union > v.ribbon);
+              if (outline) excused.push(`${osmId(element)} ${u.d}..${v.d} m: painted ${u.w} -> ${v.w}, outline ${u.union} -> ${v.union}`);
+              else report.push(`  STEP ${Math.abs(u.w - v.w).toFixed(1)} m between ${u.d} and ${v.d} m`);
+            }
+            for (const r of rows) if (r.w !== null) worstMismatch = Math.max(worstMismatch, Math.abs(r.w - r.union));
+          });
+        }
+      }
+    }
+    console.log(`${ends} ends (${tributaries} tributaries), ${sampled} samples: ${polygonLed} polygon-led, ${skipped} beside another river shape or at a bridge; `
+      + `worst |painted - exact| ${worstMismatch} m; steps over ${RIVER_STEP_M} m excused as the mapped outline's: ${excused.length}\n${excused.join('\n')}\n${report.join('\n')}`);
+    expect(ends).toBeGreaterThanOrEqual(10);
+    expect(skipped / sampled).toBeLessThanOrEqual(0.25);
+    // The painted width is the exact drawn geometry's within half a pixel (measured 1 m), so the excuse above rests on
+    // the geometry the mask carries.
+    expect(worstMismatch).toBeLessThanOrEqual(L2.s / 2);
+    expect(report.filter((r) => r.startsWith('  ')), report.join('\n')).toEqual([]);
+  });
+
+  test('no painted river is interrupted', () => {
+    // Every waterway=river centre line on the map (painted lines and those dropped inside river polygons, but not the
+    // tunnels and culverts the bake drops on purpose): at every 10 m, level 2 draws there (bilinear infrastructure
+    // distance > 0) with river or lake paint, or with a road or railway drawn over it at a crossing (one kind per pixel:
+    // the crossing is on top, the water is not interrupted by a gap).
+    const verdicts = selectInfrastructure({ roads: [], railways: [], water: elements('water'), waterways: elements('waterways'), parking: [] }).verdicts.waterways;
+    const over = new Set([code('road_major'), code('road_minor'), code('railway')]);
+    const ok = new Set([code('river'), code('lake')]);
+    const bad: string[] = [];
+    let samples = 0, crossings = 0;
+    for (const e of elements('waterways')) {
+      const v = verdicts.get(osmId(e));
+      if (e.tags.waterway !== 'river' || (v !== true && v?.reason !== 'duplicate')) continue;
+      for (const q of along(linesOf(e).flat(), 10)) {
+        samples++;
+        const kind = L2.at(q.x, q.z)[1];
+        const drawn = L2.sdf(q.x, q.z, 3) > 0;
+        if (drawn && over.has(kind)) crossings++;
+        else if (!drawn || !ok.has(kind)) bad.push(`${osmId(e)} ${e.tags.name ?? ''} (${q.x.toFixed(0)}, ${q.z.toFixed(0)}) sdf ${L2.sdf(q.x, q.z, 3).toFixed(1)} kind ${kind}`);
+      }
+    }
+    console.log(`${samples} samples, ${crossings} under a road or railway, ${bad.length} interrupted`);
+    expect(samples).toBeGreaterThan(5000);
+    expect(bad.slice(0, 40), `${bad.length} interrupted`).toEqual([]);
+  });
+
+  test('the Lahnenwiesgraben keeps its own width in its last 400 m before the Loisach', () => {
+    const e = infrastructure().find((p) => p.kind === 'river' && !p.polygon && p.element.tags.name === 'Lahnenwiesgraben')!;
+    expect(e).toBeDefined();
+    const loisach = infrastructure().filter((p) => p.kind === 'river' && p.polygon && p.rivers?.includes('Loisach'));
+    expect(loisach.length).toBeGreaterThan(0);
+    const line = linesOf(e.element).flat();
+    const { length } = lineAt(line);
+    // Where it meets the Loisach polygon: the last ribbon piece's end.
+    const pieces = riverRibbons(line, riverPolygons(), riverWidthM(e.element.tags), EASE_M, riverWidthM({}), 'Lahnenwiesgraben');
+    const last = pieces.at(-1)!;
+    expect(last.atPolygon[1]).toBe(true);
+    expect(last.eased[1]).toBe(false);
+    const end = last.s.at(-1)!;
+    const own = riverWidthM(e.element.tags);
+    const polys = riverPolygons();
+    const widths: (number | null)[] = [];
+    for (let d = 20; d <= 400; d += 20) if (end - d >= 0 && end - d <= length) widths.push(riverWidthAcross(line, end - d, { polys, lines: [] }));
+    console.log(`Lahnenwiesgraben, last 400 m: ${widths.map((w) => (w === null ? '-' : w.toFixed(1))).join(' ')}`);
+    const ok = widths.filter((w): w is number => w !== null);
+    expect(ok.length).toBeGreaterThanOrEqual(15);
+    for (const w of ok) expect(Math.abs(w - own)).toBeLessThanOrEqual(RIVER_STEP_M);
+  });
+
+  test('the Loisach below Farchant: its riverbank polygon as mapped, never narrower than the centre line\'s 14 m', () => {
+    // From Farchant (z = -6391) to the map's north edge the Loisach is the riverbank multipolygon r574941, with its
+    // centre lines w157957174 and w157287573 inside it. The width follows the mapped outline (ruled to stay as mapped,
+    // follow-up 2), so steps between 20 m samples are measured for the report, not asserted; the centre lines are
+    // painted at their own width, so where the outline narrows the river does not.
+    const verdicts = selectInfrastructure({ roads: [], railways: [], water: elements('water'), waterways: elements('waterways'), parking: [] }).verdicts;
+    for (const id of ['w157957174', 'w157287573']) expect(verdicts.waterways.get(id)).toBe(true);
+    const r574941 = ringsOf(infrastructure().find((e) => osmId(e.element) === 'r574941')!.element);
+    const line = ['w157957174', 'w157287573'].flatMap((id) => linesOf(elements('waterways').find((e) => osmId(e) === id)!).flat());
+    const pts = along(line, 20).filter((q) => q.z <= -6391);
+    expect(pts.length).toBeGreaterThan(300);
+    expect(pts.filter((q) => !inRiverPolygon(q, [r574941])).length / pts.length).toBeLessThanOrEqual(0.02);
+    // The measurement for the report (painted width across the centre line, every 20 m).
+    const { length } = lineAt(line);
+    const widths: (number | null)[] = [];
+    for (let s = 0; s <= length; s += 20) if (lineAt(line).at(s).z <= -6391) widths.push(riverWidthAcross(line, s));
+    const st = steps(widths);
+    const ok = widths.filter((w): w is number => w !== null).sort((x, y) => x - y);
+    const big = widths.filter((w, i) => i > 0 && w !== null && widths[i - 1] !== null && Math.abs(w - widths[i - 1]!) > RIVER_STEP_M).length;
+    console.log(`below Farchant: ${widths.length} samples, ${st.skipped} at bridges; width ${ok[0]}..${ok.at(-1)} m, median ${ok[Math.floor(ok.length / 2)]} m; `
+      + `worst step ${st.worst} m; ${big} of ${widths.length - 1} neighbouring pairs differ by more than ${RIVER_STEP_M} m`);
+    expect(ok[0]).toBeGreaterThanOrEqual(riverWidthM({}) - WIDTH_RESOLUTION_M);
+  });
+
+  // ---- parking (features/paint.ts PARKING_PAINT_M2): small car parks are not painted.
+  test('no painted parking area is under 500 m², and one just over it is painted', () => {
+    const parking = infrastructure().filter((e) => e.kind === 'parking');
+    const areaOf = (e: OsmElement) => { const { outer, inner } = ringsOf(e); return outer.reduce((s, r) => s + ringArea(r), 0) - inner.reduce((s, r) => s + ringArea(r), 0); };
+    expect(parking.filter((e) => areaOf(e.element) < PARKING_PAINT_M2).map((e) => osmId(e.element))).toEqual([]);
+    // Connected parking pixels on level 2 (8 neighbours, as features/paint.ts footprintPieces), seeded from every
+    // painted parking polygon.
+    const seen = new Set<number>();
+    const isParking = (i: number, j: number) => { const [, kind, , infra] = L2.pixel(i, j); return infra >= SDF_ZERO && kind === code('parking'); };
+    const components: { area: number; ids: string[] }[] = [];
+    const owner = new Map<number, string>();
+    for (const e of parking) for (const [i, j] of pixelsInside(ringsOf(e.element).outer)) owner.set(j * L2.cols + i, osmId(e.element));
+    for (const e of parking) {
+      for (const [i0, j0] of pixelsInside(ringsOf(e.element).outer)) {
+        const key0 = j0 * L2.cols + i0;
+        if (seen.has(key0) || !isParking(i0, j0)) continue;
+        let n = 0;
+        const ids = new Set<string>();
+        const stack = [key0];
+        seen.add(key0);
+        while (stack.length) {
+          const key = stack.pop()!;
+          const i = key % L2.cols, j = Math.floor(key / L2.cols);
+          n++;
+          if (owner.has(key)) ids.add(owner.get(key)!);
+          for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+            const ni = i + di, nj = j + dj;
+            const nk = nj * L2.cols + ni;
+            if (ni < 0 || nj < 0 || ni >= L2.cols || nj >= L2.rows || seen.has(nk) || !isParking(ni, nj)) continue;
+            seen.add(nk);
+            stack.push(nk);
+          }
+        }
+        components.push({ area: n * L2.s * L2.s, ids: [...ids] });
+      }
+    }
+    const small = components.filter((c) => c.area < PARKING_PAINT_M2);
+    console.log(`parking: ${parking.length} painted polygons, ${components.length} components on level 2, ${small.length} under ${PARKING_PAINT_M2} m²: ${small.slice(0, 20).map((c) => `${c.ids.join('+')} ${c.area} m²`).join(', ')}`);
+    expect(small.map((c) => `${c.ids.join('+')} ${c.area} m²`)).toEqual([]);
+    // The painted polygon nearest 600 m² that level 2 covers is painted.
+    const near600 = parking.filter((e) => pixelsInside(ringsOf(e.element).outer).some(([i, j]) => L2.pixel(i, j)[3] !== 0 || L2.pixel(i, j)[2] !== 0))
+      .sort((a, b) => Math.abs(areaOf(a.element) - 600) - Math.abs(areaOf(b.element) - 600))[0];
+    const px = pixelsInside(ringsOf(near600.element).outer);
+    const painted = px.filter(([i, j]) => isParking(i, j)).length;
+    console.log(`near 600 m²: ${osmId(near600.element)} ${areaOf(near600.element).toFixed(0)} m², ${painted} of ${px.length} pixels painted parking`);
+    expect(painted).toBeGreaterThanOrEqual(Math.ceil(px.length / 2));
+    // Real car parks of 1,000 to 1,550 m² whose footprint has a pixel touching the rest only at a corner are painted.
+    for (const id of ['w250720630', 'w864951870', 'w268281426', 'w678827149']) {
+      const e = parking.find((p) => osmId(p.element) === id);
+      expect(e, `${id} painted`).toBeDefined();
+      const inside = pixelsInside(ringsOf(e!.element).outer);
+      expect(inside.filter(([i, j]) => isParking(i, j)).length, id).toBeGreaterThanOrEqual(Math.ceil(inside.length / 2));
+    }
   });
 
   test('coarse levels keep wide features', () => {
@@ -527,11 +840,11 @@ describe('ground-paint masks', () => {
     expect(bytes).toBeLessThanOrEqual(20_000_000);
   });
 
-  test('the report lists what is pending and the sha-256 of every mask', () => {
-    const r = readJson<{ extract: string; pending: string[]; sha256: Record<string, string>; levels: { level: number; masks: number; bytes: number }[] }>(
+  test('the report names the frozen extract and the sha-256 of every mask', () => {
+    const r = readJson<{ extract: string; sha256: Record<string, string>; levels: { level: number; masks: number; bytes: number }[] }>(
       join(TERRAIN_REPORTS_DIR, 'masks.json'), 'bake:masks');
-    expect(r.extract).toBe(CHOICE.kind);
-    expect(r.pending).toEqual(Object.keys(SOURCES).filter((c) => pending(c)).sort());
+    expect(r.extract).toBe('frozen');
+    expect(Object.keys(r).filter((k) => /pending|missing/i.test(k))).toEqual([]);
     const files = index().tiles.filter((t) => t[5] === 1).map(([level, tx, tz]) => `terrain/${level}/${tileKey(tx, tz)}.mask.zl`);
     expect(Object.keys(r.sha256).filter((k) => k.endsWith('.mask.zl')).sort()).toEqual([...files].sort());
     for (const f of files) expect(createHash('sha256').update(readFileSync(join(DATA_DIR, f))).digest('hex'), f).toBe(r.sha256[f]);

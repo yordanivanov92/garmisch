@@ -2,8 +2,8 @@
  * Bakes the ground-paint masks (npm run bake:masks): for every terrain tile of levels 0–2, MASK_SAMPLES² pixels of
  * [snow paint id and infrastructure kind code, signed distance to snow paint, signed distance to infrastructure paint]
  * (src/data/formats.ts), from public/data/features.json (pistes, nordic tracks, the paint table) and, for infrastructure,
- * the elements features/paint.ts selectInfrastructure picks from the extract (tools/bake/sources/osm/, or the
- * provisional one while that is incomplete).
+ * the elements features/paint.ts selectInfrastructure picks from the frozen extract (tools/bake/sources/osm/; lib/osm.ts
+ * extractChoice fails when it is missing or incomplete).
  *
  * Painted shapes: piste lines widthM wide, piste areas their outline; nordic tracks 4 m; road_major 9 m; road_minor
  * 6.5 m; railways 4 m; river lines 14 m; lakes, river polygons and parking their outline (lib/sdf.ts paints them).
@@ -24,7 +24,9 @@ import {
 } from '../../src/data/formats';
 import { DATA_DIR, TERRAIN_REPORTS_DIR } from './lib/dataDir';
 import { selectInfrastructure, type InfraElement } from './features/paint';
-import { extractChoice, linesOf, readExtract, ringsOf, type OsmQueryName } from './lib/osm';
+import { extractChoice, linesOf, readExtract, ringsOf, type OsmElement, type OsmQueryName } from './lib/osm';
+import { pointAt2 } from './features/common';
+import { EASE_M, riverRibbons, taperedCapsule, type RiverPolygon } from './features/riverWidth';
 import { MaskPainter, PAINT_ORDER, idReachM, type PaintShape, type Pt } from './lib/sdf';
 import { DETAIL_AREAS, LOGIC } from './lib/world';
 
@@ -38,12 +40,6 @@ const L2_PIXEL_M2 = levelSpacing(2) ** 2;
  *  paints the width the app's drawing threshold assumes. */
 export const PAINT_WIDTH_M: Partial<Record<PaintKind, number>> = Object.fromEntries((['nordic', 'road_major', 'road_minor', 'railway', 'river'] as const)
   .map((k) => [k, PAINT_MIN_WIDTH_M[k]]));
-/** Report categories whose geometry the masks need, and the queries they come from. */
-const SOURCES: Record<string, OsmQueryName[]> = { parking: ['parking'], railways: ['railways'], roads: ['roads'], water: ['water'],
-  waterways: ['waterways'] };
-/** Where each infrastructure kind's elements are: lakes and river polygons in water, river lines in waterways. */
-const KIND_QUERIES: Partial<Record<PaintKind, OsmQueryName[]>> = { road_major: ['roads'], road_minor: ['roads'], railway: ['railways'],
-  lake: ['water'], river: ['water', 'waterways'], parking: ['parking'] };
 
 const sha256 = (data: Buffer | Uint8Array): string => createHash('sha256').update(data).digest('hex');
 function log(msg: string): void {
@@ -85,17 +81,53 @@ export function paintShapes(features: MapFeatures, infra: InfraElement[]): Paint
     }
     throw new Error(`paint ${id}: kind ${p.kind} is not snow; the paint table holds snow entries only`);
   });
+  const riverPolygons: RiverPolygon[] = infra.filter((e) => e.kind === 'river' && e.polygon)
+    .map((e) => ({ ...ringsOf(e.element), rivers: e.rivers }));
   infra.forEach(({ kind, element, polygon }, k) => {
     const id = features.paint.length + k;
     if (kind === 'none' || kind === 'piste' || kind === 'nordic') throw new Error(`infrastructure ${k}: kind ${kind}`);
     if (polygon) {
       const { outer, inner } = ringsOf(element);
       shapes.push({ id, kind, rings: [...outer, ...inner] });
+    } else if (kind === 'river') {
+      shapes.push(...riverShapes(id, element, riverPolygons));
     } else {
       shapes.push({ id, kind, lines: linesOf(element), halfWidth: PAINT_WIDTH_M[kind]! / 2 });
     }
   });
   return shapes;
+}
+
+/**
+ * A river line's painted width: its `width` tag (metres) when it has one, but never under PAINT_MIN_WIDTH_M.river (the
+ * width the app's drawing threshold assumes); otherwise that width.
+ */
+export function riverWidthM(tags: Record<string, string>): number {
+  const tagged = Number.parseFloat((tags.width ?? '').replace(',', '.'));
+  return Math.max(PAINT_WIDTH_M.river!, Number.isFinite(tagged) ? tagged : 0);
+}
+
+/**
+ * The shapes of a river line (features/riverWidth.ts): the whole line at its own width, inside the river polygons too
+ * (where a polygon is narrower than the line's width it then never paints narrower), plus, outside the polygons, a
+ * tapered capsule per step where the ribbon eases to a polygon's cross-section (not where the line is a tributary of
+ * the polygon's river).
+ */
+function riverShapes(id: number, element: OsmElement, polys: RiverPolygon[]): PaintShape[] {
+  const own = riverWidthM(element.tags) / 2;
+  const out: PaintShape[] = [{ id, kind: 'river', lines: linesOf(element), halfWidth: own }];
+  for (const line of linesOf(element)) {
+    for (const piece of riverRibbons(line, polys, 2 * own, EASE_M, PAINT_WIDTH_M.river!, element.tags.name)) {
+      for (let i = 0; i + 1 < piece.centre.length; i++) {
+        if (!piece.eased.some(Boolean)) break;
+        const onLine = (k: number) => piece.halfWidth[k] === own && Math.hypot(piece.centre[k].x - pointAt2(line, piece.s[k]).x,
+          piece.centre[k].z - pointAt2(line, piece.s[k]).z) < 1e-9;
+        if (onLine(i) && onLine(i + 1)) continue;   // the line's own ribbon covers it
+        out.push({ id, kind: 'river', rings: [taperedCapsule(piece.centre[i], piece.halfWidth[i], piece.centre[i + 1], piece.halfWidth[i + 1])] });
+      }
+    }
+  }
+  return out;
 }
 
 /** Pixel (c, r) of a mask, c, r ∈ [−1, 256]: the byte offset. */
@@ -234,12 +266,12 @@ export function renderMasks(dataDir: string, features: MapFeatures, w: RenderWin
 export function bakeMasks(): void {
   const choice = extractChoice();
   const dir = relative(ROOT, choice.dir);
-  log(`extract: ${choice.kind} (${dir})${choice.missing.length ? `; missing: ${choice.missing.join(', ')}` : ''}`);
+  log(`extract: ${choice.kind} (${dir})`);
   const features = JSON.parse(readFileSync(join(DATA_DIR, 'features.json'), 'utf8')) as MapFeatures;
   const indexPath = join(DATA_DIR, 'terrain/index.json');
   const index = JSON.parse(readFileSync(indexPath, 'utf8')) as TerrainIndex;
 
-  const elements = (q: OsmQueryName) => (choice.missing.includes(q) ? [] : readExtract(q, choice.dir).elements);
+  const elements = (q: OsmQueryName) => readExtract(q, choice.dir).elements;
   const infra = selectInfrastructure({ roads: elements('roads'), railways: elements('railways'), water: elements('water'),
     waterways: elements('waterways'), parking: elements('parking') }).painted;
   const shapes = paintShapes(features, infra);
@@ -341,8 +373,6 @@ export function bakeMasks(): void {
   const pngBytes = PNG.sync.write(png);
   writeFileSync(join(TERRAIN_REPORTS_DIR, 'mask-classic.png'), pngBytes);
 
-  const pendingCategories = Object.keys(SOURCES).filter((c) => SOURCES[c].some((q) => choice.missing.includes(q))).sort();
-  const pendingKinds = (Object.keys(KIND_QUERIES) as PaintKind[]).filter((k) => KIND_QUERIES[k]!.some((q) => choice.missing.includes(q)));
   const r1 = (v: number) => Math.round(v * 10) / 10;
   const r2 = (v: number) => Math.round(v * 100) / 100;
   const kinds: Record<string, number> = {};
@@ -353,12 +383,6 @@ export function bakeMasks(): void {
     format: 'garmisch-masks-report-1',
     extract: choice.kind,
     dir,
-    missing: choice.missing,
-    pending: pendingCategories,
-    pendingKinds,
-    pendingNote: pendingKinds.length
-      ? `no geometry yet for ${pendingKinds.join(', ')} (queries ${[...new Set(pendingKinds.flatMap((k) => KIND_QUERIES[k]!))].filter((q) => choice.missing.includes(q)).join(', ')} unanswered); they are not painted`
-      : 'none',
     widthsM: { piste: 'widthM of each line segment; areas their outline', ...PAINT_WIDTH_M, lake: 'outline', parking: 'outline', riverPolygons: 'outline' },
     // How far outside a shape of each kind pixels carry its id, and where the app paints it (formats.ts), per level.
     idReachM: Object.fromEntries(PAINT_ORDER.map((k) => [k, [0, 1, 2].map((l) => r2(idReachM(k, levelSpacing(l))))])),
@@ -383,7 +407,7 @@ export function bakeMasks(): void {
     sha256: { 'terrain/index.json': sha256(Buffer.from(indexText)), ...Object.fromEntries(Object.entries(shaOut).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) },
   };
   writeFileSync(join(TERRAIN_REPORTS_DIR, 'masks.json'), `${JSON.stringify(report, null, 2)}\n`);
-  log(`done: ${report.totalBytes} bytes of masks; pending: ${pendingCategories.join(', ') || 'none'}`);
+  log(`done: ${report.totalBytes} bytes of masks`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
