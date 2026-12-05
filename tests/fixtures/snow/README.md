@@ -45,3 +45,15 @@ Each snow-depth file holds `recordedAt`, the request `url`, the station key, nam
 This overwrites the files it records with the season up to the day it runs (the tests' expected values, such as the
 valley's precipitation sum and the season check's numbers, are those of the recordings on 5 December 2026 and may need
 updating).
+
+## `start/`: the fixture map's snow start
+
+The frozen sources the fixture map's snow start is baked from (`tests/fixtures/makeFixtures.ts` runs the snow bake,
+`tools/bake/snow.ts`, on the fixture map with them; no network). The same files and manifest as the real freeze in
+`tools/bake/sources/snow/` (see its README for every file), cut from the freeze of 5 December 2026 (06:13 UTC) by
+
+    npx tsx tools/bake/snow.ts cut --from 2026-11-24T00:00:00Z --forecast-hours 48 --out tests/fixtures/snow/start
+
+that is, the weather rows from 24 November 2026 to 48 hours after each station's first forecast hour (trimmed to the
+fields the model reads), and the station files exactly as fetched. The fixture's snow starts from none on 24 November,
+before the season's first big snowfall (26/27 November); the bake lists that in its `provisional`.
