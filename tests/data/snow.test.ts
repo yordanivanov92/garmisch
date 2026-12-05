@@ -46,15 +46,15 @@ const VARIANTS: Variant[] = [
     w: FIXTURE.W / 4, h: FIXTURE.H / 4, cell: 4 * FIXTURE.mPerPx,
     peak: { x: fixturePeak.x, z: fixturePeak.z, ele: fixturePeak.ele! },
     // The fixture terrain spans 1048–1826 m: its top and bottom against each other.
-    // Its 128 × 128 cells take about 1.2 MB with snow on every cell. (At the real map's 20 MB for 512 × 640 cells they would
-    // be allowed 1 MB: the saved parts are about 70 bytes a cell, which puts the real bundle near or over 20 MB.)
+    // Its 128 × 128 cells take 1,180,533 bytes with snow on every cell (72 bytes a cell); 2 MiB leaves room.
     highM: 1600, lowM: 1200, maxBytes: 2 << 20, skip: null,
   },
   {
     name: 'real map', mapDir: realDir, sourcesDir: resolve(ROOT, 'tools/bake/sources/snow'),
     w: 512, h: 640, cell: 40,
     peak: { ...latLonToWorld(47.42111, 10.98528), ele: 2960.9 },   // Zugspitze
-    highM: 2000, lowM: 900, maxBytes: 30 << 20,   // until measured (3b ruling)
+    // 30 MB (3b ruling): the bundle measured 27,605,184 bytes, 84 bytes a cell (tools/bake/reports/snow.json).
+    highM: 2000, lowM: 900, maxBytes: 30_000_000,
     skip: existsSync(join(realDir, 'snow/start.json')) ? null
       : 'public/data/snow/start.json is not baked on this branch yet (needs the real map: npm run bake:snow)',
   },

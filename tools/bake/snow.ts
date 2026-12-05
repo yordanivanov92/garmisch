@@ -12,8 +12,9 @@
  *                                follows from the frozen data; nothing reads the clock.
  *
  * Options (bake): --map <dir> (default public/data), --sources <dir> (default tools/bake/sources/snow), --out <dir>
- * (default <map>/snow), --report <file> (default tools/bake/reports/snow.json when baking the default map; none
- * otherwise), --picture <file.png> (the start frame drawn white over a hillshade, pistes outlined; none by default).
+ * (default <map>/snow; named snow, and empty or holding an earlier bake's start.json), --report <file> (default
+ * tools/bake/reports/snow.json when baking the default map; none otherwise), --picture <file.png> (the start frame drawn
+ * white over a hillshade, pistes outlined; none by default).
  * Option (freeze): --sources <dir>.
  * A third command, `cut --from <iso> --forecast-hours <n> --sources <dir> --out <dir>`, cuts frozen sources to a
  * shorter window (the fixture's sources in tests/fixtures/snow/start were cut from a real freeze this way).
@@ -253,13 +254,17 @@ async function stationReadings(id: string, bytes: Uint8Array): Promise<Reading[]
 }
 
 /**
- * Throws unless the tool may clear `dir`: it does not exist, is empty, is named `snow`, or holds `ownFile`, the file
- * the tool itself writes there. So `--out public/data` or `--sources src` refuses instead of wiping what is there.
+ * Throws unless the tool may clear `dir`: it does not exist yet, is empty, or already holds `ownFile`, the index file
+ * the tool itself writes there (snow output: start.json; frozen sources: manifest.json). With `name`, `dir` must also be
+ * named so, whatever it holds: the snow output must be a directory named snow. So `--out public/data`, `--out src/snow`
+ * or `--sources src` refuses instead of wiping what is there.
  */
-export function checkClearable(dir: string, ownFile: string): void {
-  if (!existsSync(dir) || basename(dir) === 'snow' || existsSync(join(dir, ownFile))) return;
-  if (readdirSync(dir).length === 0) return;
-  throw new Error(`snow bake: refusing to clear ${dir}: it is not empty, not named "snow" and holds no ${ownFile}`);
+export function checkClearable(dir: string, ownFile: string, name: string | null = null): void {
+  if (name !== null && basename(dir) !== name) {
+    throw new Error(`snow bake: refusing to write ${dir}: the directory must be named "${name}"`);
+  }
+  if (!existsSync(dir) || readdirSync(dir).length === 0 || existsSync(join(dir, ownFile))) return;
+  throw new Error(`snow bake: refusing to clear ${dir}: it is not empty and holds no ${ownFile} of this tool`);
 }
 
 /** Writes `files` into `dir` (each through a .part file and a rename), removes other frozen files, then the manifest. */
@@ -551,7 +556,7 @@ export async function bakeSnow(mapDir: string, sourcesDir: string): Promise<Snow
 
 /** Replaces `outDir` with the bake's files (written beside it first, then swapped in); see checkClearable. */
 export function writeSnowDir(outDir: string, files: Record<string, Uint8Array>): void {
-  checkClearable(outDir, 'start.json');
+  checkClearable(outDir, 'start.json', 'snow');
   const tmp = `${outDir}.tmp-${process.pid}`;
   rmSync(tmp, { recursive: true, force: true });
   for (const [rel, bytes] of Object.entries(files)) {

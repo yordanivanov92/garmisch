@@ -102,26 +102,40 @@ afterAll(() => rmSync(SCRATCH, { recursive: true, force: true }));
 
 test('the tool clears only its own directories', () => {
   const files = { 'start.json': new TextEncoder().encode('{}\n') };
-  // A map directory: never cleared.
-  const map = join(SCRATCH, 'map');
-  mkdirSync(map, { recursive: true });
-  writeFileSync(join(map, 'map.json'), '{}');
-  expect(() => writeSnowDir(map, files)).toThrow(/refus/);
-  expect(() => cutSources(resolve(ROOT, FIXTURE_SNOW_SOURCES), map, '2026-12-04T00:00:00Z', 1)).toThrow(/refus/);
-  expect(readFileSync(join(map, 'map.json'), 'utf8')).toBe('{}');
-  // Missing, empty, named snow, or holding the tool's own file: cleared and written.
-  for (const dir of [join(SCRATCH, 'new'), join(SCRATCH, 'empty'), join(SCRATCH, 'x', 'snow'), join(SCRATCH, 'own')]) {
-    if (!dir.endsWith('new')) mkdirSync(dir, { recursive: true });
-    if (dir.endsWith('snow')) writeFileSync(join(dir, 'old.bin'), 'old');
-    if (dir.endsWith('own')) writeFileSync(join(dir, 'start.json'), 'old');
+  const fixtureSources = resolve(ROOT, FIXTURE_SNOW_SOURCES);
+  const make = (rel: string, contents: Record<string, string>) => {
+    const dir = join(SCRATCH, rel);
+    mkdirSync(dir, { recursive: true });
+    for (const [name, text] of Object.entries(contents)) writeFileSync(join(dir, name), text);
+    return dir;
+  };
+  const untouched = (dir: string, name: string, text: string) => expect(readFileSync(join(dir, name), 'utf8')).toBe(text);
+
+  // Snow output (--out): only a directory named snow, and only if it is empty or already holds the bake's start.json.
+  const map = make('map', { 'map.json': '{}' });                       // e.g. --out public/data
+  expect(() => writeSnowDir(map, files)).toThrow(/refus.*named "snow"/);
+  untouched(map, 'map.json', '{}');
+  const code = make('src/snow', { 'grid.ts': 'code' });                // e.g. --out src/snow: named snow, not the bake's
+  expect(() => writeSnowDir(code, files)).toThrow(/refus.*start\.json/);
+  untouched(code, 'grid.ts', 'code');
+  const own = make('own', { 'start.json': 'old' });                    // the bake's own file, but not named snow
+  expect(() => writeSnowDir(own, files)).toThrow(/refus.*named "snow"/);
+  untouched(own, 'start.json', 'old');
+  for (const dir of [join(SCRATCH, 'new', 'snow'), make('empty/snow', {}), make('baked/snow', { 'start.json': 'old', 'old.bin': 'old' })]) {
     writeSnowDir(dir, files);
     expect(readFileSync(join(dir, 'start.json'), 'utf8')).toBe('{}\n');
     expect(existsSync(join(dir, 'old.bin'))).toBe(false);
   }
-  // Sources: a directory holding a sources manifest may be replaced.
+
+  // Frozen sources (--sources of freeze, --to of cut): only if missing, empty or holding a sources manifest.
+  for (const dir of [map, code]) {
+    expect(() => cutSources(fixtureSources, dir, '2026-12-04T00:00:00Z', 1)).toThrow(/refus.*manifest\.json/);
+  }
+  untouched(code, 'grid.ts', 'code');
   const cut = join(SCRATCH, 'cut');
-  cutSources(resolve(ROOT, FIXTURE_SNOW_SOURCES), cut, '2026-12-04T00:00:00Z', 1);
+  cutSources(fixtureSources, cut, '2026-12-04T00:00:00Z', 1);
   writeFileSync(join(cut, 'stale.csv'), 'x');
-  cutSources(resolve(ROOT, FIXTURE_SNOW_SOURCES), cut, '2026-12-04T00:00:00Z', 1);
+  cutSources(fixtureSources, cut, '2026-12-04T00:00:00Z', 1);
   expect(existsSync(join(cut, 'stale.csv'))).toBe(false);
+  cutSources(fixtureSources, make('empty-cut', {}), '2026-12-04T00:00:00Z', 1);
 });
