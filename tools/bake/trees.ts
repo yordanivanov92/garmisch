@@ -1,0 +1,513 @@
+/**
+ * Bakes the forest (npm run bake:trees): public/data/landcover.zl (forest share and built-up share per 10 m cell) and
+ * public/data/trees/{index.json, tx_tz.bin} (every tree: position, trunk base, height, yaw), formats in
+ * src/data/formats.ts, plus tools/bake/reports/trees.json and forest-overview.png (or, with GARMISCH_DATA_DIR=<dir>,
+ * into <dir> and <dir>/../reports).
+ *
+ * Inputs: the forest answer of the OpenStreetMap extract (tools/bake/sources/osm/, or the provisional one while that
+ * is incomplete, through lib/osm.ts extractChoice; the report names which and its timestamp), the finest terrain,
+ * the level-2 masks, the buildings' far-LOD footprints and features.json (lift supports, stations).
+ *
+ * Suitability at a point, 0..1: forest × edge fade × clearing × treeline × slope.
+ * - forest: inside the union of the forest polygons (exact);
+ * - edge fade: 0 at the union's edge, full EDGE_START_M + EDGE_FADE_M inside, the ramp moved by ±3 m of 30 m value
+ *   noise, so the outermost trees scatter instead of lining up along the polygon;
+ * - clearings (0): a non-zero snow id or infrastructure kind in the level-2 mask pixel there; within SNOW_MARGIN_M of
+ *   painted snow or INFRA_MARGIN_M of painted infrastructure (bilinear distances); inside a building's far footprint
+ *   grown by FOOTPRINT_MARGIN_M; within LIFT_MARGIN_M of a lift's support polyline; within STATION_MARGIN_M of a station;
+ * - treeline: 1 up to 1550 m, 0 at 1800 m ± 60 m of 400 m value noise (seed 1); slope: 1 below 35°, 0 at 42°, measured
+ *   on the finest terrain over ±1 sample.
+ *
+ * Trees: one map-wide Poisson disc of radius POISSON_R_M, built chunk by chunk in row-major order with seed
+ * tx · 1000 + tz; each chunk's sampler is given the points its four earlier neighbours placed near the shared borders,
+ * so spacing holds and the pattern runs on across chunk borders. Each candidate (at its stored, quantised position)
+ * is kept with probability = suitability (a hash of its position), and dropped where the land cover cell's forest
+ * value is 0. Height (14 + 12u)(0.6 + 0.4 · treeline), at least 10 m (the format's floor), yaw uniform, trunk base on
+ * the finest terrain − 0.5 m. Each chunk's trees are written in placement.ts evenOrder with the chunk's seed (Fisher–Yates,
+ * then passes of growing density), so every prefix is an even thinning.
+ *
+ * Land cover per 10 m cell: forest = 255 × mean suitability over 4 × 4 sub-samples; built-up = 255 × far-footprint
+ * coverage (1 m sub-samples), then a 3 × 3 box blur. A pure function of its inputs: re-running gives byte-identical files.
+ */
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { deflateSync, inflateSync } from 'node:zlib';
+import { PNG } from 'pngjs';
+import {
+  CHUNK_SIZE, MASK_SAMPLES, SDF_UNIT, SDF_ZERO, levelSpacing, maskInfraKind, maskSnowId, tileKey, type BuildingIndex, type MapFeatures,
+  type TreeIndex,
+} from '../../src/data/formats';
+import { DATA_DIR, TERRAIN_REPORTS_DIR } from './lib/dataDir';
+import { extractChoice, readExtract, ringsOf, type ExtractChoice } from './lib/osm';
+import { FinestTerrain } from './lib/sampler';
+import { polygonDistance, polylineDistance } from './lib/sdf';
+import { LOGIC } from './lib/world';
+import {
+  EDGE_NOISE_SEED, EDGE_NOISE_WAVELENGTH_M, EVEN_ORDER_SHARES, ForestCover, TREELINE_NOISE_M, TREELINE_NOISE_SEED, TREELINE_NOISE_WAVELENGTH_M, edgeFactor,
+  evenOrder, hash01, poissonDisc, slopeFactor, treelineFactor, valueNoise, type ForestPolygon, type Pt,
+} from './trees/placement';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const HALF_W = (LOGIC.W * LOGIC.mPerPx) / 2;
+const HALF_H = (LOGIC.H * LOGIC.mPerPx) / 2;
+const COLS = (2 * HALF_W) / CHUNK_SIZE;   // 16
+const ROWS = (2 * HALF_H) / CHUNK_SIZE;   // 20
+const CELLS = CHUNK_SIZE / LOGIC.mPerPx;  // 128 land cover cells per chunk side
+
+export const POISSON_R_M = 7.5;
+/** A tree's crown radius, at most (what the app draws). */
+export const CROWN_RADIUS_M = 3;
+/**
+ * Trunks stay this far outside painted snow: level-2 snow is drawn up to −paintThresholdM outside the bilinear edge,
+ * 0.5 m for pistes and 1 m for loipen at 5 m pixels; a crown of CROWN_RADIUS_M then still stays off the paint.
+ */
+export const SNOW_MARGIN_M = CROWN_RADIUS_M + 1;
+export const INFRA_MARGIN_M = 2;
+export const FOOTPRINT_MARGIN_M = 3;
+export const LIFT_MARGIN_M = 12;
+export const STATION_MARGIN_M = 6;
+/** The forest cover of a chunk is computed this far beyond it (edge fade plus its noise, and more). */
+const WINDOW_MARGIN_M = 16;
+/** Base trunk height (m) and its random spread, before the treeline factor; the format's floor. */
+const HEIGHT_BASE_M = 14;
+const HEIGHT_SPREAD_M = 12;
+const HEIGHT_MIN_M = 10;
+/** Seeds of the positional hashes. */
+const KEEP_SEED = 11;
+const HEIGHT_SEED = 12;
+const YAW_SEED = 13;
+const Q = 50;   // tree position quantisation, steps per metre (formats.ts)
+
+const sha256 = (data: Buffer | Uint8Array | string): string => createHash('sha256').update(data).digest('hex');
+function log(msg: string): void {
+  const rss = process.memoryUsage().rss / 2 ** 20;
+  process.stdout.write(`[${(performance.now() / 1000).toFixed(1).padStart(6)} s, ${rss.toFixed(0).padStart(5)} MB] ${msg}\n`);
+}
+const chunkX0 = (tx: number): number => -HALF_W + tx * CHUNK_SIZE;
+const chunkZ0 = (tz: number): number => -HALF_H + tz * CHUNK_SIZE;
+
+// ------------------------------------------------------------------------------------------------ inputs
+
+interface Boxed { x0: number; z0: number; x1: number; z1: number }
+interface Footprint extends Boxed { ring: Pt[] }
+interface LiftLine extends Boxed { line: Pt[] }
+
+function boxOf(points: Pt[]): Boxed {
+  let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+  for (const p of points) {
+    x0 = Math.min(x0, p.x); z0 = Math.min(z0, p.z); x1 = Math.max(x1, p.x); z1 = Math.max(z1, p.z);
+  }
+  return { x0, z0, x1, z1 };
+}
+const overlaps = (a: Boxed, x0: number, z0: number, x1: number, z1: number, grow = 0): boolean =>
+  a.x1 + grow >= x0 && a.x0 - grow <= x1 && a.z1 + grow >= z0 && a.z0 - grow <= z1;
+
+/** The far-LOD footprint of every building: the top (part 1) vertices of its far LOD, in ring order. */
+export function readFootprints(dataDir = DATA_DIR): Footprint[] {
+  const index = JSON.parse(readFileSync(join(dataDir, 'buildings/index.json'), 'utf8')) as BuildingIndex;
+  const out: Footprint[] = [];
+  for (const c of index.chunks) {
+    const buf = readFileSync(join(dataDir, 'buildings', `${c.key}.bin`));
+    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    const count = dv.getUint16(6, true);
+    const [x0, z0] = [dv.getFloat32(8, true), dv.getFloat32(12, true)];
+    const [nv, ni, fv] = [20, 24, 28].map((o) => dv.getUint32(o, true));
+    const rings: Pt[][] = Array.from({ length: count }, () => []);
+    for (let v = 0, o = 36 + 12 * nv + 4 * ni; v < fv; v++, o += 12) {
+      if (dv.getUint8(o + 9) !== 1) continue;
+      rings[dv.getUint16(o + 10, true)].push({ x: x0 - 384 + dv.getUint16(o, true) / 32, z: z0 - 384 + dv.getUint16(o + 4, true) / 32 });
+    }
+    for (const ring of rings) if (ring.length >= 3) out.push({ ring, ...boxOf(ring) });
+  }
+  return out;
+}
+
+interface ForestElement extends Boxed { polygon: ForestPolygon }
+
+export interface TreeInputs {
+  choice: ExtractChoice;
+  forestTimestamp: string;
+  forest: ForestElement[];
+  terrain: FinestTerrain;
+  footprints: Footprint[];
+  lifts: LiftLine[];
+  stations: Pt[];
+}
+
+export function loadInputs(dataDir = DATA_DIR): TreeInputs {
+  const choice = extractChoice();
+  const { timestamp, elements } = readExtract('forest', choice.dir);
+  const forest: ForestElement[] = [];
+  for (const e of elements) {
+    const { outer, inner } = ringsOf(e);
+    if (outer.length === 0) continue;
+    forest.push({ polygon: { outer, inner }, ...boxOf(outer.flat()) });
+  }
+  const features = JSON.parse(readFileSync(join(dataDir, 'features.json'), 'utf8')) as MapFeatures;
+  const lifts = features.lifts.map((l) => {
+    const line = l.supports.map((s) => ({ x: s.x, z: s.z }));
+    return { line, ...boxOf(line) };
+  });
+  return { choice, forestTimestamp: timestamp, forest, terrain: FinestTerrain.load(dataDir), footprints: readFootprints(dataDir), lifts,
+    stations: features.stations.map((s) => ({ x: s.x, z: s.z })) };
+}
+
+// ------------------------------------------------------------------------------------------------ suitability
+
+export const ZERO_REASONS = ['notForest', 'edge', 'snow', 'infrastructure', 'building', 'lift', 'station', 'treeline', 'slope'] as const;
+export type ZeroReason = (typeof ZERO_REASONS)[number];
+
+/** Everything suitability needs around one chunk. */
+export class ChunkSite {
+  readonly x0: number;
+  readonly z0: number;
+  readonly cover: ForestCover;
+  private readonly mask: Uint8Array | null;
+  private readonly footprints: Footprint[];
+  private readonly lifts: LiftLine[];
+  private readonly stations: Pt[];
+  private readonly grid = new Map<number, Footprint[]>();
+  /** Set by `at`: the treeline factor, the ground height and why the suitability is 0 (null when it is not). */
+  treeline = 0;
+  ground = 0;
+  reason: ZeroReason | null = null;
+
+  constructor(private readonly inputs: TreeInputs, readonly tx: number, readonly tz: number, dataDir = DATA_DIR) {
+    this.x0 = chunkX0(tx);
+    this.z0 = chunkZ0(tz);
+    const m = WINDOW_MARGIN_M;
+    const [wx0, wz0, wx1, wz1] = [this.x0 - m, this.z0 - m, this.x0 + CHUNK_SIZE + m, this.z0 + CHUNK_SIZE + m];
+    this.cover = new ForestCover(inputs.forest.filter((f) => overlaps(f, wx0, wz0, wx1, wz1)).map((f) => f.polygon), wx0, wz0, CHUNK_SIZE + 2 * m);
+    const path = join(dataDir, 'terrain/2', `${tileKey(tx, tz)}.mask.zl`);
+    this.mask = existsSync(path) ? new Uint8Array(inflateSync(readFileSync(path))) : null;
+    this.footprints = inputs.footprints.filter((f) => overlaps(f, wx0, wz0, wx1, wz1, FOOTPRINT_MARGIN_M));
+    for (const f of this.footprints) {
+      for (let i = Math.floor((f.x0 - FOOTPRINT_MARGIN_M) / 32); i <= Math.floor((f.x1 + FOOTPRINT_MARGIN_M) / 32); i++) {
+        for (let j = Math.floor((f.z0 - FOOTPRINT_MARGIN_M) / 32); j <= Math.floor((f.z1 + FOOTPRINT_MARGIN_M) / 32); j++) {
+          const k = i * 100_000 + j;
+          const list = this.grid.get(k);
+          if (list) list.push(f); else this.grid.set(k, [f]);
+        }
+      }
+    }
+    this.lifts = inputs.lifts.filter((l) => overlaps(l, wx0, wz0, wx1, wz1, LIFT_MARGIN_M));
+    this.stations = inputs.stations.filter((s) => s.x > wx0 - STATION_MARGIN_M && s.x < wx1 + STATION_MARGIN_M && s.z > wz0 - STATION_MARGIN_M
+      && s.z < wz1 + STATION_MARGIN_M);
+  }
+
+  /** Why the level-2 mask clears (x, z), or null: a code in the pixel containing it, or paint within the margins. */
+  private maskClears(x: number, z: number): ZeroReason | null {
+    const m = this.mask;
+    if (!m) return null;
+    const s = levelSpacing(2);
+    const lx = (x - this.x0) / s;
+    const lz = (z - this.z0) / s;
+    const at = (c: number, r: number) => 4 * ((r + 1) * MASK_SAMPLES + c + 1);
+    const k = at(Math.min(255, Math.floor(lx)), Math.min(255, Math.floor(lz)));
+    if (maskSnowId(m[k], m[k + 1]) !== 0) return 'snow';
+    if (maskInfraKind(m[k + 1]) !== 0) return 'infrastructure';
+    const i = Math.floor(lx - 0.5);
+    const j = Math.floor(lz - 0.5);
+    const fu = lx - 0.5 - i;
+    const fv = lz - 0.5 - j;
+    const k00 = at(i, j), k10 = at(i + 1, j), k01 = at(i, j + 1), k11 = at(i + 1, j + 1);
+    const bil = (ch: number) => ((m[k00 + ch] * (1 - fu) + m[k10 + ch] * fu) * (1 - fv) + (m[k01 + ch] * (1 - fu) + m[k11 + ch] * fu) * fv
+      - SDF_ZERO) * SDF_UNIT;
+    if (bil(2) > -SNOW_MARGIN_M) return 'snow';
+    if (bil(3) > -INFRA_MARGIN_M) return 'infrastructure';
+    return null;
+  }
+
+  /** Suitability at (x, z), a point of this chunk; also sets treeline, ground and reason. */
+  at(x: number, z: number): number {
+    this.reason = null;
+    const d = this.cover.edgeDistance(x, z);
+    if (d <= 0) return this.zero('notForest');
+    const edge = edgeFactor(d, valueNoise(x, z, EDGE_NOISE_WAVELENGTH_M, EDGE_NOISE_SEED));
+    if (edge === 0) return this.zero('edge');
+    if (!this.cover.inside(x, z)) return this.zero('notForest');
+    const cleared = this.maskClears(x, z);
+    if (cleared) return this.zero(cleared);
+    const p = { x, z };
+    const near = this.grid.get(Math.floor(x / 32) * 100_000 + Math.floor(z / 32));
+    if (near) for (const f of near) if (polygonDistance(p, f.ring, []) > -FOOTPRINT_MARGIN_M) return this.zero('building');
+    for (const l of this.lifts) if (overlaps(l, x, z, x, z, LIFT_MARGIN_M) && polylineDistance(p, l.line) < LIFT_MARGIN_M) return this.zero('lift');
+    for (const s of this.stations) if (Math.hypot(s.x - x, s.z - z) < STATION_MARGIN_M) return this.zero('station');
+    const t = this.inputs.terrain;
+    this.ground = t.heightAt(x, z);
+    this.treeline = treelineFactor(this.ground, TREELINE_NOISE_M * valueNoise(x, z, TREELINE_NOISE_WAVELENGTH_M, TREELINE_NOISE_SEED));
+    if (this.treeline === 0) return this.zero('treeline');
+    const sp = levelSpacing(t.levelAt(x, z));
+    const dx = (t.heightAt(x + sp, z) - t.heightAt(x - sp, z)) / (2 * sp);
+    const dz = (t.heightAt(x, z + sp) - t.heightAt(x, z - sp)) / (2 * sp);
+    const slope = slopeFactor((Math.atan(Math.hypot(dx, dz)) * 180) / Math.PI);
+    if (slope === 0) return this.zero('slope');
+    return edge * this.treeline * slope;
+  }
+
+  private zero(reason: ZeroReason): number {
+    this.reason = reason;
+    return 0;
+  }
+
+  /** Built-up share of each land cover cell of the chunk, 0..1, from far footprints sampled every metre. */
+  builtUp(): Float64Array {
+    const hit = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE);
+    for (const f of this.footprints) {
+      const i0 = Math.max(0, Math.ceil(f.x0 - this.x0 - 0.5));
+      const i1 = Math.min(CHUNK_SIZE - 1, Math.floor(f.x1 - this.x0 - 0.5));
+      const j0 = Math.max(0, Math.ceil(f.z0 - this.z0 - 0.5));
+      const j1 = Math.min(CHUNK_SIZE - 1, Math.floor(f.z1 - this.z0 - 0.5));
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) if (!hit[j * CHUNK_SIZE + i] && polygonDistance({ x: this.x0 + i + 0.5, z: this.z0 + j + 0.5 }, f.ring, []) > 0) hit[j * CHUNK_SIZE + i] = 1;
+      }
+    }
+    const share = new Float64Array(CELLS * CELLS);
+    for (let j = 0; j < CHUNK_SIZE; j++) for (let i = 0; i < CHUNK_SIZE; i++) if (hit[j * CHUNK_SIZE + i]) share[Math.floor(j / 10) * CELLS + Math.floor(i / 10)] += 0.01;
+    return share;
+  }
+}
+
+let shared: { inputs: TreeInputs; sites: Map<string, ChunkSite> } | null = null;
+/** Suitability (0..1) at a world point, from the baked inputs in public/data (sites of the last few chunks kept). */
+export function suitability(x: number, z: number): number {
+  shared ??= { inputs: loadInputs(), sites: new Map() };
+  const tx = Math.min(COLS - 1, Math.max(0, Math.floor((x + HALF_W) / CHUNK_SIZE)));
+  const tz = Math.min(ROWS - 1, Math.max(0, Math.floor((z + HALF_H) / CHUNK_SIZE)));
+  const key = tileKey(tx, tz);
+  let site = shared.sites.get(key);
+  if (!site) {
+    if (shared.sites.size >= 4) shared.sites.delete(shared.sites.keys().next().value!);
+    site = new ChunkSite(shared.inputs, tx, tz);
+    shared.sites.set(key, site);
+  }
+  return site.at(x, z);
+}
+
+// ------------------------------------------------------------------------------------------------ the bake
+
+export interface TreeRecord extends Pt { qx: number; qz: number; y: number; h: number; yaw: number }
+
+/** A 'GTRE' chunk (formats.ts): header, then the trees in the given order. */
+export function encodeTrees(tx: number, tz: number, trees: readonly TreeRecord[]): Buffer {
+  let low = Infinity;
+  for (const t of trees) low = Math.min(low, t.y);
+  let y0 = Math.fround(Math.floor(low * 20) / 20);
+  if (y0 > low) y0 = Math.fround(y0 - 0.05);
+  const buf = Buffer.alloc(24 + 8 * trees.length);
+  buf.write('GTRE', 0, 'latin1');
+  buf.writeUInt16LE(1, 4);
+  buf.writeUInt16LE(0, 6);
+  buf.writeUInt32LE(trees.length, 8);
+  buf.writeFloatLE(chunkX0(tx), 12);
+  buf.writeFloatLE(chunkZ0(tz), 16);
+  buf.writeFloatLE(y0, 20);
+  trees.forEach((t, i) => {
+    const o = 24 + 8 * i;
+    const qy = Math.round((t.y - y0) * 20);
+    if (qy < 0 || qy > 65535) throw new Error(`chunk ${tx}_${tz}: trunk base ${t.y} out of range from ${y0}`);
+    buf.writeUInt16LE(t.qx, o);
+    buf.writeUInt16LE(t.qz, o + 2);
+    buf.writeUInt16LE(qy, o + 4);
+    buf.writeUInt8(t.h, o + 6);
+    buf.writeUInt8(t.yaw, o + 7);
+  });
+  return buf;
+}
+
+function forestOverview(lc: Uint8Array): PNG {
+  const W = LOGIC.W / 4;
+  const H = LOGIC.H / 4;
+  const png = new PNG({ width: W, height: H });
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      let f = 0, b = 0;
+      for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) {
+        const k = (4 * y + j) * LOGIC.W + 4 * x + i;
+        f += lc[2 * k];
+        b += lc[2 * k + 1];
+      }
+      const v = f / 16 / 255;
+      const u = Math.min(1, b / 16 / 128);
+      const o = 4 * (y * W + x);
+      png.data[o] = Math.round((250 - 220 * v) * (1 - u) + 200 * u);
+      png.data[o + 1] = Math.round((250 - 140 * v) * (1 - u) + 60 * u);
+      png.data[o + 2] = Math.round((245 - 200 * v) * (1 - u) + 50 * u);
+      png.data[o + 3] = 255;
+    }
+  }
+  return png;
+}
+
+export function bakeTrees(): void {
+  const inputs = loadInputs();
+  const dir = relative(ROOT, inputs.choice.dir);
+  log(`extract: ${inputs.choice.kind} (${dir}), forest answer of ${inputs.forestTimestamp}: ${inputs.forest.length} polygons; `
+    + `${inputs.footprints.length} footprints, ${inputs.lifts.length} lifts, ${inputs.stations.length} stations`);
+
+  const lc = new Uint8Array(LOGIC.W * LOGIC.H * 2);
+  const built = new Float64Array(LOGIC.W * LOGIC.H);
+  const candidates = new Map<string, Pt[]>();
+  const index: TreeIndex = { format: 'garmisch-trees-1', total: 0, chunks: [] };
+  const treeDir = join(DATA_DIR, 'trees');
+  mkdirSync(treeDir, { recursive: true });
+  const shaOut: Record<string, string> = {};
+  const zero: Record<ZeroReason, number> = Object.fromEntries(ZERO_REASONS.map((r) => [r, 0])) as Record<ZeroReason, number>;
+  let candidateCount = 0, thinned = 0, droppedForestZero = 0, heightFloored = 0, treeBytes = 0;
+  let fullCells = 0, treesInFullCells = 0;
+  const heights: number[] = new Array(27).fill(0);
+  const S = LOGIC.mPerPx / 4;
+  for (let tz = 0; tz < ROWS; tz++) {
+    for (let tx = 0; tx < COLS; tx++) {
+      const site = new ChunkSite(inputs, tx, tz);
+      const { x0, z0 } = site;
+      // Land cover of the chunk.
+      const cellBuilt = site.builtUp();
+      const forestCell = new Uint8Array(CELLS * CELLS);
+      for (let cj = 0; cj < CELLS; cj++) {
+        for (let ci = 0; ci < CELLS; ci++) {
+          let sum = 0;
+          if (site.cover.anyForest) {
+            for (let b = 0; b < 4; b++) for (let a = 0; a < 4; a++) sum += site.at(x0 + ci * 10 + (a + 0.5) * S, z0 + cj * 10 + (b + 0.5) * S);
+          }
+          const f = Math.round((255 * sum) / 16);
+          forestCell[cj * CELLS + ci] = f;
+          const k = (tz * CELLS + cj) * LOGIC.W + tx * CELLS + ci;
+          lc[2 * k] = f;
+          built[k] = cellBuilt[cj * CELLS + ci];
+          if (f === 255) fullCells++;
+        }
+      }
+      // Candidates: the Poisson disc, continued from the earlier neighbours.
+      const fixed: Pt[] = [];
+      for (const [dx, dz] of [[-1, 0], [-1, -1], [0, -1], [1, -1]]) {
+        for (const p of candidates.get(tileKey(tx + dx, tz + dz)) ?? []) {
+          if (p.x > x0 - 2 * POISSON_R_M && p.x < x0 + CHUNK_SIZE + 2 * POISSON_R_M && p.z > z0 - 2 * POISSON_R_M
+            && p.z < z0 + CHUNK_SIZE + 2 * POISSON_R_M) fixed.push(p);
+        }
+      }
+      const seed = tx * 1000 + tz;
+      const points = poissonDisc(x0, z0, CHUNK_SIZE, POISSON_R_M, seed, fixed);
+      candidates.set(tileKey(tx, tz), points);
+      candidates.delete(tileKey(tx - 1, tz - 1));   // its last neighbour, (tx, tz), is done
+      candidateCount += points.length;
+      const trees: TreeRecord[] = [];
+      if (site.cover.anyForest) {
+        for (const p of points) {
+          const qx = Math.min(CHUNK_SIZE * Q - 1, Math.round((p.x - x0) * Q));
+          const qz = Math.min(CHUNK_SIZE * Q - 1, Math.round((p.z - z0) * Q));
+          const x = x0 + qx / Q;
+          const z = z0 + qz / Q;
+          const s = site.at(x, z);
+          if (s === 0) {
+            zero[site.reason!]++;
+            continue;
+          }
+          const gx = tx * CHUNK_SIZE * Q + qx;
+          const gz = tz * CHUNK_SIZE * Q + qz;
+          if (hash01(gx, gz, KEEP_SEED) >= s) {
+            thinned++;
+            continue;
+          }
+          const cell = Math.floor(qz / Q / 10) * CELLS + Math.floor(qx / Q / 10);
+          if (forestCell[cell] === 0) {
+            droppedForestZero++;
+            continue;
+          }
+          if (forestCell[cell] === 255) treesInFullCells++;
+          const height = (HEIGHT_BASE_M + HEIGHT_SPREAD_M * hash01(gx, gz, HEIGHT_SEED)) * (0.6 + 0.4 * site.treeline);
+          if (height < HEIGHT_MIN_M) heightFloored++;
+          const h = Math.min(255, Math.max(0, Math.round((height - HEIGHT_MIN_M) * 10)));
+          heights[Math.floor(h / 10)]++;
+          trees.push({ x, z, qx, qz, y: site.ground - 0.5, h, yaw: Math.floor(hash01(gx, gz, YAW_SEED) * 256) });
+        }
+      }
+      const rel = `trees/${tileKey(tx, tz)}.bin`;
+      if (trees.length > 0) {
+        const bytes = encodeTrees(tx, tz, evenOrder(trees, POISSON_R_M, seed));
+        writeFileSync(join(DATA_DIR, rel), bytes);
+        shaOut[rel] = sha256(bytes);
+        treeBytes += bytes.length;
+        index.chunks.push([tx, tz, trees.length]);
+        index.total += trees.length;
+      }
+    }
+    log(`row ${tz}: ${index.total} trees so far`);
+  }
+  for (const f of readdirSync(treeDir)) if (f.endsWith('.bin') && !shaOut[`trees/${f}`]) rmSync(join(treeDir, f));
+  const indexText = `${JSON.stringify(index)}\n`;
+  writeFileSync(join(treeDir, 'index.json'), indexText);
+
+  // Built-up: coverage, then a 3 × 3 box blur (cells off the map left out of the mean).
+  for (let j = 0; j < LOGIC.H; j++) {
+    for (let i = 0; i < LOGIC.W; i++) {
+      let sum = 0, n = 0;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        const ii = i + di, jj = j + dj;
+        if (ii < 0 || jj < 0 || ii >= LOGIC.W || jj >= LOGIC.H) continue;
+        sum += built[jj * LOGIC.W + ii];
+        n++;
+      }
+      lc[2 * (j * LOGIC.W + i) + 1] = Math.round((255 * sum) / n);
+    }
+  }
+  const lcBytes = deflateSync(lc, { level: 9 });
+  writeFileSync(join(DATA_DIR, 'landcover.zl'), lcBytes);
+
+  mkdirSync(TERRAIN_REPORTS_DIR, { recursive: true });
+  const pngBytes = PNG.sync.write(forestOverview(lc));
+  writeFileSync(join(TERRAIN_REPORTS_DIR, 'forest-overview.png'), pngBytes);
+
+  let forestSum = 0, forestCells = 0, builtCells = 0;
+  for (let k = 0; k < LOGIC.W * LOGIC.H; k++) {
+    forestSum += lc[2 * k];
+    if (lc[2 * k] > 0) forestCells++;
+    if (lc[2 * k + 1] > 0) builtCells++;
+  }
+  const mapHa = (4 * HALF_W * HALF_H) / 10_000;
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  const report = {
+    format: 'garmisch-trees-report-1',
+    extract: { kind: inputs.choice.kind, dir, forestTimestamp: inputs.forestTimestamp, missing: inputs.choice.missing },
+    pending: inputs.choice.missing.includes('water') || inputs.choice.missing.includes('waterways')
+      ? 'lakes and rivers are not in the masks yet (water, waterways unanswered): trees may stand where a river will be painted; '
+        + 'the re-bake after the real freeze clears them. Not counted: the raw download cache holds no water or waterways answer either.'
+      : 'none',
+    parameters: { poissonRadiusM: POISSON_R_M, crownRadiusM: CROWN_RADIUS_M, snowMarginM: SNOW_MARGIN_M, infraMarginM: INFRA_MARGIN_M,
+      footprintMarginM: FOOTPRINT_MARGIN_M, liftMarginM: LIFT_MARGIN_M, stationMarginM: STATION_MARGIN_M,
+      edgeFade: 'linear from 1 m to 10 m inside the forest union edge, shifted ±3 m by 30 m value noise (seed 2)',
+      treeline: '1 up to 1550 m, 0 at 1800 m ± 60 m (400 m value noise, seed 1)', slope: '1 below 35°, 0 at 42° (finest terrain, ±1 sample)',
+      height: '(14 + 12u)(0.6 + 0.4 treeline), at least 10 m', chunkSeed: 'tx * 1000 + tz',
+      order: `Fisher-Yates with the chunk seed, then passes taking trees at least 7.5 m / sqrt(share) from those taken (shares ${EVEN_ORDER_SHARES.join(', ')}), then the rest` },
+    forestPolygons: inputs.forest.length,
+    total: index.total,
+    chunks: index.chunks.length,
+    candidates: candidateCount,
+    candidatesPerHa: r1(candidateCount / mapHa),
+    treesPerHaInFullForestCells: r1(fullCells ? treesInFullCells / (fullCells * 0.01) : 0),
+    fullForestCells: fullCells,
+    zeroSuitability: zero,
+    thinnedByProbability: thinned,
+    droppedInForestZeroCells: droppedForestZero,
+    heightFlooredTo10m: heightFloored,
+    heightHistogramM: Object.fromEntries(heights.map((n, i) => [`${10 + i}`, n]).filter(([, n]) => n !== 0)),
+    landcover: { forestCells, forestHa: r1((forestSum / 255) * 0.01), meanForest: r1(forestSum / (LOGIC.W * LOGIC.H)), builtUpCells: builtCells },
+    bytes: { trees: treeBytes, landcover: lcBytes.length },
+    images: { 'forest-overview.png': sha256(pngBytes) },
+    sha256: { 'landcover.zl': sha256(lcBytes), 'trees/index.json': sha256(indexText),
+      ...Object.fromEntries(Object.entries(shaOut).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) },
+  };
+  writeFileSync(join(TERRAIN_REPORTS_DIR, 'trees.json'), `${JSON.stringify(report, null, 2)}\n`);
+  log(`done: ${index.total} trees in ${index.chunks.length} chunks, ${treeBytes} bytes; landcover.zl ${lcBytes.length} bytes`);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    bakeTrees();
+  } catch (err) {
+    console.error(err);
+    process.exitCode = 1;
+  }
+}

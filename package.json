@@ -20,6 +20,7 @@
     "bake:osm-provisional": "tsx tools/bake/osmProvisional.ts",
     "bake:features": "NODE_OPTIONS=--max-old-space-size=6144 tsx tools/bake/features.ts",
     "bake:masks": "NODE_OPTIONS=--max-old-space-size=6144 tsx tools/bake/masks.ts",
+    "bake:trees": "NODE_OPTIONS=--max-old-space-size=6144 tsx tools/bake/trees.ts",
     "android:build": "node tools/android/check-node.mjs && npm run build && npx cap sync android && cd android && ./gradlew assembleDebug"
   },
   "dependencies": {
