@@ -21,16 +21,19 @@ const hourOf = (r: BrightSkyRow): number => Math.floor(Date.parse(r.timestamp) /
 const FIELDS = ['temperature', 'dew_point', 'relative_humidity', 'precipitation', 'cloud_cover', 'solar', 'sunshine', 'wind_speed'] as const;
 
 /**
- * The stored rows updated with a fetched answer whose forecast starts at `firstForecastAt` (epoch ms): a fetched row
- * replaces the stored row of its hour; stored rows from `firstForecastAt` on are forecast and go (the fetched forecast
- * takes their place, and where it is shorter nothing does). One row per hour, in time order; where the answer holds an
- * hour twice, its first row is kept with its missing fields taken from the second (as buildForcing reads them).
+ * The stored rows updated with a fetched answer whose forecast starts at `firstForecastAt` (epoch ms), with that as the
+ * result's first forecast hour. Only the stored observations are kept: the stored rows before `stored.firstForecastAt`
+ * (all of them when it is null) and before `firstForecastAt`; an old forecast row never stays, not even where the
+ * answer has a gap. A fetched row replaces the stored row of its hour. One row per hour, in time order; where the
+ * answer holds an hour twice, its first row is kept with its missing fields taken from the second (as buildForcing
+ * reads them).
  */
-export function mergeRows(stored: BrightSkyRow[], fetched: BrightSkyRow[], firstForecastAt: number): BrightSkyRow[] {
+export function mergeRows(stored: StationRows, fetched: BrightSkyRow[], firstForecastAt: number): StationRows {
+  const observedBefore = Math.min(stored.firstForecastAt ?? Infinity, firstForecastAt);
   const byHour = new Map<number, BrightSkyRow>();
-  for (const row of stored) {
+  for (const row of stored.rows) {
     const h = hourOf(row);
-    if (h < firstForecastAt) byHour.set(h, row);
+    if (h < observedBefore) byHour.set(h, row);
   }
   const seen = new Set<number>();
   for (const row of fetched) {
@@ -44,20 +47,20 @@ export function mergeRows(stored: BrightSkyRow[], fetched: BrightSkyRow[], first
     for (const key of FIELDS) first[key] ??= row[key];
     byHour.set(h, first);
   }
-  return [...byHour.entries()].sort((a, b) => a[0] - b[0]).map(([, row]) => row);
+  return { rows: [...byHour.entries()].sort((a, b) => a[0] - b[0]).map(([, row]) => row), firstForecastAt };
 }
 
 /**
  * The next fetch's window: from 48 h before the last observed stored hour (never before the season start; the season
- * start when there is none) to 7 days after now. Observed are the stored rows at or before now and, when the stored
- * rows' first forecast hour is given, before it: after a few days offline the stored forecast for those days is not
- * mistaken for observations.
+ * start when there is none) to 7 days after now. Observed are the stored rows before `stored.firstForecastAt` (all of
+ * them when it is null): after days offline, the stored forecast for those days, now in the past, is not taken for
+ * observations, and the window reaches back to the last real one.
  */
-export function fetchWindow(stored: BrightSkyRow[], nowMs: number, seasonStartMs: number, firstForecastAt: number | null = null): { from: Date; to: Date } {
+export function fetchWindow(stored: StationRows, nowMs: number, seasonStartMs: number): { from: Date; to: Date } {
   let last = -Infinity;
-  for (const row of stored) {
+  for (const row of stored.rows) {
     const h = hourOf(row);
-    if (h <= nowMs && (firstForecastAt === null || h < firstForecastAt) && h > last) last = h;
+    if ((stored.firstForecastAt === null || h < stored.firstForecastAt) && h > last) last = h;
   }
   return { from: new Date(Math.max(seasonStartMs, last - REFETCH_MS)), to: new Date(nowMs + FORECAST_MS) };
 }

@@ -108,7 +108,7 @@ export function storeContract(make: () => TestStore | Promise<TestStore>): Store
       },
     },
     {
-      name: 'stored bytes are copies; rows round-trip and outlive clearState',
+      name: 'stored bytes are copies; rows round-trip with their forecast hour and outlive clearState',
       async run() {
         const store = await make();
         check((await store.readState()) === null && (await store.readRows()) === null, 'a new store is not empty');
@@ -123,11 +123,15 @@ export function storeContract(make: () => TestStore | Promise<TestStore>): Store
         expectParts(parts, a, [s1], 'after changing the written bytes');
         parts!.current.fill(0);
         expectParts((await store.readState())?.parts, a, [s1], 'after changing the read bytes');
-        const rows = { valley: [row(0, -1), row(1, -2)], summit: [row(0, -9)] };
+        // each station's rows keep their own first forecast hour (null: no forecast stored)
+        const makeRows = () => ({ valley: { rows: [row(0, -1), row(1, -2)], firstForecastAt: T0 + HOUR },
+          summit: { rows: [row(0, -9)], firstForecastAt: null } });
+        const rows = makeRows();
         await store.writeRows(rows);
-        rows.valley[0].temperature = 99;
+        rows.valley.rows[0].temperature = 99;
+        rows.valley.firstForecastAt = 0;
         const back = await store.readRows();
-        check(JSON.stringify(back) === JSON.stringify({ valley: [row(0, -1), row(1, -2)], summit: [row(0, -9)] }), 'rows differ');
+        check(JSON.stringify(back) === JSON.stringify(makeRows()), 'rows or their first forecast hours differ');
         await store.clearState();
         check((await store.readState()) === null, 'clearState left a state');
         check(JSON.stringify(await store.readRows()) === JSON.stringify(back), 'clearState removed the rows');

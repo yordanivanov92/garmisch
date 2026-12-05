@@ -3,13 +3,14 @@
  * Two stores with one shape: memoryStore (tests) and idbStore (the app).
  *
  * Both hold three things: the state record (format, grid, current part and the keep list), the snapshot parts by id, and
- * the rows. A state write checks, stages and commits all of its changes at once (one IndexedDB transaction): it is seen
+ * the rows (each station's with its first forecast hour). A state write checks, stages and commits all of its changes at once (one IndexedDB transaction): it is seen
  * whole or not at all. Bytes are stored as bytes (structured clone), never as text.
  */
 import type { Saved, SavedParts, SavedSnapshot } from './persist';
-import type { BrightSkyRow } from './weather';
+import type { StationRows } from './rows';
 
-export interface WeatherRows { valley: BrightSkyRow[]; summit: BrightSkyRow[] }
+/** Both stations' rows, each with its first forecast hour: what tells stored observations from stored forecast. */
+export interface WeatherRows { valley: StationRows; summit: StationRows }
 
 export interface SnowStore {
   /** The last state written, or null when there is none (never written, cleared, or a snapshot of it is missing). */
@@ -111,19 +112,28 @@ const SNAPSHOTS = 'snapshots';
  */
 export function idbStore(name = 'garmisch-snow'): SnowStore {
   let db: Promise<IDBDatabase> | null = null;
-  const open = (): Promise<IDBDatabase> => (db ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open(name, 1);
-    req.onupgradeneeded = () => {
-      req.result.createObjectStore(META);
-      req.result.createObjectStore(SNAPSHOTS, { keyPath: 'id' });
-    };
-    req.onsuccess = () => {
-      const d = req.result;
-      d.onversionchange = () => { d.close(); db = null; };
-      resolve(d);
-    };
-    req.onerror = () => { db = null; reject(req.error); };
-  }));
+  /** The open database; a failed open, or a connection the browser closed, is forgotten so the next call opens again. */
+  const open = (): Promise<IDBDatabase> => {
+    if (db) return db;
+    const opening = new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open(name, 1); // may throw (storage turned off): rejects this promise
+      req.onupgradeneeded = () => {
+        req.result.createObjectStore(META);
+        req.result.createObjectStore(SNAPSHOTS, { keyPath: 'id' });
+      };
+      req.onsuccess = () => {
+        const d = req.result;
+        const forget = () => { if (db === opening) db = null; };
+        d.onversionchange = () => { d.close(); forget(); };
+        d.onclose = forget; // storage cleared or evicted
+        resolve(d);
+      };
+      req.onerror = () => reject(req.error);
+    });
+    db = opening;
+    opening.catch(() => { if (db === opening) db = null; });
+    return opening;
+  };
 
   /**
    * Runs `body` in one transaction over both object stores and resolves with what it set once the transaction has

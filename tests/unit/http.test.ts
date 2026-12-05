@@ -5,14 +5,15 @@ const SECOND = 1000;
 const MINUTE = 60 * SECOND;
 const T0 = Date.UTC(2026, 11, 5, 10, 17);
 
-type Reply = Response | Error | 'hang';
+/** An answer, a network error, no answer ever, or an answer after a delay. */
+type Reply = Response | Error | 'hang' | { afterMs: number; response: Response };
 type NativeReply = { status: number; body: unknown; headers: Record<string, string> } | Error;
 
 /**
  * createHttp on a virtual clock: `sleep` registers a timer that fires only when nothing else can happen, so time moves
  * the way real time would, and `run` drives a promise to its end. Requests are answered by `reply` / `nativeReply`.
  */
-function harness(opts: { reply?: (url: string) => Reply; nativeReply?: (url: string, as: HttpBody) => NativeReply; nativeHosts?: string[] } = {}) {
+function harness(opts: { reply?: (url: string) => Reply; nativeReply?: (url: string, as: HttpBody) => NativeReply; nativeHosts?: string[] | 'all' } = {}) {
   let t = T0;
   const timers: { at: number; fire: () => void }[] = [];
   const fetches: { url: string; at: number; signal: AbortSignal | null | undefined }[] = [];
@@ -24,7 +25,9 @@ function harness(opts: { reply?: (url: string) => Reply; nativeReply?: (url: str
     if (r === 'hang') {
       return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
     }
-    return r instanceof Error ? Promise.reject(r) : Promise.resolve(r);
+    if (r instanceof Error) return Promise.reject(r);
+    if (r instanceof Response) return Promise.resolve(r);
+    return new Promise<Response>((resolve) => { timers.push({ at: t + r.afterMs, fire: () => resolve(r.response) }); });
   }) as typeof fetch;
   const native: HttpDeps['native'] = opts.nativeReply
     ? (url, as) => {
@@ -150,7 +153,7 @@ test('a 429 with Retry-After: 120 blocks the host for 120 s; failures double the
   expect(f.retryAtMs - h.now).toBe(MINUTE);
 });
 
-test('Retry-After as an HTTP date counts from the server clock; waits clamp to 1..60 min; an unparsable one is ignored', async () => {
+test('Retry-After as an HTTP date counts from the server clock; waits clamp to 1 min..24 h; an unparsable one is ignored', async () => {
   let headers: Record<string, string> = {};
   const h = harness({ reply: () => new Response('', { status: 503, headers }) });
   const get = () => h.run(h.http.get('https://a.example/x', 'json'));
@@ -164,16 +167,21 @@ test('Retry-After as an HTTP date counts from the server clock; waits clamp to 1
   headers = { 'Retry-After': '5' };
   f = failure(await get());
   expect(f.retryAtMs - h.now).toBe(MINUTE);
-  // a day is cut to 60 min
+  // 2 h is honoured as sent
   h.now = f.retryAtMs;
-  headers = { 'Retry-After': '86400' };
+  headers = { 'Retry-After': '7200' };
   f = failure(await get());
-  expect(f.retryAtMs - h.now).toBe(60 * MINUTE);
-  // not parsable: the doubling rule (4th failure in a row: 8 min)
+  expect(f.retryAtMs - h.now).toBe(120 * MINUTE);
+  // a week is taken for nonsense and cut to 24 h
+  h.now = f.retryAtMs;
+  headers = { 'Retry-After': String(7 * 86400) };
+  f = failure(await get());
+  expect(f.retryAtMs - h.now).toBe(24 * 60 * MINUTE);
+  // not parsable: the doubling rule (5th failure in a row: 16 min)
   h.now = f.retryAtMs;
   headers = { 'Retry-After': 'soon' };
   f = failure(await get());
-  expect(f.retryAtMs - h.now).toBe(8 * MINUTE);
+  expect(f.retryAtMs - h.now).toBe(16 * MINUTE);
 });
 
 test('a native host goes through the native route and never through fetch', async () => {
@@ -292,4 +300,80 @@ test('fetch is called on its own, not as a method (a browser fetch throws then)'
   const http = createHttp({ fetch: fetchFn, native: null, nativeHosts: [], now: () => T0, sleep: () => new Promise(() => {}) });
   answer(await http.get('https://a.example/x', 'json'));
   expect(calls).toEqual([undefined]);
+});
+
+test('a success that started before a 429 leaves the 429\'s Retry-After in force', async () => {
+  const h = harness({
+    reply: (url) => (url.endsWith('/slow') ? { afterMs: 3 * SECOND, response: new Response('{}') }
+      : url.endsWith('/busy') ? new Response('', { status: 429, headers: { 'Retry-After': '600' } })
+        : url.endsWith('/fail') ? new Response('', { status: 503 })
+          : new Response('{}')),
+  });
+  const slow = h.http.get('https://a.example/slow', 'json'); // starts at 0, answers at 3 s
+  const busy = h.http.get('https://a.example/busy', 'json'); // starts at 1 s, 429 at once
+  const [s, b] = await h.run(Promise.all([slow, busy]));
+  answer(s);
+  expect(failure(b)).toMatchObject({ kind: 'status', status: 429, retryAtMs: T0 + SECOND + 600 * SECOND });
+  expect(h.now).toBe(T0 + 3 * SECOND);
+  // at 5 s the host is still blocked: nothing goes out
+  h.now = T0 + 5 * SECOND;
+  expect(failure(await h.run(h.http.get('https://a.example/next', 'json')))).toEqual({ ok: false, kind: 'wait', retryAtMs: T0 + 601 * SECOND });
+  expect(h.fetches).toHaveLength(2);
+  // and the failure still counts: the next failure without Retry-After waits 2 min
+  h.now = T0 + 601 * SECOND;
+  const f = failure(await h.run(h.http.get('https://a.example/fail', 'json')));
+  expect(f.retryAtMs - h.now).toBe(2 * MINUTE);
+});
+
+/** One request answered with `status` (the harness's reply is swapped for it). */
+async function harnessStatus(h: ReturnType<typeof harness>, status: number): Promise<HttpFailure> {
+  return failure(await h.run(h.http.get(`https://a.example/status-${status}`, 'json')));
+}
+
+test('only 408, 425, 429, 5xx, timeouts and network errors back off the host; a 404 is about its URL alone', async () => {
+  const h = harness({
+    reply: (url) => {
+      const status = Number(/status-(\d+)/.exec(url)?.[1] ?? 200);
+      return new Response(status === 200 ? '{}' : '', { status });
+    },
+  });
+  for (const status of [408, 425, 429, 500, 503, 599]) {
+    const f = await harnessStatus(h, status);
+    expect(f.kind).toBe('status');
+    expect(failure(await h.run(h.http.get('https://a.example/status-200', 'json'))).kind).toBe('wait');
+    h.now = f.retryAtMs;
+    answer(await h.run(h.http.get('https://a.example/status-200', 'json'))); // resets
+  }
+  // a 503: the host waits 1 min. Then 404, 403, 410, 400 change nothing about the host
+  let f = await harnessStatus(h, 503);
+  expect(f.retryAtMs - h.now).toBe(MINUTE);
+  h.now = f.retryAtMs;
+  for (const status of [404, 403, 410, 400]) {
+    const before = h.fetches.length;
+    const u = await harnessStatus(h, status);
+    expect(u).toEqual({ ok: false, kind: 'status', status, retryAtMs: h.now + 60 * MINUTE });
+    expect(h.fetches.length).toBe(before + 1);
+  }
+  // the host is not blocked: the next request goes out (1 s after the last start)
+  const start = h.now;
+  f = await harnessStatus(h, 503);
+  expect(h.fetches.at(-1)!.at).toBe(start + SECOND);
+  // and the 404s did not reset the count either: this is the 2nd host failure in a row
+  expect(f.retryAtMs - h.now).toBe(2 * MINUTE);
+});
+
+test("with nativeHosts 'all' every host goes native and fetch is never called", async () => {
+  const h = harness({
+    reply: () => { throw new Error('fetch must not be called'); },
+    nativeReply: () => ({ status: 200, body: '{"weather":[]}', headers: {} }),
+    nativeHosts: 'all',
+  });
+  answer(await h.run(h.http.get('https://api.brightsky.dev/weather?x=1', 'json')));
+  answer(await h.run(h.http.get('https://opendata.dwd.de/x.csv', 'text')));
+  expect(h.fetches).toHaveLength(0);
+  expect(h.natives.map((n) => n.url)).toEqual(['https://api.brightsky.dev/weather?x=1', 'https://opendata.dwd.de/x.csv']);
+  // without a native side, 'all' means nothing goes native
+  const web = harness({ nativeHosts: 'all' });
+  answer(await web.run(web.http.get('https://api.brightsky.dev/x', 'json')));
+  expect(web.fetches).toHaveLength(1);
 });

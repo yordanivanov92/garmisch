@@ -1,12 +1,13 @@
 /**
  * Polite HTTP for the app's live data sources. Per host: requests start at least 1 s apart, in call order; after a
- * failure the host is left alone for a while (Retry-After if the server sent one, else 1 min doubling to 60 min) and a
- * request to it in that time returns `kind: 'wait'` without touching the network; a success ends the back-off. Every
- * request has 20 s to deliver its whole answer.
+ * failure of the host (no answer, a timeout, 408, 425, 429, 5xx, an unreadable body) the host is left alone for a while
+ * (Retry-After if the server sent one, 1 min to 24 h; else 1 min doubling to 60 min) and a request to it in that time
+ * returns `kind: 'wait'` without touching the network. A success ends the back-off, unless it started before the
+ * host's latest failure. Every request has 20 s to deliver its whole answer.
  *
- * Hosts without CORS (opendata.dwd.de) go through the native HTTP of the Android shell where there is one
- * (`nativeHosts`, `capacitorNative()`); elsewhere they go through `fetch`, which in the browser reaches them only through
- * the Vite dev proxy `/dwd` or Playwright routes.
+ * On the phone every request goes through the native HTTP of the Android shell (`nativeHosts: 'all'`,
+ * `capacitorNative()`). Elsewhere hosts go through `fetch`; hosts without CORS (opendata.dwd.de) are then reached only
+ * through the Vite dev proxy `/dwd` or Playwright routes.
  */
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 
@@ -18,7 +19,7 @@ export interface HttpAnswer<T> {
   /**
    * The server's clock for this answer: its `Date` header plus its `Age` header (seconds, 0 when absent), in epoch ms.
    * Null when `Date` is absent, cannot be parsed or cannot be read (a cross-origin fetch hides it unless the server
-   * exposes it).
+   * exposes it in Access-Control-Expose-Headers).
    */
   serverMs: number | null;
 }
@@ -26,10 +27,16 @@ export interface HttpAnswer<T> {
  * A request that brought no usable answer.
  * - `offline`: no answer (no network, refused, broken off).
  * - `status`: an answer that is not 2xx (`status` holds it), or a 2xx answer whose body cannot be read as asked (JSON
- *   that does not parse, bytes that are not base64; `status` holds the 2xx). Both count as failures for the back-off.
+ *   that does not parse, bytes that are not base64; `status` holds the 2xx).
  * - `timeout`: no whole answer within 20 s.
  * - `wait`: not sent, the host is in back-off.
- * `retryAtMs` (deps.now's clock) is when the host's back-off ends.
+ * `retryAtMs` (deps.now's clock): for a failure of the host (offline, timeout, 408, 425, 429, 5xx, an unreadable 2xx
+ * body) and for `wait`, when the host's back-off ends. Any other status (400, 403, 404, 410 …) is an answer about that
+ * URL alone: the host's back-off is left as it was, and `retryAtMs` is now + 60 min, as advice for that URL.
+ * A cross-origin fetch cannot see Retry-After unless the server exposes it (Access-Control-Expose-Headers); without it
+ * the doubling rule applies.
+ * On the native route a body labelled JSON that does not parse makes the native call fail (Android parses it itself):
+ * that comes back as `offline`, not `status`.
  */
 export interface HttpFailure { ok: false; kind: 'offline' | 'status' | 'timeout' | 'wait'; status?: number; retryAtMs: number }
 export interface Http {
@@ -42,15 +49,18 @@ export interface Http {
 export interface HttpDeps {
   fetch: typeof fetch;
   /**
-   * The native route for `nativeHosts`, or null where there is none (then those hosts go through fetch). Rejects when
+   * The native route for `nativeHosts`, or null where there is none (then every host goes through fetch). Rejects when
    * there is no answer; resolves with any status. Its body is the answer's text, for 'json' possibly already parsed,
    * for 'bytes' base64 text; header names may come in any letter case.
    */
   native: null | ((url: string, as: HttpBody) => Promise<{ status: number; body: unknown; headers: Record<string, string> }>);
   now: () => number;
   sleep: (ms: number) => Promise<void>;
-  /** Host names (as URL.hostname gives them) that take the native route. */
-  nativeHosts: readonly string[];
+  /**
+   * Host names (as URL.hostname gives them) that take the native route, or 'all'. On the phone pass 'all': the
+   * WebView's fetch sends a User-Agent naming the device model, the native route a generic one.
+   */
+  nativeHosts: readonly string[] | 'all';
 }
 
 const SECOND = 1000;
@@ -59,8 +69,13 @@ const MINUTE = 60 * SECOND;
 const SPACING_MS = SECOND;
 const TIMEOUT_MS = 20 * SECOND;
 const BACKOFF_MIN_MS = MINUTE;
+/** The doubling back-off tops out here. */
 const BACKOFF_MAX_MS = 60 * MINUTE;
-/** Sent where the platform lets a User-Agent be set (the native route): names the app, nothing about the phone. */
+/** A server's Retry-After is honoured up to this; longer is taken for a nonsense value. */
+const RETRY_AFTER_MAX_MS = 24 * 60 * MINUTE;
+/** Advice for retrying a URL whose answer was a status about that URL alone (404 and the like). */
+const URL_RETRY_MS = 60 * MINUTE;
+/** Sent by the native route (the only route whose User-Agent can be set): names the app, nothing about the phone. */
 const USER_AGENT = 'garmisch-map/1.0';
 
 interface HostState {
@@ -70,12 +85,17 @@ interface HostState {
   nextStart: number;
   /** Back-off: no request starts before this. */
   blockedUntil: number;
-  /** Failures in a row. */
+  /** Failures of the host in a row. */
   failures: number;
+  /** Counts the host's failures ever: a success resets the back-off only if none was recorded since it started. */
+  failureSeq: number;
 }
 
 /** An answer as both routes give it: status, a header by lower-case name, and the body read as asked. */
 interface Raw { status: number; header: (name: string) => string | null; body: () => Promise<unknown>; discard: () => void }
+
+/** Statuses that say something about the host rather than the URL: they put the host in back-off. */
+const hostStatus = (status: number): boolean => status === 408 || status === 425 || status === 429 || (status >= 500 && status <= 599);
 
 /** What a request came to, short of a timeout. */
 type Outcome = { kind: 'answer'; raw: Raw; body: unknown } | { kind: 'status'; raw: Raw } | { kind: 'undecodable'; raw: Raw } | { kind: 'offline' };
@@ -85,13 +105,14 @@ class Undecodable extends Error {}
 
 export function createHttp(deps: HttpDeps): Http {
   const hosts = new Map<string, HostState>();
-  const nativeHosts = new Set(deps.nativeHosts);
+  const allNative = deps.nativeHosts === 'all';
+  const nativeHosts = new Set(deps.nativeHosts === 'all' ? [] : deps.nativeHosts);
   // called unbound: a browser's fetch throws when called as a method of another object
   const fetchFn = deps.fetch;
 
   const stateOf = (host: string): HostState => {
     let s = hosts.get(host);
-    if (!s) hosts.set(host, (s = { queue: Promise.resolve(), nextStart: -Infinity, blockedUntil: -Infinity, failures: 0 }));
+    if (!s) hosts.set(host, (s = { queue: Promise.resolve(), nextStart: -Infinity, blockedUntil: -Infinity, failures: 0, failureSeq: 0 }));
     return s;
   };
 
@@ -114,12 +135,13 @@ export function createHttp(deps: HttpDeps): Http {
 
   const fail = (s: HostState, kind: 'offline' | 'status' | 'timeout', status?: number, retryAfterMs: number | null = null): HttpFailure => {
     s.failures++;
+    s.failureSeq++;
     s.blockedUntil = deps.now() + (retryAfterMs ?? Math.min(BACKOFF_MAX_MS, BACKOFF_MIN_MS * 2 ** (s.failures - 1)));
     return status === undefined ? { ok: false, kind, retryAtMs: s.blockedUntil } : { ok: false, kind, status, retryAtMs: s.blockedUntil };
   };
 
   const send = async (url: URL, as: HttpBody, signal: AbortSignal): Promise<Raw> => {
-    if (deps.native && nativeHosts.has(url.hostname)) {
+    if (deps.native && (allNative || nativeHosts.has(url.hostname))) {
       const r = await deps.native(url.href, as);
       const headers = new Map(Object.entries(r.headers ?? {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
       return { status: r.status, header: (name) => headers.get(name) ?? null, body: async () => nativeBody(r.body, as), discard: () => {} };
@@ -160,6 +182,7 @@ export function createHttp(deps: HttpDeps): Http {
       const target = new URL(url, typeof location === 'undefined' ? undefined : location.href);
       const s = stateOf(target.host);
       if (!(await slot(s))) return { ok: false, kind: 'wait', retryAtMs: s.blockedUntil };
+      const seqAtStart = s.failureSeq;
 
       const abort = new AbortController();
       const outcome = await Promise.race([attempt(target, as, abort.signal), deps.sleep(TIMEOUT_MS).then(() => null)]);
@@ -171,10 +194,15 @@ export function createHttp(deps: HttpDeps): Http {
       const serverMs = serverClock(outcome.raw.header);
       if (outcome.kind === 'undecodable') return fail(s, 'status', outcome.raw.status);
       if (outcome.kind === 'status') {
-        return fail(s, 'status', outcome.raw.status, retryAfter(outcome.raw.header('retry-after'), serverMs, deps.now()));
+        const status = outcome.raw.status;
+        if (hostStatus(status)) return fail(s, 'status', status, retryAfter(outcome.raw.header('retry-after'), serverMs, deps.now()));
+        return { ok: false, kind: 'status', status, retryAtMs: deps.now() + URL_RETRY_MS };
       }
-      s.failures = 0;
-      s.blockedUntil = -Infinity;
+      // a request that started before the host's latest failure says nothing about the host now
+      if (s.failureSeq === seqAtStart) {
+        s.failures = 0;
+        s.blockedUntil = -Infinity;
+      }
       return { ok: true, body: outcome.body as T, receivedMs: deps.now(), serverMs };
     },
   };
@@ -217,7 +245,7 @@ function serverClock(header: (name: string) => string | null): number | null {
 }
 
 /**
- * The wait a Retry-After header asks for (seconds, or an HTTP date), clamped to 1..60 min; null when absent or not
+ * The wait a Retry-After header asks for (seconds, or an HTTP date), clamped to 1 min..24 h; null when absent or not
  * parsable. A date counts from the server's own clock where it gave one, so a wrong phone clock does not change the wait.
  */
 function retryAfter(value: string | null, serverMs: number | null, nowMs: number): number | null {
@@ -231,7 +259,7 @@ function retryAfter(value: string | null, serverMs: number | null, nowMs: number
     if (Number.isNaN(at)) return null;
     ms = at - (serverMs ?? nowMs);
   }
-  return Math.min(BACKOFF_MAX_MS, Math.max(BACKOFF_MIN_MS, ms));
+  return Math.min(RETRY_AFTER_MAX_MS, Math.max(BACKOFF_MIN_MS, ms));
 }
 
 /** CapacitorHttp in the Android shell (with a generic User-Agent and the 20 s limits); null in a browser or in Node. */
