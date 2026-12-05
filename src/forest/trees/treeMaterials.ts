@@ -5,7 +5,9 @@
  *
  * - Albedo: needles in uTreeNeedle, bark in uTreeBark times the bark texture's brightness; both darkened by the
  *   model's own vertex shade and by the occlusion importTrees.ts worked out (the crown's inside and lower boughs).
- *   Impostors store this as one 8-bit code (treeCode), meshes decode the same code unquantised.
+ *   Both kinds share one brightness (treeAlbedo(bright, needle)); the impostor atlas stores the brightness and the
+ *   needle-ness (1 needles, 0 bark) as two channels, so filtering, mip levels and the bake's supersampling mix them as
+ *   values and a needle/bark edge becomes a mix of the two colours, never a third.
  * - Snow: one uniform, uTreeSnow (0 green, 1 laden), plus a stable per-tree offset of ±TREE_SNOW_SPREAD from a hash
  *   of where the tree stands. It whitens surfaces by their snow catch: how far the surface faces up (the normal turned
  *   towards the viewer, so a bough seen from below stays green), how bright its albedo code is (darker: deeper in the
@@ -22,15 +24,29 @@
  *
  * Impostor card: a square facing the viewer (in the shadow pass, the light), centred on the tree's bounding sphere,
  * built in the tree's own frame so the instance matrix (position, yaw, height and girth) places it, and the forest's
- * shrink-about-the-base fade (TreeShaderHook) scales it like a mesh. Each of the four blended frames is sampled where
- * the view ray through the pixel meets a proxy plane (near upright through the trunk for side views, flat for views
- * from above; worked out per pixel, so exact under perspective), so neighbouring frames line up on the trunk and crown
- * whatever the card's turn, and straight down is a picture like any other.
+ * shrink-about-the-base fade (TreeShaderHook) scales it like a mesh. A pixel blends the frames its view weighs
+ * (frames.ts). The view ray through it (worked out per pixel, so exact under perspective) meets a proxy plane, upright
+ * through the trunk's axis (turning to face the view only from near overhead), so every frame shows the trunk where the
+ * mesh has it, base included (a bare tree's plane leans back from 45° up; see cardVertexGlsl). A spruce's frames are
+ * then each followed along the ray to the surface that frame saw, by the depth baked with it, so their crowns line up
+ * and blend without ghosts. A bare tree's are read on the plane (followed, its thin twigs break up), except round the
+ * trunk, which is followed like a spruce's (TREE_TRUNK_WALK); and its coverage is the largest of its frames', not
+ * their mean, so twigs that do not line up between two frames show whole in each instead of thinning out (frames.ts
+ * blendCover).
+ *
+ * Depth: in the view, a card writes the depth of the point each pixel shows (the surface the walk found, or where a
+ * bare tree reads on the plane, one step to the frame's baked depth there), so the ground cuts a tree where it cuts
+ * the mesh (its root flare reaches below the ground). In the shadow map it keeps the card's own depth: the
+ * light-facing card through the sphere's centre.
+ *
+ * Alpha: with alpha to coverage, the cards and needle cards leave their partial coverage in the colour buffer's alpha.
+ * The app's canvas is opaque, so that alpha is never used; a post-processing pass that renders the scene into its own
+ * target must not composite that target by its alpha.
  */
 import {
-  Color, DoubleSide, FrontSide, MeshDepthMaterial, MeshStandardMaterial, Vector2, type IUniform, type Texture,
+  Color, DoubleSide, FrontSide, MeshDepthMaterial, MeshStandardMaterial, Vector2, Vector3, type IUniform, type Texture,
 } from 'three';
-import { ATLAS_FRAMES_PER_SIDE, frameWeightsGlsl } from './frames';
+import { ATLAS_FRAMES_PER_SIDE, frameWeightsGlsl, TREE_BLEND_COVER_GLSL } from './frames';
 import { FRAME_PX } from './textureMemory';
 
 /** Coverage at which a needle card or impostor pixel is opaque (alpha to coverage softens the edge on MSAA). */
@@ -92,12 +108,10 @@ float treeOcclusionShade(float occlusion) {
   return mix(0.32, 1.0, sqrt(occlusion));
 }
 
-// Albedo as one code in [0, 1]: needles 0.5 + brightness / 2 (brightness in [0, 1]), bark brightness / 4 (in [0, 2]).
-float treeCode(bool leaf, float brightness) {
-  return leaf ? 0.5 + 0.5 * clamp(brightness, 0.0, 1.0) : 0.25 * clamp(brightness, 0.0, 1.999);
-}
-vec3 treeAlbedo(float code) {
-  return code >= 0.5 ? uTreeNeedle * (2.0 * code - 1.0) : uTreeBark * (4.0 * code);
+// Albedo from brightness (needles: the model's shade times occlusion, in [0, 1]; bark: that times twice the bark
+// texture, in [0, 2)) and needle-ness (1 needles, 0 bark; between them, at an edge, a mix of the two).
+vec3 treeAlbedo(float bright, float needle) {
+  return bright * mix(uTreeBark, uTreeNeedle, needle);
 }
 
 float treeHash3(ivec3 p) {
@@ -116,16 +130,12 @@ float treeNoise(vec3 p) {
   return mix(a, b, t.z);
 }
 
-// The light an albedo code stands for, in [0, 1]: the model's shade times its occlusion (for bark, times the bark
-// texture, which averages 0.5 x 2).
-float treeCodeLight(float code) {
-  return code >= 0.5 ? 2.0 * code - 1.0 : min(4.0 * code, 1.0);
-}
 // How readily snow lies on a surface, in [0, 1], from its normal (turned to the viewer, in the tree's frame), where it
-// is on the tree (p, in the tree's frame, height 1) and its albedo code (darker: deeper in the crown, less sky).
-float treeSnowCatch(vec3 n, vec3 p, float code) {
+// is on the tree (p, in the tree's frame, height 1) and its brightness (darker: deeper in the crown, less sky; the
+// bark texture averages 0.5 x 2, so bark counts as its shade).
+float treeSnowCatch(vec3 n, vec3 p, float bright) {
   float noise = treeNoise(p * 14.0) * 0.6 + treeNoise(p * 37.0) * 0.4;
-  return clamp(0.22 + 0.42 * n.y + 0.30 * smoothstep(0.3, 0.9, treeCodeLight(code)) + 0.30 * (noise - 0.5), 0.0, 1.0);
+  return clamp(0.22 + 0.42 * n.y + 0.30 * smoothstep(0.3, 0.9, min(bright, 1.0)) + 0.30 * (noise - 0.5), 0.0, 1.0);
 }
 
 // Albedo under snow: uTreeSnow plus the tree's own offset decides from what catch up the surface is white. Spruce
@@ -138,6 +148,13 @@ vec3 treeSnowy(vec3 albedo, float catchValue, float snowOffset) {
   return mix(albedo, uTreeSnowColour, smoothstep(edge, edge + 0.05, catchValue) * step(0.001, s));
 }
 `;
+
+/** SURFACE_GLSL's treeAlbedo in JS (linear RGB), for tests and tools. */
+export function treeAlbedoOf(u: TreeUniforms, bright: number, needle: number): [number, number, number] {
+  const b = u.uTreeBark.value;
+  const n = u.uTreeNeedle.value;
+  return [bright * (b.r + (n.r - b.r) * needle), bright * (b.g + (n.g - b.g) * needle), bright * (b.b + (n.b - b.b) * needle)];
+}
 
 /** Per-instance helpers for the vertex stage. */
 const INSTANCE_GLSL = /* glsl */ `
@@ -257,11 +274,10 @@ if (treeDither() < vTreeImpostor) discard;
 bool treeLeaf = vTreeVertex.z > 0.5;
 float treeShade = vTreeVertex.x * treeOcclusionShade(vTreeVertex.y);
 float treeBright = treeLeaf ? treeShade : 2.0 * texture2D(uTreeBarkTex, vTreeUv).r * treeShade;
-float treeCodeValue = treeCode(treeLeaf, treeBright);
-diffuseColor = vec4(treeAlbedo(treeCodeValue) * vTreeShade, treeLeaf ? texture2D(uTreeNeedleMask, vTreeUv).r : 1.0);`)
+diffuseColor = vec4(treeAlbedo(treeBright, treeLeaf ? 1.0 : 0.0) * vTreeShade, treeLeaf ? texture2D(uTreeNeedleMask, vTreeUv).r : 1.0);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 diffuseColor.rgb = treeSnowy(diffuseColor.rgb,
-  treeSnowCatch(normalize(vTreeObjNormal) * faceDirection, vTreeObjPos, treeCodeValue), vTreeSnowOffset);`);
+  treeSnowCatch(normalize(vTreeObjNormal) * faceDirection, vTreeObjPos, treeBright), vTreeSnowOffset);`);
   };
   m.customProgramCacheKey = () => `garmisch-tree-mesh${hook.key}`;
   return m;
@@ -271,29 +287,37 @@ diffuseColor.rgb = treeSnowy(diffuseColor.rgb,
 export interface TreeAtlas {
   /** RGBA8: frame-space normal (hemi-octahedral), snow catch, coverage. */
   a: Texture;
-  /** R8: albedo code. */
+  /** R8: brightness / 2 (treeAlbedo). */
   b: Texture;
+  /** R8 at half a's size: needle-ness. */
+  c: Texture;
   /** Bounding sphere (centre y, radius) of the variant in each strip, top strip first. */
   spheres: { centreY: number; radius: number }[];
+  /**
+   * Per strip: whether the lookup walks from the proxy plane to the frame's baked depth (true, for spruces: their crown
+   * is a closed surface, which the walk finds), or reads the frame on the plane (false, for a bare tree: the walk would
+   * land on the wrong one of its thin crossing branches, and its trunk and main limbs are near the plane anyway).
+   */
+  walk: boolean[];
 }
 
 /** The card's vertex code, shared by the view and the shadow pass: sets treeCardPos, treeCardDir and the frame varyings. */
 function cardVertexGlsl(strips: number): { pars: string; main: string } {
   const pars = /* glsl */ `
 ${frameWeightsGlsl()}
-uniform vec2 uTreeSpheres[${strips}];
+uniform vec3 uTreeSpheres[${strips}];
 varying vec3 vTreeRayPos;
 varying vec3 vTreeRayDir;
 flat varying ivec4 vTreeFrames;
 varying vec4 vTreeWeights;
 flat varying float vTreeStrip;
-flat varying vec2 vTreeSphere;
+flat varying vec3 vTreeSphere;
 flat varying vec3 vTreeProxyN;
 `;
   const main = /* glsl */ `
 int treeStrip = int(treeInstance.x + 0.5);
 vTreeStrip = float(treeStrip);
-vec2 treeSphere = uTreeSpheres[treeStrip];
+vec3 treeSphere = uTreeSpheres[treeStrip];
 vec3 treeC = vec3(0.0, treeSphere.x, 0.0);
 mat4 treeW = treeWorld();
 bool treePersp = isPerspectiveMatrix(projectionMatrix);
@@ -311,11 +335,16 @@ treeFrames(treeCardDir, treeFr, treeWt);
 vTreeFrames = treeFr;
 vTreeWeights = treeWt;
 vTreeSphere = treeSphere;
-// The proxy surface every frame is reprojected from: a plane through the sphere's centre, leaning back half as far as
-// the view (between upright, through the trunk's axis, and the crown's sunny face; the best of those tried against the
-// meshes), turning flat for views from high above.
+// The proxy plane every frame is reprojected from, through the sphere's centre. For a spruce (whose frames then walk
+// to their own depth): upright through the axis, facing the view, so the trunk (on the axis) is where every frame
+// shows it; it turns to face the view only near overhead, where an upright plane would run along the view ray. For a
+// bare tree (read on the plane): upright too up to 45°, then leaning back half as far as the view by 60° and facing it
+// from overhead, since its branches spread far from the axis and an upright plane seen from high above stretches them.
 float treeSteep = smoothstep(${f(Math.sin((50 * Math.PI) / 180))}, ${f(Math.sin((80 * Math.PI) / 180))}, treeCardDir.y);
-vTreeProxyN = normalize(vec3(treeCardDir.x, treeCardDir.y * mix(0.5, 1.0, treeSteep), treeCardDir.z));
+float treeLean = treeSphere.z > 0.5
+  ? smoothstep(${f(Math.sin((62 * Math.PI) / 180))}, ${f(Math.sin((82 * Math.PI) / 180))}, treeCardDir.y)
+  : smoothstep(${f(Math.sin((45 * Math.PI) / 180))}, ${f(Math.sin((60 * Math.PI) / 180))}, treeCardDir.y) * mix(0.5, 1.0, treeSteep);
+vTreeProxyN = normalize(vec3(treeCardDir.x, treeCardDir.y * treeLean, treeCardDir.z));
 // The view ray through this corner, in the tree's frame (both linear across the card, so exact when interpolated).
 vTreeRayPos = treeCardPos;
 vTreeRayDir = treePersp ? treeCardPos - treeCamL : -treeCardDir;
@@ -323,51 +352,115 @@ vTreeRayDir = treePersp ? treeCardPos - treeCamL : -treeCardDir;
   return { pars, main };
 }
 
-/** The atlas lookup, shared by the view and the shadow pass: sets treeCover, and for the view the surface. */
-function cardFragmentGlsl(strips: number, surface: boolean): { pars: string; main: string } {
+/** Steps of the walk from the proxy plane to the surface a frame saw (see cardFragmentGlsl). */
+export const TREE_DEPTH_STEPS = 2;
+/** How far (in sphere radii) the walk may end from the depth the frame holds there and still count as a hit. */
+export const TREE_DEPTH_TOLERANCE = 0.08;
+/**
+ * A strip that reads on the plane (the bare tree) still walks its trunk: fully where the walk ends below the first of
+ * these heights (tree heights; its branches spread from about 0.32), not at all above the second, eased between. Read
+ * on the plane, the trunk's base is far from it and lands low and wide when the view is between frames.
+ */
+export const TREE_TRUNK_WALK: readonly [number, number] = [0.2, 0.32];
+
+/**
+ * The atlas lookup, shared by the view and the shadow pass: sets treeCover, and for the view treeAlbedoValue, treeN
+ * (in the tree's frame) and treeCatch. `early` runs once the derivatives are taken (the view's dither
+ * discard), so every texture read has its gradients from pixels that were all still running.
+ */
+function cardFragmentGlsl(strips: number, surface: boolean, early = ''): { pars: string; main: string } {
   const n = ATLAS_FRAMES_PER_SIDE;
   const pars = /* glsl */ `
 ${frameWeightsGlsl()}
 ${HEMI_OCT_GLSL}
 uniform sampler2D uTreeAtlasA;
 uniform sampler2D uTreeAtlasB;
+uniform sampler2D uTreeAtlasC;
 varying vec3 vTreeRayPos;
 varying vec3 vTreeRayDir;
 flat varying ivec4 vTreeFrames;
 varying vec4 vTreeWeights;
 flat varying float vTreeStrip;
-flat varying vec2 vTreeSphere;
+flat varying vec3 vTreeSphere;
 flat varying vec3 vTreeProxyN;
+${TREE_BLEND_COVER_GLSL}
 vec2 treeAtlasUv(int frame, vec2 uv) {
   vec2 cell = (treeFrameSlot(frame) + clamp(uv, 0.0, 1.0)) / ${f(n)};
   return vec2(cell.x, (cell.y + vTreeStrip) / ${f(strips)});
 }
-`;
-  // Each frame is looked up at the point where the view ray meets the proxy plane, as that frame pictures it. At a
-  // frame's own direction this is exact whatever the plane; between frames, points near the plane (the trunk and the
-  // crown's axis) stay put. All four frames are always sampled (zero weights included), so derivatives stay defined.
-  const main = /* glsl */ `
-float treeCover = 0.0;
-${surface ? 'vec3 treeN = vec3(0.0); float treeCatchSum = 0.0; float treeCodeSum = 0.0;' : ''}
-vec3 treeC = vec3(0.0, vTreeSphere.x, 0.0);
-float treeUvScale = ${f(FRAME_CONTENT)} * 0.5 / vTreeSphere.y;
-vec3 x = vTreeRayPos + vTreeRayDir * (dot(treeC - vTreeRayPos, vTreeProxyN) / dot(vTreeRayDir, vTreeProxyN)) - treeC;
-for (int k = 0; k < 4; k++) {
-  vec3 dk; vec3 rk; vec3 uk;
-  treeFrameBasis(vTreeFrames[k], dk, rk, uk);
-  vec2 uv = 0.5 + vec2(dot(x, rk), dot(x, uk)) * treeUvScale;
-  vec2 at = treeAtlasUv(vTreeFrames[k], uv);
-  vec4 a = texture2D(uTreeAtlasA, at);
-  float c = a.a * vTreeWeights[k];
-  treeCover += c;
-  ${surface ? `float b = texture2D(uTreeAtlasB, at).r;
-  vec3 nf = treeHemiOctDecode(a.xy);
-  treeN += (rk * nf.x + uk * nf.y + dk * nf.z) * c;
-  treeCatchSum += a.z * c;
-  treeCodeSum += b * c;` : ''}
+// Where the view ray through this pixel meets the plane through the sphere's centre with normal pn, from the centre.
+vec3 treeOnPlane(vec3 c, vec3 pn) {
+  return vTreeRayPos + vTreeRayDir * (dot(c - vTreeRayPos, pn) / dot(vTreeRayDir, pn)) - c;
 }
 `;
+  // Each frame with a weight is read where the view ray meets the proxy plane and, for a walking strip (for the bare
+  // tree only round its trunk, TREE_TRUNK_WALK), then walked to the surface that frame saw (TREE_DEPTH_STEPS times: to
+  // the depth the frame holds where the ray then is). Texture
+  // gradients come from the plane, which moves smoothly across the pixels. Coverage: see treeBlendCover.
+  const main = /* glsl */ `
+vec3 treeC = vec3(0.0, vTreeSphere.x, 0.0);
+float treeUvScale = ${f(FRAME_CONTENT)} * 0.5 / vTreeSphere.y;
+vec3 treePlaneX = treeOnPlane(treeC, vTreeProxyN);
+vec3 treeXx = dFdx(treePlaneX);
+vec3 treeXy = dFdy(treePlaneX);
+${early}
+bool treeWalk = vTreeSphere.z > 0.5;
+vec2 treeGs = vec2(${f(1 / n)}, ${f(1 / (n * strips))}) * treeUvScale;
+float treeCover = 0.0;
+float treeSum = 0.0;
+vec3 treeX = vec3(0.0);
+${surface ? 'vec3 treeAlbedoValue = vec3(0.0); vec3 treeN = vec3(0.0); float treeCatch = 0.0;' : ''}
+for (int k = 0; k < 4; k++) {
+  float w = vTreeWeights[k];
+  if (w <= 0.0) continue;
+  int fr = vTreeFrames[k];
+  vec3 dk; vec3 rk; vec3 uk;
+  treeFrameBasis(fr, dk, rk, uk);
+  vec2 gx = vec2(dot(treeXx, rk), dot(treeXx, uk)) * treeGs;
+  vec2 gy = vec2(dot(treeXy, rk), dot(treeXy, uk)) * treeGs;
+  vec3 x = treePlaneX;
+  float along = dot(vTreeRayDir, dk);
+  for (int i = 0; i < ${TREE_DEPTH_STEPS}; i++) {
+    vec2 at = treeAtlasUv(fr, 0.5 + vec2(dot(x, rk), dot(x, uk)) * treeUvScale);
+    float depth = (textureGrad(uTreeAtlasC, at, gx, gy).g * 2.0 - 1.0) * vTreeSphere.y;
+    x += vTreeRayDir * ((depth - dot(x, dk)) / along);
+  }
+  vec2 at = treeAtlasUv(fr, 0.5 + vec2(dot(x, rk), dot(x, uk)) * treeUvScale);
+  vec4 a = textureGrad(uTreeAtlasA, at, gx, gy);
+  vec2 nd = textureGrad(uTreeAtlasC, at, gx, gy).rg;
+  // Where the walk ends on a surface at another depth than the ray's, it did not find what the frame saw along this
+  // ray (the frame does not see it: under the lowest boughs, round the crown's edge): read the frame on the plane.
+  bool hit = abs((nd.g * 2.0 - 1.0) * vTreeSphere.y - dot(x, dk)) <= ${f(TREE_DEPTH_TOLERANCE)} * vTreeSphere.y;
+  // The share of the walk this strip takes: all of it, or (reading on the plane) only round the trunk.
+  float keep = hit ? (treeWalk ? 1.0 : 1.0 - smoothstep(${f(TREE_TRUNK_WALK[0])}, ${f(TREE_TRUNK_WALK[1])}, x.y + vTreeSphere.x)) : 0.0;
+  if (keep < 1.0) {
+    x = mix(treePlaneX, x, keep);
+    at = treeAtlasUv(fr, 0.5 + vec2(dot(x, rk), dot(x, uk)) * treeUvScale);
+    a = textureGrad(uTreeAtlasA, at, gx, gy);
+    nd = textureGrad(uTreeAtlasC, at, gx, gy).rg;
+  }
+  treeCover = treeBlendCover(treeWalk, treeCover, a.a, w);
+  float c = a.a * w + 1e-6;
+  treeSum += c;
+  // Read on the plane, the picture's depth is still the frame's: one step to it gives the point for the depth buffer.
+  treeX += (treeWalk ? x : x + vTreeRayDir * (((nd.g * 2.0 - 1.0) * vTreeSphere.y - dot(x, dk)) / along)) * c;
+  ${surface ? `vec3 nf = treeHemiOctDecode(a.xy);
+  treeAlbedoValue += treeAlbedo(2.0 * textureGrad(uTreeAtlasB, at, gx, gy).r, nd.r) * c;
+  treeN += (rk * nf.x + uk * nf.y + dk * nf.z) * c;
+  treeCatch += a.z * c;` : ''}
+}
+treeX /= treeSum;
+${surface ? 'treeAlbedoValue /= treeSum; treeCatch /= treeSum;' : ''}
+`;
   return { pars, main };
+}
+
+/** The uniforms the card lookup reads from the atlas. */
+function atlasUniforms(atlas: TreeAtlas): Record<string, IUniform> {
+  return {
+    uTreeAtlasA: { value: atlas.a }, uTreeAtlasB: { value: atlas.b }, uTreeAtlasC: { value: atlas.c },
+    uTreeSpheres: { value: atlas.spheres.map((sp, i) => new Vector3(sp.centreY, sp.radius, atlas.walk[i] ? 1 : 0)) },
+  };
 }
 
 /**
@@ -382,12 +475,9 @@ export function createTreeImpostorMaterial(uniforms: TreeUniforms, atlas: TreeAt
     // depth material: the light-facing card must not be culled.
     shadowSide: DoubleSide,
   });
-  const own = {
-    uTreeAtlasA: { value: atlas.a }, uTreeAtlasB: { value: atlas.b },
-    uTreeSpheres: { value: atlas.spheres.map((s) => new Vector2(s.centreY, s.radius)) },
-  };
+  const own = atlasUniforms(atlas);
   const v = cardVertexGlsl(strips);
-  const fr = cardFragmentGlsl(strips, true);
+  const fr = cardFragmentGlsl(strips, true, 'if (treeDither() >= vTreeImpostor) discard;');
   m.onBeforeCompile = (shader) => {
     applyHook(shader, hook, uniforms, own);
     shader.vertexShader = shader.vertexShader
@@ -407,7 +497,8 @@ vec3 objectNormal = treeCardDir;
       .replace('#include <begin_vertex>', `vec3 transformed = treeCardPos;
 // An impostor whose share is 0 is drawn by its mesh: nothing of it in the view.
 if (treeInstance.y <= 0.0) transformed = vec3(0.0);
-vTreeToView = mat3(viewMatrix) * mat3(modelMatrix) * transpose(inverse(mat3(treeW)));
+// treeW holds the model matrix already.
+vTreeToView = mat3(viewMatrix) * transpose(inverse(mat3(treeW)));
 vTreeSnowOffset = treeSnowOffset();
 vTreeImpostor = treeInstance.y;
 ${hook.vertex}`)
@@ -418,21 +509,30 @@ ${hook.vertex}`)
 ${SURFACE_GLSL}
 ${DITHER_GLSL}
 ${fr.pars}
+uniform mat4 projectionMatrix;
 varying mat3 vTreeToView;
 varying float vTreeSnowOffset;
 varying float vTreeImpostor;
 varying float vTreeShade;`)
       .replace('#include <color_fragment>', '')
       .replace('#include <map_fragment>', `
-if (treeDither() >= vTreeImpostor) discard;
 ${fr.main}
-float treeInv = 1.0 / max(treeCover, 1e-4);
-float treeCodeValue = treeCodeSum * treeInv;
-diffuseColor = vec4(treeAlbedo(treeCodeValue) * vTreeShade, treeCover);
+// The depth of the point this pixel shows, not of the card: the ground hides the root flare below it as it hides the
+// mesh's, and a card on a slope or by a building meets them where the tree does. Along the view ray, view depth
+// grows with the distance from the camera (the card's point is at 1).
+if (isOrthographic) {
+  gl_FragDepth = gl_FragCoord.z;
+} else {
+  vec3 treeCamL = vTreeRayPos - vTreeRayDir;
+  float treeViewZ = -vViewPosition.z * dot(treeX + treeC - treeCamL, vTreeRayDir) / dot(vTreeRayDir, vTreeRayDir);
+  vec2 treeClipZw = vec2(projectionMatrix[2][2], projectionMatrix[2][3]) * treeViewZ + vec2(projectionMatrix[3][2], projectionMatrix[3][3]);
+  gl_FragDepth = clamp(0.5 + 0.5 * treeClipZw.x / treeClipZw.y, 0.0, 1.0);
+}
+diffuseColor = vec4(treeAlbedoValue * vTreeShade, treeCover);
 vec3 treeObjN = normalize(treeN + vec3(0.0, 1e-5, 0.0));`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 normal = normalize(vTreeToView * treeObjN);
-diffuseColor.rgb = treeSnowy(diffuseColor.rgb, treeCatchSum * treeInv, vTreeSnowOffset);`);
+diffuseColor.rgb = treeSnowy(diffuseColor.rgb, treeCatch, vTreeSnowOffset);`);
   };
   m.customProgramCacheKey = () => `garmisch-tree-impostor-${strips}${hook.key}`;
   return m;
@@ -442,10 +542,7 @@ diffuseColor.rgb = treeSnowy(diffuseColor.rgb, treeCatchSum * treeInv, vTreeSnow
 export function createTreeImpostorDepthMaterial(atlas: TreeAtlas, hook: TreeShaderHook = NO_HOOK): MeshDepthMaterial {
   const strips = atlas.spheres.length;
   const m = new MeshDepthMaterial({ side: DoubleSide });
-  const own = {
-    uTreeAtlasA: { value: atlas.a }, uTreeAtlasB: { value: atlas.b },
-    uTreeSpheres: { value: atlas.spheres.map((s) => new Vector2(s.centreY, s.radius)) },
-  };
+  const own = atlasUniforms(atlas);
   const v = cardVertexGlsl(strips);
   const fr = cardFragmentGlsl(strips, false);
   m.onBeforeCompile = (shader) => {

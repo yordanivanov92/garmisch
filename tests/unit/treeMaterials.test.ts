@@ -2,11 +2,11 @@ import { DataTexture, DoubleSide, FrontSide, ShaderLib, type Material } from 'th
 import { describe, expect, it } from 'vitest';
 import {
   createTreeImpostorDepthMaterial, createTreeImpostorMaterial, createTreeMeshMaterial, createTreeUniforms, SURFACE_GLSL,
-  TREE_SNOW_DEFAULT, TREE_SNOW_SPREAD,
+  treeAlbedoOf, TREE_SNOW_DEFAULT, TREE_SNOW_SPREAD,
 } from '../../src/forest/trees/treeMaterials';
 
 const tex = () => new DataTexture(new Uint8Array(4), 1, 1);
-const atlas = { a: tex(), b: tex(), spheres: [{ centreY: 0.5, radius: 0.5 }, { centreY: 0.45, radius: 0.55 }] };
+const atlas = { a: tex(), b: tex(), c: tex(), spheres: [{ centreY: 0.5, radius: 0.5 }, { centreY: 0.45, radius: 0.55 }], walk: [true, false] };
 
 describe('tree materials', () => {
   it('starts the snow at 0.5 with a ±0.2 spread per tree, shared by every material', () => {
@@ -16,6 +16,34 @@ describe('tree materials', () => {
     expect(u.uTreeSnow.value).toBe(0.5);
     // Snow whitens albedo only (no emissive term), so it takes shade and dusk like the ground.
     expect(SURFACE_GLSL).not.toMatch(/emissive/i);
+  });
+
+  it('decodes a filtered needle/bark mix as a mix of the two colours, never as a brighter bark', () => {
+    const u = createTreeUniforms();
+    // The decode the shaders use: brightness times the needle/bark mix, no threshold.
+    expect(SURFACE_GLSL).toContain('return bright * mix(uTreeBark, uTreeNeedle, needle);');
+    expect(SURFACE_GLSL).not.toMatch(/>= 0\.5/);
+    // Any texel blend (supersampling, bilinear filtering, mip levels) of a needle texel and a bark texel mixes both
+    // channels linearly. Decoded, its brightness lies between the two texels' and its hue between needle and bark:
+    // never redder than bark, never a bark brighter than both. (The single code decoded a half needle, half bark blend
+    // as pure bark at up to 1.5 times its brightness: the red-brown specks.)
+    const redness = (c: number[]) => c[0] / (c[0] + c[1] + c[2]);
+    const [rb, rn] = [redness(treeAlbedoOf(u, 1, 0)), redness(treeAlbedoOf(u, 1, 1))];
+    for (let nb = 0.3; nb <= 1; nb += 0.1) {
+      for (let bb = 0.2; bb < 2; bb += 0.15) {
+        for (let t = 0; t <= 1; t += 0.05) {
+          const bright = nb * t + bb * (1 - t);
+          const mix = treeAlbedoOf(u, bright, t);
+          expect(bright).toBeGreaterThanOrEqual(Math.min(nb, bb) - 1e-9);
+          expect(bright).toBeLessThanOrEqual(Math.max(nb, bb) + 1e-9);
+          expect(redness(mix)).toBeLessThanOrEqual(rb + 1e-9);
+          expect(redness(mix)).toBeGreaterThanOrEqual(rn - 1e-9);
+          // The colour is the brightness times the needle/bark mix.
+          const unit = treeAlbedoOf(u, 1, t);
+          for (let k = 0; k < 3; k++) expect(mix[k]).toBeCloseTo(bright * unit[k], 12);
+        }
+      }
+    }
   });
 
   it('keeps the impostor card in the shadow pass: three culls by the view material\'s shadowSide there', () => {
@@ -65,5 +93,9 @@ describe('tree materials', () => {
       expect(s.fragmentShader).toContain('treeSnowy(');
     }
     expect(depth.fragmentShader).not.toContain('#include <alphatest_fragment>');
+    // The card's normals go to view space through the tree's matrix once (it holds the model matrix already).
+    expect(card.vertexShader).toContain('vTreeToView = mat3(viewMatrix) * transpose(inverse(mat3(treeW)));');
+    // The view pass writes the depth of the point shown, so the ground cuts the tree where it cuts the mesh.
+    expect(card.fragmentShader).toContain('gl_FragDepth');
   });
 });

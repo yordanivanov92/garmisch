@@ -8,8 +8,10 @@
  *
  * Images are RGB PNGs (no alpha, so browsers decode them exactly), texture row 0 first (WebGL order: a frame's -up
  * side at the top of the file, so the files look upside down). a: frame-space normal (hemi-octahedral, two channels)
- * and snow catch; b: coverage and albedo code. Texels a frame does not cover take the values of the covered texels
- * nearest them, frame by frame, so filtering and mip levels never pull in empty texels' values (no dark fringes).
+ * and snow catch; b: coverage, brightness / 2 and needle-ness (1 needles, 0 bark); d (half size, grey): depth (see
+ * bakePage.ts), averaged over the covered texels it spans. Texels a frame does not cover take the values of the covered
+ * texels nearest them, frame by frame, so filtering and mip levels never pull in empty texels' values (no dark fringes)
+ * and a depth lookup next to a twig finds that twig's depth.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -70,6 +72,26 @@ function writeRgb(file: string, channels: (Float32Array | null)[]): number {
   return bytes.length;
 }
 
+/** A channel at half size, each texel the coverage-weighted mean of the four it spans, as a grey PNG. */
+function writeHalfGrey(file: string, ch: Float32Array, cov: Float32Array): number {
+  const W = ATLAS_SIDE_PX;
+  const H = W >> 1;
+  const png = new PNG({ width: H, height: H, colorType: 0 });
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < H; x++) {
+      const p = [2 * y * W + 2 * x, 2 * y * W + 2 * x + 1, (2 * y + 1) * W + 2 * x, (2 * y + 1) * W + 2 * x + 1];
+      const c = p.reduce((s, i) => s + cov[i], 0);
+      const v = c > 0 ? p.reduce((s, i) => s + ch[i] * cov[i], 0) / c : p.reduce((s, i) => s + ch[i], 0) / 4;
+      const o = (y * H + x) * 4;
+      png.data[o] = png.data[o + 1] = png.data[o + 2] = Math.round(v);
+      png.data[o + 3] = 255;
+    }
+  }
+  const bytes = PNG.sync.write(png, { colorType: 0, deflateLevel: 9 });
+  writeFileSync(file, bytes);
+  return bytes.length;
+}
+
 async function main(): Promise<void> {
   // No HMR and no watching: the PNGs this writes must not reload the bake page mid-run.
   const server = await createServer({
@@ -96,7 +118,9 @@ async function main(): Promise<void> {
       const F = FRAME_PX;
       const ch = [0, 1, 2].map(() => new Float32Array(W * W));
       const cov = new Float32Array(W * W);
-      const code = new Float32Array(W * W);
+      const bright = new Float32Array(W * W);
+      const needle = new Float32Array(W * W);
+      const depth = new Float32Array(W * W);
       for (let f = 0; f < FRAME_COUNT; f++) {
         const [col, row] = frameSlot(f);
         for (let y = 0; y < F; y++) {
@@ -105,16 +129,19 @@ async function main(): Promise<void> {
             const d = (row * F + y) * W + col * F + x;
             for (let k = 0; k < 3; k++) ch[k][d] = a[s * 4 + k];
             cov[d] = a[s * 4 + 3];
-            code[d] = b[s];
+            bright[d] = b[s * 3];
+            needle[d] = b[s * 3 + 1];
+            depth[d] = b[s * 3 + 2];
           }
         }
       }
       for (let row = 0; row < ATLAS_FRAMES_PER_SIDE; row++) {
-        for (let col = 0; col < ATLAS_FRAMES_PER_SIDE; col++) dilate([...ch, code], cov, col * F, row * F);
+        for (let col = 0; col < ATLAS_FRAMES_PER_SIDE; col++) dilate([...ch, bright, needle, depth], cov, col * F, row * F);
       }
       const sa = writeRgb(join(OUT, `impostor-${r.name}-a.png`), ch);
-      const sb = writeRgb(join(OUT, `impostor-${r.name}-b.png`), [cov, code, null]);
-      console.log(`${r.name}: ${((Date.now() - t) / 1000).toFixed(0)} s, ${sa + sb} bytes`);
+      const sb = writeRgb(join(OUT, `impostor-${r.name}-b.png`), [cov, bright, needle]);
+      const sd = writeHalfGrey(join(OUT, `impostor-${r.name}-d.png`), depth, cov);
+      console.log(`${r.name}: ${((Date.now() - t) / 1000).toFixed(0)} s, ${sa + sb + sd} bytes`);
     }
   } finally {
     await browser.close();

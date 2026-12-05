@@ -1,10 +1,12 @@
 /**
  * What the trees cost on the GPU, and which trees each quality draws how. Pure arithmetic, no rendering imports.
  *
- * Impostor atlas: one strip per variant, ATLAS_SIDE_PX square (8 x 8 frames of FRAME_PX), stacked vertically in two
- * textures: RGBA8 (frame-space normal in two channels, snow catch, coverage) and R8 (albedo code; see
- * treeMaterials.ts). Mip levels stop at frames of MIN_FRAME_PX: below that a frame would bleed into its neighbours,
- * and a tree that small is a handful of pixels, about where the forest hands over to the terrain's tint. A quality
+ * Impostor atlas: one strip per variant, ATLAS_SIDE_PX square (8 x 8 frames of FRAME_PX), stacked vertically in three
+ * textures: RGBA8 (frame-space normal in two channels, snow catch, coverage), R8 (brightness) and, at half that size,
+ * RG8 (needle-ness, which only says which colour, needle or bark, a texel takes and is soft at edges anyway; and the
+ * depth of the surface each frame saw, which is smooth over a spruce's crown; see treeMaterials.ts). Mip levels stop
+ * at frames of MIN_FRAME_PX: below that a frame would bleed into its neighbours, and a tree that small is a handful of
+ * pixels, about where the forest hands over to the terrain's tint. A quality
  * may upload the atlas from its half-size level (frames of FRAME_PX / 2) to save memory.
  *
  * Mesh textures: the needle cards' coverage mask (512², R8) and each bark's brightness (256², R8), full mip chains.
@@ -18,8 +20,10 @@ import { IMPOSTOR_TRIANGLES, TREE_VARIANTS } from './variants';
 export const FRAME_PX = 128;
 export const ATLAS_SIDE_PX = 8 * FRAME_PX;
 export const MIN_FRAME_PX = 8;
-/** Bytes per atlas texel: RGBA8 + R8. */
+/** Bytes per atlas texel: RGBA8 + R8 (the half-size needle-ness texture is counted apart). */
 const ATLAS_TEXEL_BYTES = 5;
+/** Bytes per texel of the needle-ness and depth texture (RG8), whose levels are the atlas's from the next level down. */
+const NEEDLE_TEXEL_BYTES = 2;
 export const NEEDLE_MASK_PX = 512;
 export const BARK_PX = 256;
 
@@ -34,7 +38,8 @@ export function atlasFrameSizes(level: number): number[] {
 
 /** GPU bytes of the impostor atlas holding `variants` variants, uploaded from mip `level` (0 full size, 1 half). */
 export function atlasBytes(variants: number, level: number): number {
-  return atlasFrameSizes(level).reduce((s, f) => s + variants * (8 * f) * (8 * f) * ATLAS_TEXEL_BYTES, 0);
+  const texels = (sizes: number[]) => sizes.reduce((s, f) => s + variants * (8 * f) * (8 * f), 0);
+  return texels(atlasFrameSizes(level)) * ATLAS_TEXEL_BYTES + texels(atlasFrameSizes(level + 1)) * NEEDLE_TEXEL_BYTES;
 }
 
 const chain = (n: number) => { let s = 0; for (let k = n; k >= 1; k >>= 1) s += k * k; return s; };
@@ -61,10 +66,10 @@ export interface TreePlan {
 /**
  * Per quality. Trees may take half the triangle budget; every tree drawn, up to the quality's treeCap, costs 2
  * triangles in the view and 2 in the shadow map; the meshes get the rest, rounded down.
- *   high: all four variants, full-size frames (28.5 MB with mesh textures); 930,000 mesh triangles, 150 of the
+ *   high: all four variants, full-size frames (31.2 MB with mesh textures); 930,000 mesh triangles, 150 of the
  *     costliest mesh (the bare tree), 565 of the cheapest spruce.
- *   medium: two spruces and the bare tree, full size (21.5 MB); 460,000 mesh triangles.
- *   low: one spruce and the bare tree at half size (3.9 MB with the spruce's mesh textures); meshes only for that
+ *   medium: two spruces and the bare tree, full size (23.6 MB); 460,000 mesh triangles.
+ *   low: one spruce and the bare tree at half size (4.3 MB with the spruce's mesh textures); meshes only for that
  *     spruce, the cheapest (1646 triangles): 180,000 mesh triangles, 109 meshes.
  */
 export const TREE_PLANS: Record<Quality, TreePlan> = {

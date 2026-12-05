@@ -60,6 +60,27 @@ describe('coverage-preserving mips', () => {
     }
   });
 
+  it('averages extra channels like b, so a needle-ness edge mips to a mix, never to either side', () => {
+    // Needle-ness 255 in the left frame's needles, 0 in the disc; a second extra channel constant.
+    const needleness = new Uint8Array(W * H);
+    const depth = new Uint8Array(W * H).fill(77);
+    for (let i = 0; i < W * H; i++) needleness[i] = i % W < 32 && a[i * 4 + 3] ? 255 : 0;
+    const ls = coverageMipChain({ a, b, extra: [needleness, depth], width: W, height: H }, 32, 3);
+    for (const l of ls.slice(1)) {
+      const [n, d] = l.extra!;
+      expect(n.length).toBe(l.width * l.height);
+      for (let i = 0; i < n.length; i++) {
+        if (l.a[i * 4 + 3] === 0) continue;
+        expect(n[i]).toBe(i % l.width < l.width / 2 ? 255 : 0);
+        expect(d[i]).toBe(77);
+      }
+    }
+    // A texel half needle, half bark averages to the middle.
+    const mixed = coverageMipChain({ a: new Uint8Array([0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]), b: null,
+      extra: [new Uint8Array([255, 0, 255, 0])], width: 2, height: 2 }, 2, 1);
+    expect(mixed[1].extra![0][0]).toBe(128);
+  });
+
   it('keeps each frame\'s spread of a ranked channel, so a threshold whitens the same share at every level', () => {
     // A solid disc whose channel 2 is noise: averaging alone would pull every value towards the middle.
     let n = 11;

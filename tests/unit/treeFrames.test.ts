@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  FRAME_BLEND_SPAN, FRAME_COUNT, FRAME_ROWS, frameBasis, frameSlot, frameWeights, ATLAS_FRAMES_PER_SIDE, type FrameWeights,
+  blendCover, FRAME_BLEND_SPAN, FRAME_COUNT, FRAME_ROWS, FRAME_UNION_FULL, frameBasis, frameSlot, frameWeights, frameWeightsGlsl,
+  ATLAS_FRAMES_PER_SIDE, TREE_BLEND_COVER_GLSL, type FrameWeights,
 } from '../../src/forest/trees/frames';
 
 const DEG = Math.PI / 180;
@@ -80,6 +81,19 @@ describe('impostor frame layout', () => {
     for (const az of [0, 37, 180, 359.9]) expect(asMap(frameWeights(...dir(az, 89.999))).get(top)).toBeGreaterThan(0.999);
   });
 
+  it('gives the shaders a defined azimuth straight down, and the top frame one weight', () => {
+    // atan(0, 0) is undefined in GLSL; a NaN azimuth would make every weight NaN and blank the tree.
+    expect(frameWeightsGlsl()).toContain('float az = length(d.xz) < 1e-6 ? 0.0 : atan(d.x, d.z);');
+    expect(frameWeightsGlsl()).not.toMatch(/float az = atan\(/);
+    // The top row's one frame is listed twice: its weights are merged, in JS and GLSL alike.
+    for (const az of [10, 100, 250]) {
+      const w = frameWeights(...dir(az, 80));
+      expect(w.frames[2]).toBe(w.frames[3]);
+      expect(w.weights[3]).toBe(0);
+    }
+    expect(frameWeightsGlsl()).toContain('if (b0 == b1) { weights.z += weights.w; weights.w = 0.0; }');
+  });
+
   it('treats views from below the horizon as from the horizon', () => {
     for (const az of [0, 50, 200]) expect(change(frameWeights(...dir(az, -15)), frameWeights(...dir(az, 0)))).toBeLessThan(1e-9);
   });
@@ -111,5 +125,36 @@ describe('impostor frame layout', () => {
     }
     const steepest = 1.5 / FRAME_BLEND_SPAN / 12;
     expect(worst).toBeLessThan(Math.min(0.3, steepest * 1.05));
+  });
+});
+
+describe('blended coverage', () => {
+  const CUT = 0.5;
+  it('averages frames that line up, and keeps a twig that only one frame has whole from half weight up', () => {
+    // Aligned (spruce): the weighted mean.
+    expect(blendCover(true, blendCover(true, 0, 1, 0.3), 0.5, 0.7)).toBeCloseTo(0.65, 9);
+    // Not aligned (bare tree): a twig of coverage 0.8 in one frame, absent from the other, at a 50/50 crossing. The
+    // mean would drop it below the cut (it would break up); the blend keeps it whole.
+    expect(0.8 * 0.5).toBeLessThan(CUT);
+    expect(blendCover(false, blendCover(false, 0, 0.8, 0.5), 0, 0.5)).toBeCloseTo(0.8, 9);
+    expect(blendCover(false, blendCover(false, 0, 0.8, 0.9), 0.3, 0.1)).toBeCloseTo(0.8, 9);
+    expect(FRAME_UNION_FULL).toBe(0.5);
+  });
+
+  it('changes continuously with the weights, and a frame of weight 0 adds nothing (orbiting never pops)', () => {
+    let seed2 = 5;
+    const r = () => (seed2 = (seed2 * 16807) % 2147483647) / 2147483647;
+    for (const aligned of [true, false]) {
+      for (let i = 0; i < 2000; i++) {
+        const a = [r(), r()];
+        const w = r();
+        const d = 1e-4;
+        const at = (x: number) => blendCover(aligned, blendCover(aligned, 0, a[0], 1 - x), a[1], x);
+        // Lipschitz: at most 1 / FRAME_UNION_FULL per unit of weight.
+        expect(Math.abs(at(Math.min(1, w + d)) - at(w))).toBeLessThanOrEqual((d / FRAME_UNION_FULL) * 1.0001);
+        expect(blendCover(aligned, 0.3, a[0], 0)).toBe(0.3);
+      }
+    }
+    expect(TREE_BLEND_COVER_GLSL).toContain('aligned ? cover + a * w : max(cover, a * min(1.0, w / 0.500000))');
   });
 });

@@ -14,6 +14,8 @@ export interface CoverageLevel {
   a: Uint8Array;
   /** One more 8-bit channel averaged like the RGB of a (R8). */
   b: Uint8Array | null;
+  /** More 8-bit channels averaged the same way, one array each, if given. */
+  extra?: Uint8Array[];
   width: number;
   height: number;
 }
@@ -82,6 +84,7 @@ export function coverageMipChain(level0: CoverageLevel, framePx: number, levels:
     cov[i] = level0.a[i * 4 + 3] / 255;
   }
   let ch = level0.b ? Float32Array.from(level0.b) : null;
+  let ex = (level0.extra ?? []).map((e) => Float32Array.from(e));
   // Target share per frame, and the ranked channels' full-size histograms, frame by frame.
   const target = new Float32Array(fx * fy);
   const spreads = rankedChannels.map(() => new Array<Float64Array>(fx * fy));
@@ -101,6 +104,7 @@ export function coverageMipChain(level0: CoverageLevel, framePx: number, levels:
     f >>= 1;
     const nrgb = new Float32Array(nw * nh * 3);
     const nch = ch ? new Float32Array(nw * nh) : null;
+    const nex = ex.map(() => new Float32Array(nw * nh));
     const ncov = new Float32Array(nw * nh);
     for (let y = 0; y < nh; y++) {
       for (let x = 0; x < nw; x++) {
@@ -121,6 +125,10 @@ export function coverageMipChain(level0: CoverageLevel, framePx: number, levels:
             : (rgb[p0 * 3 + k] + rgb[p1 * 3 + k] + rgb[p2 * 3 + k] + rgb[p3 * 3 + k]) / 4;
         }
         if (ch && nch) nch[o] = c > 0 ? (ch[p0] * c0 + ch[p1] * c1 + ch[p2] * c2 + ch[p3] * c3) / c : (ch[p0] + ch[p1] + ch[p2] + ch[p3]) / 4;
+        for (let e = 0; e < ex.length; e++) {
+          const v = ex[e];
+          nex[e][o] = c > 0 ? (v[p0] * c0 + v[p1] * c1 + v[p2] * c2 + v[p3] * c3) / c : (v[p0] + v[p1] + v[p2] + v[p3]) / 4;
+        }
       }
     }
     for (let j = 0; j < fy; j++) {
@@ -164,13 +172,13 @@ export function coverageMipChain(level0: CoverageLevel, framePx: number, levels:
       a[i * 4 + 2] = Math.round(nrgb[i * 3 + 2]);
       a[i * 4 + 3] = Math.round(ncov[i] * 255);
     }
-    let b: Uint8Array | null = null;
-    if (nch) {
-      b = new Uint8Array(nch.length);
-      for (let i = 0; i < nch.length; i++) b[i] = Math.round(nch[i]);
-    }
-    out.push({ a, b, width: nw, height: nh });
-    w = nw; h = nh; rgb = nrgb; ch = nch; cov = ncov;
+    const bytes = (v: Float32Array) => {
+      const u = new Uint8Array(v.length);
+      for (let i = 0; i < v.length; i++) u[i] = Math.round(v[i]);
+      return u;
+    };
+    out.push({ a, b: nch ? bytes(nch) : null, ...(level0.extra ? { extra: nex.map(bytes) } : {}), width: nw, height: nh });
+    w = nw; h = nh; rgb = nrgb; ch = nch; ex = nex; cov = ncov;
   }
   return out;
 }

@@ -2,17 +2,20 @@
  * Runs in headless Chromium (bakeImpostors.ts serves it through Vite): renders each tree variant's mesh, as the app
  * ships it (assets/treeMeshes.zl, read by the app's own loader), from every impostor frame direction (frames.ts), with
  * the app's own surface functions (treeMaterials.ts SURFACE_GLSL), and returns the frames' channels: the frame-space
- * normal (hemi-octahedral), the snow catch, coverage, and the albedo code. Each frame is rendered at SUPERSAMPLE times
+ * normal (hemi-octahedral), the snow catch, coverage, brightness / 2, needle-ness and depth (the nearest surface's
+ * distance from the bounding sphere's centre towards the viewer, over the radius, as 0.5 + 0.5 x that). Each frame is
+ * rendered at SUPERSAMPLE times
  * its size and averaged down: coverage is the share of covered samples, the other channels the mean over covered
  * samples.
  */
 import {
   ClampToEdgeWrapping, DataTexture, DoubleSide, LinearFilter, LinearMipmapLinearFilter, Mesh, NoColorSpace, OrthographicCamera,
-  RedFormat, RepeatWrapping, Scene, ShaderMaterial, Vector3, WebGLRenderer, WebGLRenderTarget,
+  RedFormat, RepeatWrapping, Scene, ShaderMaterial, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { FRAME_COUNT, frameBasis } from '../../../src/forest/trees/frames';
 import { boxMipChain, coverageMipChain } from '../../../src/forest/trees/mips';
-import { loadTreeMeshData, treeMeshGeometry } from '../../../src/forest/trees/treeAssets';
+import { loadTreeMeshData } from '../../../src/forest/trees/treeAssetData';
+import { MESHES_URL, treeMeshGeometry } from '../../../src/forest/trees/treeAssets';
 import { FRAME_PX } from '../../../src/forest/trees/textureMemory';
 import { createTreeUniforms, FRAME_CONTENT, HEMI_OCT_GLSL, SURFACE_GLSL, TREE_ALPHA_CUT } from '../../../src/forest/trees/treeMaterials';
 
@@ -40,6 +43,7 @@ uniform sampler2D uTreeBarkTex;
 uniform vec3 uFrameRight;
 uniform vec3 uFrameUp;
 uniform vec3 uFrameDir;
+uniform vec2 uSphere;
 uniform int uPass;
 varying vec3 vObjPos;
 varying vec3 vObjNormal;
@@ -53,8 +57,8 @@ void main() {
   // The normal turned to the viewer, as the mesh lights it.
   vec3 n = normalize(vObjNormal) * (gl_FrontFacing ? 1.0 : -1.0);
   vec3 nf = vec3(dot(n, uFrameRight), dot(n, uFrameUp), dot(n, uFrameDir));
-  float code = treeCode(leaf, bright);
-  gl_FragColor = uPass == 0 ? vec4(treeHemiOctEncode(nf), treeSnowCatch(n, vObjPos, code), 1.0) : vec4(code, 0.0, 0.0, 1.0);
+  gl_FragColor = uPass == 0 ? vec4(treeHemiOctEncode(nf), treeSnowCatch(n, vObjPos, bright), 1.0)
+    : vec4(0.5 * bright, leaf ? 1.0 : 0.0, 0.5 + 0.5 * dot(vObjPos - vec3(0.0, uSphere.x, 0.0), uFrameDir) / uSphere.y, 1.0);
 }`;
 
 function r8(levels: { data: Uint8Array; width: number; height: number }[], repeat: boolean): DataTexture {
@@ -77,7 +81,7 @@ const toBase64 = (b: Uint8Array) => {
 };
 
 async function bakeVariant(index: number): Promise<{ name: string; a: string; b: string }> {
-  const data = await loadTreeMeshData();
+  const data = await loadTreeMeshData(MESHES_URL);
   const v = data.variants[index];
   const renderer = new WebGLRenderer({ antialias: false, preserveDrawingBuffer: false });
   const S = FRAME_PX * SUPERSAMPLE;
@@ -96,6 +100,7 @@ async function bakeVariant(index: number): Promise<{ name: string; a: string; b:
     uniforms: {
       ...createTreeUniforms(), uTreeNeedleMask: { value: needle }, uTreeBarkTex: { value: bark },
       uFrameRight: { value: new Vector3() }, uFrameUp: { value: new Vector3() }, uFrameDir: { value: new Vector3() }, uPass: { value: 0 },
+      uSphere: { value: new Vector2(v.sphereCentreY, v.sphereRadius) },
     },
   });
   const scene = new Scene();
@@ -105,7 +110,7 @@ async function bakeVariant(index: number): Promise<{ name: string; a: string; b:
   const centre = new Vector3(0, v.sphereCentreY, 0);
   const F = FRAME_PX;
   const outA = new Uint8Array(FRAME_COUNT * F * F * 4);
-  const outB = new Uint8Array(FRAME_COUNT * F * F);
+  const outB = new Uint8Array(FRAME_COUNT * F * F * 3);
   const pass = [new Uint8Array(S * S * 4), new Uint8Array(S * S * 4)];
   renderer.setClearColor(0x000000, 0);
   for (let f = 0; f < FRAME_COUNT; f++) {
@@ -128,13 +133,13 @@ async function bakeVariant(index: number): Promise<{ name: string; a: string; b:
     for (let y = 0; y < F; y++) {
       for (let x = 0; x < F; x++) {
         let cov = 0;
-        const sum = [0, 0, 0, 0];
+        const sum = [0, 0, 0, 0, 0, 0];
         for (let j = 0; j < SUPERSAMPLE; j++) {
           for (let i = 0; i < SUPERSAMPLE; i++) {
             const o = ((y * SUPERSAMPLE + j) * S + x * SUPERSAMPLE + i) * 4;
             if (pass[0][o + 3] === 0) continue;
             cov++;
-            sum[0] += pass[0][o]; sum[1] += pass[0][o + 1]; sum[2] += pass[0][o + 2]; sum[3] += pass[1][o];
+            sum[0] += pass[0][o]; sum[1] += pass[0][o + 1]; sum[2] += pass[0][o + 2]; sum[3] += pass[1][o]; sum[4] += pass[1][o + 1]; sum[5] += pass[1][o + 2];
           }
         }
         const o = (f * F * F + y * F + x);
@@ -142,7 +147,7 @@ async function bakeVariant(index: number): Promise<{ name: string; a: string; b:
           outA[o * 4] = Math.round(sum[0] / cov);
           outA[o * 4 + 1] = Math.round(sum[1] / cov);
           outA[o * 4 + 2] = Math.round(sum[2] / cov);
-          outB[o] = Math.round(sum[3] / cov);
+          for (let k = 0; k < 3; k++) outB[o * 3 + k] = Math.round(sum[3 + k] / cov);
         }
         outA[o * 4 + 3] = Math.round((cov / (SUPERSAMPLE * SUPERSAMPLE)) * 255);
       }

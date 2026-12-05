@@ -7,14 +7,16 @@ import {
 import { TREE_VARIANTS, IMPOSTOR_TRIANGLES } from '../../src/forest/trees/variants';
 
 describe('tree texture memory', () => {
-  it('counts an atlas as RGBA8 plus R8 texels, mip levels down to frames of MIN_FRAME_PX', () => {
+  it('counts an atlas as RGBA8 plus R8 texels, and RG8 at half size, mip levels down to frames of MIN_FRAME_PX', () => {
     expect(ATLAS_SIDE_PX).toBe(8 * FRAME_PX);
-    // One variant from the full-size level: 1024², 512², 256², 128², 64² (frames of 128 down to 8 px).
-    const texels = [1024, 512, 256, 128, 64].reduce((s, n) => s + n * n, 0);
-    expect(atlasBytes(1, 0)).toBe(texels * 5);
-    expect(atlasBytes(3, 0)).toBe(3 * texels * 5);
-    // From the half-size level: 512² down to 64².
-    expect(atlasBytes(1, 1)).toBe([512, 256, 128, 64].reduce((s, n) => s + n * n, 0) * 5);
+    const sum = (sides: number[]) => sides.reduce((s, n) => s + n * n, 0);
+    // One variant from the full-size level: 1024², 512², 256², 128², 64² (frames of 128 down to 8 px); the needle-ness
+    // and depth texture from 512² down to 64².
+    const full = sum([1024, 512, 256, 128, 64]) * 5 + sum([512, 256, 128, 64]) * 2;
+    expect(atlasBytes(1, 0)).toBe(full);
+    expect(atlasBytes(3, 0)).toBe(3 * full);
+    // From the half-size level: 512² down to 64², and 256² down to 64².
+    expect(atlasBytes(1, 1)).toBe(sum([512, 256, 128, 64]) * 5 + sum([256, 128, 64]) * 2);
     expect(FRAME_PX >> 4).toBe(MIN_FRAME_PX);
   });
 
@@ -30,6 +32,8 @@ describe('tree texture memory', () => {
       const bytes = treeTextureBytes(TREE_PLANS[q]);
       expect(bytes).toBeLessThanOrEqual(TREE_TEXTURE_CAP_BYTES[q]);
     }
+    expect([treeTextureBytes(TREE_PLANS.high), treeTextureBytes(TREE_PLANS.medium), treeTextureBytes(TREE_PLANS.low)])
+      .toEqual([31_244_287, 23_564_287, 4_262_570]);
     expect(TREE_TEXTURE_CAP_BYTES).toEqual({ low: 12e6, medium: 24e6, high: 48e6 });
   });
 

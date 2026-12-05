@@ -10,29 +10,59 @@
  *
  * Per instance, both kinds take instanceMatrix (position of the trunk base, yaw, height; girth as x/z scale) and
  * treeInstance = (atlas strip of the variant, impostor share) — see treeMaterials.ts.
+ *
+ * Loading: fetching, decoding and building the mip levels run in a Worker (treeWorker.ts); the main thread only wraps
+ * the result in three.js objects. The forest must not wait for it: draw the map, and the forest as it is drawn
+ * without these trees, until the promise resolves. The textures reach the GPU the first time a tree is drawn, all at
+ * once, or before that a slice at a time with upload() (once a frame until it returns true). Then compile the
+ * materials one InstancedMesh a frame with renderer.compileAsync(mesh, camera, scene), the mesh not yet in the scene,
+ * and add it when the promise resolves. Building the impostor program is
+ * the largest piece (about 47 ms of main thread at 4x CPU throttling); where the browser compiles in parallel
+ * (KHR_parallel_shader_compile) the first frame with trees does not wait for the driver either. The shadow pass builds its program on the first shadow frame.
+ *
+ * Failure: the promise rejects with a TreeAssetError whose `asset` names the file that failed (a fetch, decode or
+ * parse) and `reason` says why. Nothing is half built. The map must still draw: the forest keeps drawing without
+ * these trees, so the far forest tint of the terrain stands in for them, and it may log the error; there is no retry.
+ *
+ * Draw calls: one createImpostors() InstancedMesh for all trees in view (every variant, every tile: the atlas holds all
+ * variants, treeInstance.x picks one), drawn once in the view and once in the shadow map, plus one createMeshes()
+ * InstancedMesh per mesh variant. Per-tile meshes would multiply those calls by the tiles in view.
+ *
+ * Ownership: the geometries createImpostors and createMeshes return share their vertex and index buffers with
+ * `impostor.geometry` and `meshes` (only treeInstance is their own). Dispose of such a geometry only together with
+ * dispose(), which frees the shared ones, the materials and the textures; to drop one InstancedMesh early, remove it
+ * from the scene and drop its own treeInstance attribute (geometry.deleteAttribute('treeInstance')), not the geometry.
  */
 import {
   BufferAttribute, BufferGeometry, ClampToEdgeWrapping, DataTexture, InstancedBufferAttribute, InstancedMesh, LinearFilter,
-  LinearMipmapLinearFilter, NoColorSpace, RedFormat, RepeatWrapping, RGBAFormat, Sphere, Box3, Vector3, DynamicDrawUsage,
-  type MeshDepthMaterial, type MeshStandardMaterial,
+  LinearMipmapLinearFilter, NoColorSpace, RedFormat, RepeatWrapping, RGBAFormat, RGFormat, Sphere, Box3, Vector3, DynamicDrawUsage,
+  type MeshDepthMaterial, type MeshStandardMaterial, type WebGLRenderer,
 } from 'three';
-import { inflate } from '../../data/load';
-import { parseTreeMeshes, type TreeMeshData, type TreeMeshVariant } from './meshData';
-import { boxMipChain, coverageMipChain, type CoverageLevel } from './mips';
-import { atlasFrameSizes, ATLAS_SIDE_PX, FRAME_PX, type TreePlan } from './textureMemory';
+import type { TreeMeshVariant } from './meshData';
+import {
+  loadTreeAssetData, TreeAssetError, type DecodeImage, type FetchBytes, type TextureLevel, type TreeAssetData,
+  type TreeAssetRequest,
+} from './treeAssetData';
+import { type TreePlan } from './textureMemory';
 import {
   createTreeImpostorDepthMaterial, createTreeImpostorMaterial, createTreeMeshMaterial, createTreeUniforms, FRAME_CONTENT,
   type TreeShaderHook, type TreeUniforms,
 } from './treeMaterials';
 import { TREE_VARIANTS } from './variants';
 
-const MESHES_URL = new URL('./assets/treeMeshes.zl', import.meta.url).href;
-/** Per variant: the atlas's RGB images (frame-space normal and snow catch; coverage and albedo code). */
-const ATLAS_URLS: Record<string, [string, string]> = {
-  Pine_5: [new URL('./assets/impostor-Pine_5-a.png', import.meta.url).href, new URL('./assets/impostor-Pine_5-b.png', import.meta.url).href],
-  Pine_4: [new URL('./assets/impostor-Pine_4-a.png', import.meta.url).href, new URL('./assets/impostor-Pine_4-b.png', import.meta.url).href],
-  Pine_1: [new URL('./assets/impostor-Pine_1-a.png', import.meta.url).href, new URL('./assets/impostor-Pine_1-b.png', import.meta.url).href],
-  DeadTree_1: [new URL('./assets/impostor-DeadTree_1-a.png', import.meta.url).href, new URL('./assets/impostor-DeadTree_1-b.png', import.meta.url).href],
+export { buildAtlasLevels, loadTreeMeshData, TreeAssetError } from './treeAssetData';
+
+export const MESHES_URL = new URL('./assets/treeMeshes.zl', import.meta.url).href;
+/** Per variant: the atlas's images (frame-space normal and snow catch; coverage, brightness and needle-ness; depth). */
+const ATLAS_URLS: Record<string, [string, string, string]> = {
+  Pine_5: [new URL('./assets/impostor-Pine_5-a.png', import.meta.url).href, new URL('./assets/impostor-Pine_5-b.png', import.meta.url).href,
+    new URL('./assets/impostor-Pine_5-d.png', import.meta.url).href],
+  Pine_4: [new URL('./assets/impostor-Pine_4-a.png', import.meta.url).href, new URL('./assets/impostor-Pine_4-b.png', import.meta.url).href,
+    new URL('./assets/impostor-Pine_4-d.png', import.meta.url).href],
+  Pine_1: [new URL('./assets/impostor-Pine_1-a.png', import.meta.url).href, new URL('./assets/impostor-Pine_1-b.png', import.meta.url).href,
+    new URL('./assets/impostor-Pine_1-d.png', import.meta.url).href],
+  DeadTree_1: [new URL('./assets/impostor-DeadTree_1-a.png', import.meta.url).href, new URL('./assets/impostor-DeadTree_1-b.png', import.meta.url).href,
+    new URL('./assets/impostor-DeadTree_1-d.png', import.meta.url).href],
 };
 
 export interface TreeMeshSet {
@@ -57,40 +87,99 @@ export interface TreeAssets {
   createMeshes(variant: number, capacity: number): InstancedMesh;
   /** GPU bytes of the textures uploaded. */
   textureBytes: number;
+  /**
+   * Sends the textures to the GPU a slice at a time: each call copies bands of rows for about `budgetMs` (default
+   * UPLOAD_BUDGET_MS) and returns true once everything is there. Call it once a frame until it does, and draw no tree
+   * before that (a texture is allocated by the first call that reaches it, so a tree drawn early would show missing
+   * rows). Optional: without it, the first frame that draws a tree uploads all textures at once (about 31 MB at high).
+   */
+  upload(renderer: WebGLRenderer, budgetMs?: number): boolean;
   dispose(): void;
 }
 
 export interface TreeAssetOptions {
   hook?: TreeShaderHook;
-  /** Bytes of a URL (default fetch). */
-  fetchBytes?: (url: string) => Promise<ArrayBuffer>;
+  /** Bytes of a URL (default fetch). Given this or decodeImage, the loading runs on the calling thread. */
+  fetchBytes?: FetchBytes;
   /** An RGB(A) image's pixels, RGBA8, uncorrected (default: the browser's decoder). */
-  decodeImage?: (url: string) => Promise<{ width: number; height: number; data: Uint8Array }>;
+  decodeImage?: DecodeImage;
+  /** Load in a Worker (default: when Worker exists and neither fetchBytes nor decodeImage is given). */
+  worker?: boolean;
 }
 
-const defaultFetch = async (url: string) => {
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-  return r.arrayBuffer();
-};
-
-async function defaultDecode(url: string): Promise<{ width: number; height: number; data: Uint8Array }> {
-  const blob = new Blob([await defaultFetch(url)], { type: 'image/png' });
-  const bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-  const canvas = new OffscreenCanvas(bmp.width, bmp.height);
-  const g = canvas.getContext('2d', { willReadFrequently: true })!;
-  g.drawImage(bmp, 0, 0);
-  const img = g.getImageData(0, 0, bmp.width, bmp.height);
-  bmp.close();
-  return { width: img.width, height: img.height, data: new Uint8Array(img.data.buffer) };
+/** The request for a plan. */
+export function treeAssetRequest(plan: TreePlan): TreeAssetRequest {
+  return {
+    meshesUrl: MESHES_URL,
+    atlasUrls: plan.impostors.map((v) => ATLAS_URLS[TREE_VARIANTS[v].name]),
+    atlasLevel: plan.atlasLevel,
+    barks: [...new Set(plan.meshes.map((v) => TREE_VARIANTS[v].bark))],
+  };
 }
 
-/** The mesh data file, parsed. */
-export async function loadTreeMeshData(fetchBytes = defaultFetch): Promise<TreeMeshData> {
-  return parseTreeMeshes(await inflate(await fetchBytes(MESHES_URL)));
+function loadInWorker(req: TreeAssetRequest): Promise<TreeAssetData> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./treeWorker.ts', import.meta.url), { type: 'module' });
+    worker.onmessage = (e: MessageEvent<{ ok: true; data: TreeAssetData } | { ok: false; asset: string; reason: string }>) => {
+      worker.terminate();
+      if (e.data.ok) resolve(e.data.data); else reject(new TreeAssetError(e.data.asset, e.data.reason));
+    };
+    worker.onerror = (e) => {
+      worker.terminate();
+      reject(new TreeAssetError('treeWorker.ts', e.message || 'the worker failed to start'));
+    };
+    worker.postMessage(req);
+  });
 }
 
-function dataTexture(levels: { data: Uint8Array; width: number; height: number }[], format: typeof RGBAFormat | typeof RedFormat,
+/** Main-thread time upload() spends per call, by default. */
+export const UPLOAD_BUDGET_MS = 4;
+/** Bytes copied per texSubImage2D call: small enough that one slice never takes long, even on a slow phone. */
+const UPLOAD_SLICE_BYTES = 256 * 1024;
+
+/** A level's bands of rows, each at most UPLOAD_SLICE_BYTES (or one row, if a row is larger), covering every row once. */
+export function uploadBands(width: number, height: number, texelBytes: number, sliceBytes = UPLOAD_SLICE_BYTES): { y: number; rows: number }[] {
+  const per = Math.max(1, Math.floor(sliceBytes / (width * texelBytes)));
+  const out: { y: number; rows: number }[] = [];
+  for (let y = 0; y < height; y += per) out.push({ y, rows: Math.min(per, height - y) });
+  return out;
+}
+
+/** The steps that upload textures a slice at a time: allocate each, then fill its levels in bands of rows. */
+function uploadSteps(textures: DataTexture[]): ((renderer: WebGLRenderer) => void)[] {
+  const steps: ((renderer: WebGLRenderer) => void)[] = [];
+  for (const t of textures) {
+    // Allocate the storage for every level and set the sampler, with no data (three skips the copy while dataReady is
+    // false, and counts the texture as uploaded, so it does not upload it again on the first draw).
+    steps.push((renderer) => {
+      t.source.dataReady = false;
+      renderer.initTexture(t);
+      t.source.dataReady = true;
+    });
+    const texel = t.format === RGBAFormat ? 4 : t.format === RGFormat ? 2 : 1;
+    (t.mipmaps as unknown as TextureLevel[]).forEach((l, level) => {
+      for (const { y, rows: n } of uploadBands(l.width, l.height, texel)) {
+        steps.push((renderer) => {
+          const gl = renderer.getContext() as WebGL2RenderingContext;
+          const state = renderer.state;
+          const glFormat = t.format === RGBAFormat ? gl.RGBA : t.format === RGFormat ? gl.RG : gl.RED;
+          state.bindTexture(gl.TEXTURE_2D, (renderer.properties.get(t) as { __webglTexture: WebGLTexture }).__webglTexture);
+          state.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+          state.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+          state.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+          state.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+          state.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+          state.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+          gl.texSubImage2D(gl.TEXTURE_2D, level, 0, y, l.width, n, glFormat, gl.UNSIGNED_BYTE,
+            l.data.subarray(y * l.width * texel, (y + n) * l.width * texel));
+        });
+      }
+    });
+  }
+  return steps;
+}
+
+function dataTexture(levels: TextureLevel[], format: typeof RGBAFormat | typeof RGFormat | typeof RedFormat,
   wrap: typeof RepeatWrapping | typeof ClampToEdgeWrapping): DataTexture {
   const t = new DataTexture(levels[0].data, levels[0].width, levels[0].height, format);
   t.mipmaps = levels.map((l) => ({ data: l.data, width: l.width, height: l.height })) as unknown as ImageData[];
@@ -139,30 +228,6 @@ export function impostorGeometry(models: readonly TreeMeshVariant[]): BufferGeom
 }
 
 /**
- * The atlas levels for a plan: each variant's strip (ATLAS_SIDE_PX square) stacked, then the coverage-keeping mip chain
- * down to frames of MIN_FRAME_PX, from the plan's level on.
- */
-export function buildAtlasLevels(strips: { a: Uint8Array; b: Uint8Array }[], atlasLevel: number): CoverageLevel[] {
-  const w = ATLAS_SIDE_PX;
-  const h = ATLAS_SIDE_PX * strips.length;
-  const a = new Uint8Array(w * h * 4);
-  const b = new Uint8Array(w * h);
-  strips.forEach((s, i) => {
-    for (let p = 0; p < w * w; p++) {
-      const o = i * w * w + p;
-      a[o * 4] = s.a[p * 4];
-      a[o * 4 + 1] = s.a[p * 4 + 1];
-      a[o * 4 + 2] = s.a[p * 4 + 2];
-      a[o * 4 + 3] = s.b[p * 4];
-      b[o] = s.b[p * 4 + 1];
-    }
-  });
-  // Channel 2 is the snow catch, which the impostors threshold: ranked, so the share of snow is the same at every level.
-  const levels = coverageMipChain({ a, b, width: w, height: h }, FRAME_PX, atlasFrameSizes(0).length - 1, [2]);
-  return levels.slice(atlasLevel);
-}
-
-/**
  * A geometry sharing src's vertex data (the same attribute objects, so the same GPU buffers) with its own per-instance
  * treeInstance attribute for `capacity` instances.
  */
@@ -177,44 +242,30 @@ function withInstances(src: BufferGeometry, capacity: number): BufferGeometry {
 }
 
 export async function loadTreeAssets(plan: TreePlan, opts: TreeAssetOptions = {}): Promise<TreeAssets> {
-  const fetchBytes = opts.fetchBytes ?? defaultFetch;
-  const decode = opts.decodeImage ?? defaultDecode;
-  const [data, images] = await Promise.all([
-    loadTreeMeshData(fetchBytes),
-    Promise.all(plan.impostors.map(async (v) => {
-      const [a, b] = await Promise.all(ATLAS_URLS[TREE_VARIANTS[v].name].map((u) => decode(u)));
-      for (const img of [a, b]) {
-        if (img.width !== ATLAS_SIDE_PX || img.height !== ATLAS_SIDE_PX) throw new Error(`${TREE_VARIANTS[v].name} atlas is ${img.width} x ${img.height}`);
-      }
-      return { a: a.data, b: b.data };
-    })),
-  ]);
-  data.variants.forEach((m, i) => {
-    if (m.name !== TREE_VARIANTS[i].name) throw new Error(`tree meshes: variant ${i} is ${m.name}, expected ${TREE_VARIANTS[i].name}`);
+  const req = treeAssetRequest(plan);
+  const useWorker = opts.worker ?? (typeof Worker !== 'undefined' && !opts.fetchBytes && !opts.decodeImage);
+  const data = useWorker ? await loadInWorker(req) : await loadTreeAssetData(req, opts.fetchBytes, opts.decodeImage);
+  data.meshes.variants.forEach((m, i) => {
+    if (m.name !== TREE_VARIANTS[i].name) throw new TreeAssetError(req.meshesUrl, `variant ${i} is ${m.name}, expected ${TREE_VARIANTS[i].name}`);
   });
   const uniforms = createTreeUniforms();
   const hook = opts.hook;
   const textures: DataTexture[] = [];
-  const bytesOf = (levels: { width: number; height: number }[], texel: number) => levels.reduce((s, l) => s + l.width * l.height * texel, 0);
+  const bytesOf = (levels: TextureLevel[], texel: number) => levels.reduce((s, l) => s + l.width * l.height * texel, 0);
   let textureBytes = 0;
 
   // Mesh textures, only if the plan draws meshes.
   const meshes = new Map<number, TreeMeshSet>();
-  if (plan.meshes.length > 0) {
-    const needle = data.needleMask;
-    const rgba = new Uint8Array(needle.size * needle.size * 4);
-    for (let i = 0; i < needle.data.length; i++) rgba[i * 4 + 3] = needle.data[i];
-    const needleLevels = coverageMipChain({ a: rgba, b: null, width: needle.size, height: needle.size }, needle.size, Math.log2(needle.size))
-      .map((l) => ({ data: Uint8Array.from({ length: l.width * l.height }, (_, i) => l.a[i * 4 + 3]), width: l.width, height: l.height }));
-    const needleMask = dataTexture(needleLevels, RedFormat, ClampToEdgeWrapping);
+  if (plan.meshes.length > 0 && data.needleMask) {
+    const needleMask = dataTexture(data.needleMask, RedFormat, ClampToEdgeWrapping);
     textures.push(needleMask);
-    textureBytes += bytesOf(needleLevels, 1);
+    textureBytes += bytesOf(data.needleMask, 1);
     const barks = new Map<number, DataTexture>();
     for (const v of plan.meshes) {
-      const m = data.variants[v];
+      const m = data.meshes.variants[v];
       let bark = barks.get(m.barkIndex);
       if (!bark) {
-        const levels = boxMipChain(data.bark[m.barkIndex].data, data.bark[m.barkIndex].size);
+        const levels = data.barks[m.barkIndex];
         bark = dataTexture(levels, RedFormat, RepeatWrapping);
         barks.set(m.barkIndex, bark);
         textures.push(bark);
@@ -225,25 +276,29 @@ export async function loadTreeAssets(plan: TreePlan, opts: TreeAssetOptions = {}
     }
   }
 
-  const levels = buildAtlasLevels(images, plan.atlasLevel);
-  const atlasA = dataTexture(levels.map((l) => ({ data: l.a, width: l.width, height: l.height })), RGBAFormat, ClampToEdgeWrapping);
-  const atlasB = dataTexture(levels.map((l) => ({ data: l.b!, width: l.width, height: l.height })), RedFormat, ClampToEdgeWrapping);
-  textures.push(atlasA, atlasB);
-  textureBytes += bytesOf(levels, 5);
+  const atlasA = dataTexture(data.atlas.a, RGBAFormat, ClampToEdgeWrapping);
+  const atlasB = dataTexture(data.atlas.b, RedFormat, ClampToEdgeWrapping);
+  const atlasC = dataTexture(data.atlas.c, RGFormat, ClampToEdgeWrapping);
+  // Largest first, so upload() sends the atlas before the mesh textures.
+  textures.unshift(atlasA, atlasB, atlasC);
+  textureBytes += bytesOf(data.atlas.a, 4) + bytesOf(data.atlas.b, 1) + bytesOf(data.atlas.c, 2);
   const atlas = {
-    a: atlasA, b: atlasB,
-    spheres: plan.impostors.map((v) => ({ centreY: data.variants[v].sphereCentreY, radius: data.variants[v].sphereRadius })),
+    a: atlasA, b: atlasB, c: atlasC,
+    spheres: plan.impostors.map((v) => ({ centreY: data.meshes.variants[v].sphereCentreY, radius: data.meshes.variants[v].sphereRadius })),
+    walk: plan.impostors.map((v) => TREE_VARIANTS[v].kind === 'spruce'),
   };
   const impostor = {
-    geometry: impostorGeometry(plan.impostors.map((v) => data.variants[v])),
+    geometry: impostorGeometry(plan.impostors.map((v) => data.meshes.variants[v])),
     material: createTreeImpostorMaterial(uniforms, atlas, hook),
     depthMaterial: createTreeImpostorDepthMaterial(atlas, hook),
   };
+  const steps = uploadSteps(textures);
+  let uploaded = 0;
 
   return {
     plan,
     uniforms,
-    models: data.variants,
+    models: data.meshes.variants,
     meshes,
     impostor,
     textureBytes,
@@ -265,7 +320,16 @@ export async function loadTreeAssets(plan: TreePlan, opts: TreeAssetOptions = {}
       m.instanceMatrix.setUsage(DynamicDrawUsage);
       return m;
     },
+    upload(renderer, budgetMs = UPLOAD_BUDGET_MS) {
+      const start = performance.now();
+      while (uploaded < steps.length) {
+        steps[uploaded++](renderer);
+        if (performance.now() - start >= budgetMs) break;
+      }
+      return uploaded >= steps.length;
+    },
     dispose() {
+      uploaded = steps.length;
       for (const t of textures) t.dispose();
       for (const s of meshes.values()) { s.geometry.dispose(); s.material.dispose(); }
       impostor.geometry.dispose();

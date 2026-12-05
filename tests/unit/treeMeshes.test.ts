@@ -2,6 +2,9 @@ import { readFileSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { parseTreeMeshes } from '../../src/forest/trees/meshData';
+import { loadTreeAssetData, TreeAssetError, type TreeAssetRequest } from '../../src/forest/trees/treeAssetData';
+import { uploadBands } from '../../src/forest/trees/treeAssets';
+import { ATLAS_SIDE_PX } from '../../src/forest/trees/textureMemory';
 import { TREE_VARIANTS } from '../../src/forest/trees/variants';
 import { buildTreeMeshes } from '../../tools/models/importTrees';
 
@@ -77,4 +80,40 @@ describe('tree mesh data', () => {
     expect(built.length).toBe(committed.length);
     expect(Buffer.from(built).equals(committed)).toBe(true);
   }, 120_000);
+});
+
+describe('tree asset loading', () => {
+  const req: TreeAssetRequest = { meshesUrl: 'meshes.zl', atlasUrls: [['p-a.png', 'p-b.png', 'p-d.png']], atlasLevel: 0, barks: [] };
+  const bytes = readFileSync(new URL('../../src/forest/trees/assets/treeMeshes.zl', import.meta.url));
+  const fetchOk = async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  const image = (side: number) => ({ width: side, height: side, data: new Uint8Array(side * side * 4) });
+  const decodeOk = async (url: string) => image(url.endsWith('-d.png') ? ATLAS_SIDE_PX / 2 : ATLAS_SIDE_PX);
+
+  const failure = (p: Promise<unknown>) => p.then(() => { throw new Error('resolved'); }, (e: unknown) => e as TreeAssetError);
+
+  it('rejects with a TreeAssetError naming the asset that failed', async () => {
+    const e1 = await failure(loadTreeAssetData(req, async () => { throw new Error('HTTP 404'); }, decodeOk));
+    expect(e1).toBeInstanceOf(TreeAssetError);
+    expect(e1.asset).toBe('meshes.zl');
+    expect(e1.message).toContain('HTTP 404');
+    const e2 = await failure(loadTreeAssetData(req, fetchOk, async (url) => (url === 'p-d.png' ? image(ATLAS_SIDE_PX) : decodeOk(url))));
+    expect(e2.asset).toBe('p-d.png');
+    expect(e2.reason).toMatch(/expected 512 square/);
+    const e3 = await failure(loadTreeAssetData(req, fetchOk, async (url) => { if (url === 'p-b.png') throw new Error('bad PNG'); return decodeOk(url); }));
+    expect(e3.asset).toBe('p-b.png');
+  });
+
+  it('uploads in bands of rows no larger than the slice, covering each row once', () => {
+    for (const [w, h, texel] of [[1024, 4096, 4], [512, 2048, 2], [8, 32, 1], [1, 4, 2]]) {
+      const bands = uploadBands(w, h, texel, 256 * 1024);
+      let y = 0;
+      for (const b of bands) {
+        expect(b.y).toBe(y);
+        expect(b.rows * w * texel <= 256 * 1024 || b.rows === 1).toBe(true);
+        y += b.rows;
+      }
+      expect(y).toBe(h);
+    }
+    expect(uploadBands(1024, 4096, 4, 256 * 1024)).toHaveLength(64);
+  });
 });

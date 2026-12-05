@@ -10,9 +10,14 @@
  * an azimuth step. A view blends the two frames either side of its azimuth on the rows either side of its elevation,
  * bilinearly in eased fractions: each fraction crosses from 0 to 1 over the middle FRAME_BLEND_SPAN of its step
  * (smoothstep), so the weights change continuously with the view (orbiting or pitching never pops) while most views
- * show one or two frames, not four. Blending frames averages their coverage, which thins whatever does not line up in
- * them (a bare tree's twigs); the easing keeps that to the crossings. Straight down is the top row's single frame. Views from below the horizon (a tree high on a slope seen from the valley) use the horizon
- * row.
+ * show one or two frames, not four. Straight down is the top row's single frame (its two weights merged into one).
+ * Views from below the horizon (a tree high on a slope seen from the valley) use the horizon row.
+ *
+ * Coverage of the blend (blendCover): a spruce's frames line up (the cards follow each frame to its baked depth), so
+ * their coverage is the weighted mean. A bare tree's do not quite (thin branches off the proxy plane move between
+ * frames), and a mean would thin a twig that one frame has and the other lacks to below the alpha cut, so it would
+ * break into floating fragments at every crossing; there each frame's coverage counts in full from half weight up and
+ * fades to nothing at weight 0, and the largest wins.
  *
  * Each frame is an orthographic picture of the tree's bounding sphere: right = (cos a, 0, −sin a) (horizontal), up =
  * dir × right (the tree's axis seen from the side; for the top frame, −z turned by the frame's azimuth).
@@ -96,8 +101,29 @@ export function frameWeights(x: number, y: number, z: number): FrameWeights {
   };
   const [a0, a1, sa] = pick(row);
   const [b0, b1, sb] = pick(row + 1);
-  return { frames: [a0, a1, b0, b1], weights: [(1 - t) * (1 - sa), (1 - t) * sa, t * (1 - sb), t * sb] };
+  const weights: FrameWeights['weights'] = [(1 - t) * (1 - sa), (1 - t) * sa, t * (1 - sb), t * sb];
+  // The top row's one frame appears twice: one weight, so it is read once and the union (blendCover) counts it whole.
+  if (b0 === b1) { weights[2] += weights[3]; weights[3] = 0; }
+  return { frames: [a0, a1, b0, b1], weights };
 }
+
+/** Weight from which a bare tree's frame shows its coverage in full (blendCover). */
+export const FRAME_UNION_FULL = 0.5;
+
+/**
+ * Coverage after adding a frame of coverage `a` and weight `w` to `cover` (start at 0): the weighted mean when the
+ * frames line up (`aligned`), else the largest of a x min(1, w / FRAME_UNION_FULL). Continuous in the weights either
+ * way, so a turning view never pops. The GLSL twin is treeBlendCover.
+ */
+export function blendCover(aligned: boolean, cover: number, a: number, w: number): number {
+  return aligned ? cover + a * w : Math.max(cover, a * Math.min(1, w / FRAME_UNION_FULL));
+}
+
+/** GLSL for blendCover: `float treeBlendCover(bool aligned, float cover, float a, float w)`. */
+export const TREE_BLEND_COVER_GLSL = /* glsl */ `
+float treeBlendCover(bool aligned, float cover, float a, float w) {
+  return aligned ? cover + a * w : max(cover, a * min(1.0, w / ${FRAME_UNION_FULL.toFixed(6)}));
+}`;
 
 /**
  * GLSL for frameWeights: `void treeFrames(vec3 d, out ivec4 frames, out vec4 weights)`, and `vec3 treeFrameDir(int f)`
@@ -131,7 +157,8 @@ void treeRowPick(int k, float az, out int f0, out int f1, out float s) {
 // The frames a view from direction d (towards the viewer, in the tree's frame) blends; see frames.ts.
 void treeFrames(vec3 d, out ivec4 frames, out vec4 weights) {
   float el = clamp(atan(d.y, length(d.xz)), 0.0, ${f(Math.PI / 2)});
-  float az = atan(d.x, d.z);
+  // Straight down (or up) atan(0, 0) is undefined, and one NaN weight would blank the tree: any azimuth will do there.
+  float az = length(d.xz) < 1e-6 ? 0.0 : atan(d.x, d.z);
   if (az < 0.0) az += ${f(TWO_PI)};
   int row = 0;
   for (int k = 0; k < TREE_ROWS - 2; k++) if (el >= TREE_ROW_EL[k + 1]) row = k + 1;
@@ -141,6 +168,7 @@ void treeFrames(vec3 d, out ivec4 frames, out vec4 weights) {
   treeRowPick(row + 1, az, b0, b1, sb);
   frames = ivec4(a0, a1, b0, b1);
   weights = vec4((1.0 - t) * (1.0 - sa), (1.0 - t) * sa, t * (1.0 - sb), t * sb);
+  if (b0 == b1) { weights.z += weights.w; weights.w = 0.0; }
 }
 
 // Frame f's direction towards the viewer and its picture's right and up, in the tree's frame.
