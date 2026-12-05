@@ -422,6 +422,11 @@ describe('live engine', () => {
       for (const id of SOURCE_ORDER) expect(back[id], `${id}, ${how}`).toBeLessThanOrEqual(4);
       const normal = failingRequests(s, t + 20 * MIN, 600, mark, early);
       for (const id of Object.keys(normal)) expect(normal[id], `${id}, ${how}`).toBeLessThanOrEqual(4);
+      // set back by less than LIVE.clockAheadMs, just after every source succeeded: the success "ahead" makes each
+      // due once, then the back-off holds
+      const small = failingRequests(s, t - 3 * MIN, 600, mark, early);
+      expect(Object.keys(small).sort(), how).toEqual([...SOURCE_ORDER].sort());
+      for (const id of SOURCE_ORDER) expect(small[id], `${id}, 3 minutes back, ${how}`).toBeLessThanOrEqual(4);
     }
   });
 
@@ -429,18 +434,23 @@ describe('live engine', () => {
     const t = DAY + 2 * HOUR;
     let s = await everything(t);
     const back = t - 2 * HOUR;
-    // the sites fail for three hours of the new clock; at no minute is the old status shown as known
-    for (let m = 0; m <= 180; m++) {
-      const now = back + m * MIN;
-      for (const id of due(s, now, ALL)) s = reject(started(s, id, now), id, 'HTTP 503', now);
-      if (m === 60) s = restoreLive(saveLive(s));
-      const snap = snapshot(s, now);
-      expect(snap.ages.facilities.state, `minute ${m}`).not.toBe('fresh');
-      expect(snap.status === null || snap.status.every((it) => it.state === 'unknown'), `minute ${m}`).toBe(true);
-      expect(snap.parking === null || snap.parking.every((it) => it.state === 'unknown'), `minute ${m}`).toBe(true);
-      expect(snap.satellite, `minute ${m}`).toBeNull();
-      if (snap.status) expect(snap.notices, `minute ${m}`).toContain(NOTICES.clockDiffers);
-      expect(snap.notices.some((n) => /minutes old|hours old|as of/.test(n)), `minute ${m}: ${snap.notices}`).toBe(false);
+    // the sites fail for three hours of the new clock; at no minute is the old status shown as known; with and
+    // without `started` (which is optional), so `reject` alone must take the set-back into the state
+    const before = s;
+    for (const mark of [true, false]) {
+      s = before;
+      for (let m = 0; m <= 180; m++) {
+        const now = back + m * MIN;
+        for (const id of due(s, now, ALL)) s = reject(mark ? started(s, id, now) : s, id, 'HTTP 503', now);
+        if (m === 60) s = restoreLive(saveLive(s));
+        const snap = snapshot(s, now);
+        expect(snap.ages.facilities.state, `minute ${m}`).not.toBe('fresh');
+        expect(snap.status === null || snap.status.every((it) => it.state === 'unknown'), `minute ${m}`).toBe(true);
+        expect(snap.parking === null || snap.parking.every((it) => it.state === 'unknown'), `minute ${m}`).toBe(true);
+        expect(snap.satellite, `minute ${m}`).toBeNull();
+        if (snap.status) expect(snap.notices, `minute ${m}`).toContain(NOTICES.clockDiffers);
+        expect(snap.notices.some((n) => /minutes old|hours old|as of/.test(n)), `minute ${m}: ${snap.notices}`).toBe(false);
+      }
     }
     // a fetch that succeeds brings the page back, and once everything has, the clock notice goes
     const now = back + 181 * MIN;
@@ -1004,24 +1014,42 @@ describe('live engine', () => {
       }
       return out;
     };
+    // the valley's drift moves by the wind (the blend's own term aside: a few metres), never jumps
+    const drift = (st: LiveState, t: number): { v: XZ; wind: number } => {
+      const c = sampler.cloudsAt(snapshot(st, t), t);
+      return { v: { ...c.driftValley }, wind: Math.hypot(c.windValley.x, c.windValley.z) };
+    };
     let prev = look(s, t1 - 5000), biggest = 0;
+    let prevDrift = drift(s, t1 - 5000), driftJump = 0;
     for (let t = t1 - 4500; t <= t1 + 300_000; t += 500) {
       for (const [at, body] of events) if (at === t) s = await must(s, 'weather-valley', body, t);
       expect(snapshot(s, t).skyFading.length).toBeLessThanOrEqual(LIVE.maxFadingSkies);
       const cur = look(s, t);
       for (let k = 0; k < cur.length; k++) biggest = Math.max(biggest, Math.abs(cur[k] - prev[k]));
       prev = cur;
+      const d = drift(s, t);
+      const moved = Math.hypot(d.v.x - prevDrift.v.x, d.v.z - prevDrift.v.z) - 0.5 * Math.max(d.wind, prevDrift.wind);
+      driftJump = Math.max(driftJump, moved);
+      prevDrift = d;
+      // a save while the newest sky waits keeps the offsets it will take over with
+      if (t === t1 + 80_000) {
+        const restored = restoreLive(saveLive(s));
+        expect(restored.driftOffset).toEqual(s.skyPending?.offset);
+      }
     }
+    expect(s.skyPending).not.toBeNull();                                  // the third sky did wait
     expect(biggest).toBeLessThan(0.03);
+    expect(driftJump).toBeLessThan(10);
     // in the end the newest sky alone, and a save keeps its drift
     const end = t1 + 300_000;
     const snap = snapshot(s, end);
     expect(snap.skyFading).toEqual([]);
     expect(sampler.cloudsAt(snap, end).count).toBe(skyAt(snap.skyInputs!, end).layers.length);
     expect(skyAt(snap.skyInputs!, end)).toEqual(skyAt(snapshot(restoreLive(saveLive(s)), end).skyInputs!, end));
-    const d1 = { ...sampler.cloudsAt(snap, end).driftSummit };
-    const d2 = sampler.cloudsAt(snapshot(restoreLive(saveLive(s)), end), end).driftSummit;
-    expect(Math.hypot(d2.x - d1.x, d2.z - d1.z)).toBeLessThan(1e-6);
+    const d1 = { ...sampler.cloudsAt(snap, end).driftSummit }, v1 = { ...sampler.cloudsAt(snap, end).driftValley };
+    const restored = sampler.cloudsAt(snapshot(restoreLive(saveLive(s)), end), end);
+    expect(Math.hypot(restored.driftSummit.x - d1.x, restored.driftSummit.z - d1.z)).toBeLessThan(1e-6);
+    expect(Math.hypot(restored.driftValley.x - v1.x, restored.driftValley.z - v1.z)).toBeLessThan(1e-6);
   });
 
   test('radar and station gauge: a diagnostic of agreement', async () => {

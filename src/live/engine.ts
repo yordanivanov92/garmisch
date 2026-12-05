@@ -83,7 +83,10 @@ export const LIVE = Object.freeze({
    *  than any timeout the caller sets for one request. */
   requestTimeoutMs: 60_000,
   /** A time further ahead of `nowMs` than this means that the device clock moved back or differs from the servers'
-   *  (a server's time may run a little ahead of the device's): data then counts as stale, and see `settleClock`. */
+   *  (a server's time may run a little ahead of the device's): data then counts as stale, and see `settleClock`.
+   *  Only the device clock's own stamps are compared, so a set-back while the app is closed or in the background, by
+   *  D, is never seen when the app comes back after D minus this: every age then reads D too short. Detecting it
+   *  needs a server's time (the HTTP `Date` header of an answer, the radar's analysis): Plan 4B must pass one. */
   clockAheadMs: 5 * MIN,
 });
 
@@ -315,6 +318,9 @@ function clockMovedBack(state: LiveState, nowMs: number): boolean {
  * `applyAnswer` or `reject` sees it: times ahead of now are forgotten (every source is then due once at once, and
  * back-off applies again from its next failure), fades end, and the data held is marked `clockMoved` and moved to
  * just past its stale limit, where it stays stale, then gone, until an answer is accepted. Saved with the state.
+ * It sees only a set-back while the state's newest stamp is still more than LIVE.clockAheadMs ahead: one while the
+ * app was closed or in the background is missed once the clock has caught up that far (see LIVE.clockAheadMs; 4B
+ * must compare a server's time).
  */
 function settleClock(state: LiveState, nowMs: number): LiveState {
   if (!clockMovedBack(state, nowMs)) return state;
