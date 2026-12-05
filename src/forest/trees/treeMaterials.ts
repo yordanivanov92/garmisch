@@ -169,6 +169,18 @@ const SHADOW_LOOKUP_GLSL = (radius: string) => /* glsl */ `
     directionalShadowMatrix[0][2][2])) * (${radius}) * length(treeWorld()[1].xyz);
 #endif`;
 
+/**
+ * The forest's instanceColor is not a colour: r rank, g shade, b fade offset (forestView.ts). Three would multiply
+ * the albedo by it, so its colour chunks are replaced: the shade (g) scales the albedo under the snow, and the rest is
+ * left to the shrink hook. Without instanceColor the shade is 1.
+ */
+const SHADE_VERTEX_GLSL = /* glsl */ `
+#ifdef USE_INSTANCING_COLOR
+  vTreeShade = instanceColor.g;
+#else
+  vTreeShade = 1.0;
+#endif`;
+
 /** Screen-space dither in [0, 1) for the cross-fade between levels. */
 const DITHER_GLSL = /* glsl */ `
 float treeDither() {
@@ -214,6 +226,7 @@ varying vec3 vTreeVertex;
 varying vec2 vTreeUv;
 varying float vTreeSnowOffset;
 varying float vTreeImpostor;
+varying float vTreeShade;
 ${hook.pars}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
 vTreeObjPos = position;
@@ -223,6 +236,7 @@ vTreeUv = uv;
 vTreeSnowOffset = treeSnowOffset();
 vTreeImpostor = treeInstance.y;
 ${hook.vertex}`)
+      .replace('#include <color_vertex>', SHADE_VERTEX_GLSL)
       .replace('#include <worldpos_vertex>', SHADOW_LOOKUP_GLSL('uTreeSphere.y'));
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
@@ -235,14 +249,16 @@ varying vec3 vTreeObjNormal;
 varying vec3 vTreeVertex;
 varying vec2 vTreeUv;
 varying float vTreeSnowOffset;
-varying float vTreeImpostor;`)
+varying float vTreeImpostor;
+varying float vTreeShade;`)
+      .replace('#include <color_fragment>', '')
       .replace('#include <map_fragment>', `
 if (treeDither() < vTreeImpostor) discard;
 bool treeLeaf = vTreeVertex.z > 0.5;
 float treeShade = vTreeVertex.x * treeOcclusionShade(vTreeVertex.y);
 float treeBright = treeLeaf ? treeShade : 2.0 * texture2D(uTreeBarkTex, vTreeUv).r * treeShade;
 float treeCodeValue = treeCode(treeLeaf, treeBright);
-diffuseColor = vec4(treeAlbedo(treeCodeValue), treeLeaf ? texture2D(uTreeNeedleMask, vTreeUv).r : 1.0);`)
+diffuseColor = vec4(treeAlbedo(treeCodeValue) * vTreeShade, treeLeaf ? texture2D(uTreeNeedleMask, vTreeUv).r : 1.0);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 diffuseColor.rgb = treeSnowy(diffuseColor.rgb,
   treeSnowCatch(normalize(vTreeObjNormal) * faceDirection, vTreeObjPos, treeCodeValue), vTreeSnowOffset);`);
@@ -381,6 +397,7 @@ ${v.pars}
 varying mat3 vTreeToView;
 varying float vTreeSnowOffset;
 varying float vTreeImpostor;
+varying float vTreeShade;
 ${hook.pars}`)
       .replace('#include <beginnormal_vertex>', `${v.main}
 vec3 objectNormal = treeCardDir;
@@ -394,6 +411,7 @@ vTreeToView = mat3(viewMatrix) * mat3(modelMatrix) * transpose(inverse(mat3(tree
 vTreeSnowOffset = treeSnowOffset();
 vTreeImpostor = treeInstance.y;
 ${hook.vertex}`)
+      .replace('#include <color_vertex>', SHADE_VERTEX_GLSL)
       .replace('#include <worldpos_vertex>', SHADOW_LOOKUP_GLSL('treeSphere.y'));
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
@@ -402,13 +420,15 @@ ${DITHER_GLSL}
 ${fr.pars}
 varying mat3 vTreeToView;
 varying float vTreeSnowOffset;
-varying float vTreeImpostor;`)
+varying float vTreeImpostor;
+varying float vTreeShade;`)
+      .replace('#include <color_fragment>', '')
       .replace('#include <map_fragment>', `
 if (treeDither() >= vTreeImpostor) discard;
 ${fr.main}
 float treeInv = 1.0 / max(treeCover, 1e-4);
 float treeCodeValue = treeCodeSum * treeInv;
-diffuseColor = vec4(treeAlbedo(treeCodeValue), treeCover);
+diffuseColor = vec4(treeAlbedo(treeCodeValue) * vTreeShade, treeCover);
 vec3 treeObjN = normalize(treeN + vec3(0.0, 1e-5, 0.0));`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 normal = normalize(vTreeToView * treeObjN);

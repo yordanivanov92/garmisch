@@ -1,4 +1,4 @@
-import { DataTexture, DoubleSide, FrontSide } from 'three';
+import { DataTexture, DoubleSide, FrontSide, ShaderLib, type Material } from 'three';
 import { describe, expect, it } from 'vitest';
 import {
   createTreeImpostorDepthMaterial, createTreeImpostorMaterial, createTreeMeshMaterial, createTreeUniforms, SURFACE_GLSL,
@@ -34,5 +34,36 @@ describe('tree materials', () => {
     const keys = [mesh.customProgramCacheKey(), createTreeImpostorMaterial(u, atlas).customProgramCacheKey(),
       createTreeImpostorDepthMaterial(atlas).customProgramCacheKey()];
     expect(new Set(keys).size).toBe(3);
+  });
+
+  /** Runs a material's onBeforeCompile on three's own shader source, as the renderer would. */
+  function compiled(m: Material, lib: 'standard' | 'depth'): { vertexShader: string; fragmentShader: string } {
+    const shader = { vertexShader: ShaderLib[lib].vertexShader, fragmentShader: ShaderLib[lib].fragmentShader, uniforms: {} };
+    m.onBeforeCompile(shader as never, null as never);
+    return shader;
+  }
+
+  it('hooks every chunk it means to, and reads the forest\'s instanceColor as shade only, not as a colour', () => {
+    const u = createTreeUniforms();
+    const hook = { pars: 'uniform float uHookPars;', vertex: 'transformed *= uHookScale;', uniforms: {}, key: '-h' };
+    const mesh = compiled(createTreeMeshMaterial(u, { needleMask: tex(), bark: tex() }, { centreY: 0.5, radius: 0.5 }, hook), 'standard');
+    const card = compiled(createTreeImpostorMaterial(u, atlas, hook), 'standard');
+    const depth = compiled(createTreeImpostorDepthMaterial(atlas, hook), 'depth');
+    for (const s of [mesh, card, depth]) {
+      expect(s.vertexShader).toContain('uHookPars');
+      expect(s.vertexShader).toContain('transformed *= uHookScale');
+      // The shrink hook comes after the tree's own position is set.
+      const own = s.vertexShader.includes('vec3 transformed = treeCardPos') ? 'vec3 transformed = treeCardPos' : '#include <begin_vertex>';
+      expect(s.vertexShader.indexOf(own)).toBeGreaterThanOrEqual(0);
+      expect(s.vertexShader.indexOf('transformed *= uHookScale')).toBeGreaterThan(s.vertexShader.indexOf(own));
+    }
+    for (const s of [mesh, card]) {
+      expect(s.vertexShader).not.toContain('#include <color_vertex>');
+      expect(s.vertexShader).toContain('vTreeShade = instanceColor.g');
+      expect(s.fragmentShader).not.toContain('#include <color_fragment>');
+      expect(s.fragmentShader).not.toContain('#include <map_fragment>');
+      expect(s.fragmentShader).toContain('treeSnowy(');
+    }
+    expect(depth.fragmentShader).not.toContain('#include <alphatest_fragment>');
   });
 });
