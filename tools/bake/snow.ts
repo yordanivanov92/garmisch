@@ -97,9 +97,10 @@ export interface PaintPixels { piste: number; snowmaking: number; nordic: number
  *   piste:grooming=backcountry or no) or has snowmaking; its snowmaking share where the segment itself is tagged so
  *   (snowmaking per OSM way, not the piste's majority flag);
  * - a cross-country track (kind nordic): track-set, so groomed, and never with snowmaking.
- * Other paint kinds under a snow code (only in maps of the older one-code layout, such as the test fixture's) count
- * as nothing. `level2Mask` gives a level-2 mask tile, or null where none exists. Throws DataError for a snow code past
- * the paint entries, or a piste entry whose reference is not a segment.
+ * The one reader of piste shares: the snow grid takes them from here. `level2Mask` gives a level-2 mask tile, or null
+ * where none exists. Throws DataError for a paint list that is not entry 0 (kind none) then snow entries only (formats.ts;
+ * the older one-code layout put infrastructure there), a snow code past the paint entries, or a piste entry whose
+ * reference is not a segment.
  */
 export function groomedShares(meta: MapMeta, features: MapFeatures, level2Mask: (tx: number, tz: number) => Uint8Array | null):
   { pisteShare: Float32Array; snowmakingShare: Float32Array; pixels: PaintPixels } {
@@ -110,9 +111,12 @@ export function groomedShares(meta: MapMeta, features: MapFeatures, level2Mask: 
   const h = meta.H / SNOW_CELL;
   const per = (SNOW_CELL * meta.mPerPx) / levelSpacing(2);
   if (!Number.isInteger(per)) throw new DataError(`map.json: a ${SNOW_CELL * meta.mPerPx} m snow cell is not a whole number of 5 m mask pixels`);
-  // Per paint id: 0 nothing, 1 groomed piste, 2 groomed piste with snowmaking, 3 cross-country track, 4 ungroomed piste.
+  // Per paint id: 0 none, 1 groomed piste, 2 groomed piste with snowmaking, 3 cross-country track, 4 ungroomed piste.
   const flag = new Uint8Array(features.paint.length);
   features.paint.forEach((entry, id) => {
+    if ((id === 0) !== (entry.kind === 'none') || (id > 0 && entry.kind !== 'piste' && entry.kind !== 'nordic')) {
+      throw new DataError(`features.json: paint entry ${id} is of kind ${entry.kind}; paint holds entry 0 (none) and snow entries only`);
+    }
     if (entry.kind === 'nordic') flag[id] = 3;
     if (entry.kind !== 'piste') return;
     const m = entry.ref === null ? null : /^seg:(\d+)$/.exec(entry.ref);
@@ -148,7 +152,7 @@ export function groomedShares(meta: MapMeta, features: MapFeatures, level2Mask: 
             throw new DataError(`terrain/2/${tx}_${tz}.mask.zl: pixel (${c}, ${r}) has snow id ${id}, past ${flag.length} paint entries`);
           }
           const f = flag[id];
-          if (f === 0 || mask[k + 2] < SDF_ZERO) continue;
+          if (mask[k + 2] < SDF_ZERO) continue;
           if (f === 4) { pixels.ungroomed++; continue; }
           const i = rowBase + Math.floor(gc / per);
           groomed[i]++;

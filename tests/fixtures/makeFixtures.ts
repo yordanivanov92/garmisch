@@ -7,7 +7,9 @@
  *   (as f32), which the quantised trunk heights qy are relative to;
  * - Piste.label is [x, y, z] in world metres;
  * - PisteSegment.outline repeats its first point at the end;
- * - the signed distance to a union of painted shapes is the largest of the shapes' signed distances.
+ * - the signed distance to a union of painted shapes is the largest of the shapes' signed distances;
+ * - mask codes follow the real bake's rule (tools/bake/lib/sdf.ts) without its speckle clean-up, which the fixture's
+ *   simple shapes do not need.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -17,12 +19,13 @@ import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 import type { CameraState } from '../../src/camera/mapCamera';
 import {
-  CABLE_SAG, CHUNK_SIZE, MASK_LEVELS, MASK_SAMPLES, SDF_UNIT, SDF_ZERO, TERRAIN_LEVELS, TILE_CELLS, TILE_SAMPLES,
-  levelSpacing, tileKey, tileSize,
+  CABLE_SAG, CHUNK_SIZE, INFRA_KINDS, MASK_LEVELS, MASK_SAMPLES, SDF_UNIT, SDF_ZERO, TERRAIN_LEVELS, TILE_CELLS, TILE_SAMPLES,
+  levelSpacing, paintThresholdM, tileKey, tileSize,
   type Attribution, type BuildingIndex, type CarPark, type Difficulty, type Lift, type LiftType, type MapFeatures,
   type MapMeta, type NordicTrack, type PaintEntry, type PaintKind, type Peak, type Piste, type PisteSegment, type Place,
   type Poi, type Station, type Support, type TerrainIndex, type TerrainTileEntry, type TreeIndex, type WaterLabel,
 } from '../../src/data/formats';
+import { PAINT_ORDER, idReachM } from '../../tools/bake/lib/sdf';
 
 /** The repository root. */
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -229,16 +232,39 @@ class Finest {
   }
 }
 
-interface Shape { paintId: number; snow: boolean; priority: number; box: [number, number, number, number]; sd: (x: number, z: number) => number }
+/** The cross-country track's width (m): narrower than a 5 m mask pixel, so its pixel centres lie outside it. */
+export const FIXTURE_NORDIC_WIDTH_M = 4;
 
-/** Paint order on top, highest first: snow over infrastructure; piste > nordic; railway > road_major > road_minor > parking > river > lake. */
-const PAINT_PRIORITY: Record<PaintKind, number> = { none: 0, lake: 1, river: 2, parking: 3, road_minor: 4, road_major: 5, railway: 6, nordic: 7, piste: 8 };
+/** An infrastructure shape: a ribbon (line, width in metres) or an area (closed ring), world metres. */
+export interface FixtureInfrastructure { kind: Exclude<PaintKind, 'none' | 'piste' | 'nordic'>; line?: P2[]; width?: number; ring?: P2[] }
+/**
+ * The fixture's infrastructure paint. It has no paint entries (a mask stores only its kind) and is drawn under snow:
+ * the minor road crosses the Fixture Kandahar at z = 1150; the river leaves the lake southwards to the map edge.
+ */
+export const FIXTURE_INFRASTRUCTURE: readonly FixtureInfrastructure[] = [
+  { kind: 'road_major', line: [[-2300, -HALF], [-2300, HALF]], width: 9 },
+  { kind: 'road_minor', line: [[-600, 1150], [200, 1150]], width: 7 },
+  { kind: 'railway', line: [[2300, -HALF], [2300, HALF]], width: 4 },
+  { kind: 'lake', ring: circleRing(LAKE.x, LAKE.z, LAKE.shoreR, 64) },
+  { kind: 'river', line: [[-1500, LAKE.z + LAKE.shoreR], [-1500, HALF]], width: 16 },
+  { kind: 'parking', ring: rectRing(-300, 1350, 60, 40) },
+];
 
+/**
+ * A painted shape. code: what its channel stores, for snow (piste, nordic) the paint id, for infrastructure the
+ * INFRA_KINDS code; rank: its kind's place in PAINT_ORDER (on top first).
+ */
+interface Shape { kind: PaintKind; code: number; snow: boolean; rank: number; box: [number, number, number, number]; sd: (x: number, z: number) => number }
+
+const isSnowKind = (kind: PaintKind) => kind === 'piste' || kind === 'nordic';
+const codeOf = (kind: PaintKind, paintId: number) => (isSnowKind(kind) ? paintId : INFRA_KINDS.indexOf(kind));
+
+/** paintId: the snow entry's index in MapFeatures.paint; unused for infrastructure. */
 function lineShape(paintId: number, kind: PaintKind, line: P2[], width: number): Shape {
   const hw = width / 2;
   const xs = line.map((p) => p[0]);
   const zs = line.map((p) => p[1]);
-  return { paintId, snow: kind === 'piste' || kind === 'nordic', priority: PAINT_PRIORITY[kind],
+  return { kind, code: codeOf(kind, paintId), snow: isSnowKind(kind), rank: PAINT_ORDER.indexOf(kind),
     box: [Math.min(...xs) - hw, Math.min(...zs) - hw, Math.max(...xs) + hw, Math.max(...zs) + hw],
     sd: (x, z) => hw - polylineDistance(x, z, line) };
 }
@@ -246,7 +272,7 @@ function lineShape(paintId: number, kind: PaintKind, line: P2[], width: number):
 function polygonShape(paintId: number, kind: PaintKind, ring: P2[]): Shape {
   const xs = ring.map((p) => p[0]);
   const zs = ring.map((p) => p[1]);
-  return { paintId, snow: kind === 'piste' || kind === 'nordic', priority: PAINT_PRIORITY[kind],
+  return { kind, code: codeOf(kind, paintId), snow: isSnowKind(kind), rank: PAINT_ORDER.indexOf(kind),
     box: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)], sd: (x, z) => polygonDistance(x, z, ring) };
 }
 
@@ -439,18 +465,12 @@ function buildFeatures(ground: Finest) {
   const loipe: P2[] = [[-2200, -2000], [-200, -2000]];
   const nordicId = 'nordic:fixture-loipe';
   const nordicPaint = paint.push({ kind: 'nordic', ref: nordicId }) - 1;
-  shapes.push(lineShape(nordicPaint, 'nordic', loipe, 4));
+  shapes.push(lineShape(nordicPaint, 'nordic', loipe, FIXTURE_NORDIC_WIDTH_M));
   const loipeLine = line3(densify(loipe, 20));
   const nordic: NordicTrack[] = [{ id: nordicId, name: 'Fixture Loipe', style: 'classic', lengthM: r1(length3(loipeLine)), line: loipeLine, paintId: nordicPaint }];
 
-  // Infrastructure: OSM ids ascending within kind, kinds in the order road_major, road_minor, railway, lake, river, parking.
-  const road: P2[] = [[-2300, -HALF], [-2300, HALF]];
-  shapes.push(lineShape(paint.push({ kind: 'road_major', ref: 'w901' }) - 1, 'road_major', road, 9));
-  const rail: P2[] = [[2300, -HALF], [2300, HALF]];
-  shapes.push(lineShape(paint.push({ kind: 'railway', ref: 'w902' }) - 1, 'railway', rail, 4));
-  shapes.push(polygonShape(paint.push({ kind: 'lake', ref: 'w903' }) - 1, 'lake', circleRing(LAKE.x, LAKE.z, LAKE.shoreR, 64)));
-  const parkingRing = rectRing(-300, 1350, 60, 40);
-  shapes.push(polygonShape(paint.push({ kind: 'parking', ref: 'w904' }) - 1, 'parking', parkingRing));
+  // Infrastructure: no paint entries; the masks store its kind.
+  for (const f of FIXTURE_INFRASTRUCTURE) shapes.push(f.ring ? polygonShape(0, f.kind, f.ring) : lineShape(0, f.kind, f.line!, f.width!));
 
   // Lifts.
   const stations: Station[] = [];
@@ -526,20 +546,27 @@ function buildFeatures(ground: Finest) {
   return { features, shapes };
 }
 
-/** Per level 0..2: the paint mask over the whole map plus one apron pixel each side, 4 bytes per pixel. */
+/**
+ * Per level 0..2: the paint mask over the whole map plus one apron pixel each side, in the two-code layout of
+ * formats.ts: [b0, b1, sdfSnow, sdfInfra], the snow code (paint id) in b0 and b1's low nibble, the infrastructure code
+ * (INFRA_KINDS) in b1's high nibble. Each channel's code is set independently where a shape of the channel reaches the
+ * pixel centre (idReachM): a shape the drawing rule paints there (paintThresholdM) first, then the kind on top
+ * (PAINT_ORDER), then the deepest inside, then the lowest code.
+ */
 function paintMask(level: number, shapes: Shape[]): { n: number; bytes: Uint8Array } {
   const s = levelSpacing(level);
   const n = SIZE / s;
   const stride = n + 2;
   const count = stride * stride;
-  const snow = new Float32Array(count).fill(-Infinity);
-  const infra = new Float32Array(count).fill(-Infinity);
-  const topPriority = new Int8Array(count);
-  const topDistance = new Float32Array(count).fill(-Infinity);
-  const topId = new Uint16Array(count);
-  const reach = 32;
-  const margin = 0.75 * s;
+  const sdf = [new Float32Array(count).fill(-Infinity), new Float32Array(count).fill(-Infinity)];   // snow, infrastructure
+  const bestKey = [new Uint8Array(count).fill(255), new Uint8Array(count).fill(255)];
+  const bestDistance = [new Float32Array(count), new Float32Array(count)];
+  const bestCode = [new Uint16Array(count), new Uint16Array(count)];
+  const reach = SDF_UNIT * SDF_ZERO;            // distances saturate here
   for (const shape of shapes) {
+    const ch = shape.snow ? 0 : 1;
+    const idReach = idReachM(shape.kind, s);
+    const drawnAbove = paintThresholdM(shape.kind, s);
     const [bx0, bz0, bx1, bz1] = shape.box;
     const c0 = clamp(Math.floor((bx0 - reach + HALF) / s), -1, n);
     const c1 = clamp(Math.ceil((bx1 + reach + HALF) / s), -1, n);
@@ -551,23 +578,28 @@ function paintMask(level: number, shapes: Shape[]): { n: number; bytes: Uint8Arr
         const x = -HALF + (c + 0.5) * s;
         const d = shape.sd(x, z);
         const k = (r + 1) * stride + c + 1;
-        if (shape.snow) snow[k] = Math.max(snow[k], d);
-        else infra[k] = Math.max(infra[k], d);
-        if (d > -margin && (shape.priority > topPriority[k] || (shape.priority === topPriority[k] && d > topDistance[k]))) {
-          topPriority[k] = shape.priority;
-          topDistance[k] = d;
-          topId[k] = shape.paintId;
+        sdf[ch][k] = Math.max(sdf[ch][k], d);
+        if (!(d > -idReach)) continue;
+        const key = (d > drawnAbove ? 0 : PAINT_ORDER.length) + shape.rank;
+        const better = key < bestKey[ch][k] || (key === bestKey[ch][k]
+          && (d > bestDistance[ch][k] || (d === bestDistance[ch][k] && shape.code < bestCode[ch][k])));
+        if (better) {
+          bestKey[ch][k] = key;
+          bestDistance[ch][k] = d;
+          bestCode[ch][k] = shape.code;
         }
       }
     }
   }
-  const sdf = (d: number) => (d === -Infinity ? 0 : clamp(Math.round(d / SDF_UNIT) + SDF_ZERO, 0, 255));
+  const byte = (d: number) => (d === -Infinity ? 0 : clamp(Math.round(d / SDF_UNIT) + SDF_ZERO, 0, 255));
   const bytes = new Uint8Array(count * 4);
   for (let k = 0; k < count; k++) {
-    bytes[k * 4] = topId[k] & 255;
-    bytes[k * 4 + 1] = topId[k] >> 8;
-    bytes[k * 4 + 2] = sdf(snow[k]);
-    bytes[k * 4 + 3] = sdf(infra[k]);
+    const snowCode = bestCode[0][k];
+    if (snowCode > 0xfff) throw new Error(`fixture: snow code ${snowCode} does not fit 12 bits`);
+    bytes[k * 4] = snowCode & 255;
+    bytes[k * 4 + 1] = (snowCode >> 8) | (bestCode[1][k] << 4);
+    bytes[k * 4 + 2] = byte(sdf[0][k]);
+    bytes[k * 4 + 3] = byte(sdf[1][k]);
   }
   return { n, bytes };
 }
@@ -689,7 +721,7 @@ export function makeFixtureMap(dir: string = resolve(ROOT, FIXTURE.dir)): void {
   }
   write('buildings/index.json', JSON.stringify(buildingIndex));
 
-  // Trees and land cover: suitable ground is 1150–1600 m, under 35°, unpainted (level-2 mask id 0 and both SDFs ≤ −2 m),
+  // Trees and land cover: suitable ground is 1150–1600 m, under 35°, unpainted (level-2 mask: both codes 0 and both SDFs ≤ −2 m),
   // at least 3 m from a building, 12 m from a lift line and 6 m from a station.
   const houses = chunks.flatMap((c) => c.houses);
   const frames = houses.map(houseFrame);
@@ -818,8 +850,9 @@ function sourceHash(): string {
   const snow = readdirSync(resolve(ROOT, 'src/snow')).filter((f) => f.endsWith('.ts')).sort().map((f) => `src/snow/${f}`);
   const frozen = readdirSync(resolve(ROOT, FIXTURE_SNOW_SOURCES)).sort().map((f) => `${FIXTURE_SNOW_SOURCES}/${f}`);
   // src/sky/sun.ts: solar.ts takes the sun's position from it. tools/bake/features/pistes.ts: the snow bake's isGroomed.
+  // tools/bake/lib/sdf.ts: the masks' code rule (PAINT_ORDER, idReachM).
   const code = ['tests/fixtures/makeFixtures.ts', 'src/data/formats.ts', 'src/data/load.ts', 'src/sky/sun.ts', 'tools/bake/snow.ts',
-    'tools/bake/features/pistes.ts'];
+    'tools/bake/features/pistes.ts', 'tools/bake/lib/sdf.ts'];
   for (const f of [...code, ...snow, ...frozen]) {
     hash.update(f).update(readFileSync(resolve(ROOT, f)));
   }

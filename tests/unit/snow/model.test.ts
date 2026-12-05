@@ -1,13 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { fetchMaskTile, loadCore, loadFeatures, loadLandcover } from '../../../src/data/load';
-import { SECTORS, buildSnowGrid, pisteShares, type SnowGrid } from '../../../src/snow/grid';
+import { SECTORS, buildSnowGrid, type SnowGrid } from '../../../src/snow/grid';
 import { advance, cloneState, newLedger, newState, precipFactor, type SnowState } from '../../../src/snow/model';
 import { P, SEASON_START, VALLEY } from '../../../src/snow/params';
 import { SWE_TRACE_MM } from '../../../src/snow/point';
 import { sunAt } from '../../../src/snow/solar';
 import { buildForcing, trimRows, type BrightSkyRow, type Forcing } from '../../../src/snow/weather';
 import { FIXTURE_BASE, readFileFetcher } from '../../fixtures/serve';
+import { groomedShares } from '../../../tools/bake/snow';
 
 const HOUR = 3_600_000;
 const DEG = Math.PI / 180;
@@ -89,10 +90,11 @@ const masks = new Map<string, Uint8Array>();
 for (const [level, tx, tz, , , hasMask] of core.terrain.tiles) {
   if (level === 2 && hasMask) masks.set(`${tx}_${tz}`, await fetchMaskTile(2, tx, tz, FIXTURE_BASE, readFileFetcher));
 }
-// The fixture's pistes have no snowmaking: give it to the first one.
-const withGuns = { ...features, pistes: features.pistes.map((p, k) => (k === 0 ? { ...p, snowmaking: true } : p)) };
-const fixtureGrid = buildSnowGrid({ meta: core.meta, logic: core.logic, landcover,
-  ...pisteShares(core.meta, withGuns, (tx, tz) => masks.get(`${tx}_${tz}`) ?? null) });
+// The fixture's pistes have no snowmaking: give it to the first one and its segments.
+const withGuns = { ...features, pistes: features.pistes.map((p, k) => (k === 0 ? { ...p, snowmaking: true } : p)),
+  segments: features.segments.map((s) => (s.pisteId === features.pistes[0].id ? { ...s, snowmaking: true } : s)) };
+const { pisteShare, snowmakingShare } = groomedShares(core.meta, withGuns, (tx, tz) => masks.get(`${tx}_${tz}`) ?? null);
+const fixtureGrid = buildSnowGrid({ meta: core.meta, logic: core.logic, landcover, pisteShare, snowmakingShare });
 
 function recorded(dwd: string): { firstForecastAt: string; rows: BrightSkyRow[] } {
   const file = JSON.parse(readFileSync(new URL(`../../fixtures/snow/weather-${dwd}.json`, import.meta.url), 'utf8'));

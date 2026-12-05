@@ -75,12 +75,24 @@ test('groomed and snowmaking shares come from the snow code, the true edge and t
   expect(pisteShare[32]).toBe(0);
 });
 
-test('a snow code that is not a paint entry, or a piste entry without its segment, is a DataError', () => {
+test('a snow code that is not a paint entry, a piste entry without its segment, or a paint entry that is not snow, is a DataError', () => {
   const tooFar = mask((c, r) => (c === 0 && r === 0 ? { id: 300, infra: 0, d: 1 } : null));
   expect(() => groomedShares(META, features(), () => tooFar)).toThrow(DataError);
   const f = features();
   f.paint[2] = { kind: 'piste', ref: 'seg:9' };
   expect(() => groomedShares(META, f, () => null)).toThrow(/seg:9/);
+  for (const ref of ['seg:-1', 'seg:1x', 'w104', null]) {
+    const g = features();
+    g.paint[2] = { kind: 'piste', ref };
+    expect(() => groomedShares(META, g, () => null), String(ref)).toThrow(DataError);
+  }
+  // paint holds entry 0 and snow entries only: infrastructure entries (the older one-code layout) are refused.
+  const old = features();
+  old.paint.push({ kind: 'road_major', ref: 'w901' });
+  expect(() => groomedShares(META, old, () => null)).toThrow(/road_major/);
+  const noNone = features();
+  noNone.paint[0] = { kind: 'piste', ref: 'seg:0' };
+  expect(() => groomedShares(META, noNone, () => null)).toThrow(DataError);
 });
 
 // ---------------------------------------------------------------------------------------------- clearing directories

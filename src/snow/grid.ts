@@ -6,7 +6,7 @@
  * Snow cell (c, r) covers SNOW_CELL × SNOW_CELL logic cells; like the logic grid it is row-major from the north-west and
  * spans x ∈ [c·cell − w·cell/2, +cell), z likewise (x east, z south, north is −z).
  */
-import { MASK_SAMPLES, SDF_ZERO, TILE_CELLS, levelSpacing, tileSize, type MapFeatures, type MapMeta } from '../data/formats';
+import type { MapMeta } from '../data/formats';
 import { DataError } from '../data/load';
 import { P } from './params';
 
@@ -31,7 +31,7 @@ export interface SnowGrid {
   slope: Float32Array;
   /** Forest share, 0..1. */
   forest: Float32Array;
-  /** Share of the cell painted as piste (PaintKind 'piste'), 0..1. */
+  /** Groomed share of the cell: groomed piste or cross-country track inside its true edge, 0..1. */
   piste: Float32Array;
   /** Share of the cell that is piste with snowmaking, 0..1. */
   snowmaking: Float32Array;
@@ -43,7 +43,7 @@ export interface SnowGrid {
 
 export interface SnowGridInputs {
   meta: MapMeta; logic: Uint16Array; landcover: Uint8Array;
-  /** Already on the snow grid (see pisteShares). */
+  /** Already on the snow grid: the snow bake's groomedShares (tools/bake/snow.ts), the one reader of the paint masks. */
   pisteShare: Float32Array; snowmakingShare: Float32Array;
 }
 
@@ -189,77 +189,6 @@ function computeSkyView(g: SnowGrid): void {
     for (let k = 0; k < SECTORS; k++) sum += Math.cos(g.horizon[i * SECTORS + k]) ** 2;
     g.skyView[i] = sum / SECTORS;
   }
-}
-
-/**
- * Piste and snowmaking share of every snow cell, counted over the level-2 mask's 5 m pixels (core pixels only): a pixel
- * counts as piste when it lies inside the snow paint (sdfSnow ≥ SDF_ZERO; the paint id alone also reaches up to 0.75
- * pixel beyond an edge) and its paint entry is of kind 'piste'; for snowmaking when, in addition, the piste that entry's
- * segment ("seg:{index}") belongs to has snowmaking. `level2Mask` gives a level-2 mask tile, or null where none exists.
- * Throws DataError for a paint id or a piste entry's reference that the features do not hold.
- */
-export function pisteShares(meta: MapMeta, features: MapFeatures, level2Mask: (tx: number, tz: number) => Uint8Array | null):
-  { pisteShare: Float32Array; snowmakingShare: Float32Array } {
-  const [w, h] = snowSize(meta);
-  const per = (SNOW_CELL * meta.mPerPx) / levelSpacing(2);      // mask pixels per snow cell side
-  if (!Number.isInteger(per)) {
-    throw new DataError(`map.json: a ${SNOW_CELL * meta.mPerPx} m snow cell is not a whole number of ${levelSpacing(2)} m mask pixels`);
-  }
-  // Per paint id: 0 not piste, 1 piste, 2 piste with snowmaking.
-  const pisteById = new Map(features.pistes.map((p) => [p.id, p]));
-  const flag = new Uint8Array(features.paint.length);
-  features.paint.forEach((entry, id) => {
-    if (entry.kind !== 'piste') return;
-    const m = entry.ref === null ? null : /^seg:(\d+)$/.exec(entry.ref);
-    const segment = m ? features.segments[Number(m[1])] : undefined;
-    const piste = segment ? pisteById.get(segment.pisteId) : undefined;
-    if (!piste) {
-      throw new DataError(`features.json: piste paint entry ${id} refers to ${JSON.stringify(entry.ref)}, not a segment of a known piste`);
-    }
-    flag[id] = piste.snowmaking ? 2 : 1;
-  });
-
-  const pxW = w * per;
-  const pxH = h * per;
-  const cols = Math.ceil((meta.W * meta.mPerPx) / tileSize(2));
-  const rows = Math.ceil((meta.H * meta.mPerPx) / tileSize(2));
-  const piste = new Uint16Array(w * h);
-  const snowmaking = new Uint16Array(w * h);
-  for (let tz = 0; tz < rows; tz++) {
-    for (let tx = 0; tx < cols; tx++) {
-      const mask = level2Mask(tx, tz);
-      if (mask === null) continue;
-      if (mask.length !== MASK_SAMPLES * MASK_SAMPLES * 4) {
-        throw new DataError(`terrain/2/${tx}_${tz}.mask.zl: ${mask.length} bytes, expected ${MASK_SAMPLES * MASK_SAMPLES * 4}`);
-      }
-      for (let r = 0; r < TILE_CELLS; r++) {
-        const gr = tz * TILE_CELLS + r;
-        if (gr >= pxH) break;
-        const rowBase = Math.floor(gr / per) * w;
-        for (let c = 0; c < TILE_CELLS; c++) {
-          const gc = tx * TILE_CELLS + c;
-          if (gc >= pxW) break;
-          const k = ((r + 1) * MASK_SAMPLES + c + 1) * 4;
-          const id = mask[k] | (mask[k + 1] << 8);
-          if (id >= flag.length) {
-            throw new DataError(`terrain/2/${tx}_${tz}.mask.zl: pixel (${c}, ${r}) has paint id ${id}, past ${flag.length} entries`);
-          }
-          const f = flag[id];
-          if (f === 0 || mask[k + 2] < SDF_ZERO) continue;
-          const i = rowBase + Math.floor(gc / per);
-          piste[i]++;
-          if (f === 2) snowmaking[i]++;
-        }
-      }
-    }
-  }
-  const pisteShare = new Float32Array(w * h);
-  const snowmakingShare = new Float32Array(w * h);
-  for (let i = 0; i < w * h; i++) {
-    pisteShare[i] = piste[i] / (per * per);
-    snowmakingShare[i] = snowmaking[i] / (per * per);
-  }
-  return { pisteShare, snowmakingShare };
 }
 
 // ---------------------------------------------------------------------------------------------- packing

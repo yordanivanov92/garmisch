@@ -1,9 +1,10 @@
 import { expect, test } from 'vitest';
-import { levelSpacing, type MapFeatures } from '../../../src/data/formats';
+import { INFRA_KINDS, levelSpacing, maskInfraKind, maskSnowId, type MapFeatures } from '../../../src/data/formats';
 import { DataError, fetchMaskTile, loadCore, loadFeatures, loadLandcover } from '../../../src/data/load';
 import {
-  SECTORS, SNOW_CELL, buildSnowGrid, cellAt, flatPoint, packSnowGrid, pisteShares, unpackSnowGrid, type SnowGrid,
+  SECTORS, SNOW_CELL, buildSnowGrid, cellAt, flatPoint, packSnowGrid, unpackSnowGrid, type SnowGrid,
 } from '../../../src/snow/grid';
+import { groomedShares } from '../../../tools/bake/snow';
 import { FIXTURE } from '../../fixtures/makeFixtures';
 import { FIXTURE_BASE, readFileFetcher } from '../../fixtures/serve';
 import { synthetic } from './synthetic';
@@ -20,12 +21,18 @@ for (const [level, tx, tz, , , hasMask] of core.terrain.tiles) {
   if (level === 2 && hasMask) masks.set(`${tx}_${tz}`, await fetchMaskTile(2, tx, tz, FIXTURE_BASE, readFileFetcher));
 }
 const level2Mask = (tx: number, tz: number) => masks.get(`${tx}_${tz}`) ?? null;
-const shares = pisteShares(core.meta, features, level2Mask);
+/** The groomed and snowmaking shares of the fixture map with these features (the snow bake's reader). */
+function sharesOf(f: MapFeatures): { pisteShare: Float32Array; snowmakingShare: Float32Array } {
+  const { pisteShare, snowmakingShare } = groomedShares(core.meta, f, level2Mask);
+  return { pisteShare, snowmakingShare };
+}
+const shares = sharesOf(features);
 const fixtureGrid = buildSnowGrid({ meta: core.meta, logic: core.logic, landcover, ...shares });
 
-/** The fixture's features with one piste's snowmaking flag turned on. */
+/** The fixture's features with snowmaking on one piste and all its segments. */
 function withSnowmaking(pisteId: string): MapFeatures {
-  return { ...features, pistes: features.pistes.map((p) => (p.id === pisteId ? { ...p, snowmaking: true } : p)) };
+  return { ...features, pistes: features.pistes.map((p) => (p.id === pisteId ? { ...p, snowmaking: true } : p)),
+    segments: features.segments.map((s) => (s.pisteId === pisteId ? { ...s, snowmaking: true } : s)) };
 }
 
 /** World x, z of snow cell i's centre. */
@@ -173,19 +180,21 @@ test('piste shares come from the masks', () => {
   expect(g.piste[cellAt(g, 1340, 140)]).toBe(42 / 64);
   expect(g.piste[cellAt(g, 1260, 100)]).toBe(0);
 
-  // Off the pistes: open ground, the lake (paint, but not piste) and the Fixture Loipe (nordic does not count).
+  // Off the pistes: open ground, the lake (infrastructure) and the Fixture Loipe: groomed, but 4 m wide midway between
+  // two rows of 5 m pixel centres, so no pixel centre lies inside its true edge.
   for (const [x, z] of [[-2400, 2400], [2400, -2400], [-1500, 1500], [-1200, -2000], [-700, -2000]]) {
     const i = cellAt(g, x, z);
     expect(i).toBeGreaterThanOrEqual(0);
     expect(g.piste[i], `${x}, ${z}`).toBe(0);
   }
-  // ...though the lake and the loipe are painted.
+  // ...though the lake and the loipe are painted: the snow code's paint kind, else the infrastructure kind.
   const paintAt = (x: number, z: number) => {
     const half = (FIXTURE.W * FIXTURE.mPerPx) / 2;
     const [gc, gr] = [Math.floor((x + half) / 5), Math.floor((z + half) / 5)];
     const mask = level2Mask(Math.floor(gc / 256), Math.floor(gr / 256))!;
     const k = (((gr % 256) + 1) * 258 + (gc % 256) + 1) * 4;
-    return features.paint[mask[k] | (mask[k + 1] << 8)].kind;
+    const snowId = maskSnowId(mask[k], mask[k + 1]);
+    return snowId ? features.paint[snowId].kind : INFRA_KINDS[maskInfraKind(mask[k + 1])];
   };
   expect(paintAt(-1500, 1500)).toBe('lake');
   expect(paintAt(-1200, -2000)).toBe('nordic');
@@ -197,7 +206,7 @@ test('piste shares come from the masks', () => {
 
   // With snowmaking on the Red Area: its cells away from the Fixture Blue (which crosses it at x ≈ 1110–1190) have it,
   // no cell off the Red Area has it, and it never exceeds the piste share.
-  const sm = pisteShares(core.meta, withSnowmaking('piste:fixture-red-area'), level2Mask);
+  const sm = sharesOf(withSnowmaking('piste:fixture-red-area'));
   for (const i of inside) {
     const [x] = centreOf(g, i);
     if (x - g.cell / 2 >= 1240) expect(sm.snowmakingShare[i]).toBe(1);
@@ -209,20 +218,7 @@ test('piste shares come from the masks', () => {
     if (x < 1000 || x > 1400 || z < 75 || z > 325) expect(sm.snowmakingShare[i]).toBe(0);
   }
   expect(Array.from(sm.pisteShare)).toEqual(Array.from(shares.pisteShare));
-
-  // A paint id the features do not hold is a DataError.
-  const bad = new Uint8Array(258 * 258 * 4);
-  bad[(1 * 258 + 1) * 4] = 255;
-  bad[(1 * 258 + 1) * 4 + 1] = 255;
-  expect(() => pisteShares(core.meta, features, () => bad)).toThrow(DataError);
-  // A piste paint entry must name a segment of a known piste.
-  const pisteEntry = features.paint.findIndex((e) => e.kind === 'piste');
-  for (const ref of ['seg:999', 'w104', 'seg:-1', 'seg:1x', null]) {
-    const paint = features.paint.map((e, id) => (id === pisteEntry ? { ...e, ref } : e));
-    expect(() => pisteShares(core.meta, { ...features, paint }, level2Mask), String(ref)).toThrow(DataError);
-  }
-  const orphan = features.segments.map((sg, k) => (k === 0 ? { ...sg, pisteId: 'piste:nowhere' } : sg));
-  expect(() => pisteShares(core.meta, { ...features, segments: orphan }, level2Mask)).toThrow(DataError);
+  // Its DataErrors (codes past the paint entries, references, entries that are not snow): tests/unit/snowBake.test.ts.
 });
 
 test('pack and unpack', () => {
