@@ -4,9 +4,9 @@
  */
 import { wetBulbAt } from '../snow/point';
 import { lapse, rhFromDewPoint } from '../snow/weather';
-import { B, estimate, type BusyEstimate, type BusyInputs, type LiftSource } from './busyness';
+import { B, LEVEL_LABELS, estimate, type BusyEstimate, type BusyInputs, type LiftSource } from './busyness';
 import { berlinParts } from './calendar';
-import { LIVE, isValidTime, snapshot, type LiveSnapshot, type LiveState, type ShowOptions } from './engine';
+import { LIVE, inLiveClock, isNight, isValidTime, snapshotAt, type LiveSnapshot, type LiveState, type ShowOptions } from './engine';
 import { lonLatToWorld } from './geo';
 import { precipKind } from './radar';
 import { normaliseName, type Area, type StatusItem } from './resort';
@@ -74,7 +74,7 @@ export function busyInputs(snap: LiveSnapshot, ctx: AreaContext): BusyInputs & {
   const t = snap.nowMs;
   const minutes = isValidTime(t) ? berlinParts(t).minutes : NaN;
   const last = snap.lastStatus;
-  let liftSource: LiftSource = !snap.statusEnabled ? 'off' : !last ? 'none'
+  let liftSource: Exclude<LiftSource, 'clock'> = !snap.statusEnabled ? 'off' : !last ? 'none'
     : snap.ages.facilities.state === 'fresh' && !last.unavailable ? 'page' : 'old';
   const items = liftSource === 'page' || liftSource === 'old' ? (last as NonNullable<typeof last>).items : [];
   const known = (group: StatusItem['group']): StatusItem[] =>
@@ -145,8 +145,18 @@ export function busyInputs(snap: LiveSnapshot, ctx: AreaContext): BusyInputs & {
   return out;
 }
 
-/** The busyness estimate of one area at the snapshot's time (busyness.ts's `estimate` on busyInputs). */
+/**
+ * The busyness estimate of one area at the snapshot's time (busyness.ts's `estimate` on busyInputs). At night (Germany,
+ * LIVE.nightFromMin to LIVE.nightToMin) the lifts do not run: the level is 0 'closed' from the clock, certain, whatever
+ * the lift page says, how old it is, or whether there is one (`liftSource` 'clock').
+ */
 export function busyness(snap: LiveSnapshot, ctx: AreaContext): BusyEstimate {
+  if (isNight(snap.nowMs)) {
+    return {
+      area: ctx.area, level: 0, label: LEVEL_LABELS[0], load: 0, skiers: 0, basis: 'estimate', reasons: ['lifts closed'],
+      uncertain: false, uncertainWhy: '', liftSource: 'clock',
+    };
+  }
   return estimate(busyInputs(snap, ctx));
 }
 
@@ -164,13 +174,16 @@ const CATCH_UP_MINUTES = Math.min(HOLD_MINUTES, LIVE.clockAheadMs / MIN - 1);
 
 /**
  * What to show for an area's busyness: level, label and reasons together, all from `estimate`, the newest estimate of
- * the level shown. Keep it and pass it back (holdBusyness, shownBusyness); never change it.
+ * the level shown; the uncertainty from the newest estimate of all. Keep it and pass it back (holdBusyness,
+ * shownBusyness); never change it.
  */
 export interface BusyHold {
   level: BusyEstimate['level'];
   label: BusyEstimate['label'];
   reasons: BusyEstimate['reasons'];
-  /** The shown estimate's: show `uncertainWhy` with the level when `uncertain` is set (see BusyEstimate). */
+  /** The newest estimate's, also while a different level waits out its hold (a level held from a fresh page is then
+   *  marked as soon as the page goes stale): show `uncertainWhy` with the level when `uncertain` is set (see
+   *  BusyEstimate). */
   uncertain: boolean; uncertainWhy: string;
   estimate: BusyEstimate;
   /** The whole minute (nowMs / 60 000, rounded down) last sampled, or null when none was valid. */
@@ -195,8 +208,9 @@ const showing = (est: BusyEstimate, minute: number | null): BusyHold => ({
  * Shown at once: the first value, a change into or out of no level (null), a change to 0 (closed), a change from 0 to
  * a level that does not rest on an old lift page (`liftSource` 'old'), the first value after the clock moved back,
  * and the first after a gap of more than CATCH_UP_MINUTES (4) minutes. Any other change once the new level has been
- * the estimate at every minute for LIVE.levelHoldMs. `uncertain` and the reasons are those of the estimate whose
- * level is shown. A time that is not valid changes nothing.
+ * the estimate at every minute for LIVE.levelHoldMs. The reasons are those of the estimate whose level is shown;
+ * `uncertain` and `uncertainWhy` those of the newest estimate (the hold is for the level only, never for the mark).
+ * A time that is not valid changes nothing.
  */
 export function holdBusyness(prev: BusyHold | null, estimateAt: (minuteMs: number) => BusyEstimate, nowMs: number): BusyHold {
   if (!isValidTime(nowMs)) return prev ?? showing(estimateAt(nowMs), null);
@@ -211,23 +225,28 @@ export function holdBusyness(prev: BusyHold | null, estimateAt: (minuteMs: numbe
 function step(prev: BusyHold, est: BusyEstimate, m: number): BusyHold {
   if (est.level === prev.level || est.level === null || prev.level === null || est.level === 0) return showing(est, m);
   if (prev.level === 0 && est.liftSource !== 'old') return showing(est, m);
-  if (est.level !== prev.pendingLevel) return { ...prev, minute: m, pendingLevel: est.level, pendingSinceMinute: m };
+  const flag = { uncertain: est.uncertain, uncertainWhy: est.uncertainWhy };
+  if (est.level !== prev.pendingLevel) return { ...prev, ...flag, minute: m, pendingLevel: est.level, pendingSinceMinute: m };
   if (m - prev.pendingSinceMinute >= HOLD_MINUTES) return showing(est, m);
-  return { ...prev, minute: m };
+  return { ...prev, ...flag, minute: m };
 }
 
 /**
  * holdBusyness of the area's estimate, each worked out from the snapshot of `state` at the whole minute (as `show`
- * shows the parts), only when a new minute begins. Call it about once a second with the state and the time: the level
- * then follows the data as holdBusyness says, whatever the second of the call.
+ * shows the parts), only when a new minute begins. Call it about once a second with the state and the device clock's
+ * time: the level then follows the data as holdBusyness says, whatever the second of the call. The minutes are those
+ * of the engine's clock (liveNow).
  */
-export function shownBusyness(prev: BusyHold | null, state: LiveState, nowMs: number, ctx: AreaContext,
+export function shownBusyness(prev: BusyHold | null, state: LiveState, deviceNowMs: number, ctx: AreaContext,
   show: ShowOptions): BusyHold {
-  if (prev && prev.minute !== null && (!isValidTime(nowMs) || Math.floor(nowMs / MIN) === prev.minute)) return prev;
-  return holdBusyness(prev, busynessAt(state, ctx, show), nowMs);
+  if (!isValidTime(deviceNowMs)) return prev ?? holdBusyness(null, busynessAt(state, ctx, show), deviceNowMs);
+  const c = inLiveClock(state, deviceNowMs);
+  if (prev && prev.minute !== null && Math.floor(c.nowMs / MIN) === prev.minute) return prev;
+  return holdBusyness(prev, busynessAt(c.state, ctx, show), c.nowMs);
 }
 
-/** The area's estimate as of a whole minute (ms), from the snapshot of `state` then, as shownBusyness works it out. */
+/** The area's estimate as of a whole minute (ms of the engine's clock), from the snapshot of `state` then, as
+ *  shownBusyness works it out (with the state inLiveClock gives). */
 export function busynessAt(state: LiveState, ctx: AreaContext, show: ShowOptions): (minuteMs: number) => BusyEstimate {
-  return (minuteMs) => busyness(snapshot(state, minuteMs, show), ctx);
+  return (minuteMs) => busyness(snapshotAt(state, minuteMs, show), ctx);
 }

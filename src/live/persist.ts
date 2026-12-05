@@ -32,13 +32,15 @@ const ROW_KEYS = ['timestamp', 'temperature', 'dew_point', 'relative_humidity', 
 /**
  * The state as JSON text (under 200 KB with every source held: about 175 KB with the 37 frames of a full radar
  * request, of which 134 KB are the frames): radar frames as base64, station rows as arrays of ROW_KEYS, items and the
- * hint as they are held. Not kept: the radar series and skies being faded out (a restored state starts with its fades complete), the raw
- * pages (never held), the sky's inputs (rebuilt), requests in flight (a restored state has none).
+ * hint as they are held, the servers' time offset. Not kept: the radar series and skies being faded out (a restored
+ * state starts with its fades complete), the raw pages (never held), the sky's inputs (rebuilt), requests in flight
+ * (a restored state has none).
  */
 export function saveLive(state: LiveState): string {
   const r = state.radar;
   const station = (s: StationRows | null): unknown => s && {
-    rows: s.rows.map((r) => ROW_KEYS.map((k) => r[k] ?? null)), forecastFromMs: finiteOrNull(s.forecastFromMs), lastObservedMs: s.lastObservedMs,
+    rows: s.rows.map((r) => ROW_KEYS.map((k) => r[k] ?? null)), forecastFromMs: finiteOrNull(s.forecastFromMs),
+    lastObservedMs: finiteOrNull(s.lastObservedMs),
   };
   return JSON.stringify({
     version: LIVE_VERSION, revision: state.revision,
@@ -55,6 +57,7 @@ export function saveLive(state: LiveState): string {
     facilities: state.facilities, parking: state.parking,
     // the rows held are a waiting sky's rows already: keep its offsets, which continue the drift drawn
     driftOffset: state.skyPending?.offset ?? state.driftOffset,
+    serverOffsetMs: state.serverOffsetMs, serverCandidateMs: state.serverCandidateMs, serverCandidateHost: state.serverCandidateHost,
   });
 }
 
@@ -63,6 +66,7 @@ const need = (ok: boolean): void => { if (!ok) throw new Unreadable(); };
 const isNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 const numOrNull = (x: unknown): number | null => { need(x === null || isNum(x)); return x as number | null; };
+const strOrNull = (x: unknown): string | null => { need(x === null || typeof x === 'string'); return x as string | null; };
 const xz = (x: unknown): XZ => { need(isObj(x) && isNum(x.x) && isNum(x.z)); const o = x as Record<string, number>; return { x: o.x, z: o.z }; };
 
 const GROUPS: readonly string[] = ['lifts', 'slopes', 'infrastructure', 'parking'];
@@ -91,8 +95,10 @@ function restoreStation(x: unknown): StationRows | null {
   });
   const { rows } = trimSkyRows({ weather });               // throws on a wrong shape
   const forecastFromMs = o.forecastFromMs === null ? Infinity : o.forecastFromMs;
-  need((isNum(forecastFromMs) || forecastFromMs === Infinity) && isNum(o.lastObservedMs));
-  return { rows, forecastFromMs: forecastFromMs as number, lastObservedMs: o.lastObservedMs as number };
+  const lastObservedMs = o.lastObservedMs === null ? -Infinity : o.lastObservedMs;      // null: forecast rows only
+  need((isNum(forecastFromMs) || forecastFromMs === Infinity) && (isNum(lastObservedMs) || lastObservedMs === -Infinity));
+  need(rows.length > 0);
+  return { rows, forecastFromMs: forecastFromMs as number, lastObservedMs: lastObservedMs as number };
 }
 
 function restoreRadar(x: unknown): RadarSeries | null {
@@ -132,10 +138,11 @@ export function restoreLive(text: string): LiveState {
       need(isObj(s));
       const q = s as Record<string, unknown>;
       need(isNum(q.failures) && q.failures >= 0 && typeof q.lastError === 'string' && typeof q.summary === 'string'
-        && typeof q.refused === 'boolean' && typeof q.clockMoved === 'boolean');
+        && typeof q.refused === 'boolean' && typeof q.clockMoved === 'boolean' && typeof q.stamped === 'boolean');
       sources[id] = {
         lastOkMs: numOrNull(q.lastOkMs), lastTryMs: numOrNull(q.lastTryMs), failures: q.failures as number,
-        lastError: q.lastError as string, summary: q.summary as string, dataMs: numOrNull(q.dataMs), refused: q.refused as boolean,
+        lastError: q.lastError as string, summary: q.summary as string, dataMs: numOrNull(q.dataMs), stamped: q.stamped as boolean,
+        refused: q.refused as boolean,
         inFlightSinceMs: null, clockMoved: q.clockMoved as boolean,
       };
     }
@@ -167,6 +174,8 @@ export function restoreLive(text: string): LiveState {
       facilities: restoreItems(o.facilities), parking: restoreItems(o.parking),
       driftOffset: { valley: xz(d.valley), summit: xz(d.summit) },
       skyInputs: buildSkyInputs(valley, summit, cloudBase), skyFading: [], skyAcceptedMs: null, skyPending: null,
+      serverOffsetMs: numOrNull(o.serverOffsetMs), serverCandidateMs: numOrNull(o.serverCandidateMs),
+      serverCandidateHost: strOrNull(o.serverCandidateHost),
     };
     return state;
   } catch {

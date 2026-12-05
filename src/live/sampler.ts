@@ -2,6 +2,13 @@
  * The live engine's per-frame questions (see engine.ts): rain at a place or over the radar grid, and the cloud layers,
  * wind and drift now. Nothing here allocates in steady state; the answers are objects owned by the sampler and
  * overwritten by the next call: read them at once, never keep them.
+ *
+ * Times (`tMs`) are in the engine's clock, never Date.now(): the snapshot's `nowMs` (liveNow, the servers' time while
+ * the device clock is known to differ) plus the time since the snapshot was taken, as `sampleTime(snap, elapsedMs)`
+ * gives it (elapsed from a monotonic clock such as performance.now()), or a time the user picks on the time control
+ * counted from it. With the device clock off, Date.now() would draw the clouds of another hour and put the radar
+ * outside its frames ("not available"); while the clocks agree the two are the same, so no test of the ordinary case
+ * catches it.
  */
 import { SUMMIT, VALLEY } from '../snow/params';
 import { lapse } from '../snow/weather';
@@ -10,6 +17,12 @@ import { RADAR_BOX, cellCol, cellRow, frameAt, inBox, inSpan, isForecast, rateIn
 import { SKY, betweenStations, driftAt, matchLayers, skyAt, type CloudLayer, type SkyInputs, type SkyState } from './sky';
 
 const HOUR = 3_600_000;
+
+/** The time to sample at, in the engine's clock: the snapshot's time plus `elapsedMs` since it was taken (0: the
+ *  snapshot's own time; from a monotonic clock, never Date.now()). */
+export function sampleTime(snap: LiveSnapshot, elapsedMs = 0): number {
+  return snap.nowMs + elapsedMs;
+}
 
 // ---------------------------------------------------------------------------------------------------- per-frame sampler
 
@@ -40,13 +53,15 @@ export interface CloudsNow {
   amountSource: 'observed' | 'forecast';
 }
 
+/** Every `tMs` is a time of the engine's clock (sampleTime(snap, elapsedMs)), never Date.now(): see the module header. */
 export interface LiveSampler {
-  /** Rate at world (x, z) at tMs, the newest radar cross-faded with the one it replaced. Reused object. */
+  /** Rate at world (x, z) at tMs (engine's clock: sampleTime), the newest radar cross-faded with the one it replaced.
+   *  Reused object. */
   precipAt(snap: LiveSnapshot, x: number, z: number, tMs: number): PrecipSample;
   /** Rates at every radar cell centre (RADAR_BOX rows × cols, north row first) into `out`; false (and zeros) when not
-   *  available at tMs. */
+   *  available at tMs (engine's clock: sampleTime). */
   precipFrame(snap: LiveSnapshot, tMs: number, out: Float32Array): boolean;
-  /** The cloud layers, wind and drift at tMs. Reused object. Equal to skyAt's layers (kind aside), except while new
+  /** The cloud layers, wind and drift at tMs (engine's clock: sampleTime). Reused object. Equal to skyAt's layers (kind aside), except while new
    *  weather is faded in (snapshot's skyFading): then the layers of both, cover weighted, and every number blended. */
   cloudsAt(snap: LiveSnapshot, tMs: number): CloudsNow;
 }
