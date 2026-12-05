@@ -389,5 +389,5 @@ test('recorded season runs clean and keeps its mass', () => {
   const mean = (idx: number[]) => idx.reduce((sum, i) => sum + s.swe[i], 0) / idx.length;
   const tenth = Math.floor(n / 10);
   expect(mean(order.slice(-tenth))).toBeGreaterThan(mean(order.slice(0, tenth)) + 10);
-});
+}, 20_000);   // 4 s alone; the machine's cores are shared
 

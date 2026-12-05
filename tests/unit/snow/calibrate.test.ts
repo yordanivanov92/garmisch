@@ -134,7 +134,7 @@ test('zero and missing readings', () => {
   expect(correctionFor([reading('01550', 30, 0.5), reading('01550', 40, 0.25)], model({ '01550': [100, 0.4] }), T)).toBeNull();
   // How far back the engine may go to apply a late reading.
   expect([replayHorizonH('01550'), replayHorizonH('10963'), replayHorizonH('Z914_')]).toEqual([P.correctMaxAgeDailyH, P.correctMaxAgeHourlyH, P.correctMaxAgeHourlyH]);
-  expect([P.correctMaxAgeDailyH, P.correctMaxAgeHourlyH]).toEqual([30, 3]);
+  expect([P.correctMaxAgeDailyH, P.correctMaxAgeHourlyH]).toEqual([78, 3]);   // daily: 78 h since Task 5, fix round 1
   expect([replayHorizonH('01734'), replayHorizonH('02759'), replayHorizonH('nowhere')]).toEqual([null, null, null]);
 });
 

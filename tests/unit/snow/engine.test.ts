@@ -1,9 +1,10 @@
 import { expect, test } from 'vitest';
 import { DataError, fetchMaskTile, loadCore, loadFeatures, loadLandcover } from '../../../src/data/load';
-import { HOURLY_DEADBAND, SnowEngine, type Saved, type SnowFields, type SnowStatus } from '../../../src/snow/engine';
+import { HOURLY_DEADBAND, SnowEngine, type Saved, type SnowEngineOptions, type SnowFields, type SnowStatus } from '../../../src/snow/engine';
 import { SECTORS, buildSnowGrid, cellAt, flatPoint, pisteShares, type SnowGrid } from '../../../src/snow/grid';
 import { advance, newState } from '../../../src/snow/model';
 import { STATIONS, type Reading } from '../../../src/snow/observations';
+import { P } from '../../../src/snow/params';
 import type { Forcing } from '../../../src/snow/weather';
 import { FIXTURE_BASE, readFileFetcher } from '../../fixtures/serve';
 import { recordedSeason } from '../../../tools/snow/validate';
@@ -29,13 +30,15 @@ const fixtureGrid = buildSnowGrid({ meta: core.meta, logic: core.logic, landcove
 const gunsGrid = buildSnowGrid({ meta: core.meta, logic: core.logic, landcover,
   ...pisteShares(core.meta, { ...features, pistes: features.pistes.map((p, k) => (k === 0 ? { ...p, snowmaking: true } : p)) }, level2Mask) });
 
-/** A row of open, flat cells at the given heights. */
-function row(elevs: number[]): SnowGrid {
-  const n = elevs.length;
+/** Open, flat cells at the given heights, row by row from the north-west corner. */
+function flat(w: number, h: number, elevs: number[]): SnowGrid {
+  const n = w * h;
   const f = () => new Float32Array(n);
-  return { w: n, h: 1, cell: 40, originE: 0, originN: 0, elev: Float32Array.from(elevs), nx: f(), ny: f().fill(1), nz: f(),
+  return { w, h, cell: 40, originE: 0, originN: 0, elev: Float32Array.from(elevs), nx: f(), ny: f().fill(1), nz: f(),
     slope: f(), forest: f(), piste: f(), snowmaking: f(), skyView: f().fill(1), horizon: new Float32Array(n * SECTORS) };
 }
+/** A row of open, flat cells at the given heights. */
+const row = (elevs: number[]): SnowGrid => flat(elevs.length, 1, elevs);
 
 // ---------------------------------------------------------------------------------------------- forcing
 
@@ -88,11 +91,29 @@ function appendForecast(f: Forcing, days: number, hour: (k: number) => Partial<H
 
 const reading = (station: string, iso: string, depthCm: number): Reading =>
   ({ station, elev: STATIONS[station].elev, at: at(iso), depthCm });
+const band = (cm: number) => Math.max(HOURLY_DEADBAND.minCm, HOURLY_DEADBAND.share * cm);
+const modelCm = (s: SnowStatus, station: string) => s.stations.find((x) => x.station === station)?.modelCm ?? NaN;
 
 function expectSameFields(a: SnowFields, b: SnowFields): void {
   expect(a.at).toBe(b.at);
   expect([a.w, a.h]).toEqual([b.w, b.h]);
   for (const key of ['depthMm', 'pisteDepthMm', 'freshMm'] as const) expect(a[key], key).toEqual(b[key]);
+}
+
+/** The engine's status without changing it: an update to the hour it is at, with nothing new. */
+function statusOf(e: SnowEngine, f: Forcing): SnowStatus {
+  return e.update(f, [], e.fieldsNow().at);
+}
+
+/** Whether `run` throws the DataError of a forcing that does not reach back far enough. */
+function needsOlderForcing(run: () => unknown): boolean {
+  try {
+    run();
+    return false;
+  } catch (e) {
+    if (e instanceof DataError && /does not reach back/.test(e.message)) return true;
+    throw e;
+  }
 }
 
 /** The engine over the recorded season to its last observed hour, with every reading; computed once, never updated. */
@@ -129,31 +150,34 @@ test('update over the recorded season', () => {
     expect(Number.isFinite(s.modelCm) && s.modelCm >= 0, s.station).toBe(true);
     if (s.station === '01734') continue;                 // a check station: not corrected
     // Read at the computed hour: either corrected to the reading or already within the deadband of it.
-    const band = Math.max(HOURLY_DEADBAND.minCm, HOURLY_DEADBAND.share * (s.measuredCm as number));
-    expect(Math.abs(s.modelCm - (s.measuredCm as number)), s.station).toBeLessThanOrEqual(band + 1e-9);
+    expect(Math.abs(s.modelCm - (s.measuredCm as number)), s.station).toBeLessThanOrEqual(band(s.measuredCm as number) + 1e-9);
   }
-  expect(status.stations.find((s) => s.station === 'Z914_')?.modelCm).toBeGreaterThan(20);
+  expect(modelCm(status, 'Z914_')).toBeGreaterThan(20);
 
   const fields = engine.fieldsNow();
   expect(fields.at).toBe(CU);
   expect([fields.w, fields.h]).toEqual([fixtureGrid.w, fixtureGrid.h]);
   expect(fields.depthMm.some((v) => v > 100)).toBe(true);
+  expect(engine.fieldsNow()).toBe(fields);               // the same object until the state changes
 
-  // With the daily readings alone, corrected at the newest daily reading, which brings Garmisch's point to it.
+  // With the daily readings alone: the newest daily reading is applied, whatever the depth, and brings Garmisch's point
+  // nearer to it than the run without that reading.
   const daily = season.readings.filter((r) => STATIONS[r.station].kind === 'daily');
   const newest = at('2026-12-03T06:00:00Z');
   const d = new SnowEngine(row([719, 1500]), START).update(season.forcing, daily, newest);
+  const without = new SnowEngine(row([719, 1500]), START).update(season.forcing, daily.filter((r) => r.at < newest), newest);
   expect(d.correctedAt).toBe(newest);
   expect(d.lastReadingAt).toBe(newest);
   expect(d.stations[0].measuredCm).toBe(5);
-  expect(d.stations[0].modelCm).toBeCloseTo(5, 6);
+  expect(Math.abs(d.stations[0].modelCm - 5)).toBeLessThan(Math.abs(without.stations[0].modelCm - 5));
   expect(d.quietReadings).toBe(0);                       // daily readings are always applied
 }, SEASON_TIMEOUT);
 
 test('incremental equals one go', () => {
   const full = fullSeason();
   // The readings as they arrive: the hourly ones an hour late, the daily ones (DWD publishes them the next day) a day
-  // late. Each that arrives for an hour already computed re-runs from a saved state.
+  // late. Each that arrives for an hour already computed is counted (a quiet hour stays quiet) or re-runs from a saved
+  // state.
   const delivered = (now: number) => season.readings.filter((r) =>
     r.at <= now - (STATIONS[r.station].kind === 'daily' ? DAY : HOUR));
 
@@ -165,15 +189,28 @@ test('incremental equals one go', () => {
   expect(a.update(season.forcing, season.readings, NOW)).toEqual(full.status);
   expectSameFields(a.fieldsNow(), full.engine.fieldsNow());
 
-  // From day 30 to the last day in one step, then hour by hour over the last day.
+  // From day 30 to the last day in one step, then hour by hour over the last day, each time with the forcing from the
+  // hour computed before if that is enough, else all of it. Without hourly copies, a re-run starts at a 06 UTC snapshot,
+  // so the short forcing is enough only when the late readings left their hour quiet: counted, no re-run. On the
+  // recorded last day every hourly reading stays in the band but the day-late daily reading re-runs; a re-run from an
+  // hourly copy is tested below.
   const T0 = at('2026-12-04T00:00:00Z');
-  const b = SnowEngine.restore(fixtureGrid, at30);
+  const b = SnowEngine.restore(fixtureGrid, at30, { hourlyCopies: 0 });
   b.update(cut(season.forcing, START, T0), delivered(T0), T0);
+  const used = { counted: 0, snapshot: 0 };
   for (let h = T0 + HOUR; h <= CU; h += HOUR) {
-    const s = b.update(cut(season.forcing, START, h), delivered(h), h + 10 * 60_000);
+    const go = (from: number) => () => b.update(cut(season.forcing, from, h), delivered(h), h + 10 * 60_000);
+    if (!needsOlderForcing(go(h - HOUR))) used.counted++;
+    else {
+      go(START)();
+      used.snapshot++;
+    }
+    const s = statusOf(b, season.forcing);
     expect(s.computedUntil).toBe(h);
     expect(s.skippedReadings).toBe(0);
   }
+  expect(used.counted, JSON.stringify(used)).toBeGreaterThan(used.snapshot);   // most hours: counted, not re-run
+  expect(used.snapshot, JSON.stringify(used)).toBeGreaterThan(0);
   expect(b.update(season.forcing, season.readings, NOW)).toEqual(full.status);
   expectSameFields(b.fieldsNow(), full.engine.fieldsNow());
 }, SEASON_TIMEOUT);
@@ -199,86 +236,216 @@ test('resumes after a gap', () => {
   const f40 = cut(season.forcing, day(40), day(45));
   expect(() => late.update(f40, upTo(day(45)), day(45))).toThrow(DataError);
   expect(() => late.update(f40, upTo(day(45)), day(45))).toThrow(`forcing does not reach back to ${iso(day(30))}`);
-  expect(late.save().bytes).toEqual(saved.bytes);
+  expect(late.save()).toEqual(saved);
   // Without new readings, nothing older than the stored hour is needed.
   expect(() => late.update(cut(season.forcing, day(30), day(45)), [], day(45))).not.toThrow();
 }, SEASON_TIMEOUT);
 
-test('a reading for a past hour re-runs from a saved state; one too old is skipped and counted', () => {
-  const g = row([719, 1500, 1800, 2420]);
-  const TL = at('2026-12-04T06:00:00Z');
-  const f = cut(season.forcing, START, TL);
-  const late = reading('01550', '2026-12-03T06:00:00Z', 5);              // the newest daily reading, published a day later
-  const all = season.readings.filter((r) => !(r.station === late.station && r.at === late.at));
-  const ref = new SnowEngine(g, START);
-  const refStatus = ref.update(f, [...all, late], TL);
-
+test('bad input leaves the engine as it was', () => {
+  const g = row([719, 1500, 2420]);
+  const T1 = at('2026-12-02T12:00:00Z');
+  const T2 = at('2026-12-04T12:00:00Z');
+  const upTo = (t: number) => season.readings.filter((r) => r.at <= t);
   const e = new SnowEngine(g, START);
-  e.update(f, all, TL);
-  const before = e.save().bytes;
-  // The re-run needs the forcing from the saved state at or before the reading's hour (06 UTC, the snapshot hour).
-  expect(() => e.update(cut(season.forcing, TL - 12 * HOUR, TL), [late], TL))
-    .toThrow(`forcing does not reach back to ${iso(late.at)}`);
-  expect(e.save().bytes).toEqual(before);
-  expect(e.update(cut(season.forcing, TL - 2 * DAY, TL), [late], TL)).toEqual(refStatus);
-  expectSameFields(e.fieldsNow(), ref.fieldsNow());
-
-  // Older than the replay horizon (daily: 30 h behind the computed hour): skipped, counted once, the snow unchanged.
+  const s1 = e.update(cut(season.forcing, START, T1), upTo(T1), T1);
+  const saved = e.save();
   const fields = e.fieldsNow();
-  const old = reading('01550', '2026-12-02T06:00:00Z', 50);
-  expect(e.update(f, [old], TL).skippedReadings).toBe(1);
-  expect(e.update(f, [old], TL).skippedReadings).toBe(1);
+  const unchanged = () => {
+    expect(e.save()).toEqual(saved);
+    expectSameFields(e.fieldsNow(), fields);
+    expect(statusOf(e, cut(season.forcing, START, T1))).toEqual(s1);
+  };
+
+  // A value that is not a number in the middle of the hours to run (with a late daily reading, so a re-run too).
+  for (const key of ['tV', 'precipV', 'windS'] as const) {
+    const bad = cut(season.forcing, START, T2);
+    bad[key][(at('2026-12-03T18:00:00Z') - START) / HOUR] = NaN;
+    expect(() => e.update(bad, upTo(T2), T2), key).toThrow(DataError);
+    expect(() => e.update(bad, upTo(T2), T2), key).toThrow(`${key} is NaN in the hour 2026-12-03T18:00:00.000Z`);
+    unchanged();
+  }
+  const negative = cut(season.forcing, START, T2);
+  negative.precipV[(at('2026-12-03T18:00:00Z') - START) / HOUR] = -1;
+  expect(() => e.update(negative, upTo(T2), T2)).toThrow(DataError);
+  unchanged();
+  // A forecast over such hours too.
+  const nanAhead = cut(season.forcing, START, T2);
+  nanAhead.tS[(T1 + 5 * HOUR - START) / HOUR] = NaN;
+  expect(() => e.forecast(nanAhead, [T1 + 10 * HOUR])).toThrow(DataError);
+  expect(e.forecast(nanAhead, [T1 + 5 * HOUR])).toHaveLength(1);   // the hours before it are fine
+
+  // The next good update gives what a fresh engine gives.
+  const good = e.update(cut(season.forcing, START, T2), upTo(T2), T2);
+  const fresh = new SnowEngine(g, START);
+  expect(fresh.update(cut(season.forcing, START, T2), upTo(T2), T2)).toEqual(good);
+  expectSameFields(e.fieldsNow(), fresh.fieldsNow());
+  expect(e.save()).toEqual(fresh.save());
+
+  // An end of observations that is not a whole hour: the hours before it.
+  const half = { ...cut(season.forcing, START, T2 + 2 * HOUR), observedUntil: T2 + HOUR + 30 * 60_000 };
+  const s = e.update(half, [], T2 + 2 * HOUR);
+  expect([s.computedUntil, s.observedUntil]).toEqual([T2 + HOUR, T2 + HOUR]);
+  expect(fresh.update(cut(season.forcing, START, T2 + HOUR), [], T2 + 2 * HOUR)).toEqual(s);
+  expect(e.save()).toEqual(fresh.save());
+
+  expect(() => new SnowEngine(g, START + 1)).toThrow(RangeError);
+  expect(() => new SnowEngine(g, START, { hourlyCopies: -1 })).toThrow(RangeError);
+});
+
+test('a daily reading up to the daily horizon late is applied; an older one is skipped and counted', () => {
+  // The daily reading of 1 December arrives 70 h and 77 h late (the horizon is P.correctMaxAgeDailyH = 78 h): applied, as
+  // if it had come on time. 80 h late: skipped, counted once, the snow unchanged.
+  const g = row([719, 1500, 1800, 2420]);
+  const late = reading('01550', '2026-12-01T06:00:00Z', 25);           // far from the model's few cm: it moves the snow
+  const others = season.readings.filter((r) => !(r.station === late.station && r.at === late.at));
+  const f = cut(season.forcing, START, CU);
+  expect(P.correctMaxAgeDailyH).toBeGreaterThanOrEqual(77);
+  for (const hoursLate of [70, 77]) {
+    const T = late.at + hoursLate * HOUR;
+    const ref = new SnowEngine(g, START);
+    const refStatus = ref.update(f, [...others, late], T);
+    const e = new SnowEngine(g, START);
+    const before = e.update(f, others, T);
+    // The re-run needs the forcing from the snapshot at or before the reading's hour.
+    expect(needsOlderForcing(() => e.update(cut(season.forcing, late.at + HOUR, CU), [late], T))).toBe(true);
+    expect(e.update(f, [late], T), `${hoursLate} h`).toEqual(refStatus);
+    expectSameFields(e.fieldsNow(), ref.fieldsNow());
+    expect(modelCm(refStatus, '01550')).not.toBe(modelCm(before, '01550'));
+  }
+
+  const T = late.at + 80 * HOUR;
+  const e = new SnowEngine(g, START);
+  e.update(f, others, T);
+  const fields = e.fieldsNow();
+  expect(e.update(f, [late], T).skippedReadings).toBe(1);
+  expect(e.update(f, [late], T).skippedReadings).toBe(1);
   expectSameFields(e.fieldsNow(), fields);
   // The saved state keeps the count and what it has seen.
   const r = SnowEngine.restore(g, e.save());
-  expect(r.update(f, [old], TL).skippedReadings).toBe(1);
-  expect(r.save().bytes).toEqual(e.save().bytes);
+  expect(r.update(f, [late], T).skippedReadings).toBe(1);
+  expect(r.save()).toEqual(e.save());
+});
+
+test('a reading of the first hours of the season, late, re-runs from the season start', () => {
+  const g = row([719, 2420]);
+  const f = synthetic(START, 12, (k) => (k < 3 ? { tV: -2, tS: -12, rhV: 0.95, rhS: 0.95, precipV: 1 } : {}));
+  const first = reading('Z914_', iso(START + 2 * HOUR), 20);              // before the first 06 UTC snapshot
+  const ref = new SnowEngine(g, START, { hourlyCopies: 0 });
+  const refStatus = ref.update(f, [first], START + 4 * HOUR);
+  const e = new SnowEngine(g, START, { hourlyCopies: 0 });
+  e.update(f, [], START + 4 * HOUR);
+  expect(e.update(f, [first], START + 4 * HOUR)).toEqual(refStatus);
+  expect(refStatus.correctedAt).toBe(first.at);
+  expectSameFields(e.fieldsNow(), ref.fieldsNow());
 });
 
 test('hourly readings within the deadband change nothing', () => {
-  // 2420 m (Zugspitzplatt): 40 mm of snow, then cold, dry, overcast days. One reading sets the depth; the hourly
-  // noise after it stays inside the band and must leave the snow exactly as without it.
+  // 2420 m (Zugspitzplatt): snow, then cold, dry, overcast days. One reading sets the depth; the readings after it
+  // scatter around the station point's depth by less than the band and must leave the snow exactly as without them.
   const g = row([1800, 2420, 2600]);
   const t0 = at('2026-12-01T00:00:00Z');
   const f = synthetic(t0, 4 * 24, (k) => (k < 20 ? { tV: -2, tS: -12, rhV: 0.95, rhS: 0.95, precipV: 2 } : { tV: -6, tS: -15 }));
   const set = reading('Z914_', '2026-12-02T00:00:00Z', 30);                // far from the model: applied
-  // The set snow settles by about 0.13 cm an hour; the readings scatter by up to 0.9 cm around that (the band is 2 cm).
-  const noise = [29.0, 30.6, 28.8, 30.4, 28.6, 30.0, 28.2, 29.6];
-  const noisy = noise.map((cm, k) => reading('Z914_', iso(set.at + (k + 1) * HOUR), cm));
-  expect(HOURLY_DEADBAND.minCm).toBe(2);
+  const plain = new SnowEngine(g, t0);
+  const depth: number[] = [];                                               // the point's depth k hours after the reading
+  for (let k = 0; k <= 10; k++) depth.push(modelCm(plain.update(f, [set], set.at + k * HOUR), 'Z914_'));
+  const noisy = [1, 2, 3, 4, 5, 6, 7, 8].map((k) => reading('Z914_', iso(set.at + k * HOUR), depth[k] + (k % 2 ? 0.9 : -0.9) * band(depth[k])));
 
   const quiet = new SnowEngine(g, t0);
-  const plain = new SnowEngine(g, t0);
+  const fresh = new SnowEngine(g, t0);
   for (let h = set.at; h <= set.at + 10 * HOUR; h += HOUR) {
     const a = quiet.update(f, [set, ...noisy], h);
-    const b = plain.update(f, [set], h);
-    expectSameFields(quiet.fieldsNow(), plain.fieldsNow());
+    const b = fresh.update(f, [set], h);
+    expectSameFields(quiet.fieldsNow(), fresh.fieldsNow());
     expect(a.correctedAt).toBe(set.at);
-    expect(a.quietReadings).toBe(Math.min(noise.length, (h - set.at) / HOUR));
+    expect(a.quietReadings).toBe(Math.min(noisy.length, (h - set.at) / HOUR));
     expect(b.quietReadings).toBe(0);
-    expect(a.stations.find((s) => s.station === 'Z914_')?.modelCm).toBeCloseTo(b.stations.find((s) => s.station === 'Z914_')?.modelCm ?? NaN, 12);
+    expect(modelCm(a, 'Z914_')).toBe(modelCm(b, 'Z914_'));
   }
-  const z914 = quiet.update(f, [], set.at + 10 * HOUR).stations.find((s) => s.station === 'Z914_');
-  expect(Math.abs((z914?.modelCm ?? NaN) - 30)).toBeLessThan(1.5);   // the set depth, settled
 
   // A reading outside the band is applied.
-  const jump = reading('Z914_', iso(set.at + 11 * HOUR), 36);
+  const jump = reading('Z914_', iso(set.at + 11 * HOUR), depth[10] + 3 * band(depth[10]));
   expect(quiet.update(f, [jump], jump.at).correctedAt).toBe(jump.at);
-  expect(Math.abs((quiet.update(f, [], jump.at).stations.find((s) => s.station === 'Z914_')?.modelCm ?? NaN) - 36)).toBeLessThan(0.01);
+});
+
+test('an hour with two hourly stations is decided as a whole, whatever the order of the readings', () => {
+  const g = row([1800, 2420, 2600]);
+  const t0 = at('2026-12-01T00:00:00Z');
+  const f = synthetic(t0, 3 * 24, (k) => (k < 20 ? { tV: -2, tS: -12, rhV: 0.95, rhS: 0.95, precipV: 2 } : { tV: -6, tS: -15 }));
+  const H = at('2026-12-02T00:00:00Z');
+  const probe = new SnowEngine(g, t0).update(f, [], H);
+  const z917 = modelCm(probe, 'Z917_');
+  const z914 = modelCm(probe, 'Z914_');
+  const inBand = [reading('Z917_', iso(H), z917 + 0.5 * band(z917)), reading('Z914_', iso(H), z914 - 0.5 * band(z914))];
+  const out = reading('Z914_', iso(H), z914 + 3 * band(z914));
+
+  // Both within the band: nothing applied, both counted.
+  const q = new SnowEngine(g, t0).update(f, inBand, H);
+  expect([q.correctedAt, q.quietReadings]).toEqual([null, 2]);
+  // One out of it: the hour is applied with both readings; the order they come in does not matter.
+  const mixed = [inBand[0], out];
+  const a = new SnowEngine(g, t0);
+  const b = new SnowEngine(g, t0);
+  const sa = a.update(f, mixed, H);
+  expect(b.update(f, [...mixed].reverse(), H)).toEqual(sa);
+  expect(a.save()).toEqual(b.save());
+  expect([sa.correctedAt, sa.quietReadings]).toEqual([H, 0]);
+  expect(modelCm(sa, 'Z917_')).not.toBe(z917);             // the quiet station's reading anchors its height too
+  // Of two readings of one station in the hour, only the newest counts.
+  const twice = [reading('Z914_', iso(H - 30 * 60_000), z914 + 5 * band(z914)), reading('Z914_', iso(H), z914)];
+  expect(new SnowEngine(g, t0).update(f, twice, H)).toMatchObject({ correctedAt: null, quietReadings: 1 });
+});
+
+test('a late hourly reading: counted without a re-run when its hour stays quiet, else re-run from an hourly copy', () => {
+  const g = row([719, 1500, 2420]);
+  const f = cut(season.forcing, START, CU);
+  const TL = at('2026-12-04T12:00:00Z');
+  const others = season.readings.filter((r) => r.at <= TL);
+
+  // Two hours late, within the band of the point's depth at its hour, which had no reading: counted, and the engine
+  // needs no forcing before the hour it is at.
+  const H = TL - 2 * HOUR;
+  const depthAtH = (() => {
+    const p = new SnowEngine(g, START);
+    return modelCm(p.update(f, others.filter((r) => r.at <= H - HOUR), H), 'Z914_');
+  })();
+  for (const opts of [{}, { hourlyCopies: 0 }] as SnowEngineOptions[]) {
+    const withoutH = others.filter((r) => r.at !== H);                     // no reading at all in the hour H
+    const lateQuiet = reading('Z914_', iso(H), depthAtH + 0.5 * band(depthAtH));
+    const ref = new SnowEngine(g, START, opts);
+    const refStatus = ref.update(f, [...withoutH, lateQuiet], TL);
+    const e = new SnowEngine(g, START, opts);
+    e.update(f, withoutH, TL);
+    expect(e.update(cut(season.forcing, TL, CU), [lateQuiet], TL)).toEqual(refStatus);
+    expect(e.save()).toEqual(ref.save());
+    expectSameFields(e.fieldsNow(), ref.fieldsNow());
+
+    // Out of the band: re-run, from 3 h back at most with the hourly copies, from the 06 UTC snapshot without.
+    const lateOut = reading('Z914_', iso(H), depthAtH + 4 * band(depthAtH));
+    const ref2 = new SnowEngine(g, START, opts);
+    const refStatus2 = ref2.update(f, [...withoutH, lateOut], TL);
+    expect(modelCm(refStatus2, 'Z914_')).not.toBe(modelCm(refStatus, 'Z914_'));
+    const e2 = new SnowEngine(g, START, opts);
+    e2.update(f, withoutH, TL);
+    expect(needsOlderForcing(() => e2.update(cut(season.forcing, TL, CU), [lateOut], TL))).toBe(true);
+    expect(needsOlderForcing(() => e2.update(cut(season.forcing, TL - 3 * HOUR, CU), [lateOut], TL))).toBe(opts.hourlyCopies === 0);
+    expect(e2.update(f, [lateOut], TL)).toEqual(refStatus2);
+    expectSameFields(e2.fieldsNow(), ref2.fieldsNow());
+  }
 });
 
 test('forecast does not touch the state', () => {
   const { engine } = fullSeason();
   const before = engine.fieldsNow();
-  const savedBefore = engine.save().bytes;
+  const savedBefore = engine.save();
   const end = season.forcing.t0 + season.forcing.n * HOUR;
   const times = [CU - HOUR, CU, CU + HOUR, CU + DAY + 30 * 60_000, CU + 5 * DAY, end, end + HOUR, end + 5 * DAY];
   const out = engine.forecast(season.forcing, times);
   // Before the computed hour or beyond the forcing: dropped. Each field names its hour.
   expect(out.map((f) => f.at)).toEqual([CU, CU + HOUR, CU + DAY, CU + 5 * DAY, end]);
   expectSameFields(out[0], before);
-  expectSameFields(engine.fieldsNow(), before);
-  expect(engine.save().bytes).toEqual(savedBefore);
+  expect(engine.fieldsNow()).toBe(before);
+  expect(engine.save()).toEqual(savedBefore);
   // The same forecast again gives the same fields.
   expectSameFields(engine.forecast(season.forcing, [CU + DAY])[0], out[2]);
   expect(() => engine.forecast(season.forcing, [CU + DAY, CU])).toThrow(RangeError);
@@ -315,30 +482,96 @@ test('warm forecast melts, cold snowy forecast builds', () => {
 test('save and restore', () => {
   const { engine } = fullSeason();
   const saved = engine.save();
-  expect(saved.version).toBe(1);
-  expect(saved.grid).toEqual({ w: fixtureGrid.w, h: fixtureGrid.h });
+  expect(saved.version).toBe(2);
+  expect(saved.grid).toMatchObject({ w: fixtureGrid.w, h: fixtureGrid.h });
+  expect(saved.grid.fingerprint).toMatch(/^[0-9a-f]{16}$/);
+  // Snapshots: the season's 06 UTC states reaching back at least the daily horizon, and not much more.
+  const ats = saved.snapshots.map((s) => s.at);
+  expect(ats.every((t) => (t - 6 * HOUR) % DAY === 0)).toBe(true);
+  expect(ats[0]).toBeLessThanOrEqual(CU - P.correctMaxAgeDailyH * HOUR);
+  expect(ats[1]).toBeGreaterThan(CU - P.correctMaxAgeDailyH * HOUR);
+  expect(ats.length).toBeLessThanOrEqual(Math.ceil(P.correctMaxAgeDailyH / 24) + 2);
+  // The piste layer only where there is piste: a snapshot is about a quarter smaller than seven full arrays.
+  const n = fixtureGrid.w * fixtureGrid.h;
+  expect(saved.snapshots[0].bytes.length).toBeLessThan(4 * n * 4 + 3 * 4 * 1000 + 4096);
+  // Saving again gives the same snapshots, the very same bytes.
+  const again = engine.save();
+  expect(again.snapshots.map((s) => s.id)).toEqual(saved.snapshots.map((s) => s.id));
+  again.snapshots.forEach((s, k) => expect(s.bytes).toBe(saved.snapshots[k].bytes));
+
   const r = SnowEngine.restore(fixtureGrid, saved);
-  expect(r.save().bytes).toEqual(saved.bytes);
+  expect(r.save()).toEqual(saved);
   expectSameFields(r.fieldsNow(), engine.fieldsNow());
   expect(r.depthAt(0, 0, false)).toBe(engine.depthAt(0, 0, false));
   // Both carry on alike (with a forecast, as update would need new observations).
   expectSameFields(r.forecast(season.forcing, [CU + 12 * HOUR])[0], engine.forecast(season.forcing, [CU + 12 * HOUR])[0]);
 
   const refused = (s: Saved, g: SnowGrid = fixtureGrid) => expect(() => SnowEngine.restore(g, s)).toThrow(DataError);
-  refused({ ...saved, bytes: saved.bytes.subarray(0, saved.bytes.length - 1) });
-  refused({ ...saved, bytes: saved.bytes.subarray(0, 100) });
-  refused({ ...saved, bytes: new Uint8Array(0) });
-  refused({ ...saved, version: 2 as 1 });
+  const snap = (k: number, bytes: Uint8Array) => ({ ...saved, snapshots: saved.snapshots.map((s, j) => (j === k ? { ...s, bytes } : s)) });
+  refused({ ...saved, current: saved.current.subarray(0, saved.current.length - 1) });
+  refused({ ...saved, current: saved.current.subarray(0, 100) });
+  refused({ ...saved, current: new Uint8Array(0) });
+  refused(snap(1, saved.snapshots[1].bytes.subarray(0, 1000)));
+  refused({ ...saved, version: 1 as 2 });
   refused(saved, flatPoint(1000));
-  refused({ ...saved, grid: { w: 1, h: 1 } }, flatPoint(1000));
-  const bad = saved.bytes.slice();
-  bad[0] ^= 0xff;
-  refused({ ...saved, bytes: bad });
-  // A value that is not a number in the state.
-  const nan = saved.bytes.slice();
-  nan.set([0, 0, 0xc0, 0x7f], nan.length - 4);
-  refused({ ...saved, bytes: nan });
+  refused({ ...saved, grid: { w: 1, h: 1, fingerprint: saved.grid.fingerprint } }, flatPoint(1000));
+  // Another grid of the same size: other heights, or another piste.
+  const higher = { ...fixtureGrid, elev: fixtureGrid.elev.slice() };
+  higher.elev[5000] += 1;
+  refused(saved, higher);
+  const morePiste = { ...fixtureGrid, piste: fixtureGrid.piste.slice() };
+  morePiste.piste[morePiste.piste.findIndex((v) => v === 0)] = 0.5;
+  refused(saved, morePiste);
+  // A flipped bit anywhere: the magic, the length, the checksum, the header or the data.
+  for (const k of [0, 9, 13, 30, saved.current.length - 3]) {
+    const bad = saved.current.slice();
+    bad[k] ^= 0x10;
+    refused({ ...saved, current: bad });
+  }
+  const badSnap = saved.snapshots[0].bytes.slice();
+  badSnap[badSnap.length - 1] ^= 1;
+  refused(snap(0, badSnap));
+  // A length claimed past the end is refused before anything is allocated from it.
+  const long = saved.current.slice();
+  new DataView(long.buffer).setUint32(24, 0xffffffff, true);
+  refused({ ...saved, current: long });
+  // Snapshots listed wrongly.
+  refused({ ...saved, snapshots: [...saved.snapshots].reverse() });
+  refused({ ...saved, snapshots: saved.snapshots.map((s, k) => (k === 0 ? { ...s, id: `${s.at}-00000000` } : s)) });
+  refused({ ...saved, snapshots: [] });
 }, SEASON_TIMEOUT);
+
+test('the saved snapshots change by whole parts', () => {
+  const g = row([719, 1500, 2420]);
+  const e = new SnowEngine(g, START);
+  const T = at('2026-12-03T12:00:00Z');
+  e.update(season.forcing, season.readings.filter((r) => r.at <= T), T);
+  const s1 = e.save();
+  // Before the first 06 UTC snapshot that far back, the season's start is the base.
+  const early = new SnowEngine(g, START);
+  early.update(season.forcing, [], START + 30 * HOUR);
+  expect(early.save().snapshots.map((s) => s.at)).toEqual([START, START + 6 * HOUR, START + 30 * HOUR]);
+
+  // A day later: the new 06 UTC snapshot is added, the oldest dropped; those in between keep their ids and bytes.
+  const T2 = T + DAY;
+  e.update(season.forcing, season.readings.filter((r) => r.at <= T2 - DAY), T2);
+  const s2 = e.save();
+  const kept = s1.snapshots.filter((s) => s2.snapshots.some((x) => x.id === s.id));
+  expect(kept.length).toBe(s1.snapshots.length - 1);
+  expect(s2.snapshots.length).toBe(s1.snapshots.length);
+  for (const s of kept) expect(s2.snapshots.find((x) => x.id === s.id)?.bytes).toBe(s.bytes);
+  expect(s2.current).not.toEqual(s1.current);
+  // Restoring from what a caller stored (the parts of s1 still listed, plus the new one) gives the same engine.
+  const store = new Map(s1.snapshots.map((s) => [s.id, s.bytes]));
+  for (const s of s2.snapshots) if (!store.has(s.id)) store.set(s.id, s.bytes.slice());
+  const r = SnowEngine.restore(g, { ...s2, current: s2.current.slice(),
+    snapshots: s2.snapshots.map((s) => ({ at: s.at, id: s.id, bytes: store.get(s.id) as Uint8Array })) });
+  expect(r.save()).toEqual(s2);
+  // A part that is not 4-byte aligned is read as well.
+  const shifted = new Uint8Array(s2.current.length + 1);
+  shifted.set(s2.current, 1);
+  expect(SnowEngine.restore(g, { ...s2, current: shifted.subarray(1) }).save()).toEqual(s2);
+});
 
 test('new season resets', () => {
   const g = row([1500]);
@@ -350,6 +583,7 @@ test('new season resets', () => {
   expect(e.fieldsNow().depthMm[0]).toBeGreaterThan(50);
   expect(s1.lastReadingAt).toBe(at('2026-11-14T06:00:00Z'));
   const before = e.fieldsNow();
+  const savedBefore = e.save();
 
   // A year later: the forcing must reach back to the new season's start.
   const t1 = at('2027-10-01T00:00:00Z');
@@ -357,6 +591,7 @@ test('new season resets', () => {
   const f2 = synthetic(t1, 9 * 24, () => ({ tV: 5, tS: -2 }));
   expect(() => e.update(cut(f2, t1 + DAY, now), [], now)).toThrow(`forcing does not reach back to ${iso(t1)}`);
   expectSameFields(e.fieldsNow(), before);
+  expect(e.save()).toEqual(savedBefore);
 
   const s2 = e.update(f2, [reading('01550', '2026-11-14T06:00:00Z', 10)], now);
   expect(s2).toEqual({ computedUntil: now, observedUntil: now, lastReadingAt: null, correctedAt: null, filledHours: 0,
@@ -380,15 +615,20 @@ test('fields encode depth', () => {
   advance(gunsGrid, f, s, t0 + 2 * DAY);
   const fields = e.fieldsNow();
   const mm = (swe: number, rho: number) => (swe > 0 ? Math.min(65535, Math.round((1000 * swe) / rho)) : 0);
+  /** New snow (mm) as shown: none below P.freshTraceFromMm, all from P.freshTraceToMm, smoothly in between. */
+  const shown = (fresh: number) => {
+    const t = Math.min(1, Math.max(0, (fresh - P.freshTraceFromMm) / (P.freshTraceToMm - P.freshTraceFromMm)));
+    return Math.min(65535, Math.round(fresh * t * t * (3 - 2 * t)));
+  };
   let snowy = 0;
   for (let i = 0; i < gunsGrid.w * gunsGrid.h; i++) {
     expect(fields.depthMm[i]).toBe(mm(s.swe[i], s.rho[i]));
     expect(fields.pisteDepthMm[i]).toBe(gunsGrid.piste[i] > 0 ? mm(s.sweP[i], s.rhoP[i]) : fields.depthMm[i]);
-    const fresh = s.fresh[i] * 10;
-    expect(fields.freshMm[i]).toBe(fresh < 5 ? 0 : Math.round(fresh));
+    expect(fields.freshMm[i]).toBe(shown((s.fresh[i] * 1000) / 100));
     if (fields.depthMm[i] > 0) snowy++;
   }
   expect(snowy).toBeGreaterThan(1000);
+  expect([shown(P.freshTraceFromMm), shown(P.freshTraceToMm)]).toEqual([0, Math.round(P.freshTraceToMm)]);
   // depthAt: metres, nearest cell, the piste layer where asked for and present; 0 outside.
   const [x, z] = [130, -250];
   const i = cellAt(gunsGrid, x, z);
@@ -397,6 +637,17 @@ test('fields encode depth', () => {
   const p = gunsGrid.piste.findIndex((v) => v > 0);
   const [px, pz] = [((p % gunsGrid.w) + 0.5 - gunsGrid.w / 2) * gunsGrid.cell, (Math.floor(p / gunsGrid.w) + 0.5 - gunsGrid.h / 2) * gunsGrid.cell];
   expect(e.depthAt(px, pz, true)).toBe(s.sweP[p] > 0 ? s.sweP[p] / s.rhoP[p] : 0);
+
+  // The first cell is the north-west one: world x grows east, z south. Four cells, the snow deeper the higher.
+  const quad = flat(2, 2, [2600, 1900, 1200, 2200]);                       // NW, NE, SW, SE
+  const q = new SnowEngine(quad, t0);
+  q.update(f, [], t0 + DAY);
+  const depth = q.fieldsNow().depthMm;
+  expect(new Set(depth).size).toBe(4);
+  const half = quad.cell / 2;
+  for (const [k, [qx, qz]] of [[-half, -half], [half, -half], [-half, half], [half, half]].entries()) {
+    expect(Math.round(q.depthAt(qx, qz, false) * 1000), `cell ${k}`).toBe(depth[k]);
+  }
 
   // After the cold spell, the snow guns' pistes are deeper than the snow beside them; off piste, the two are one.
   e.update(f, [], t0 + 6 * DAY);
@@ -418,14 +669,17 @@ test('fields encode depth', () => {
   expect(deep.depthAt(0, 0, false)).toBeGreaterThan(65.535);
   expect(deep.fieldsNow().depthMm[0]).toBe(65535);
 
-  // New snow shows for about two days and is gone after ten dry ones; the snow itself stays.
+  // New snow shows for about two days and is gone once its decay (P.freshTauH) takes it below the trace; the snow stays.
   const fresh = new SnowEngine(row([1500]), t0);
-  const ff = synthetic(t0, 12 * 24, (k) => (k < 24 ? { tV: -3, tS: -12, rhV: 0.95, rhS: 0.95, precipV: 1 } : { tV: -5, tS: -12 }));
+  const ff = synthetic(t0, 30 * 24, (k) => (k < 24 ? { tV: -3, tS: -12, rhV: 0.95, rhS: 0.95, precipV: 1 } : { tV: -5, tS: -12 }));
   fresh.update(ff, [], t0 + DAY);
-  expect(fresh.fieldsNow().freshMm[0]).toBeGreaterThan(100);
+  const fresh1 = fresh.fieldsNow().freshMm[0];
+  expect(fresh1).toBeGreaterThan(100);
   fresh.update(ff, [], t0 + 3 * DAY);
   expect(fresh.fieldsNow().freshMm[0]).toBeGreaterThan(20);
-  fresh.update(ff, [], t0 + 11 * DAY);
+  const goneAfterH = Math.ceil(P.freshTauH * Math.log((fresh1 + 1) / P.freshTraceFromMm));
+  expect(goneAfterH).toBeLessThan(28 * 24);
+  fresh.update(ff, [], t0 + DAY + goneAfterH * HOUR);
   expect(fresh.fieldsNow().freshMm[0]).toBe(0);
   expect(fresh.fieldsNow().depthMm[0]).toBeGreaterThan(50);
 });

@@ -162,6 +162,16 @@ export const P = Object.freeze({
   snowmakingRho: 450,
   /** Time constant (h) of the decay of `fresh`, the recent snowfall. Plan, Task 3. */
   freshTauH: 48,
+  /**
+   * New-snow depth (mm, at 100 kg/m³) below which the engine shows no new snow: a trace (DWD reports new snow in whole
+   * centimetres), and the tail `fresh` keeps of a snowfall for days (0.7 % after ten). Task 5, fix round 1.
+   */
+  freshTraceFromMm: 2.5,
+  /**
+   * New-snow depth (mm) from which it is shown in full; between freshTraceFromMm and this it fades in (smoothstep), so
+   * new snow neither appears nor vanishes at once and has no hard edge. Task 5, fix round 1.
+   */
+  freshTraceToMm: 7.5,
   /** Height step (m) of the per-hour tables (temperature, wet-bulb, sky factor) that cells interpolate in. */
   bandStepM: 10,
 
@@ -170,9 +180,12 @@ export const P = Object.freeze({
   /**
    * How far back (h) the engine may go to apply a daily reading that arrives late: a correction uses only readings of
    * the hour ending at its own time, so a reading is applied by re-running from a saved state at the reading's time,
-   * and only while it is at most this old. Plan, Task 4 (was the readings' greatest age).
+   * and only while it is at most this old. DWD publishes the daily reading of 06 UTC on day D about a day later, and the
+   * app may be opened only that evening or the next morning: 36 to 50 h after the reading's time, and later after a
+   * weekend away; 30 h would drop the most valuable readings. The engine keeps saved states reaching this far back.
+   * Task 5, fix round 1 (was 30 h: Plan, Task 4, the readings' greatest age).
    */
-  correctMaxAgeDailyH: 30,
+  correctMaxAgeDailyH: 78,
   /** The same for an hourly reading. Plan, Task 4. */
   correctMaxAgeHourlyH: 3,
   /**
