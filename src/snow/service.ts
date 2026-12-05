@@ -12,6 +12,8 @@
  * Saving. The store gets the engine's current part and only the snapshots it does not hold yet (SnowEngine.save), and
  * nothing when the state did not change. Rows are written before the state they were computed with, so a stored state
  * never runs ahead of the stored rows that hold its observations for long: a lost write is made up by the next fetch.
+ * A saved state always wins over the baked one while its grid is the app's, however old: it holds corrections the bake
+ * never saw. A store that cannot be read at start is never written in that session.
  */
 import { DataError, loadSnowStartState, type Fetcher, type SnowStartMeta } from '../data/load';
 import type { Http, HttpAnswer, HttpFailure } from '../net/http';
@@ -21,6 +23,7 @@ import { encodeFrame, frameTimes, type SnowFrame } from './frames';
 import { cellAt, type SnowGrid } from './grid';
 import { dailyUrl, mergeReadings, parseDailyZip, parsePoiCsv, poiUrl, type Reading } from './observations';
 import { SUMMIT, VALLEY, seasonStart } from './params';
+import { readingsOf } from './persist';
 import type { ServiceMessage } from './protocol';
 import { fetchWindow, firstForecastOf, forecastStart, mergeRows, type StationRows } from './rows';
 import type { SnowStore, WeatherRows } from './store';
@@ -47,10 +50,15 @@ type Side = keyof typeof STATIONS_OF_WEATHER;
 const SIDES: Side[] = ['valley', 'summit'];
 
 /**
- * baked/restored: started from the baked or the saved state, no round yet. updating: a round is running. current: the
- * last round brought weather and the observations reach to within 3 h of now. waiting: the last round reached the
- * servers but the observations lag, readings are waiting for them, or an answer could not be used. offline: the last
- * round could not fetch the weather. In every phase the frames and the state are the newest there are.
+ * What the snow shown is, for the person looking at it. In every phase the frames and the state are the newest there are.
+ * - baked: the snow as the app was built with it; nothing fetched since this start yet.
+ * - restored: the snow this phone computed last time; nothing fetched since this start yet.
+ * - updating: fetching the weather and the readings now.
+ * - current: up to date: the last round brought the weather, observed to within 3 h of now.
+ * - waiting: the servers can be reached but did not give everything, and the snow catches up by itself in a later round:
+ *   a server answered with an error or is being left alone for a while after errors (back-off), an answer could not be
+ *   used, the observations lag, or readings wait for them.
+ * - offline: the last round had no answer from the weather servers at all (no connection, or no answer in time).
  */
 export type SnowPhase = 'baked' | 'restored' | 'updating' | 'current' | 'waiting' | 'offline';
 
@@ -131,6 +139,10 @@ export class SnowService {
   private set = 0;
   private shown: { at: number }[] = [];
   private started: Promise<void> | null = null;
+  /** Readings of a dropped state (saved for another grid): given to the engine with the next update that succeeds. */
+  private carried: Reading[] = [];
+  /** The store could not be read at start: this session writes nothing to it (it may hold a state it cannot show). */
+  private readOnly = false;
   private round: Promise<void> | null = null;
 
   constructor(deps: SnowDeps) {
@@ -170,13 +182,22 @@ export class SnowService {
   // -------------------------------------------------------------------------------------------- start
 
   /**
-   * The saved state if it is for this grid, can be read and is not older than the baked one; else the baked state
-   * (a saved state of another grid, or one that cannot be read, is cleared; the rows stay). Throws DataError when the
-   * baked state is needed and broken.
+   * The saved state if it is for this grid and can be read, however old; else the baked state. A saved state of another
+   * grid, or one that cannot be read, is cleared, its readings carried to the next update; the rows stay. A store that
+   * cannot be read (twice) leaves this session on the baked state, writing nothing. Throws DataError when the baked
+   * state is needed and broken.
    */
   private async begin(): Promise<void> {
     const { store, grid, meta } = this.deps;
-    const [stored, storedRows] = await Promise.all([store.readState().catch(() => null), store.readRows().catch(() => null)]);
+    const again = <T>(read: () => Promise<T>): Promise<T> => read().catch(() => read());
+    let stored: Awaited<ReturnType<SnowStore['readState']>> = null;
+    let storedRows: WeatherRows | null = null;
+    try {
+      [stored, storedRows] = await Promise.all([again(() => store.readState()), again(() => store.readRows())]);
+    } catch (e) {
+      this.readOnly = true;
+      console.warn(`snow: the saved snow cannot be read (${(e as Error)?.message ?? String(e)}); this session starts from the baked snow and saves nothing`);
+    }
     let engine: SnowEngine | null = null;
     if (stored) {
       if (stored.parts.grid.fingerprint === meta.fingerprint) {
@@ -187,10 +208,17 @@ export class SnowService {
           engine = null;
         }
       }
-      if (!engine) await store.clearState().catch(() => {});
+      if (!engine) {
+        try {
+          this.carried = readingsOf(stored.parts.current);
+        } catch (e) {
+          console.info(`snow: the readings of the old saved snow cannot be read (${(e as Error).message}); going on without them`);
+        }
+        await store.clearState().catch(() => {});
+      }
     }
     let rows = storedRows;
-    if (engine && engine.status().computedUntil >= meta.computedUntil) {
+    if (engine) {
       this.phase = 'restored';
     } else {
       const baked = await loadSnowStartState(this.deps.base, meta, this.deps.get);
@@ -244,8 +272,7 @@ export class SnowService {
     const windows = (rows: WeatherRows) => ({ valley: this.windowOf(rows.valley, trueNow()), summit: this.windowOf(rows.summit, trueNow()) });
     let asked = windows(this.rows);
     let got = await this.fetchWeather(asked);
-    if (got === 'offline') return this.finish('offline');
-    if (got === 'unreadable') return this.finish('waiting');
+    if (typeof got === 'string') return this.finish(got);
     let rows = this.merge(this.rows, got);
     // Without a server time, the first forecast row tells the time; a window it moves is fetched once more.
     const firsts = SIDES.map((s) => (got as Record<Side, Fetched | null>)[s]?.first).filter((t): t is number => t !== null && t !== undefined);
@@ -256,15 +283,15 @@ export class SnowService {
       if (this.clockOffsetMs !== before && SIDES.some((s) => again[s].to.getTime() > asked[s].to.getTime())) {
         asked = again;
         got = await this.fetchWeather(asked);
-        if (got === 'offline') return this.finish('offline');
-        if (got === 'unreadable') return this.finish('waiting');
+        if (typeof got === 'string') return this.finish(got);
         rows = this.merge(rows, got);
       }
     }
     const arrived = SIDES.some((s) => (got as Record<Side, Fetched | null>)[s] !== null);
 
     // Update; a forcing that does not reach back to where the run must start is fetched once more from there.
-    const merged = mergeReadings([], readings);
+    // a dropped state's readings first: the fetched ones win where both have a station's reading at the same time
+    const merged = [...this.carried, ...mergeReadings([], readings)];
     let status: SnowStatus;
     try {
       try {
@@ -273,8 +300,7 @@ export class SnowService {
         if (!(e instanceof ForcingRangeError)) throw e;
         const from = new Date(e.needFromMs);
         const back = await this.fetchWeather({ valley: { from, to: asked.valley.to }, summit: { from, to: asked.summit.to } });
-        if (back === 'offline') return this.finish('offline');
-        if (back === 'unreadable') return this.finish('waiting');
+        if (typeof back === 'string') return this.finish(back);
         rows = this.merge(rows, back);
         status = engine.update(this.forcingOf(rows), merged, trueNow());
       }
@@ -283,9 +309,10 @@ export class SnowService {
       throw e;
     }
 
+    this.carried = [];
     const rowsChanged = rows !== this.rows;
     this.rows = rows;
-    if (rowsChanged) await this.deps.store.writeRows(rows).catch(() => {});
+    if (rowsChanged && !this.readOnly) await this.deps.store.writeRows(rows).catch(() => {});
     await this.save();
     if (arrived) this.lastSuccessMs = trueNow();
     const lagging = status.observedUntil < trueNow() - CURRENT_LAG_MS || status.pendingReadings > 0;
@@ -310,18 +337,21 @@ export class SnowService {
   }
 
   /**
-   * Both stations' answers for their windows: 'offline' if either could not be fetched, 'unreadable' if either is not a
-   * Bright Sky answer.
+   * Both stations' answers for their windows; else the phase the round ends in: 'offline' if either had no answer at
+   * all (no connection, or none in time), 'waiting' if a server answered with an error, a host is in back-off, or an
+   * answer is not a Bright Sky answer.
    */
-  private async fetchWeather(w: Record<Side, Window>): Promise<Record<Side, Fetched | null> | 'offline' | 'unreadable'> {
+  private async fetchWeather(w: Record<Side, Window>): Promise<Record<Side, Fetched | null> | 'offline' | 'waiting'> {
     const urls = { valley: brightSkyUrl(STATIONS_OF_WEATHER.valley, w.valley.from, w.valley.to),
       summit: brightSkyUrl(STATIONS_OF_WEATHER.summit, w.summit.from, w.summit.to) };
     const [valley, summit] = await Promise.all(SIDES.map((s) => this.deps.http.get<unknown>(urls[s], 'json')));
-    if (!valley.ok || !summit.ok) return 'offline';
+    if (!valley.ok || !summit.ok) {
+      return [valley, summit].some((r) => !r.ok && (r.kind === 'offline' || r.kind === 'timeout')) ? 'offline' : 'waiting';
+    }
     try {
       return { valley: readAnswer(valley.body, urls.valley), summit: readAnswer(summit.body, urls.summit) };
     } catch (e) {
-      if (e instanceof DataError) return 'unreadable';
+      if (e instanceof DataError) return 'waiting';
       throw e;
     }
   }
@@ -338,6 +368,7 @@ export class SnowService {
 
   /** Saves what changed; a failed write makes the next save write every snapshot. */
   private async save(): Promise<void> {
+    if (this.readOnly) return;
     const saved = this.engine!.save({ allSnapshots: this.saveAll });
     const current = crc32(saved.current);
     if (saved.newSnapshots.length === 0 && current === this.storedCurrent) return;

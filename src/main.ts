@@ -80,7 +80,7 @@ function startControls(app: App): void {
 
 async function boot(): Promise<App> {
   try {
-    const app = await App.create(document.getElementById('map')!, { quality, still: params.get('still') === '1', time, postPath, snow: await snow });
+    const app = await App.create(document.getElementById('map')!, { quality, still: params.get('still') === '1', time, postPath, snow });
     app.setCamera(presetState(view, app.hf));
     app.onContextChange((lost) => { loading.hidden = !lost; });
     await app.frame();

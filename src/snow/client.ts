@@ -3,9 +3,10 @@
  * sends, and asks it for rounds. The page never runs the engine.
  *
  * Modes: 'live' refreshes at start, then every 30 min while the page is visible (no timer runs while it is hidden;
- * back in view, the schedule restarts from then, with a round at once if the last one is more than 10 min old);
- * 'baked' shows the baked state's frames and never refreshes; 'off' has no frames, and the map draws as without snow.
- * A build without a baked snow start is 'off' (one console.info); a start that cannot be used too (one console.warn).
+ * back in view, the schedule restarts from then, with a round at once if the last one is more than 10 min old: see
+ * roundDue); 'baked' shows the baked state's frames and never refreshes; 'off' has no frames, and the map draws as
+ * without snow. A build without a baked snow start is 'off' (one console.info); a start that cannot be used, or a
+ * worker that cannot be made, too (one console.warn).
  *
  * Frames come in sets (protocol.ts): a new set replaces the frames only once it is complete, and the old buffers are
  * dropped then. Until the first set, the frames are the baked start's own frame.
@@ -47,6 +48,33 @@ export interface SnowClientOptions {
   native?: HttpDeps['native'];
 }
 
+/**
+ * Whether a round is due on return to view, given the time since the last round by the monotonic clock
+ * (performance.now) and by the wall clock (Date.now): more than 10 min by the larger of the two. The monotonic clock may
+ * stand still while the phone sleeps; the wall clock goes on then, but can be set back: a wall time that went back (not
+ * a number, or negative) counts for nothing, and the monotonic one decides. Each round takes both clocks anew, so a
+ * wall clock set forward gives one round, not one at every return.
+ */
+export function roundDue(sinceMonotonicMs: number, sinceWallMs: number): boolean {
+  const wall = sinceWallMs >= 0 ? sinceWallMs : 0;
+  return Math.max(sinceMonotonicMs, wall) > STALE_AFTER_MS;
+}
+
+/** Calls every listener; one that throws does not keep the others from being called, and the first throw is logged. */
+function notifier(listeners: Set<() => void>): () => void {
+  let reported = false;
+  return () => {
+    for (const cb of [...listeners]) {
+      try {
+        cb();
+      } catch (e) {
+        if (!reported) console.error('snow: a listener of the snow client failed', e);
+        reported = true;
+      }
+    }
+  };
+}
+
 function offClient(): SnowClient {
   return {
     view: () => null, frames: () => [], onChange: () => () => {}, refresh: () => {},
@@ -69,13 +97,15 @@ export function createSnowClient(mode: SnowMode, start: SnowStart | null, opts: 
   const depths = new Map<number, (d: SnowDepth | null) => void>();
   let depthSeq = 0;
   let disposed = false;
-  const changed = () => { for (const cb of [...listeners]) cb(); };
+  const changed = notifier(listeners);
 
   // live: rounds on a timer that runs only while the page is visible
   let timer = 0;
-  let lastRound = -Infinity;
+  let lastMonotonic = -Infinity;
+  let lastWall = -Infinity;
   const round = () => {
-    lastRound = performance.now();
+    lastMonotonic = performance.now();
+    lastWall = Date.now();
     send({ type: 'refresh' });
   };
   const schedule = () => {
@@ -86,15 +116,17 @@ export function createSnowClient(mode: SnowMode, start: SnowStart | null, opts: 
     window.clearTimeout(timer);
     timer = 0;
     if (document.hidden) return;
-    if (performance.now() - lastRound > STALE_AFTER_MS) round();
+    if (roundDue(performance.now() - lastMonotonic, Date.now() - lastWall)) round();
     schedule();
   };
 
   const stop = () => {
     if (disposed) return;
     disposed = true;
-    window.clearTimeout(timer);
-    document.removeEventListener('visibilitychange', onVisibility);
+    if (mode === 'live') {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    }
     stopRelay();
     worker.terminate();
     for (const resolve of depths.values()) resolve(null);
@@ -186,20 +218,63 @@ const ownFile: Fetcher = async (path) => {
 };
 
 /**
- * Loads the baked start from `base` (plain fetch: the app's own files never go through the polite Http) and makes the
- * client. Never rejects: a build without a baked start (404) is 'off' with one console.info, a start that cannot be used
- * is 'off' with one console.warn naming why.
+ * The snow client of `mode` over the baked start in `base`, at once: the map does not wait for the snow. Until the start
+ * is loaded (plain fetch: the app's own files never go through the polite Http) it has no frames; then it is the client
+ * createSnowClient makes, and its listeners hear of it. Never fails: a build without a baked start (404) is 'off' with
+ * one console.info; a start that cannot be used, or a worker that cannot be made, is 'off' with one console.warn naming
+ * why. `opts.get` reads the start (for tests; default: fetch).
  */
-export async function loadSnowClient(mode: SnowMode, base = 'data/'): Promise<SnowClient> {
+export function loadSnowClient(mode: SnowMode, base = 'data/', opts: SnowClientOptions & { get?: Fetcher } = {}): SnowClient {
   if (mode === 'off') return offClient();
+  return lateClient(startClient(mode, base, opts));
+}
+
+async function startClient(mode: SnowMode, base: string, opts: SnowClientOptions & { get?: Fetcher }): Promise<SnowClient> {
   let start: SnowStart;
   try {
-    start = await loadSnowStart(base, ownFile);
+    start = await loadSnowStart(base, opts.get ?? ownFile);
   } catch (e) {
     const why = (e as Error)?.message || String(e);
     if (e instanceof DataError && /: HTTP 404$/.test(why)) console.info(`snow: this build has no baked snow (${why}); snow is off`);
     else console.warn(`snow: the baked snow cannot be used (${why}); snow is off`);
     return offClient();
   }
-  return createSnowClient(mode, start, { base });
+  try {
+    return createSnowClient(mode, start, { ...opts, base });
+  } catch (e) {
+    console.warn(`snow: the snow worker cannot be started (${(e as Error)?.message || String(e)}); snow is off`);
+    return offClient();
+  }
+}
+
+/** A client that is 'off' until `ready` gives the real one, then passes everything on to it. */
+function lateClient(ready: Promise<SnowClient>): SnowClient {
+  let inner: SnowClient | null = null;
+  let disposed = false;
+  const listeners = new Set<() => void>();
+  const changed = notifier(listeners);
+  void ready.then((client) => {
+    if (disposed) {
+      client.dispose();
+      return;
+    }
+    inner = client;
+    client.onChange(changed);
+    changed();
+  });
+  return {
+    view: () => inner?.view() ?? null,
+    frames: () => inner?.frames() ?? [],
+    onChange: (cb) => {
+      listeners.add(cb);
+      return () => { listeners.delete(cb); };
+    },
+    refresh: () => inner?.refresh(),
+    depthAt: (x, z) => ready.then((client) => (disposed ? null : client.depthAt(x, z))),
+    dispose: () => {
+      disposed = true;
+      inner?.dispose();
+      listeners.clear();
+    },
+  };
 }

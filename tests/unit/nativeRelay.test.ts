@@ -75,15 +75,35 @@ test('bytes cross as a transferred ArrayBuffer, decoded from the native side\'s 
   expect((await viaRelay('https://opendata.dwd.de/bad.zip', 'bytes')).body).toBe('%%% not base64');
 });
 
-test('a native call that fails rejects in the worker; other messages are left alone; stop ends the page side', async () => {
+test('a native call that fails rejects in the worker; stop ends the page side', async () => {
   const p = ports();
   const stop = serveNativeRelay(p.pagePort, async () => { throw new Error('no connection'); });
   const viaRelay = relayNativeFromWorker(p.workerSide.post, p.workerSide.onMessage)!;
   await expect(viaRelay('https://a.example/x', 'text')).rejects.toThrow('no connection');
-  // messages that are not relay replies (the snow worker's own) do not disturb waiting calls
-  for (const h of p.toWorker) h({ type: 'view', view: {} });
-  for (const h of p.toWorker) h({ type: 'nativeReply', seq: 999, ok: true, status: 200, body: '', headers: {} } satisfies NativeReply);
-  for (const l of p.pageListeners) l({ data: { type: 'refresh' } } as MessageEvent);
   stop();
   expect(p.pageListeners.size).toBe(0);
+});
+
+test('messages that are not relay replies do not disturb a waiting call', async () => {
+  const p = ports();
+  let answer: (v: { status: number; body: unknown; headers: Record<string, string> }) => void = () => {};
+  serveNativeRelay(p.pagePort, () => new Promise((resolve) => { answer = resolve; }));
+  const viaRelay = relayNativeFromWorker(p.workerSide.post, p.workerSide.onMessage)!;
+  const waiting = viaRelay('https://a.example/x', 'text');
+  let settled = false;
+  void waiting.then(() => { settled = true; }, () => { settled = true; });
+  // the call has reached the page and waits for its native answer
+  await new Promise((r) => setTimeout(r, 5));
+  expect(p.sentByWorker).toHaveLength(1);
+  // the snow worker's own messages, replies to no call, and a page message that is no call
+  for (const h of p.toWorker) h({ type: 'view', view: {} });
+  for (const h of p.toWorker) h({ type: 'nativeReply', seq: 999, ok: true, status: 200, body: 'not yours', headers: {} } satisfies NativeReply);
+  for (const h of p.toWorker) h({ type: 'nativeReply', seq: 'x', ok: false, error: 'not yours' });
+  for (const h of p.toWorker) h(null);
+  for (const l of p.pageListeners) l({ data: { type: 'refresh' } } as MessageEvent);
+  await new Promise((r) => setTimeout(r, 5));
+  expect(settled).toBe(false);
+  expect(p.sentByPage).toEqual([]);
+  answer({ status: 200, body: 'the answer', headers: {} });
+  expect(await waiting).toEqual({ status: 200, body: 'the answer', headers: {} });
 });

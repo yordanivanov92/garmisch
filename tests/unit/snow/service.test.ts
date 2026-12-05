@@ -1,17 +1,20 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { beforeAll, expect, test } from 'vitest';
+import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { loadSnowStart, loadSnowStartState, type Fetcher, type SnowStartMeta } from '../../../src/data/load';
 import type { Http, HttpAnswer, HttpBody, HttpFailure } from '../../../src/net/http';
+import { crc32 } from '../../../src/snow/checksum';
 import { SnowEngine, type Saved } from '../../../src/snow/engine';
 import type { SnowFrame } from '../../../src/snow/frames';
 import { unpackSnowGrid, type SnowGrid } from '../../../src/snow/grid';
-import { dailyUrl, poiUrl } from '../../../src/snow/observations';
+import { dailyUrl, poiUrl, STATIONS, type Reading } from '../../../src/snow/observations';
 import { SUMMIT, VALLEY } from '../../../src/snow/params';
+import { readingsOf } from '../../../src/snow/persist';
 import type { ServiceMessage } from '../../../src/snow/protocol';
 import { SnowService, type SnowView } from '../../../src/snow/service';
 import { memoryStore, type SnowStore, type WeatherRows } from '../../../src/snow/store';
-import type { BrightSkyRow } from '../../../src/snow/weather';
+import { firstForecastOf } from '../../../src/snow/rows';
+import { buildForcing, type BrightSkyRow } from '../../../src/snow/weather';
 import { FIXTURE_BASE, readFileFetcher } from '../../fixtures/serve';
 
 const MINUTE = 60_000;
@@ -50,6 +53,8 @@ interface World {
   forecastHours: number;
   /** URLs (or parts of them) that fail as if offline. */
   offline: string[];
+  /** URLs (or parts of them) that fail with the given kind (a status answer, a host in back-off, a timeout). */
+  fail?: Record<string, HttpFailure['kind']>;
   /** Rewrites a station's rows before they are served. */
   rows?: (dwd: string, rows: BrightSkyRow[]) => BrightSkyRow[];
   /** Answer bodies by URL part, served instead of the fixture's. */
@@ -66,6 +71,8 @@ function scriptedHttp(world: World, now: () => number): Http & { urls: string[] 
       urls.push(url);
       await Promise.resolve();
       if (world.offline.some((part) => url.includes(part))) return failure();
+      const kind = Object.entries(world.fail ?? {}).find(([part]) => url.includes(part))?.[1];
+      if (kind) return { ok: false, kind, status: kind === 'status' ? 503 : undefined, retryAtMs: now() + MINUTE };
       const own = Object.keys(world.bodies).find((part) => url.includes(part));
       if (own !== undefined) return ok(world.bodies[own] as T);
       const u = new URL(url);
@@ -118,7 +125,7 @@ function countingStore(inner = memoryStore()) {
 }
 
 /** A service on the fixture with a device clock, the scripted servers and a log of what it posts. */
-function harness(opts: { store?: SnowStore; world?: Partial<World>; device?: number } = {}) {
+function harness(opts: { store?: SnowStore; world?: Partial<World>; device?: number; meta?: SnowStartMeta } = {}) {
   const world: World = { present: Date.UTC(2026, 11, 6, 0, 30), dateHeader: true, forecastHours: 1000, offline: [], bodies: {}, ...opts.world };
   const clock = { device: opts.device ?? world.present };
   const http = scriptedHttp(world, () => clock.device);
@@ -126,7 +133,7 @@ function harness(opts: { store?: SnowStore; world?: Partial<World>; device?: num
   const posted: { msg: ServiceMessage; transfer: Transferable[] }[] = [];
   const bakedReads: string[] = [];
   const get: Fetcher = (path) => { bakedReads.push(path); return readFileFetcher(path); };
-  const service = new SnowService({ http, store, now: () => clock.device, base: FIXTURE_BASE, grid, meta, get,
+  const service = new SnowService({ http, store, now: () => clock.device, base: FIXTURE_BASE, grid, meta: opts.meta ?? meta, get,
     post: (msg, transfer = []) => posted.push({ msg, transfer }) });
   /** The frame sets completed so far, in order, and the views posted. */
   const sets = (): SnowFrame[][] => {
@@ -141,6 +148,33 @@ function harness(opts: { store?: SnowStore; world?: Partial<World>; device?: num
   const views = (): SnowView[] => posted.flatMap(({ msg }) => (msg.type === 'view' || msg.type === 'frames' ? [msg.view] : []));
   const view = (): SnowView => views()[views().length - 1];
   return { service, world, clock, http, store, posted, sets, views, view, bakedReads };
+}
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+/** A Z917_ reading the bake does not have (its readings are on the hour). */
+const EXTRA: Reading = { station: 'Z917_', elev: STATIONS.Z917_.elev, at: Date.UTC(2026, 11, 5, 3, 20), depthCm: 87 };
+
+/** The baked state with `extra` taken in, saved whole, and the baked rows: a state the app saved before a new bake. */
+async function bakedWith(extra: Reading): Promise<{ saved: Saved; rows: WeatherRows }> {
+  const { parts, rows } = await loadSnowStartState(FIXTURE_BASE, meta, readFileFetcher);
+  const engine = SnowEngine.restore(grid, parts, { hourlyCopies: 1 });
+  engine.update(buildForcing(rows.valley.rows, rows.summit.rows, new Date(firstForecastOf(rows))), [extra], BAKED + 30 * MINUTE);
+  return { saved: engine.save({ allSnapshots: true }), rows };
+}
+
+/** Whether the store's saved state holds `r`. */
+async function holds(store: SnowStore, r: Reading): Promise<boolean> {
+  const saved = await store.readState();
+  return saved !== null && readingsOf(saved.parts.current).some((s) => s.station === r.station && s.at === r.at && s.depthCm === r.depthCm);
+}
+
+/** The current part `current` as if saved for the grid of `fingerprint` (16 hex digits): its CRC still right. */
+function reprint(current: Uint8Array, fingerprint: string): Uint8Array {
+  const out = current.slice();
+  for (let k = 0; k < 8; k++) out[16 + k] = parseInt(fingerprint.slice(2 * k, 2 * k + 2), 16);
+  new DataView(out.buffer).setUint32(12, crc32(out.subarray(16)), true);
+  return out;
 }
 
 /** The weather requests among `urls`. */
@@ -382,21 +416,145 @@ test('a forcing that does not reach back to the state is fetched once more from 
   expect(h.view().computedUntil).toBe(Date.UTC(2026, 11, 5, 23));
 });
 
-test('a saved state for another grid is dropped, rows are kept', async () => {
+test('a saved state for another grid is dropped; its readings and the rows are kept', async () => {
+  const OTHER = '0123456789abcdef';
+  const { saved } = await bakedWith(EXTRA);
   const store = memoryStore();
-  const other: Saved = { version: 2, grid: { w: grid.w, h: grid.h, fingerprint: '0123456789abcdef' }, current: new Uint8Array(16), keep: [], newSnapshots: [] };
-  await store.writeState(other);
+  await store.writeState({ ...saved, grid: { ...saved.grid, fingerprint: OTHER }, current: reprint(saved.current, OTHER), keep: [], newSnapshots: [] });
+  expect(readingsOf((await store.readState())!.parts.current)).toContainEqual(EXTRA);
   const rows: WeatherRows = {
     valley: { rows: fixtureRows[VALLEY.dwd].slice(0, 200), firstForecastAt: null },
     summit: { rows: fixtureRows[SUMMIT.dwd].slice(0, 200), firstForecastAt: null },
   };
   await store.writeRows(rows);
+  const info = vi.spyOn(console, 'info');
   const h = harness({ store });
   await h.service.start();
   expect(h.view().phase).toBe('baked');
   expect(h.view().computedUntil).toBe(BAKED);
   expect(await store.readState()).toBeNull();
   expect(await store.readRows()).toEqual(rows);
+  // the old state's reading, which the bake does not have, is in the next save
+  await h.service.refresh();
+  expect(h.view().phase).toBe('current');
+  expect(await holds(store, EXTRA)).toBe(true);
+  expect(info).not.toHaveBeenCalled();
+});
+
+test('an old state whose readings cannot be decoded is dropped with one console.info; the start goes on', async () => {
+  for (const current of [new Uint8Array(16), reprint((await bakedWith(EXTRA)).saved.current, '0123456789abcdef').subarray(0, 40)]) {
+    const store = memoryStore();
+    await store.writeState({ version: 2, grid: { w: grid.w, h: grid.h, fingerprint: '0123456789abcdef' }, current, keep: [], newSnapshots: [] });
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const h = harness({ store });
+    await h.service.start();
+    expect(h.view().phase).toBe('baked');
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(String(info.mock.calls[0][0])).toMatch(/^snow: /);
+    await h.service.refresh();
+    expect(h.view().phase).toBe('current');
+    expect(await holds(store, EXTRA)).toBe(false);
+    info.mockRestore();
+  }
+});
+
+test('a saved state older than the bake, on the same grid, wins: the app goes on from it', async () => {
+  const { saved, rows } = await bakedWith(EXTRA);
+  const store = memoryStore();
+  await store.writeState(saved);
+  await store.writeRows(rows);
+  // the app was updated with a newer bake of the same grid, a day further on
+  const newer: SnowStartMeta = { ...meta, computedUntil: meta.computedUntil + DAY, builtAt: meta.builtAt + DAY };
+  const h = harness({ store, meta: newer });
+  await h.service.start();
+  expect(h.view().phase).toBe('restored');
+  expect(h.view().computedUntil).toBe(BAKED);
+  expect(h.bakedReads).toEqual([]);
+  expect(await store.readRows()).toEqual(rows);
+  expect(await holds(store, EXTRA)).toBe(true);
+
+  await h.service.refresh();
+  // the weather from 48 h before the end of the saved rows' observations (the saved state's hour), not from the bake's
+  const weather = weatherUrls(h.http.urls);
+  expect(weather).toHaveLength(2);
+  for (const url of weather) expect(Date.parse(new URL(url).searchParams.get('date')!)).toBe(BAKED - 48 * HOUR);
+  expect(h.view().phase).toBe('current');
+  expect(h.view().computedUntil).toBe(Date.UTC(2026, 11, 5, 23));
+  expect(await holds(store, EXTRA)).toBe(true);
+});
+
+/** A store over `inner` whose readState fails `failures` times (Infinity: always), counting the calls of each kind. */
+function failingReads(inner: SnowStore, failures: number) {
+  const calls = { readState: 0, readRows: 0, writeState: 0, writeRows: 0, clearState: 0 };
+  const store: SnowStore = {
+    readState: () => (++calls.readState <= failures ? Promise.reject(new Error('snow store: read failed (as asked)')) : inner.readState()),
+    readRows: () => { calls.readRows++; return inner.readRows(); },
+    writeState: (s) => { calls.writeState++; return inner.writeState(s); },
+    writeRows: (r) => { calls.writeRows++; return inner.writeRows(r); },
+    clearState: () => { calls.clearState++; return inner.clearState(); },
+  };
+  return { store, calls };
+}
+
+test('a store read that fails twice: this session runs from the baked start and writes nothing, with one console.warn', async () => {
+  const inner = memoryStore();
+  const first = harness({ store: inner });
+  await first.service.start();
+  await first.service.refresh();
+  const kept = await inner.readState();
+  const keptRows = await inner.readRows();
+
+  const { store, calls } = failingReads(inner, Infinity);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const h = harness({ store, world: { present: first.world.present + HOUR } });
+  await h.service.start();
+  expect(calls.readState).toBe(2);
+  expect(h.view().phase).toBe('baked');
+  expect(h.view().computedUntil).toBe(BAKED);
+  expect(h.sets().length).toBeGreaterThanOrEqual(1);
+  await h.service.refresh();
+  expect(h.view().phase).toBe('current');
+  // frames still show
+  expect(h.sets().at(-1)!.length).toBeGreaterThan(1);
+  expect(calls).toMatchObject({ writeState: 0, writeRows: 0, clearState: 0 });
+  expect(await inner.readState()).toEqual(kept);
+  expect(await inner.readRows()).toEqual(keptRows);
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(String(warn.mock.calls[0][0])).toMatch(/^snow: /);
+});
+
+test('a store read that fails once is tried again and goes on as usual', async () => {
+  const inner = memoryStore();
+  const first = harness({ store: inner });
+  await first.service.start();
+  await first.service.refresh();
+  const { store, calls } = failingReads(inner, 1);
+  const warn = vi.spyOn(console, 'warn');
+  const h = harness({ store, world: { present: first.world.present + HOUR } });
+  await h.service.start();
+  expect(calls.readState).toBe(2);
+  expect(h.view().phase).toBe('restored');
+  await h.service.refresh();
+  expect(calls.writeState).toBe(1);
+  expect(warn).not.toHaveBeenCalled();
+});
+
+test('a weather server that says no, or a host in back-off, is waiting; no answer at all is offline', async () => {
+  const cases: [Record<string, HttpFailure['kind']>, string][] = [
+    [{ 'api.brightsky.dev': 'status' }, 'waiting'],
+    [{ 'api.brightsky.dev': 'wait' }, 'waiting'],
+    [{ [`dwd_station_id=${SUMMIT.dwd}`]: 'status' }, 'waiting'],
+    [{ 'api.brightsky.dev': 'offline' }, 'offline'],
+    [{ 'api.brightsky.dev': 'timeout' }, 'offline'],
+    [{ [`dwd_station_id=${VALLEY.dwd}`]: 'timeout', [`dwd_station_id=${SUMMIT.dwd}`]: 'wait' }, 'offline'],
+  ];
+  for (const [fail, phase] of cases) {
+    const h = harness({ world: { fail } });
+    await h.service.start();
+    await h.service.refresh();
+    expect([fail, h.view().phase]).toEqual([fail, phase]);
+    expect(h.view().computedUntil).toBe(BAKED);
+  }
 });
 
 test('rounds do not overlap', async () => {

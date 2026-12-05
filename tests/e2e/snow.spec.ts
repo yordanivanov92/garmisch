@@ -214,15 +214,52 @@ test('a baked snow start of another version is off with one console.warn naming 
   expect(consoleErrors(page)).toEqual([]);
 });
 
+test('the map does not wait for the snow: its first frame is drawn while the baked snow start is still loading', async ({ page }) => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await serveSnowStart(page);
+  await page.route('**/data/snow/start.json', async (route) => { await held; await route.fallback(); });
+  await open(page, { still: '1', snow: 'baked' });
+  expect(await page.evaluate(() => [window.__garmisch.snow().view(), window.__garmisch.snow().frames().length])).toEqual([null, 0]);
+  release();
+  await page.waitForFunction(() => window.__garmisch.snow().view()?.phase === 'baked');
+  expect((await frameInfo(page)).length).toBeGreaterThan(0);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('a snow worker that cannot be made leaves the map without snow, with one console.warn', async ({ page }) => {
+  const messages: { type: string; text: string }[] = [];
+  page.on('console', (m) => { if (m.text().includes('snow')) messages.push({ type: m.type(), text: m.text() }); });
+  await page.addInitScript(() => {
+    (window as unknown as { Worker: unknown }).Worker = class {
+      constructor() { throw new Error('workers are not allowed here'); }
+    };
+  });
+  await serveSnowStart(page);
+  // open() waits for the map's first frame and finds no error on the page
+  await open(page, { still: '1', snow: 'live' });
+  await expect.poll(() => messages.length).toBe(1);
+  expect(messages).toEqual([{ type: 'warning', text: expect.stringContaining('workers are not allowed here') }]);
+  expect(await page.evaluate(() => [window.__garmisch.snow().view(), window.__garmisch.snow().frames().length])).toEqual([null, 0]);
+  expect(await page.locator('#error').isVisible().catch(() => false)).toBe(false);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
 test('live mode: a round every 30 min while visible, no timer while hidden, a round on return after 10 min; dispose stops all', async ({ page }) => {
-  // the page's timers of 30 min and the rounds asked of the worker are recorded; the page's clock can be moved on
+  // The page's timers of 30 min and the rounds asked of the worker are recorded; the page's two clocks, monotonic
+  // (performance.now) and wall (Date.now), can be moved by hand. The browser cannot be put to sleep here: that the
+  // monotonic clock stands still while an Android phone sleeps, and the wall clock goes on, is what the moved clocks
+  // stand for (to be seen on the device: Task 9's checklist). The decision itself: roundDue, tests/unit/snow/client.test.ts.
   await page.addInitScript(() => {
     const w = window as unknown as { snowTimers: Map<number, () => void>; refreshes: number; terminated: number; skew: number;
-      Worker: typeof Worker };
+      wallSkew: number; Worker: typeof Worker };
     w.snowTimers = new Map();
     w.refreshes = 0;
     w.terminated = 0;
     w.skew = 0;
+    w.wallSkew = 0;
+    const wall = Date.now.bind(Date);
+    Date.now = () => wall() + w.wallSkew;
     const set = window.setTimeout.bind(window);
     const clear = window.clearTimeout.bind(window);
     window.setTimeout = ((fn: () => void, ms?: number, ...a: unknown[]) => {
@@ -256,7 +293,8 @@ test('live mode: a round every 30 min while visible, no timer while hidden, a ro
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
     document.dispatchEvent(new Event('visibilitychange'));
   }, h);
-  expect(await state()).toEqual({ timers: 1, refreshes: 1, terminated: 0 });
+  // the snow starts once its baked start is loaded, which the map does not wait for
+  await expect.poll(state).toEqual({ timers: 1, refreshes: 1, terminated: 0 });
   // the 30 min timer fires: a round, and the next timer
   await page.evaluate(() => {
     const w = window as unknown as { snowTimers: Map<number, () => void> };
@@ -270,15 +308,38 @@ test('live mode: a round every 30 min while visible, no timer while hidden, a ro
   expect(await state()).toEqual({ timers: 0, refreshes: 2, terminated: 0 });
   await hidden(false);
   expect(await state()).toEqual({ timers: 1, refreshes: 2, terminated: 0 });
-  // hidden for 11 min: a round at once on return
+  const move = (clocks: { monotonic?: number; wall?: number }) => page.evaluate((c) => {
+    const w = window as unknown as { skew: number; wallSkew: number };
+    w.skew += c.monotonic ?? 0;
+    w.wallSkew += c.wall ?? 0;
+  }, clocks);
+  // hidden for 11 min by both clocks: a round at once on return
   await hidden(true);
-  await page.evaluate(() => { (window as unknown as { skew: number }).skew += 11 * 60_000; });
+  await move({ monotonic: 11 * 60_000, wall: 11 * 60_000 });
   await hidden(false);
   expect(await state()).toEqual({ timers: 1, refreshes: 3, terminated: 0 });
-  await page.evaluate(() => window.__garmisch.snow().dispose());
-  expect(await state()).toEqual({ timers: 0, refreshes: 3, terminated: 1 });
+  // asleep for 20 min: the monotonic clock stood still, the wall clock went on: a round on return
+  await hidden(true);
+  await move({ wall: 20 * 60_000 });
+  await hidden(false);
+  expect(await state()).toEqual({ timers: 1, refreshes: 4, terminated: 0 });
+  // the wall clock set back 5 h, 1 min by the monotonic one: no round; nor once the monotonic clock passes 10 min
+  // without one at every return
+  await hidden(true);
+  await move({ monotonic: 60_000, wall: -5 * 3_600_000 });
+  await hidden(false);
+  expect(await state()).toEqual({ timers: 1, refreshes: 4, terminated: 0 });
+  await hidden(true);
+  await move({ monotonic: 10 * 60_000 });
+  await hidden(false);
+  expect(await state()).toEqual({ timers: 1, refreshes: 5, terminated: 0 });
   await hidden(true);
   await hidden(false);
-  expect(await state()).toEqual({ timers: 0, refreshes: 3, terminated: 1 });
+  expect(await state()).toEqual({ timers: 1, refreshes: 5, terminated: 0 });
+  await page.evaluate(() => window.__garmisch.snow().dispose());
+  expect(await state()).toEqual({ timers: 0, refreshes: 5, terminated: 1 });
+  await hidden(true);
+  await hidden(false);
+  expect(await state()).toEqual({ timers: 0, refreshes: 5, terminated: 1 });
   expect(consoleErrors(page)).toEqual([]);
 });
