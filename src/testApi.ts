@@ -27,8 +27,11 @@ export interface TestApi {
   /** Draws frames until the terrain (later: every view) has nothing pending and no fade running. */
   settle(): Promise<void>;
   terrainStats(): ReturnType<App['terrainView']['stats']>;
-  /** Scales the terrain's level-of-detail ranges (1: the quality's), leaving the camera where it is; draws a frame. */
-  setTerrainLodScale(k: number): void;
+  /**
+   * Scales the terrain's level-of-detail ranges (1: the quality's), leaving the camera where it is; resolves once a
+   * frame is drawn with them, and rejects if it throws.
+   */
+  setTerrainLodScale(k: number): Promise<void>;
   /** Height of the terrain as drawn at world (x, z). */
   heightAt(x: number, z: number): number;
   /**
@@ -80,7 +83,11 @@ export function createTestApi(appReady: Promise<App>): TestApi {
       await a.frame();
     },
     terrainStats: () => need().terrainView.stats(),
-    setTerrainLodScale: (k) => { const a = need(); a.terrainView.lodScale = k; a.frame().catch(() => {}); },
+    setTerrainLodScale: async (k) => {
+      const a = need();
+      a.terrainView.lodScale = k;
+      await a.frame();
+    },
     heightAt: (x, z) => need().terrainView.heightAt(x, z),
     project: (x, y, z) => need().project(x, y, z),
   };

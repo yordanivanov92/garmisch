@@ -249,3 +249,43 @@ test('changing quality while live keeps the terrain drawn', async ({ page }) => 
   }
   expect(consoleErrors(page)).toEqual([]);
 });
+
+// Still mode draws nothing until the scene is complete, so the tiles a switch asks for load before the new layer
+// arrays are first uploaded. Three uploads only the layers it was told about once any are: the tiles carried over
+// from the old arrays must be among them, or they arrive on the graphics chip as zeros and the ground drawn from them
+// drops to 0 m. The camera moves with the first switch so that tiles must load (with a fixed view, as in visual.spec's
+// round trip, every tile wanted is carried over and the upload is whole); each picture is compared with the same
+// quality and camera on a page that never switched.
+test('after a quality round trip in still mode the ground is drawn as on a fresh page', async ({ page }) => {
+  test.setTimeout(240_000);
+  const params = { still: '1', view: 'classic', time: '2026-12-21T12:30:00Z' };
+  await open(page, { ...params, quality: 'medium' });
+  await page.evaluate(() => window.__garmisch.frame());
+  const home = await page.evaluate(() => window.__garmisch.getCamera());
+  const away = { ...home, tx: home.tx + 8000, tz: home.tz - 3000 };
+  const fresh = await page.context().newPage();
+  for (const [q, cam] of [['low', away], ['medium', home]] as const) {
+    await page.evaluate(([quality, c]) => {
+      window.__garmisch.setQuality(quality);
+      window.__garmisch.setCamera(c);
+      return window.__garmisch.frame();
+    }, [q, cam] as const);
+    await page.evaluate(() => window.__garmisch.settle());
+    await page.evaluate(() => window.__garmisch.frame());
+    const switched = await shot(page);
+    await open(fresh, { ...params, quality: q });
+    await fresh.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.frame(); }, cam);
+    await fresh.evaluate(() => window.__garmisch.settle());
+    await fresh.evaluate(() => window.__garmisch.frame());
+    const reference = await shot(fresh);
+    const mean = meanDiff(switched, reference) * 255;
+    const block = blockDiff(switched, reference) * 255;
+    // The same state drawn on two pages: equal but for rounding (measured: mean 0.00, block max at most 0.16). With
+    // the carried-over layers left out of the upload the ground drawn from them is missing (low: mean 7.6 and 15.3,
+    // block max 111 and 162, portrait and landscape).
+    expect.soft(mean, `${q}: mean ${mean.toFixed(2)}/255, block max ${block.toFixed(2)}/255`).toBeLessThanOrEqual(0.5);
+    expect.soft(block, `${q}: block max ${block.toFixed(2)}/255`).toBeLessThanOrEqual(4);
+  }
+  expect(consoleErrors(page)).toEqual([]);
+  expect(consoleErrors(fresh)).toEqual([]);
+});
