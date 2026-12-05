@@ -805,12 +805,24 @@ describe('live engine', () => {
     expect(kept.valley).toBe(observed.valley);
     expect(kept.skyInputs).toBe(observed.skyInputs);
     expect(kept.sources['weather-valley']).toMatchObject({ lastOkMs: t + 40 * MIN, failures: 0, dataMs: observed.valley?.lastObservedMs });
+    // ...while the observations held are not gone; once they are (the station stopped reporting more than
+    // SOURCES[id].goneMs ago), the forecast is taken, and the weather reads as forecast rather than unavailable
+    const goneAt = (observed.valley?.lastObservedMs as number) + SOURCES['weather-valley'].goneMs;
+    const notYet = await accept(observed, 'weather-valley', forecast(100), goneAt);
+    expect(notYet.valley).toBe(observed.valley);
+    let past = observed;
+    for (const id of ['weather-valley', 'weather-summit'] as const) past = await accept(past, id, forecast(100), goneAt + MIN);
+    expect([past.valley?.lastObservedMs, past.summit?.lastObservedMs]).toEqual([-Infinity, -Infinity]);
+    expect(past.sources['weather-valley']).toMatchObject({ dataMs: goneAt + MIN, stamped: true, failures: 0 });
+    const pastSnap = snapshot(past, goneAt + 2 * MIN, ALL);
+    expect([pastSnap.sky?.amountSource, pastSnap.ages['weather-valley'].state, pastSnap.notices]).toEqual(['forecast', 'fresh', []]);
+    expect(snapshot(observed, goneAt + 2 * MIN, ALL).notices).toEqual([NOTICES.weatherUnavailable]);
     // an answer without any row is still refused
     const none = await accept(emptyLive(), 'weather-valley', weatherBody([], -Infinity), t);
     expect(none.sources['weather-valley'].failures).toBe(1);
   });
 
-  test('server time a day off the clock raises the notice and corrects ages', async () => {
+  test('server time a day off the clock: two answers set the offset, the clock put right clears it', async () => {
     const t = DAY;                                                       // the servers' time: 10:01 in Germany
     const open = (s: LiveSnapshot): number => (s.status ?? []).filter((it) => it.state === 'open').length;
     for (const off of [-24 * HOUR, 24 * HOUR]) {                         // the device clock a day behind, a day ahead
@@ -824,16 +836,24 @@ describe('live engine', () => {
       // without a server time the radar's analysis reads a day old (gone) or a day ahead (stale): wrong either way
       const blind = snapshot(await answers(), dev + MIN, ALL);
       expect(blind.ages.radar.state, how).not.toBe('fresh');
-      // with it: the notice, and every age as the servers count it, whatever clock the data's time came from
+      // one answer's time alone changes nothing: it waits for a second
+      const one = applyAnswer(emptyLive(), await parseAnswer('radar', radarBody(dryFrames(), t - 4 * MIN), dev), dev, t);
+      expect([one.serverOffsetMs, one.serverCandidateMs], how).toEqual([null, -off]);
+      expect(snapshot(one, dev + MIN, ALL).ages.radar.state, how).not.toBe('fresh');
+      // two in a row that agree: the notice, and every age as the servers count it, whatever clock the data's time came
+      // from (the first answer's stamps move with the offset)
       const s = await answers(t);
-      expect(s.serverOffsetMs, how).toBe(-off);
+      expect([s.serverOffsetMs, s.serverCandidateMs], how).toEqual([-off, null]);
       const snap = snapshot(s, dev + MIN, ALL);
+      expect(snap.nowMs, how).toBe(t + MIN);
       expect(snap.ages.radar, how).toMatchObject({ state: 'fresh', ageMs: 5 * MIN });
       expect(snap.ages.facilities, how).toMatchObject({ state: 'fresh', ageMs: MIN });
       expect(snap.radar, how).not.toBeNull();
       expect(open(snap), how).toBe(4);
       expect(snap.notices, how).toEqual([NOTICES.clockDiffers]);
       expect(snap.lastStatus?.ageMs, how).toBe(MIN);
+      expect(s.sources.radar, how).toMatchObject({ lastOkMs: t, lastTryMs: t, clockMoved: false });
+      expect(due(s, dev + MIN, ALL), how).not.toContain('radar');
       // ages go on from there; a part's time is given in the servers' time
       const later = snapshot(s, dev + 46 * MIN, ALL);
       expect([later.ages.radar.state, later.ages.facilities.state], how).toEqual(['gone', 'stale']);
@@ -842,29 +862,132 @@ describe('live engine', () => {
       expect(snapshot(restoreLive(saveLive(s)), dev + MIN, ALL), how).toEqual(snap);
       const failed = reject(s, 'parking', 'timeout', dev + 2 * MIN);
       expect(failed.serverOffsetMs, how).toBe(-off);
-      // a failure that brings one (an HTTP error answer has a date) records it too
-      expect(reject(emptyLive(), 'parking', 'HTTP 503', dev, t).serverOffsetMs, how).toBe(-off);
-      // the clock put right: the next server time clears the offset. Put forward, the data's ages stay right; put
-      // back, it is a clock set back as before (the data held is stale until fetched again), said by the one notice
-      const fixed = applyAnswer(s, await parseAnswer('parking', makeResortHtml(PARKING), t + 5 * MIN), t + 5 * MIN, t + 5 * MIN);
-      expect(fixed.serverOffsetMs, how).toBeNull();
-      const right = snapshot(fixed, t + 6 * MIN, ALL);
-      expect(right.ages.parking, how).toMatchObject({ state: 'fresh', ageMs: MIN });
-      if (off < 0) {
-        expect([right.ages.radar.ageMs, right.ages.facilities.ageMs], how).toEqual([10 * MIN, 6 * MIN]);
-        expect(right.notices, how).toEqual([]);
+      // a failure's server time (an HTTP error answer has a date) never sets it alone, even twice; it counts as the
+      // second of two after an accepted answer's
+      const r1 = reject(emptyLive(), 'parking', 'HTTP 503', dev, t);
+      expect([r1.serverOffsetMs, r1.serverCandidateMs], how).toEqual([null, null]);
+      expect(reject(r1, 'parking', 'HTTP 503', dev + MIN, t + MIN).serverOffsetMs, how).toBeNull();
+      expect(reject(one, 'parking', 'HTTP 503', dev + MIN, t + MIN).serverOffsetMs, how).toBe(-off);
+      // the clock put right at t + 5 minutes
+      const fixedAt = t + 5 * MIN;
+      if (off > 0) {
+        // it ran ahead: at once, before any answer, the stamps are read in the device clock again (no set-back), and
+        // the next server time agrees
+        const at = snapshot(s, fixedAt + MIN, ALL);
+        expect([at.nowMs, at.ages.radar.ageMs, at.ages.facilities.ageMs, at.notices], how).toEqual([fixedAt + MIN, 10 * MIN, 6 * MIN, []]);
+        expect(due(s, fixedAt + MIN, ALL), how).not.toContain('facilities');
+        const fixed = applyAnswer(started(s, 'parking', fixedAt), await parseAnswer('parking', makeResortHtml(PARKING), fixedAt), fixedAt, fixedAt);
+        expect(fixed.serverOffsetMs, how).toBeNull();
+        expect(SOURCE_ORDER.map((id) => fixed.sources[id].clockMoved), how).not.toContain(true);
+        const right = snapshot(fixed, fixedAt + MIN, ALL);
+        expect([right.ages.radar.ageMs, right.ages.facilities.ageMs, right.ages.parking.ageMs], how).toEqual([10 * MIN, 6 * MIN, MIN]);
+        expect([open(right), right.notices], how).toEqual([4, []]);
       } else {
-        expect([right.ages.radar.state, right.ages.facilities.state], how).toEqual(['stale', 'stale']);
-        expect(right.notices, how).toEqual([NOTICES.clockDiffers]);
+        // it ran behind: that cannot be told from time passed until a server time agrees with the device. The
+        // offset then ends; what was received while the clock was off reads as old as the offset (a day: gone), never
+        // younger, and is due again at once; the data's own times (the radar's analysis) stay right
+        const fixed = applyAnswer(s, await parseAnswer('parking', makeResortHtml(PARKING), fixedAt), fixedAt, fixedAt);
+        expect(fixed.serverOffsetMs, how).toBeNull();
+        const right = snapshot(fixed, fixedAt + MIN, ALL);
+        expect([right.ages.radar.ageMs, right.ages.facilities.state, right.ages.parking.ageMs], how).toEqual([10 * MIN, 'gone', MIN]);
+        expect(right.notices, how).toEqual([NOTICES.liftsUnavailable]);
+        expect(due(fixed, fixedAt + MIN, ALL), how).toContain('facilities');
       }
     }
     // within LIVE.clockAheadMs the device clock is trusted: nothing recorded, no notice
     const near = applyAnswer(emptyLive(), await parseAnswer('facilities', makeResortHtml(LIFTS), t), t, t + LIVE.clockAheadMs);
-    expect(near.serverOffsetMs).toBeNull();
+    expect([near.serverOffsetMs, near.serverCandidateMs]).toEqual([null, null]);
     expect(snapshot(near, t, ALL).notices).toEqual([]);
     // a server time that is not valid is ignored
-    expect(applyAnswer(emptyLive(), await parseAnswer('facilities', makeResortHtml(LIFTS), t), t, NaN).serverOffsetMs).toBeNull();
-    expect(emptyLive().serverOffsetMs).toBeNull();
+    expect(applyAnswer(emptyLive(), await parseAnswer('facilities', makeResortHtml(LIFTS), t), t, NaN).serverCandidateMs).toBeNull();
+    expect([emptyLive().serverOffsetMs, emptyLive().serverCandidateMs]).toEqual([null, null]);
+  });
+
+  test('while the servers\' offset is in force every reading of the time uses it', async () => {
+    // the servers say 11:30 in Germany; the device clock runs 12 hours ahead (23:30, night)
+    const T = Date.UTC(2026, 11, 5, 10, 30);
+    const dev = T + 12 * HOUR;
+    const ctx = { area: 'garmisch-classic' as const, freshSnowCm: 0 };
+    const hours = Array.from({ length: 60 }, (_, i) => floorHour(T) + (i - 24) * HOUR);
+    const rows = hours.map((h, i) => row(h, { cloud_cover: (i * 37) % 100, wind_speed: 10, wind_direction: 240 }));
+    const build = async (serverMs?: number): Promise<LiveState> => {
+      let s = applyAnswer(emptyLive(), await parseAnswer('weather-valley', weatherBody(rows, floorHour(T) + HOUR), dev), dev, serverMs);
+      s = applyAnswer(s, await parseAnswer('weather-summit', weatherBody(rows, floorHour(T) + HOUR), dev), dev, serverMs);
+      return applyAnswer(s, await parseAnswer('facilities', makeResortHtml(LIFTS), dev), dev, serverMs);
+    };
+    const s = await build(T);
+    expect(s.serverOffsetMs).toBe(-12 * HOUR);
+    const snap = snapshot(s, dev, ALL);
+    expect([snap.nowMs, isNight(snap.nowMs), isNight(dev)]).toEqual([T, false, true]);
+    // the sky is the sky at the servers' time
+    expect(snap.sky).toEqual(skyAt(snap.skyInputs as NonNullable<typeof snap.skyInputs>, T));
+    expect(snap.sky).not.toEqual(skyAt(snap.skyInputs as NonNullable<typeof snap.skyInputs>, dev));
+    // the schedule: daytime intervals, and the satellite (the sun is up at 11:30)
+    expect(due(s, dev, ALL)).toContain('satellite');
+    expect(due(s, dev + 16 * MIN, ALL)).toContain('facilities');
+    // busyness: daytime, from the page; the minutes held are the servers'
+    expect(busyness(snap, ctx).liftSource).toBe('page');
+    expect(shownBusyness(null, s, dev + 20_000, ctx, ALL).minute).toBe(Math.floor(T / MIN));
+    // the same answers without server times: the device's night
+    const blind = await build();
+    const b = snapshot(blind, dev, ALL);
+    expect([b.nowMs, busyness(b, ctx).liftSource]).toEqual([dev, 'clock']);
+    expect(due(blind, dev, ALL)).not.toContain('satellite');
+    expect(due(blind, dev + 16 * MIN, ALL)).not.toContain('facilities');
+  });
+
+  test('one odd server time changes nothing shown', async () => {
+    // the device clock is right. The lift page was fetched at 10:00; at 10:52 a parking answer comes with a `Date` 8
+    // minutes old (a cached answer): the lift page stays stale and its lifts unknown, with no clock notice
+    const t0 = DAY - MIN;
+    const page = await accept(emptyLive(), 'facilities', makeResortHtml(LIFTS), t0);
+    const now = t0 + 52 * MIN;
+    const look = (s: LiveState): unknown => {
+      const snap = snapshot(s, now, ALL);
+      return [snap.nowMs, snap.ages.facilities.state, snap.ages.facilities.ageMs, [...new Set((snap.status ?? []).map((it) => it.state))], snap.notices];
+    };
+    const before = look(page);
+    expect(before).toEqual([now, 'stale', 52 * MIN, ['unknown'], ['Lift status as of 10:00']]);
+    const parking = await parseAnswer('parking', makeResortHtml(PARKING), now);
+    const odd = applyAnswer(page, parking, now, now - 8 * MIN);
+    expect([odd.serverOffsetMs, odd.serverCandidateMs]).toEqual([null, -8 * MIN]);
+    expect(look(odd)).toEqual(before);
+    // the next answer with a right `Date` ends the candidate; nothing has changed
+    const next = applyAnswer(odd, parking, now, now + 1000);
+    expect([next.serverOffsetMs, next.serverCandidateMs]).toEqual([null, null]);
+    expect(look(next)).toEqual(before);
+    // an error page with an odd date (a proxy, a captive portal) never starts a pair, nor keeps one going
+    const portal = reject(page, 'parking', 'HTTP 511', now, now - 3 * HOUR);
+    expect([portal.serverOffsetMs, portal.serverCandidateMs]).toEqual([null, null]);
+    expect(reject(odd, 'parking', 'HTTP 511', now, now - 3 * HOUR).serverCandidateMs).toBeNull();
+    // two odd answers that do not agree with each other (8 minutes and 3 hours old) set nothing either
+    const two = applyAnswer(odd, parking, now, now - 3 * HOUR);
+    expect([two.serverOffsetMs, two.serverCandidateMs]).toEqual([null, -3 * HOUR]);
+    expect(look(two)).toEqual(before);
+  });
+
+  test('a device clock near the limit does not make the notice flap', async () => {
+    // the device clock about 5 minutes behind the servers: each answer's time a little more or less than the limit
+    const t = DAY;
+    const parking = await parseAnswer('parking', makeResortHtml(PARKING), t);
+    const notice = (s: LiveState, now: number): boolean => snapshot(s, now, ALL).notices.includes(NOTICES.clockDiffers);
+    const run = (offsMin: number[]): boolean[] => {
+      let s = emptyLive();
+      return offsMin.map((d, i) => {
+        const now = t + i * 15 * MIN;
+        s = applyAnswer(s, parking, now, now + d * MIN);
+        return notice(s, now);
+      });
+    };
+    const changes = (xs: boolean[]): number => xs.slice(1).filter((x, i) => x !== xs[i]).length;
+    // alternating either side of the limit: never two disagreeing times in a row, so it never shows
+    expect(run([5.5, 4.5, 5.5, 4.5, 5.5, 4.5, 5.5, 4.5])).toEqual(Array(8).fill(false));
+    // once two in a row agree it shows, and stays while the times stay near the offset (above half the limit)
+    const near = run([5.5, 5.8, 4.2, 3.0, 5.9, 4.0, 6.5, 2.6]);
+    expect(near).toEqual([false, true, true, true, true, true, true, true]);
+    expect(changes(near)).toBe(1);
+    // it ends only on a time within half the limit
+    expect(run([5.5, 5.8, 2.4])).toEqual([false, true, false]);
   });
 
   test('save and restore', async () => {

@@ -57,7 +57,7 @@ export function saveLive(state: LiveState): string {
     facilities: state.facilities, parking: state.parking,
     // the rows held are a waiting sky's rows already: keep its offsets, which continue the drift drawn
     driftOffset: state.skyPending?.offset ?? state.driftOffset,
-    serverOffsetMs: state.serverOffsetMs,
+    serverOffsetMs: state.serverOffsetMs, serverCandidateMs: state.serverCandidateMs,
   });
 }
 
@@ -137,10 +137,11 @@ export function restoreLive(text: string): LiveState {
       need(isObj(s));
       const q = s as Record<string, unknown>;
       need(isNum(q.failures) && q.failures >= 0 && typeof q.lastError === 'string' && typeof q.summary === 'string'
-        && typeof q.refused === 'boolean' && typeof q.clockMoved === 'boolean');
+        && typeof q.refused === 'boolean' && typeof q.clockMoved === 'boolean' && typeof q.stamped === 'boolean');
       sources[id] = {
         lastOkMs: numOrNull(q.lastOkMs), lastTryMs: numOrNull(q.lastTryMs), failures: q.failures as number,
-        lastError: q.lastError as string, summary: q.summary as string, dataMs: numOrNull(q.dataMs), refused: q.refused as boolean,
+        lastError: q.lastError as string, summary: q.summary as string, dataMs: numOrNull(q.dataMs), stamped: q.stamped as boolean,
+        refused: q.refused as boolean,
         inFlightSinceMs: null, clockMoved: q.clockMoved as boolean,
       };
     }
@@ -172,7 +173,7 @@ export function restoreLive(text: string): LiveState {
       facilities: restoreItems(o.facilities), parking: restoreItems(o.parking),
       driftOffset: { valley: xz(d.valley), summit: xz(d.summit) },
       skyInputs: buildSkyInputs(valley, summit, cloudBase), skyFading: [], skyAcceptedMs: null, skyPending: null,
-      serverOffsetMs: numOrNull(o.serverOffsetMs),
+      serverOffsetMs: numOrNull(o.serverOffsetMs), serverCandidateMs: numOrNull(o.serverCandidateMs),
     };
     return state;
   } catch {

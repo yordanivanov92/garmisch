@@ -6,7 +6,7 @@ import { wetBulbAt } from '../snow/point';
 import { lapse, rhFromDewPoint } from '../snow/weather';
 import { B, LEVEL_LABELS, estimate, type BusyEstimate, type BusyInputs, type LiftSource } from './busyness';
 import { berlinParts } from './calendar';
-import { LIVE, isNight, isValidTime, snapshot, type LiveSnapshot, type LiveState, type ShowOptions } from './engine';
+import { LIVE, inLiveClock, isNight, isValidTime, snapshotAt, type LiveSnapshot, type LiveState, type ShowOptions } from './engine';
 import { lonLatToWorld } from './geo';
 import { precipKind } from './radar';
 import { normaliseName, type Area, type StatusItem } from './resort';
@@ -233,16 +233,20 @@ function step(prev: BusyHold, est: BusyEstimate, m: number): BusyHold {
 
 /**
  * holdBusyness of the area's estimate, each worked out from the snapshot of `state` at the whole minute (as `show`
- * shows the parts), only when a new minute begins. Call it about once a second with the state and the time: the level
- * then follows the data as holdBusyness says, whatever the second of the call.
+ * shows the parts), only when a new minute begins. Call it about once a second with the state and the device clock's
+ * time: the level then follows the data as holdBusyness says, whatever the second of the call. The minutes are those
+ * of the engine's clock (liveNow).
  */
-export function shownBusyness(prev: BusyHold | null, state: LiveState, nowMs: number, ctx: AreaContext,
+export function shownBusyness(prev: BusyHold | null, state: LiveState, deviceNowMs: number, ctx: AreaContext,
   show: ShowOptions): BusyHold {
-  if (prev && prev.minute !== null && (!isValidTime(nowMs) || Math.floor(nowMs / MIN) === prev.minute)) return prev;
-  return holdBusyness(prev, busynessAt(state, ctx, show), nowMs);
+  if (!isValidTime(deviceNowMs)) return prev ?? holdBusyness(null, busynessAt(state, ctx, show), deviceNowMs);
+  const c = inLiveClock(state, deviceNowMs);
+  if (prev && prev.minute !== null && Math.floor(c.nowMs / MIN) === prev.minute) return prev;
+  return holdBusyness(prev, busynessAt(c.state, ctx, show), c.nowMs);
 }
 
-/** The area's estimate as of a whole minute (ms), from the snapshot of `state` then, as shownBusyness works it out. */
+/** The area's estimate as of a whole minute (ms of the engine's clock), from the snapshot of `state` then, as
+ *  shownBusyness works it out (with the state inLiveClock gives). */
 export function busynessAt(state: LiveState, ctx: AreaContext, show: ShowOptions): (minuteMs: number) => BusyEstimate {
-  return (minuteMs) => busyness(snapshot(state, minuteMs, show), ctx);
+  return (minuteMs) => busyness(snapshotAt(state, minuteMs, show), ctx);
 }

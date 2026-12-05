@@ -12,7 +12,7 @@
  */
 import type { Lift, MapFeatures } from '../data/formats';
 import type { LiftInfo } from './busyness';
-import { AREAS, type Area, type MapName } from './resort';
+import { AREAS, normaliseName, type Area, type MapName } from './resort';
 
 type Box = { x0: number; z0: number; x1: number; z1: number };
 
@@ -39,6 +39,21 @@ export const AREA_BOXES: Readonly<Record<Area, readonly Readonly<Box>[]>> = Obje
 /** A lower station below this height (m) makes a lift one that brings people up from the valley. */
 const ACCESS_BELOW_M = 900;
 
+/**
+ * Lifts the resort's page lists that the map has no lift feature for (OpenStreetMap maps the rack railway as a railway,
+ * not as a lift). Each gets a name entry with no map geometry (`sections` empty: matched, opened or closed from its
+ * page item, never drawn), unless the map has a lift of that name in that area. `flows`: counted in queueMinutes as
+ * an access lift.
+ * - Zahnradbahn (Grainau / Eibsee to the Zugspitzplatt): an access lift parallel to the Seilbahn Zugspitze, so the
+ *   arrivals at the Zugspitze share out over both and the cable car's queue is not overstated.
+ * - Zahnradbahn-Talstrecke (the valley section from Garmisch): matched, but not counted. It feeds the Eibsee, where
+ *   people go on by the cable car or the railway; counting it as a third way up would take arrivals from both.
+ */
+const NOT_ON_MAP: readonly { id: string; name: string; type: string; area: Area; flows: boolean }[] = Object.freeze([
+  { id: 'nomap:zahnradbahn', name: 'Zahnradbahn', type: 'Zahnradbahn', area: 'zugspitze', flows: true },
+  { id: 'nomap:zahnradbahn-talstrecke', name: 'Zahnradbahn-Talstrecke', type: 'Zahnradbahn', area: 'zugspitze', flows: false },
+]);
+
 /** The area whose boxes hold the point, or ''. */
 function areaAt(x: number, z: number): Area | '' {
   for (const a of AREAS) {
@@ -48,9 +63,11 @@ function areaAt(x: number, z: number): Area | '' {
 }
 
 export interface MapNames {
-  /** One entry per lift, piste and car park, in the features' order (lifts, pistes, car parks). */
+  /** One entry per lift (a lift mapped in sections: one, see mapNames), piste and car park, in the features' order
+   *  (lifts, the lifts not on the map, pistes, car parks). A lift's `sections` are the map features to colour. */
   names: MapName[];
-  /** The lifts that lie in an area, for queueMinutes; `open` false until the caller sets it from the status. */
+  /** The lifts that lie in an area, for queueMinutes, by the id of their name entry; `open` false until the caller
+   *  sets it from the status. */
   lifts: LiftInfo[];
   /** Every piste, with its area or none (''), its length and difficulty as the map has them, for skiersPerPiste. */
   pistes: { id: string; area: Area | ''; lengthM: number; difficulty: string }[];
@@ -58,10 +75,15 @@ export interface MapNames {
 
 /**
  * One entry per lift, piste and car park of the map; area by position (AREA_BOXES); lift roles as busyness needs them.
- * - A lift's area is that of its upper station; a lift section whose upper station is in no box takes the area of the
- *   section of the same name that continues from it (the Wankbahn's lower section).
+ * - A lift mapped as sections of the same name, each starting at the station where the one below ends (the same
+ *   station id; the Wankbahn's two sections meet at its middle station), is one lift: one name entry, its id the
+ *   lowest section's, `sections` all of them bottom first, so the page's one item matches it and colours them all.
+ *   Same-name lifts that share no station (the Bernadeinlift's t-bar and the platter beside it) stay apart, and so
+ *   unmatched (matchToMap matches a name only when one feature has it).
+ * - A lift's area is that of its upper station (the highest section's; a lower one's if that is in no box).
  * - A lift's role: 'access' when its lower station lies outside every box or below 900 m (it brings people up from the
  *   valley), else 'area' (the Hochalmbahn and the Gletscherbahn: cable cars inside the skiing).
+ * - The lifts NOT_ON_MAP lists follow the map's lifts.
  * - A piste's area is that of its label point; a car park's, that of its position.
  */
 export function mapNames(features: MapFeatures): MapNames {
@@ -73,31 +95,43 @@ export function mapNames(features: MapFeatures): MapNames {
     const i = which === 0 ? 0 : l.path.length - 3;
     return { id: l.stationIds[which], x: l.path[i], y: l.path[i + 1], z: l.path[i + 2] };
   };
-  const liftArea = new Map<string, Area | ''>();
+  // sections: a link from each section up to the one section of the same name that starts where it ends, kept only
+  // where it is the one link into that section
+  const up = new Map<string, Lift>();
+  const into = new Map<string, number>();
   for (const l of features.lifts) {
-    const top = end(l, 1);
-    liftArea.set(l.id, areaAt(top.x, top.z));
+    if (!l.name) continue;
+    const next = features.lifts.filter((q) => q !== l && q.name === l.name && q.stationIds[0] === l.stationIds[1]);
+    if (next.length !== 1) continue;
+    up.set(l.id, next[0]);
+    into.set(next[0].id, (into.get(next[0].id) ?? 0) + 1);
   }
-  // sections of one lift: follow the same name up through shared stations (a few steps at most)
-  for (const l of features.lifts) {
-    let at = l;
-    for (let step = 0; step < 4 && liftArea.get(l.id) === ''; step++) {
-      const next = features.lifts.find((q) => q !== at && q.name === l.name && q.stationIds[0] === at.stationIds[1]);
-      if (!next) break;
-      liftArea.set(l.id, liftArea.get(next.id) ?? '');
-      at = next;
-    }
-  }
+  for (const [id, q] of [...up]) if ((into.get(q.id) ?? 0) > 1) up.delete(id);
+  const lower = new Set([...up.values()].map((q) => q.id));
 
   const names: MapName[] = [];
   const lifts: LiftInfo[] = [];
   for (const l of features.lifts) {
-    const area = liftArea.get(l.id) ?? '';
-    names.push({ id: l.id, kind: 'lift', name: l.name, ref: l.ref ?? '', area });
+    if (lower.has(l.id)) continue;                            // a section above another: part of that lift
+    const chain: Lift[] = [l];
+    for (let q = up.get(l.id); q && !chain.includes(q) && chain.length < 8; q = up.get(q.id)) chain.push(q);
+    let area: Area | '' = '';
+    for (let i = chain.length - 1; i >= 0 && area === ''; i--) {
+      const top = end(chain[i], 1);
+      area = areaAt(top.x, top.z);
+    }
+    names.push({
+      id: l.id, kind: 'lift', name: l.name, ref: l.ref ?? '', area, ...(chain.length > 1 ? { sections: chain.map((q) => q.id) } : {}),
+    });
     if (area === '') continue;
     const bottom = end(l, 0);
     const role = areaAt(bottom.x, bottom.z) === '' || bottom.y < ACCESS_BELOW_M ? 'access' : 'area';
-    lifts.push({ id: l.id, type: l.type, lengthM: l.lengthM, area, open: false, role });
+    lifts.push({ id: l.id, type: l.type, lengthM: chain.reduce((sum, q) => sum + q.lengthM, 0), area, open: false, role });
+  }
+  for (const n of NOT_ON_MAP) {
+    if (names.some((m) => m.kind === 'lift' && m.area === n.area && normaliseName(m.name) === normaliseName(n.name))) continue;
+    names.push({ id: n.id, kind: 'lift', name: n.name, ref: '', area: n.area, sections: [] });
+    if (n.flows) lifts.push({ id: n.id, type: n.type, area: n.area, open: false, role: 'access' });
   }
   const pistes: MapNames['pistes'] = [];
   for (const p of features.pistes) {

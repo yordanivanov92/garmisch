@@ -1,7 +1,12 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { busyness, holdBusyness, shownBusyness, type BusyHold } from '../../../src/live/busy';
-import { LEVEL_LABELS, LIFT_STATUS, NO_LEVEL_LABEL, liftStatusAge, type BusyEstimate } from '../../../src/live/busyness';
+import { LEVEL_LABELS, LIFT_STATUS, NO_LEVEL_LABEL, liftStatusAge, queueMinutes, type BusyEstimate, type LiftInfo } from '../../../src/live/busyness';
 import { LIVE, applyAnswer, emptyLive, parseAnswer, snapshot, type LiveState } from '../../../src/live/engine';
+import type { MapFeatures } from '../../../src/data/formats';
+import { mapNames } from '../../../src/live/names';
+import { matchToMap, parseFacilities } from '../../../src/live/resort';
 import { makeResortHtml, type GroupSpec } from './makeResortHtml';
 
 const MIN = 60_000;
@@ -90,5 +95,28 @@ describe('the level shown', () => {
     expect([h.level, h.uncertainWhy]).toEqual([null, LIFT_STATUS.unavailable]);
     h = shownBusyness(h, fresh, local(20), ctx, ALL);
     expect([h.level, h.uncertain, h.uncertainWhy]).toEqual([0, false, '']);
+  });
+});
+
+describe('lifts the map lacks', () => {
+  test('the rack railway, opened from its page item, takes its share of the Zugspitze arrivals', () => {
+    // the map's name table (the fixture map has no rack railway either) and a cable car beside it
+    const FEATURES = JSON.parse(readFileSync(join(__dirname, '../../../.cache/fixtures/map/features.json'), 'utf8')) as MapFeatures;
+    const m = mapNames(FEATURES);
+    const rail = m.names.find((n) => n.name === 'Zahnradbahn');
+    expect([rail?.id, rail?.area, rail?.sections]).toEqual(['nomap:zahnradbahn', 'zugspitze', []]);
+    const cableCar: LiftInfo = { id: 'cable-car', type: 'Pendelbahn', lengthM: 4500, area: 'zugspitze', open: true, role: 'access' };
+    // the page lists it open or closed; matchToMap finds its entry, and that opens it in the lifts queueMinutes takes
+    const page = (state: string): LiftInfo[] => {
+      const r = parseFacilities(makeResortHtml([{ area: 'zugspitze', group: 'lifts', rows: [{ name: 'Zahnradbahn', type: 'Zahnradbahn', state, time: '08:15 – 16:30 Uhr' }] }]));
+      if (!r.ok) throw new Error(r.reason);
+      const ids = new Set(matchToMap(r.items, m.names).filter((f) => r.items[f.item].state === 'open').map((f) => f.id));
+      return [cableCar, ...m.lifts.filter((l) => l.area === 'zugspitze' && l.id.startsWith('nomap:')).map((l) => ({ ...l, open: ids.has(l.id) }))];
+    };
+    const e: BusyEstimate = { ...est(3), area: 'zugspitze', skiers: 1500, flows: { upPerHour: 1500, downPerHour: 0 } };
+    const open = queueMinutes(page('open'), e), closed = queueMinutes(page('closed'), e);
+    expect(closed.get('nomap:zahnradbahn')).toBe(0);
+    expect(open.get('cable-car')).toBeLessThan(closed.get('cable-car') as number);
+    expect(open.get('nomap:zahnradbahn')).toBeGreaterThan(0);
   });
 });

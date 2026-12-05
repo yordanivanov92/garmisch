@@ -429,7 +429,12 @@ export function normaliseName(s: string): string {
   return words.join('');
 }
 
-export interface MapName { id: string; kind: 'lift' | 'piste' | 'parking'; name: string; ref: string; area: Area | '' }
+export interface MapName {
+  id: string; kind: 'lift' | 'piste' | 'parking'; name: string; ref: string; area: Area | '';
+  /** A lift only: the map features it is drawn on, bottom first, when that is not just `id` (a lift mapped in
+   *  sections); empty: the map has no geometry for it (matched and counted, never drawn). */
+  sections?: readonly string[];
+}
 export interface Match { item: number; id: string | null; how: 'alias' | 'ref' | 'name' | 'none' }
 
 /**
