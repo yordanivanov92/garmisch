@@ -27,4 +27,8 @@ export default defineConfig({
   plugins: [licences()],
   // The app ships as one offline bundle, three.js included (about 550 kB); nothing is loaded on demand.
   build: { chunkSizeWarningLimit: 800 },
+  // opendata.dwd.de sends no CORS headers: on the phone it goes through native HTTP, in the dev server through here.
+  server: {
+    proxy: { '/dwd': { target: 'https://opendata.dwd.de', changeOrigin: true, rewrite: (path) => path.replace(/^\/dwd/, '') } },
+  },
 });
