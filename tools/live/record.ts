@@ -6,6 +6,10 @@
  *     npx tsx tools/live/record.ts weather:2026-11-19T00:00Z     # 48 past hours from then
  *     npx tsx tools/live/record.ts satellite                     # newest cloud-mask picture and the cloud-base file
  *     npx tsx tools/live/record.ts satellite:2026-12-04T11:00Z   # the picture nearest that time
+ *     npx tsx tools/live/record.ts resort                        # the resort's lift/piste and parking pages
+ *
+ * The resort's pages are all rights reserved: `resort` saves them only under .cache/live/ (git-ignored), never in
+ * tests/fixtures/, and prints only the parsers' counts.
  *
  * One request per run and source, no retries (the recording is a one-off; run it again by hand if it failed), and at
  * most one request a second to a host. Files are written through a ".part" file and a rename, so a failed run leaves
@@ -17,15 +21,19 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { RADAR_URL } from '../../src/live/radar';
+import { FACILITIES_URL, PARKING_URL, parseFacilities, parseParking, type ResortResult } from '../../src/live/resort';
 import { CLOUD_BASE_URL, SAT, parseCloudBaseCsv, satelliteUrl, trimSkyRows } from '../../src/live/sky';
 import { SUMMIT, VALLEY } from '../../src/snow/params';
 import { brightSkyUrl } from '../../src/snow/weather';
 
-const OUT_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/live');
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
+const OUT_DIR = join(ROOT, 'tests/fixtures/live');
+/** Where pages that may not be committed are kept (git-ignored). */
+const CACHE_DIR = join(ROOT, '.cache/live');
 const USER_AGENT = 'garmisch-map-bake/1.0';
 const HOUR = 3_600_000;
 
-interface OutFile { name: string; content: string | Uint8Array }
+interface OutFile { name: string; content: string | Uint8Array; dir?: string /* default OUT_DIR */ }
 type Recorder = (now: Date, arg?: string) => Promise<OutFile[]>;
 
 /** One GET through curl (which uses the environment's proxy): the HTTP status, the body and the `Warning` header. */
@@ -179,6 +187,25 @@ const RECORDERS: Record<string, Recorder> = {
     }
     return files;
   },
+
+  /**
+   * The resort's lift/piste page and its parking page, as they are, into .cache/live/ (never into the repository: the
+   * pages are all rights reserved). One request each; a page that fails is not retried. Prints what the parsers make
+   * of them: counts only.
+   */
+  async resort() {
+    const files: OutFile[] = [];
+    const pages: [string, string, (html: string) => ResortResult][] = [
+      ['anlagen.html', FACILITIES_URL, parseFacilities], ['parken.html', PARKING_URL, parseParking]];
+    for (const [i, [name, url, parse]] of pages.entries()) {
+      if (i > 0) await pause(1100);
+      const { body } = await getOk(url);
+      const res = parse(body.toString('utf8'));
+      console.log(`${name}: ${res.ok ? `${res.items.length} items, ${res.counters.map((c) => `${c.area}/${c.group} ${c.open}/${c.total}`).join(', ')}` : `refused: ${res.reason}`}`);
+      files.push({ name, content: body, dir: CACHE_DIR });
+    }
+    return files;
+  },
 };
 
 async function main(): Promise<void> {
@@ -186,16 +213,17 @@ async function main(): Promise<void> {
     const cut = w.indexOf(':');
     return cut < 0 ? { name: w, arg: undefined } : { name: w.slice(0, cut), arg: w.slice(cut + 1) };
   });
-  if (which.length === 0 || which.some((w) => !(w.name in RECORDERS) || (w.name === 'radar' && w.arg !== undefined))) {
+  if (which.length === 0 || which.some((w) => !(w.name in RECORDERS) || ((w.name === 'radar' || w.name === 'resort') && w.arg !== undefined))) {
     console.error(`usage: npx tsx tools/live/record.ts <${Object.keys(RECORDERS).join('|')}>[:<UTC time>]...`);
     process.exit(2);
   }
   const now = new Date();
   const files: OutFile[] = [];
   for (const w of which) files.push(...await RECORDERS[w.name](now, w.arg));
-  mkdirSync(OUT_DIR, { recursive: true });
   for (const f of files) {
-    const path = join(OUT_DIR, f.name);
+    const dir = f.dir ?? OUT_DIR;
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, f.name);
     writeFileSync(`${path}.part`, f.content);
     renameSync(`${path}.part`, path);
     console.log(`wrote ${path} (${f.content.length} bytes)`);
