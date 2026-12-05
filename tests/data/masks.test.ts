@@ -14,7 +14,7 @@ import {
 import { selectInfrastructure, type InfraElement } from '../../tools/bake/features/paint';
 import { DATA_DIR, TERRAIN_REPORTS_DIR } from '../../tools/bake/lib/dataDir';
 import { extractChoice, linesOf, osmId, readExtract, ringsOf, type OsmElement, type OsmQueryName, type XZ } from '../../tools/bake/lib/osm';
-import { idReachM, polygonDistance, polylineDistance, type PaintShape } from '../../tools/bake/lib/sdf';
+import { idReachM, openedArea, polygonDistance, polylineDistance, type PaintShape } from '../../tools/bake/lib/sdf';
 import { EASE_M, riverRibbons, type RiverPolygon } from '../../tools/bake/features/riverWidth';
 import { PARKING_PAINT_M2 } from '../../tools/bake/features/paint';
 import { paintShapes, riverWidthM } from '../../tools/bake/masks';
@@ -161,6 +161,303 @@ function pixelsInside(rings: XZ[][]): [number, number][] {
 }
 
 // ------------------------------------------------------------------------------------------------ the tests
+
+// ------------------------------------------------------------------------------------------------ the closing, as drawn
+
+const CHANNEL = ['snow', 'infrastructure'];
+/** Pairs of opposite neighbours: across a pixel horizontally, vertically and diagonally. */
+const PAIRS = [[1, 0], [0, 1], [1, 1], [1, -1]];
+
+/** Calls f for every core pixel of every mask of a level, with its centre (x, z). */
+function forEachPixel(level: number, f: (m: Uint8Array, x: number, z: number, c: number, r: number) => void): void {
+  const s = levelSpacing(level);
+  for (const [l, tx, tz, , , hasMask] of index().tiles) {
+    if (l !== level || !hasMask) continue;
+    const m = mask(level, tx, tz)!;
+    for (let r = 0; r < TILE_CELLS; r++) {
+      for (let c = 0; c < TILE_CELLS; c++) f(m, -HALF_W + tx * tileSize(level) + (c + 0.5) * s, -HALF_H + tz * tileSize(level) + (r + 0.5) * s, c, r);
+    }
+  }
+}
+
+/** The kind of a channel's code. */
+const kindOfCode = (ch: number, v: number): PaintKind => (ch === 0 ? features().paint[v].kind : INFRA_KINDS[v]);
+/** Whether the app draws a channel at the centre of pixel (c, r) of a mask: a code, and a distance above its kind's threshold. */
+const drawnAt = (m: Uint8Array, ch: number, s: number) => (c: number, r: number): boolean => {
+  const k = offset(c, r);
+  const v = codes(m, k)[ch];
+  return v !== 0 && (m[k + 2 + ch] - SDF_ZERO) * SDF_UNIT > paintThresholdM(kindOfCode(ch, v), s);
+};
+
+/** The shapes of one channel as segments with radii (area edges 0), for exact distances near a point. */
+interface ChannelGeometry {
+  /** Distance from (x, z) to the nearest shape of the channel as drawn at pixel size s (negative inside one). */
+  drawnDistance(x: number, z: number, s: number): number;
+  /**
+   * Whether (x, z) lies in a disc of radius 0.75 s that no shape as drawn enters, searched on a grid of step h = rho/16:
+   * a centre counts if every shape as drawn is at least rho − h away (lenient: open when in doubt), or with `strict`,
+   * rho + h (a disc clearly clear: filled when in doubt).
+   */
+  clearDisc(x: number, z: number, s: number, strict?: boolean): boolean;
+  /** Distance from (x, z) to the edge of the nearest shape with this code (negative inside a ribbon). */
+  codeDistance(x: number, z: number, code: number): number;
+  /** Whether (x, z) lies inside an area with this code. */
+  insideCode(x: number, z: number, code: number): boolean;
+}
+const geometryCache = new Map<string, ChannelGeometry>();
+/** A channel's shapes as the masks of pixel size s paint them: car parks opened there (thin parts dropped, sdf.ts openedArea). */
+function channelGeometry(ch: 0 | 1, s: number): ChannelGeometry {
+  const cached = geometryCache.get(`${ch}:${s}`);
+  if (cached) return cached;
+  const all = paintShapes(features(), infrastructure()).filter((sh) => SNOW.includes(sh.kind) === (ch === 0));
+  const codeOf = (sh: PaintShape): number => (ch === 0 ? sh.id : INFRA_KINDS.indexOf(sh.kind));
+  // Each area at this level: its edges [ax, az, bx, bz, ...] and inside (null: a car park dropped here).
+  const edgesOf = all.map((sh): { e: Float64Array; inside: (p: { x: number; z: number }) => boolean } | null => {
+    if (!sh.rings) return null;
+    if (sh.kind === 'parking') { const o = openedArea(sh.rings, s, PARKING_PAINT_M2); return o && { e: o.edges, inside: o.inside }; }
+    const out: number[] = [];
+    for (const rg of sh.rings) for (let i = 0; i < rg.length; i++) { const a = rg[i], b = rg[(i + 1) % rg.length]; out.push(a.x, a.z, b.x, b.z); }
+    return { e: Float64Array.from(out), inside: (p) => polygonDistance(p, sh.rings![0], sh.rings!.slice(1)) > 0 };
+  });
+  // Segments [ax, az, bx, bz, radius, shape index].
+  const segs: number[] = [];
+  all.forEach((sh, si) => {
+    if (sh.rings) {
+      const e = edgesOf[si]?.e;
+      if (e) for (let k = 0; k < e.length; k += 4) segs.push(e[k], e[k + 1], e[k + 2], e[k + 3], 0, si);
+      return;
+    }
+    for (const l of sh.lines!) {
+      if (l.length === 1) segs.push(l[0].x, l[0].z, l[0].x, l[0].z, sh.halfWidth!, si);
+      for (let i = 0; i + 1 < l.length; i++) segs.push(l[i].x, l[i].z, l[i + 1].x, l[i + 1].z, sh.halfWidth!, si);
+    }
+  });
+  const areas = all.map((sh, si) => ({ sh, si, a: edgesOf[si] })).filter((q) => q.a).map(({ sh, si, a }) => {
+    const e = a!.e;
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (let k = 0; k < e.length; k += 2) { x0 = Math.min(x0, e[k]); x1 = Math.max(x1, e[k]); z0 = Math.min(z0, e[k + 1]); z1 = Math.max(z1, e[k + 1]); }
+    return { sh, si, inside: a!.inside, x0, x1, z0, z1 };
+  });
+  const CELL = 100;
+  const grid = new Map<string, number[]>();
+  for (let k = 0; k < segs.length; k += 6) {
+    const pad = segs[k + 4];
+    for (let gx = Math.floor((Math.min(segs[k], segs[k + 2]) - pad) / CELL); gx <= Math.floor((Math.max(segs[k], segs[k + 2]) + pad) / CELL); gx++) {
+      for (let gz = Math.floor((Math.min(segs[k + 1], segs[k + 3]) - pad) / CELL); gz <= Math.floor((Math.max(segs[k + 1], segs[k + 3]) + pad) / CELL); gz++) {
+        const key = `${gx},${gz}`;
+        if (!grid.has(key)) grid.set(key, []);
+        grid.get(key)!.push(k);
+      }
+    }
+  }
+  const near = (x: number, z: number, reach: number): number[] => {
+    const out = new Set<number>();
+    for (let gx = Math.floor((x - reach) / CELL); gx <= Math.floor((x + reach) / CELL); gx++) {
+      for (let gz = Math.floor((z - reach) / CELL); gz <= Math.floor((z + reach) / CELL); gz++) for (const k of grid.get(`${gx},${gz}`) ?? []) out.add(k);
+    }
+    return [...out];
+  };
+  /** Distance from (x, z) to segment k's shape part, minus its radius. */
+  const segDist = (x: number, z: number, k: number): number => {
+    const ax = segs[k], az = segs[k + 1], dx = segs[k + 2] - ax, dz = segs[k + 3] - az;
+    const L = dx * dx + dz * dz;
+    const t = L > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / L)) : 0;
+    return Math.hypot(x - ax - t * dx, z - az - t * dz) - segs[k + 4];
+  };
+  const inArea = (x: number, z: number, which: (si: number) => boolean): boolean => areas.some((a) => which(a.si) && x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1
+    && a.inside({ x, z }));
+  const margin = (k: number, s: number): number => -paintThresholdM(all[segs[k + 5]].kind, s);
+  const RANGE = 80;   // beyond every reach and 2 rho of interest (2 x 15 m + 10 m margin + 7 m half width)
+  const g: ChannelGeometry = {
+    drawnDistance(x, z, s) {
+      if (inArea(x, z, () => true)) return -1;
+      let d = Infinity;
+      for (const k of near(x, z, RANGE)) d = Math.min(d, segDist(x, z, k) - margin(k, s));
+      return d;
+    },
+    clearDisc(x, z, s, strict = false) {
+      const rho = 0.75 * s;
+      const h = rho / 16;
+      const ks = near(x, z, 2 * rho + 20).filter((k) => segDist(x, z, k) - margin(k, s) < 2 * rho + 2 * h);
+      const need = strict ? rho + h : rho - h;
+      for (let a = -16; a <= 16; a++) {
+        for (let b = -16; b <= 16; b++) {
+          if (a * a + b * b > 256) continue;
+          const qx = x + a * h, qz = z + b * h;
+          // A disc centre must lie outside every area too, not only far from its edges.
+          if (ks.every((k) => segDist(qx, qz, k) - margin(k, s) >= need) && !inArea(qx, qz, () => true)) return true;
+        }
+      }
+      return false;
+    },
+    codeDistance(x, z, code) {
+      let d = Infinity;
+      for (const k of near(x, z, RANGE)) if (codeOf(all[segs[k + 5]]) === code) d = Math.min(d, segDist(x, z, k));
+      return d;
+    },
+    insideCode(x, z, code) {
+      return inArea(x, z, (si) => codeOf(all[si]) === code);
+    },
+  };
+  geometryCache.set(`${ch}:${s}`, g);
+  return g;
+}
+
+/**
+ * The app's drawing of one channel of a mask, sampled K x K times per pixel: samples u = a/K − 1 ∈ [−1, 256] (from the
+ * first apron column to the last), likewise rows; drawn[b W + a] is the code of the nearest pixel where the bilinear
+ * distance exceeds its kind's threshold, else 0.
+ */
+const K_SAMPLES = 3;
+const W_SAMPLES = (TILE_CELLS + 1) * K_SAMPLES + 1;
+function drawnSamples(m: Uint8Array, ch: 0 | 1, s: number): Int32Array {
+  const K = K_SAMPLES, W = W_SAMPLES;
+  const drawn = new Int32Array(W * W);
+  const val = (c: number, r: number) => (m[offset(c, r) + 2 + ch] - SDF_ZERO) * SDF_UNIT;
+  for (let b = 0; b < W; b++) {
+    const v = b / K - 1;
+    const j = Math.floor(v), fv = v - j;
+    for (let a = 0; a < W; a++) {
+      const u = a / K - 1;
+      const i = Math.floor(u), fu = u - i;
+      const ni = Math.round(u), nj = Math.round(v);
+      const code = codes(m, offset(ni, nj))[ch];
+      if (code === 0) continue;
+      const f = (val(i, j) * (1 - fu) + val(i + 1, j) * fu) * (1 - fv) + (val(i, j + 1) * (1 - fu) + val(i + 1, j + 1) * fu) * fv;
+      if (f > paintThresholdM(kindOfCode(ch, code), s)) drawn[b * W + a] = code;
+    }
+  }
+  return drawn;
+}
+
+/**
+ * Parking the app draws thinner than a pixel at one level: 8-connected components of samples drawn as parking
+ * (drawnSamples) that keep off the sampled border, none of whose samples has every sample within 2/3 px parking (no
+ * disc of a pixel's diameter, to the sampling's resolution, fits); counted in the tile whose core holds their first
+ * sample, with their centroids and sizes in samples. Two classes are no dash on bare ground: `squeezed`, parking that
+ * other infrastructure kinds drawn over it (paint order) narrow (counting their samples as parking, a disc fits); and
+ * `fringe`, at most a pixel's samples (9) within 2/3 px of a parking component that is not thin (a sliver of a wide
+ * car park's edge that the sampling cuts off).
+ */
+type ThinParking = { x: number; z: number; n: number; squeezed: boolean; fringe: boolean; pixels: [number, number][]; what: string };
+function thinParkingOf(level: number): ThinParking[] {
+  const s = levelSpacing(level);
+  const K = K_SAMPLES, W = W_SAMPLES;
+  const PARK = INFRA_KINDS.indexOf('parking');
+  const disc: [number, number][] = [];
+  for (let db = -2; db <= 2; db++) for (let da = -2; da <= 2; da++) if (da * da + db * db <= 4) disc.push([da, db]);
+  const out: ThinParking[] = [];
+  for (const [l, tx, tz, , , hasMask] of index().tiles) {
+    if (l !== level || !hasMask) continue;
+    const drawn = drawnSamples(mask(level, tx, tz)!, 1, s);
+    const park = (a: number, b: number) => a >= 0 && b >= 0 && a < W && b < W && drawn[b * W + a] === PARK;
+    const paint = (a: number, b: number) => a >= 0 && b >= 0 && a < W && b < W && drawn[b * W + a] !== 0;
+    // Label the components.
+    const label = new Int32Array(W * W).fill(-1);
+    const comps: { samples: number[]; open: boolean; wide: boolean; squeezed: boolean }[] = [];
+    for (let start = 0; start < W * W; start++) {
+      if (drawn[start] !== PARK || label[start] >= 0) continue;
+      const c = { samples: [] as number[], open: false, wide: false, squeezed: false };
+      const stack = [start];
+      label[start] = comps.length;
+      while (stack.length) {
+        const p = stack.pop()!;
+        c.samples.push(p);
+        const pa = p % W, pb = (p - pa) / W;
+        if (pa === 0 || pb === 0 || pa === W - 1 || pb === W - 1) c.open = true;
+        if (!c.wide && disc.every(([da, db]) => park(pa + da, pb + db))) c.wide = true;
+        if (!c.squeezed && disc.every(([da, db]) => paint(pa + da, pb + db))) c.squeezed = true;
+        for (let db = -1; db <= 1; db++) {
+          for (let da = -1; da <= 1; da++) {
+            const qa = pa + da, qb = pb + db;
+            if (!park(qa, qb) || label[qb * W + qa] >= 0) continue;
+            label[qb * W + qa] = comps.length;
+            stack.push(qb * W + qa);
+          }
+        }
+      }
+      comps.push(c);
+    }
+    for (const c of comps) {
+      if (c.open || c.wide) continue;
+      const first = c.samples[0];
+      const fa = first % W, fb = (first - fa) / W;
+      if (fa < K || fb < K || fa >= (TILE_CELLS + 1) * K || fb >= (TILE_CELLS + 1) * K) continue;
+      const fringe = c.samples.length <= K * K && c.samples.some((p) => {
+        const pa = p % W, pb = (p - pa) / W;
+        return disc.some(([da, db]) => {
+          const qa = pa + da, qb = pb + db;
+          if (!park(qa, qb)) return false;
+          const o = comps[label[qb * W + qa]];
+          return o !== c && (o.wide || o.open);
+        });
+      });
+      const ma = c.samples.reduce((t, p) => t + (p % W), 0) / c.samples.length, mb = c.samples.reduce((t, p) => t + Math.floor(p / W), 0) / c.samples.length;
+      const x = -HALF_W + tx * tileSize(level) + (ma / K - 1 + 0.5) * s, z = -HALF_H + tz * tileSize(level) + (mb / K - 1 + 0.5) * s;
+      const why = c.squeezed ? ', narrowed by other kinds' : fringe ? ', a fringe of a wide car park' : '';
+      // The centres of the pixels whose codes the samples take.
+      const keys = new Set(c.samples.map((p) => { const pa = p % W, pb = (p - pa) / W; return `${Math.round(pa / K - 1)},${Math.round(pb / K - 1)}`; }));
+      const pixels = [...keys].map((k): [number, number] => { const [pc, pr] = k.split(',').map(Number);
+        return [-HALF_W + tx * tileSize(level) + (pc + 0.5) * s, -HALF_H + tz * tileSize(level) + (pr + 0.5) * s]; });
+      out.push({ x, z, n: c.samples.length, squeezed: c.squeezed, fringe, pixels, what: `level ${level} (${x.toFixed(1)}, ${z.toFixed(1)}) ${c.samples.length} samples${why}` });
+    }
+  }
+  return out;
+}
+
+/** Speck-like holes the app draws in one channel at one level (see the test), with their centroids. */
+function specksOf(level: number, ch: 0 | 1): { x: number; z: number; what: string }[] {
+  const s = levelSpacing(level);
+  const K = K_SAMPLES, W = W_SAMPLES;
+  const out: { x: number; z: number; what: string }[] = [];
+  for (const [l, tx, tz, , , hasMask] of index().tiles) {
+    if (l !== level || !hasMask) continue;
+    const drawn = drawnSamples(mask(level, tx, tz)!, ch, s);
+    // Undrawn components of at most K² samples that touch neither the sampled border nor anything larger; counted in the
+    // tile whose core holds their first sample.
+    const seen = new Uint8Array(W * W);
+    const stack: number[] = [];
+    const comp: number[] = [];
+    for (let start = 0; start < W * W; start++) {
+      if (drawn[start] || seen[start]) continue;
+      stack.length = 0; comp.length = 0;
+      stack.push(start); seen[start] = 1;
+      let open = false;
+      while (stack.length) {
+        const p = stack.pop()!;
+        comp.push(p);
+        const pa = p % W, pb = (p - pa) / W;
+        if (pa === 0 || pb === 0 || pa === W - 1 || pb === W - 1) open = true;
+        for (let db = -1; db <= 1; db++) {
+          for (let da = -1; da <= 1; da++) {
+            const qa = pa + da, qb = pb + db;
+            if (qa < 0 || qb < 0 || qa >= W || qb >= W) continue;
+            const q = qb * W + qa;
+            if (drawn[q] || seen[q]) continue;
+            seen[q] = 1;
+            stack.push(q);
+          }
+        }
+        if (comp.length > K * K) open = true;
+        if (open && comp.length > K * K) break;
+      }
+      if (open || comp.length > K * K) {
+        // Mark the rest of a large component seen without exploring it further each time.
+        while (stack.length) { const p = stack.pop()!; const pa = p % W, pb = (p - pa) / W;
+          for (let db = -1; db <= 1; db++) for (let da = -1; da <= 1; da++) { const qa = pa + da, qb = pb + db; if (qa < 0 || qb < 0 || qa >= W || qb >= W) continue; const q = qb * W + qa; if (!drawn[q] && !seen[q]) { seen[q] = 1; stack.push(q); } } }
+        continue;
+      }
+      const first = Math.min(...comp);
+      const fa = first % W, fb = (first - fa) / W;
+      // Counted where its first sample lies in this tile's core (u, v ∈ [0, 256)).
+      if (fa < K || fb < K || fa >= (TILE_CELLS + 1) * K || fb >= (TILE_CELLS + 1) * K) continue;
+      const ma = comp.reduce((t, p) => t + (p % W), 0) / comp.length, mb = comp.reduce((t, p) => t + Math.floor(p / W), 0) / comp.length;
+      const x = -HALF_W + tx * tileSize(level) + (ma / K - 1 + 0.5) * s, z = -HALF_H + tz * tileSize(level) + (mb / K - 1 + 0.5) * s;
+      out.push({ x, z, what: `${CHANNEL[ch]} level ${level} (${x.toFixed(1)}, ${z.toFixed(1)}) ${comp.length} samples` });
+    }
+  }
+  return out;
+}
 
 describe('ground-paint masks', () => {
   test('mask files match the index', () => {
@@ -414,9 +711,12 @@ describe('ground-paint masks', () => {
                   if (!nearCoded) {
                     const at = { x: -HALF_W + tx * tileSize(level) + (c + (a + 0.5) / 4) * s, z: -HALF_H + tz * tileSize(level) + (r + (b + 0.5) / 4) * s };
                     const owed = shapesOf(ch).find((sh) => ownSd(sh, at) > threshold(sh.kind));
-                    if (!owed) continue;   // no shape paints here: the bound above was too wide, nothing is missing
+                    // A gap the closing filled owes paint too: outside every shape as drawn, inside the closed union.
+                    const geo = channelGeometry(ch as 0 | 1, s);
+                    const gap = !owed && geo.drawnDistance(at.x, at.z, s) >= 0 && !geo.clearDisc(at.x, at.z, s);
+                    if (!owed && !gap) continue;   // nothing paints here: the bound above was too wide, nothing is missing
                     if (short.length < 20) {
-                      short.push(`level ${level} ${tx}_${tz} (${c}, ${r}) ${ch ? 'infrastructure' : 'snow'} sdf ${val.toFixed(2)} > ${t}; ${owed.kind} ${owed.id} reaches it`);
+                      short.push(`level ${level} ${tx}_${tz} (${c}, ${r}) ${ch ? 'infrastructure' : 'snow'} sdf ${val.toFixed(2)} > ${t}; ${owed ? `${owed.kind} ${owed.id} reaches it` : 'in a filled gap'}`);
                     }
                   }
                   tally[ch].painted++;
@@ -432,6 +732,7 @@ describe('ground-paint masks', () => {
         expect(t.painted).toBeGreaterThan(10_000);
       });
     }
+    console.log(`coded paint: ${summary.join('; ')}`);
     expect(short, summary.join('; ')).toEqual([]);
   });
 
@@ -834,83 +1135,106 @@ describe('ground-paint masks', () => {
     expect(odd.slice(0, 20), `${odd.length} pixels of a look no neighbour shares`).toEqual([]);
   });
 
-  test('no infrastructure gap thinner than 1.5 pixels stays open', () => {
-    // At every level the infrastructure union is closed (a disc of radius rho = 0.75 px) before distances are taken, so
-    // a gap narrower than 1.5 px is inside. Candidates: pixels outside the paint with paint on both sides of them within
-    // 1.5 px (horizontally, vertically or diagonally), which the app would draw as a hole or a speck. That count is not
-    // zero by the rule: a gap 1.5 to 2.8 px wide (2√2 on a diagonal) stays open and still has such pixels, and so does the
-    // neck between a round end and an edge, beside whose narrowest point a disc of radius rho still fits. So each
-    // candidate is checked against the shapes themselves: it must lie in a disc of radius rho clear of every
-    // infrastructure shape (the closing's own definition of outside), searched on a grid of disc centres of step rho/16
-    // within rho of the pixel centre, each at most that step nearer to a shape than rho.
-    const DIRS = [[1, 0], [0, 1], [1, 1], [1, -1]];
-    // Every infrastructure shape as segments with a radius (area edges 0, ribbons their half width); areas also whole.
-    const shapes = paintShapes(features(), infrastructure()).filter((sh) => !SNOW.includes(sh.kind));
-    const segs: number[] = [];
-    for (const sh of shapes) {
-      const lines = sh.rings ? sh.rings.map((r) => [...r, r[0]]) : sh.lines!;
-      for (const l of lines) for (let i = 0; i + 1 < l.length; i++) segs.push(l[i].x, l[i].z, l[i + 1].x, l[i + 1].z, sh.rings ? 0 : sh.halfWidth!);
-    }
-    const areas = shapes.filter((sh) => sh.rings).map((sh) => {
-      const pts = sh.rings!.flat();
-      return { sh, x0: Math.min(...pts.map((q) => q.x)), x1: Math.max(...pts.map((q) => q.x)), z0: Math.min(...pts.map((q) => q.z)), z1: Math.max(...pts.map((q) => q.z)) };
-    });
-    const CELL = 100;
-    const grid = new Map<string, number[]>();
-    for (let k = 0; k < segs.length; k += 5) {
-      const pad = segs[k + 4];
-      for (let gx = Math.floor((Math.min(segs[k], segs[k + 2]) - pad) / CELL); gx <= Math.floor((Math.max(segs[k], segs[k + 2]) + pad) / CELL); gx++) {
-        for (let gz = Math.floor((Math.min(segs[k + 1], segs[k + 3]) - pad) / CELL); gz <= Math.floor((Math.max(segs[k + 1], segs[k + 3]) + pad) / CELL); gz++) {
-          const key = `${gx},${gz}`;
-          if (!grid.has(key)) grid.set(key, []);
-          grid.get(key)!.push(k);
-        }
+  test('no gap narrower than 1.5 pixels as drawn stays open (both channels)', () => {
+    // Each channel's union is closed as drawn (formats.ts): a gap between its shapes as the app draws them (each shape
+    // grown by its kind's drawn margin) narrower than 1.5 px is filled. Candidates: pixels the app does not draw at their
+    // centre while it draws both neighbours across them (horizontally, vertically or diagonally). Each must lie in a disc
+    // of radius rho = 0.75 px clear of every shape as drawn: the closing's own definition of outside.
+    const failures: string[] = [];
+    const counts: string[] = [];
+    for (const ch of [0, 1] as const) {
+      for (const lv of levels) {
+        const geo = channelGeometry(ch, lv.s);
+        let n = 0;
+        forEachPixel(lv.level, (m, x, z, c, r) => {
+          const drawn = drawnAt(m, ch, lv.s);
+          if (drawn(c, r)) return;
+          if (!PAIRS.some(([dc, dr]) => drawn(c + dc, r + dr) && drawn(c - dc, r - dr))) return;
+          n++;
+          if (!geo.clearDisc(x, z, lv.s)) failures.push(`${CHANNEL[ch]} level ${lv.level} (${x}, ${z})`);
+        });
+        counts.push(`${CHANNEL[ch]} L${lv.level} ${n}`);
       }
     }
-    const segDist = (x: number, z: number, k: number): number => {
-      const ax = segs[k], az = segs[k + 1], dx = segs[k + 2] - ax, dz = segs[k + 3] - az;
-      const L = dx * dx + dz * dz;
-      const t = L > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / L)) : 0;
-      return Math.hypot(x - ax - t * dx, z - az - t * dz) - segs[k + 4];
-    };
-    /** Is the pixel centre (x, z) in a disc of radius rho that no infrastructure shape enters (up to the search step)? */
-    const open = (x: number, z: number, rho: number): boolean => {
-      if (areas.some((a) => x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1 && polygonDistance({ x, z }, a.sh.rings![0], a.sh.rings!.slice(1)) > 0)) return false;
-      const reach = 2 * rho + 8;   // a disc centre lies within rho of (x, z); widest ribbon half width 7 m
-      const near = new Set<number>();
-      for (let gx = Math.floor((x - reach) / CELL); gx <= Math.floor((x + reach) / CELL); gx++) {
-        for (let gz = Math.floor((z - reach) / CELL); gz <= Math.floor((z + reach) / CELL); gz++) for (const k of grid.get(`${gx},${gz}`) ?? []) near.add(k);
-      }
-      const ks = [...near].filter((k) => segDist(x, z, k) < 2 * rho);
-      const h = rho / 16;
-      for (let a = -16; a <= 16; a++) {
-        for (let b = -16; b <= 16; b++) {
-          if (a * a + b * b > 256) continue;
-          const qx = x + a * h, qz = z + b * h;
-          if (ks.every((k) => segDist(qx, qz, k) >= rho - h)) return true;
-        }
-      }
-      return false;
-    };
-    const hits = [0, 0, 0];
-    const closedButOpen: string[] = [];
-    for (const [level, tx, tz, , , hasMask] of index().tiles) {
-      if (!hasMask || level >= MASK_LEVELS) continue;
-      const m = mask(level, tx, tz)!;
-      const s = levelSpacing(level);
-      for (let r = 0; r < TILE_CELLS; r++) {
-        for (let c = 0; c < TILE_CELLS; c++) {
-          const k = offset(c, r);
-          if (m[k + 3] >= SDF_ZERO) continue;
-          if (!DIRS.some(([dc, dr]) => m[offset(c + dc, r + dr) + 3] > SDF_ZERO && m[offset(c - dc, r - dr) + 3] > SDF_ZERO)) continue;
-          hits[level]++;
-          const x = -HALF_W + tx * tileSize(level) + (c + 0.5) * s;
-          const z = -HALF_H + tz * tileSize(level) + (r + 0.5) * s;
-          if (!open(x, z, 0.75 * s)) closedButOpen.push(`level ${level} ${tx}_${tz} (${c}, ${r}) at (${x}, ${z}): sdfInfra ${m[k + 3]}`);
-        }
+    console.log(`gaps across a pixel: candidates ${counts.join(', ')}; ${failures.length} in no clear disc`);
+    expect(failures.slice(0, 20), `${failures.length} in no clear disc; candidates ${counts.join(', ')}`).toEqual([]);
+  });
+
+  test('the app draws no hole smaller than a pixel inside paint (both channels)', () => {
+    // In the app's own terms: per tile, the drawing rule (formats.ts) sampled 3 x 3 times per pixel (on the pixel
+    // centre and a third and two thirds of the way to the next), with the code of the nearest pixel. A hole is a set
+    // of undrawn samples, 8-connected, enclosed by drawn samples; one of at most 9 samples (a pixel) is a speck. The
+    // one class allowed: a speck whose centre lies in a disc of radius rho clear of every shape as drawn, i.e. in a gap
+    // at least 1.5 px wide as drawn, which the rule keeps open (the app's bilinear drawing makes it a pixel or less).
+    const specks: string[] = [];
+    const counts: string[] = [];
+    for (const ch of [0, 1] as const) {
+      for (const lv of levels) {
+        const geo = channelGeometry(ch, lv.s);
+        const found = specksOf(lv.level, ch);
+        const open = found.filter((h) => geo.clearDisc(h.x, h.z, lv.s));
+        counts.push(`${CHANNEL[ch]} L${lv.level} ${found.length} (${open.length} in gaps open by the rule)`);
+        specks.push(...found.filter((h) => !open.includes(h)).slice(0, 5).map((h) => h.what));
       }
     }
-    expect(closedButOpen.slice(0, 20), `${closedButOpen.length} of ${hits.join(' / ')} candidates (levels 0 / 1 / 2) lie in no clear disc`).toEqual([]);
+    console.log(`specks: ${counts.join(', ')}`);
+    expect(specks, counts.join(', ')).toEqual([]);
+  });
+
+  test('the app draws no car park thinner than a pixel', () => {
+    // Car parks narrower than 1.5 px are dropped per level (sdf.ts openedArea), so no parking the app paints is a dash.
+    // Three classes allowed: parking that kinds drawn over it (roads, railways, rivers: paint order) narrow, slivers of
+    // at most a pixel at the edge of a wide car park (thinParkingOf), and paint in a gap the closing filled between a
+    // car park and another kind (outside every shape as drawn; the gap takes parking by paint order).
+    const thin: string[] = [];
+    const counts: string[] = [];
+    for (const lv of levels) {
+      const geo = channelGeometry(1, lv.s);
+      const found = thinParkingOf(lv.level);
+      const gap = found.filter((t) => !t.squeezed && !t.fringe && t.pixels.some(([px, pz]) => geo.drawnDistance(px, pz, lv.s) >= 0 && !geo.clearDisc(px, pz, lv.s, true)));
+      counts.push(`L${lv.level} ${found.length} (${found.filter((t) => t.squeezed).length} narrowed by other kinds, ${found.filter((t) => !t.squeezed && t.fringe).length} fringes, ${gap.length} in filled gaps)`);
+      thin.push(...found.filter((t) => !t.squeezed && !t.fringe && !gap.includes(t)).slice(0, 5).map((t) => t.what));
+    }
+    console.log(`parking thinner than a pixel: ${counts.join(', ')}`);
+    expect(thin, counts.join(', ')).toEqual([]);
+  });
+
+  test('every pixel inside a channel\'s paint carries a code of that channel', () => {
+    const bad: string[] = [];
+    for (const lv of levels) {
+      forEachPixel(lv.level, (m, x, z, c, r) => {
+        const k = offset(c, r);
+        const cs = codes(m, k);
+        for (const ch of [0, 1]) if (m[k + 2 + ch] > SDF_ZERO && cs[ch] === 0) bad.push(`${CHANNEL[ch]} level ${lv.level} (${x}, ${z})`);
+      });
+    }
+    expect(bad.slice(0, 20), `${bad.length} uncoded`).toEqual([]);
+  });
+
+  test('a code reaches no further than idReachM, or 2 rho into a gap the closing filled', () => {
+    // A pixel's code is of a shape whose own signed distance there exceeds −idReachM (its kind, the level), except in a
+    // gap the closing filled (outside every shape as drawn, inside the closed union): there the shapes beside the gap,
+    // within 2 rho = 1.5 px, qualify too.
+    const bad: string[] = [];
+    const filled = [0, 0];
+    for (const ch of [0, 1] as const) {
+      for (const lv of levels) {
+        const geo = channelGeometry(ch, lv.s);
+        forEachPixel(lv.level, (m, x, z, c, r) => {
+          const v = codes(m, offset(c, r))[ch];
+          if (v === 0) return;
+          const kind = ch === 0 ? features().paint[v].kind : INFRA_KINDS[v];
+          const d = geo.codeDistance(x, z, v);
+          if (d < idReachM(kind, lv.s)) return;
+          if (geo.insideCode(x, z, v)) return;
+          const inGap = geo.drawnDistance(x, z, lv.s) >= -1e-6 && !geo.clearDisc(x, z, lv.s, true);
+          if (inGap) filled[ch]++;
+          if (!(inGap && d < 1.5 * lv.s + 1e-6)) bad.push(`${CHANNEL[ch]} level ${lv.level} (${x}, ${z}) ${kind} ${v} at ${d.toFixed(2)} m${inGap ? ' in a filled gap' : ''}`);
+        });
+      }
+    }
+    console.log(`codes: ${bad.length} too far; beyond idReachM in filled gaps: snow ${filled[0]}, infrastructure ${filled[1]}`);
+    expect(bad.slice(0, 20), `${bad.length} codes too far; codes beyond idReachM in filled gaps: snow ${filled[0]}, infrastructure ${filled[1]}`).toEqual([]);
   });
 
   test('size', () => {

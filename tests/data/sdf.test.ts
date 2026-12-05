@@ -111,11 +111,14 @@ describe('painting a tile', () => {
   });
 
   test('a ribbon mapped over an area makes one surface: the distance is to the edge of the union', () => {
-    // Two crossing ribbons 10 m wide: at the crossing the nearest edge is the corner (5, 5), 7.07 m away; the larger
-    // of the two ribbons' own distances would say 5 m.
+    // Two crossing ribbons 10 m wide: at the crossing the nearest edge of the union is the corner (5, 5), 7.07 m away;
+    // the larger of the two ribbons' own distances would say 5 m. The closing (as drawn at level 2: pistes 0.5 m wider,
+    // rho 3.75 m) rounds the four concave corners with arcs about (9.25, 9.25), so the crossing reads its distance to
+    // the closed union less the piste's margin: 9.25√2 − 3.75 − 0.5 m.
     const cross = new MaskPainter([ribbon(1, 'piste', [P(-200, 0), P(200, 0)], 10), ribbon(2, 'piste', [P(0, -200), P(0, 200)], 10)]);
     const m = cross.paint(-10.5 * S, -10.5 * S, S);   // pixel (10, 10) is centred on (0, 0)
-    expect(pixel(m, 10, 10)[2]).toBe(sdfByte(Math.hypot(5, 5)));
+    expect(pixel(m, 10, 10)[2]).toBe(sdfByte(9.25 * Math.SQRT2 - 3.75 - 0.5));
+    expect(pixel(m, 13, 10)[2]).toBe(sdfByte(5));      // (15, 0): beyond the corners, the ribbon's own distance
     // Two areas sharing an edge: no seam along it.
     const pair = new MaskPainter([area(1, 'piste', [square(0, 0, 50, 50)]), area(2, 'piste', [square(50, 0, 100, 50)])]);
     const q = pair.paint(-2.5, -2.5, S);              // pixel (c, r) is centred on (5c, 5r)
@@ -123,11 +126,14 @@ describe('painting a tile', () => {
     // A line over an area of the same slope: the area's edge inside the ribbon leaves no trace.
     const slope = new MaskPainter([area(1, 'piste', [square(0, 0, 40, 200)]), ribbon(2, 'piste', [P(20, 100), P(20, 400)], 30)]);
     const s = slope.paint(-2.5, -2.5, S);
-    // At (20, 200), on the area's bottom edge in the middle of the ribbon, the nearest edge is the ribbon's (15 m).
-    expect(pixel(s, 4, 40)[2]).toBe(sdfByte(15));
-    // At (10, 195) the nearest union edge is the corner where the ribbon leaves the area, (5, 200), 7.07 m away, not
-    // the area's bottom edge straight below (5 m), which lies inside the ribbon.
-    expect(pixel(s, 2, 39)[2]).toBe(sdfByte(Math.hypot(5, 5)));
+    // The area's bottom edge inside the ribbon leaves no trace: the nearest edges are the ribbon's and the concave
+    // corners where it leaves the area, (5, 200) and (35, 200). As drawn (0.5 m wider) and closed (rho 3.75 m) the corner
+    // at (4.5, 200.5) is rounded by an arc about (0.75, 204.25); a pixel reads its distance to that, less the margin.
+    // At (20, 200), in the middle of the ribbon: 15.46 m (the ribbon's edge alone would say 15 m).
+    const arc = (x: number, z: number) => Math.hypot(x - 0.75, z - 204.25) - 3.75 - 0.5;
+    expect(pixel(s, 4, 40)[2]).toBe(sdfByte(arc(20, 200)));
+    // At (10, 195): 8.83 m, not the area's bottom edge straight below (5 m), which lies inside the ribbon.
+    expect(pixel(s, 2, 39)[2]).toBe(sdfByte(arc(10, 195)));
   });
 
   test('deepest inside wins among pistes; each channel keeps its own code; infrastructure in its order', () => {
@@ -287,5 +293,163 @@ describe('closing gaps in the infrastructure union', () => {
     const fine = new MaskPainter(L).paint(0, 0, S);
     expect(metres(pixel(fine, 20, 20)[3])).toBeCloseTo(-(3.75 - Math.hypot(1.25, 1.25)), 0);
     expect(metres(pixel(fine, 21, 21)[3])).toBeCloseTo(-7.5, 1);
+  });
+
+  test('a filled gap takes a kind of a shape beside it, never one farther than 2 rho (1.5 px)', () => {
+    // Level 1 (10 m pixels, rho 7.5 m): car parks x ∈ [0, 100] and [104.5, 300], z ∈ [0, 400], a 4.5 m gap; a railway
+    // along z = −15 (edge −13). Pixel (10, 0) is centred at (102.25, 2.5), in the gap, 15.5 m from the railway's edge:
+    // beyond 2 rho = 15 m, so the railway is not beside this gap and the pixel stays parking.
+    const shapes = [area(1, 'parking', [square(0, 0, 100, 400)]), area(2, 'parking', [square(104.5, 0, 300, 400)]),
+      ribbon(3, 'railway', [P(-100, -15), P(400, -15)], 4)];
+    const s = 10, x0 = -2.75, z0 = -2.5;
+    const m = new MaskPainter(shapes).paint(x0, z0, s);
+    expect(metres(pixel(m, 10, 0)[3])).toBeGreaterThan(0);
+    expect(pixel(m, 10, 0)[1]).toBe(PARKING);
+    // Every code lies within 2 rho of a shape of its kind.
+    const own = (sh: PaintShape, q: Pt) => (sh.rings ? polygonDistance(q, sh.rings[0], []) : sh.halfWidth! - polylineDistance(q, sh.lines![0]));
+    for (let r = -1; r < 60; r++) {
+      for (let c = -1; c < 60; c++) {
+        const kind = INFRA_KINDS[pixel(m, c, r)[1]];
+        if (kind === 'none') continue;
+        const q = P(x0 + (c + 0.5) * s, z0 + (r + 0.5) * s);
+        const near = Math.max(...shapes.filter((sh) => sh.kind === kind).map((sh) => own(sh, q)));
+        expect(near, `pixel (${c}, ${r}) ${kind}`).toBeGreaterThan(-15 - 1e-9);
+      }
+    }
+  });
+
+  test('the gap is measured as drawn: thin kinds paint beyond their edges at coarse levels', () => {
+    // Level 0 (20 m pixels, rho 15 m): railways paint 10 m beyond their edges (paintThresholdM −10 m). Two railways
+    // 4 m wide along x = 0 and x = 35: a true gap of 31 m (1.55 px), drawn 11 m (0.55 px): closed. Pixel 5 of a tile
+    // at x0 = −92.5 is centred at x = 17.5, midway.
+    const s = 20;
+    expect(paintThresholdM('railway', s)).toBe(-10);
+    const rails = (b: number) => [ribbon(1, 'railway', [P(0, -3000), P(0, 3000)], 4), ribbon(2, 'railway', [P(b, -3000), P(b, 3000)], 4)];
+    const near = new MaskPainter(rails(35)).paint(-92.5, -92.5, s);
+    for (let r = 0; r < 140; r++) {   // z up to 2,700 m: clear of the lines' ends at 3,000 m
+      expect(metres(pixel(near, 5, r)[3]), `row ${r}`).toBeGreaterThan(0);
+      expect(pixel(near, 5, r)[1], `row ${r}`).toBe(RAILWAY);
+    }
+    // 55 m apart: true gap 51 m, drawn 31 m (1.55 px): open, and the pixel midway (x0 = −82.5, centre 27.5) keeps its
+    // exact distance.
+    const far = new MaskPainter(rails(55)).paint(-82.5, -82.5, s);
+    for (let r = 0; r < 140; r++) expect(pixel(far, 5, r)[3], `row ${r}`).toBe(sdfByte(-(27.5 - 2)));
+  });
+
+  test('thin shapes alone keep their exact distances at every level (both channels)', () => {
+    for (const s of [5, 10, 20]) {
+      const m = new MaskPainter([ribbon(1, 'railway', [P(-100, 251.7), P(5000, 251.7)], 4), ribbon(2, 'nordic', [P(-100, 951.7), P(5000, 951.7)], 4),
+        ribbon(3, 'river', [P(-100, 1651.7), P(5000, 1651.7)], 14)]).paint(0, 0, s);
+      const c = Math.round(1000 / s);
+      for (let r = 0; r < 256; r++) {
+        const z = (r + 0.5) * s;
+        expect(pixel(m, c, r)[3], `s ${s}, infra row ${r}`).toBe(sdfByte(Math.max(2 - Math.abs(z - 251.7), 7 - Math.abs(z - 1651.7))));
+        expect(pixel(m, c, r)[2], `s ${s}, snow row ${r}`).toBe(sdfByte(2 - Math.abs(z - 951.7)));
+      }
+    }
+  });
+});
+
+describe('closing gaps in the snow union', () => {
+  const area = (id: number, kind: PaintShape['kind'], rings: Pt[][]): PaintShape => ({ id, kind, rings });
+  const ribbon = (id: number, kind: PaintShape['kind'], line: Pt[], widthM: number): PaintShape => ({ id, kind, lines: [line], halfWidth: widthM / 2 });
+  const metres = (b: number) => (b - SDF_ZERO) * SDF_UNIT;
+  void area;
+
+  test('two cross-country tracks 0.4 px apart as drawn: no gap between them, an id of one of them', () => {
+    // Level 2: tracks 4 m wide along z = 50 and z = 58, edges 52 and 56: a 4 m gap, drawn 2 m (nordic paints 1 m beyond).
+    // Row 10 of a tile at z0 = 1.5 is centred at z = 54.
+    const m = new MaskPainter([ribbon(7, 'nordic', [P(-100, 50), P(3000, 50)], 4), ribbon(8, 'nordic', [P(-100, 58), P(3000, 58)], 4)]).paint(0, 1.5, S);
+    for (let c = 0; c < 256; c++) {
+      expect(metres(pixel(m, c, 10)[2]), `column ${c}`).toBeGreaterThan(0);
+      expect([7, 8], `column ${c}`).toContain(pixel(m, c, 10)[0]);
+    }
+  });
+
+  test('a piste and a cross-country track: the gap takes the piste (paint order)', () => {
+    // A 20 m piste along z = 40 (edge 50) and a 4 m track along z = 56 (edge 54); row 10 of a tile at z0 = −0.5 is at z = 52.
+    const m = new MaskPainter([ribbon(7, 'piste', [P(-100, 40), P(3000, 40)], 20), ribbon(8, 'nordic', [P(-100, 56), P(3000, 56)], 4)]).paint(0, -0.5, S);
+    for (let c = 0; c < 256; c++) {
+      expect(metres(pixel(m, c, 10)[2]), `column ${c}`).toBeGreaterThan(0);
+      expect(pixel(m, c, 10)[0], `column ${c}`).toBe(7);
+    }
+  });
+
+  test('the channels close independently: a road beside a piste is no gap', () => {
+    // A 20 m piste along z = 40 (edge 50) and a 6.5 m road along z = 55.25 (edge 52): 2 m apart. Each channel keeps the
+    // exact distance to its own shape.
+    const m = new MaskPainter([ribbon(7, 'piste', [P(-100, 40), P(3000, 40)], 20), ribbon(9, 'road_minor', [P(-100, 55.25), P(3000, 55.25)], 6.5)]).paint(0, 0, S);
+    for (let r = 0; r < 256; r++) {
+      const z = (r + 0.5) * S;
+      expect(pixel(m, 100, r)[2], `row ${r}`).toBe(sdfByte(10 - Math.abs(z - 40)));
+      expect(pixel(m, 100, r)[3], `row ${r}`).toBe(sdfByte(3.25 - Math.abs(z - 55.25)));
+    }
+  });
+});
+
+describe('thin car parks', () => {
+  const area = (id: number, kind: PaintShape['kind'], rings: Pt[][]): PaintShape => ({ id, kind, rings });
+  const metres = (b: number) => (b - SDF_ZERO) * SDF_UNIT;
+  const LEVELS = [20, 10, 5];
+
+  test('a car park 0.8 px wide is not painted at that level', () => {
+    for (const s of LEVELS) {
+      // A bar 0.8 px wide along z, crossing the tile.
+      const m = new MaskPainter([area(1, 'parking', [square(100 * s, -1000 * s, 100.8 * s, 1000 * s)])]).paint(0, 0, s);
+      for (let r = -1; r <= 256; r++) {
+        for (let c = 90; c <= 110; c++) {
+          expect(pixel(m, c, r)[1], `s ${s}, pixel (${c}, ${r})`).toBe(0);
+          expect(metres(pixel(m, c, r)[3]), `s ${s}, pixel (${c}, ${r})`).toBeLessThan(paintThresholdM('parking', s));
+        }
+      }
+    }
+  });
+
+  test('a car park 3 px wide keeps its exact distances, corners included', () => {
+    for (const s of LEVELS) {
+      // A 3 px x 40 px bar inside the tile: its four right-angled corners are kept.
+      const ring = square(50.3 * s, 60.1 * s, 53.3 * s, 100.1 * s);
+      const m = new MaskPainter([area(1, 'parking', [ring])]).paint(0, 0, s);
+      for (let r = -1; r <= 256; r++) {
+        for (let c = -1; c <= 256; c++) {
+          const d = polygonDistance(P((c + 0.5) * s, (r + 0.5) * s), ring, []);
+          expect(pixel(m, c, r)[3], `s ${s}, pixel (${c}, ${r})`).toBe(sdfByte(d));
+        }
+      }
+    }
+  });
+
+  test('a wide yard with a thin tail keeps the yard and loses the tail', () => {
+    // Level 1 (10 m pixels, rho 7.5 m): a yard [0, 100]² with a tail 8 m (0.8 px) wide along z ∈ [40, 48] out to x = 400,
+    // one polygon. The tail goes but for a stub of at most 2 rho; pixels farther than the saturation range (32 m) from
+    // the tail keep the yard's exact distance; the yard is drawn.
+    const s = 10, x0 = -200, z0 = -200;
+    const L = [P(0, 0), P(100, 0), P(100, 40), P(400, 40), P(400, 48), P(100, 48), P(100, 100), P(0, 100), P(0, 0)];
+    const yard = square(0, 0, 100, 100);
+    const m = new MaskPainter([area(1, 'parking', [L])]).paint(x0, z0, s);
+    const tailDistance = (x: number, z: number) => Math.hypot(Math.max(100 - x, 0, x - 400), Math.max(40 - z, 0, z - 48));
+    let far = 0;
+    for (let r = -1; r <= 256; r++) {
+      for (let c = -1; c <= 256; c++) {
+        const x = x0 + (c + 0.5) * s, z = z0 + (r + 0.5) * s;
+        const at = `pixel (${c}, ${r}) at (${x}, ${z})`;
+        if (tailDistance(x, z) > 32 + s) { expect(pixel(m, c, r)[3], at).toBe(sdfByte(polygonDistance(P(x, z), yard, []))); far++; }
+        if (x >= 100 + 2 * 7.5 + s / 2 && x <= 420 && z >= 0 && z <= 90) expect(metres(pixel(m, c, r)[3]), at).toBeLessThan(0);
+        if (x > 5 && x < 95 && z > 5 && z < 95) {
+          expect(metres(pixel(m, c, r)[3]), at).toBeGreaterThan(0);
+          expect(pixel(m, c, r)[1], at).toBe(PARKING);
+        }
+      }
+    }
+    expect(far).toBeGreaterThan(50000);
+  });
+
+  test('where a car park loses thin parts, a piece left under the minimum area goes too', () => {
+    // Level 2 (5 m pixels): a 20 m x 20 m yard (400 m²) with a tail 3 m wide; with a 500 m² minimum nothing is painted.
+    const L = [P(0, 0), P(20, 0), P(20, 8), P(200, 8), P(200, 11), P(20, 11), P(20, 20), P(0, 20), P(0, 0)];
+    const kept = new MaskPainter([area(1, 'parking', [L])]).paint(-50, -50, S);
+    const none = new MaskPainter([area(1, 'parking', [L])], 500).paint(-50, -50, S);
+    expect(pixel(kept, 12, 12)[1]).toBe(PARKING);   // (12.5, 12.5): in the yard
+    for (let r = -1; r <= 256; r++) for (let c = -1; c <= 256; c++) expect(pixel(none, c, r)[1], `pixel (${c}, ${r})`).toBe(0);
   });
 });

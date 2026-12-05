@@ -42,17 +42,22 @@ export interface DetailArea { name: DetailAreaName; l2: [number, number, number,
 //   c, r ∈ [−1, 256], at index (r+1)*MASK_SAMPLES + (c+1), is the square of side s = levelSpacing(level) centred at
 //   x = x0 + (c + 0.5)*s, z likewise (x0, z0 = the tile's north-west corner). Bytes [b0, b1, sdfSnow, sdfInfra];
 //   sdf = clamp(round(d / SDF_UNIT) + SDF_ZERO, 0, 255), d = signed distance in metres from the pixel centre to the edge of the
-//   union of snow paint (kinds piste, nordic) resp. infrastructure paint (INFRA_KINDS), positive inside. The
-//   infrastructure union is first closed per level (a disc of radius 0.75*s), so gaps between its shapes narrower than
-//   1.5 pixels of that level are inside (sdfInfra > 0 across them) and nothing else grows.
+//   union of snow paint (kinds piste, nordic) resp. infrastructure paint (INFRA_KINDS), positive inside. Per level, car
+//   parks first lose their parts narrower than 1.5 pixels (those farther than 0.75*s from every disc of radius 0.75*s
+//   that fits inside), and what is left of one loses its pieces under 500 m². Then each channel's union is closed as
+//   drawn: a gap between its shapes, each grown by −paintThresholdM(kind, s), narrower than 1.5 pixels of that level (a
+//   disc of radius 0.75*s) is filled; a pixel there stores the distance to the edge of the closed union plus its code
+//   kind's paintThresholdM, so the rule draws it. A shape alone keeps its exact distances; besides filled gaps, only
+//   pixels inside overlapping shapes and near their concave corners may be raised by the closing, never lowered.
 //   Each channel has its own code in b0, b1, assigned independently (snow never displaces an infrastructure code, nor the
 //   reverse): snowId = maskSnowId(b0, b1), an index into MapFeatures.paint (0 = none), is the snow entry on top at the
 //   pixel (pistes over nordic tracks, paint the rule draws at the pixel centre over paint that only reaches it, then the
 //   deepest inside); infraKind = maskInfraKind(b1), an index into INFRA_KINDS (0 = none), is the infrastructure kind on
 //   top likewise (railway, road_major, road_minor, parking, river, lake). Each code is set on pixels up to
-//   max(0.75*s, s*√2/2 − paintThresholdM(kind, s)) outside the edge of a shape of its kind, so every fragment the rule
-//   draws finds a code at its nearest pixel. The rule: snow is drawn where the bilinear sdfSnow exceeds
-//   paintThresholdM(paint[snowId].kind, s), coloured by paint[snowId]; infrastructure is drawn where the bilinear sdfInfra
+//   max(0.75*s, s*√2/2 − paintThresholdM(kind, s)) outside the edge of a shape of its kind, and in a filled gap up to
+//   1.5*s (the shapes beside it), so every fragment the rule draws finds a code at its nearest pixel. The rule: snow is
+//   drawn where the bilinear sdfSnow exceeds paintThresholdM(paint[snowId].kind, s), coloured by paint[snowId];
+//   infrastructure is drawn where the bilinear sdfInfra
 //   exceeds paintThresholdM(INFRA_KINDS[infraKind], s), coloured by that kind; snow lies over infrastructure. The code
 //   is read at the fragment's nearest pixel. At level 0 roads and railways sharing a 20 m pixel are not told apart (one
 //   kind per pixel). Where pistes of different difficulty meet, blend the colours of the 4 nearest snow ids.

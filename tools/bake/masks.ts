@@ -7,7 +7,10 @@
  *
  * Painted shapes: piste lines widthM wide, piste areas their outline; nordic tracks 4 m; road_major 9 m; road_minor
  * 6.5 m; railways 4 m; river lines 14 m; lakes, river polygons and parking their outline (lib/sdf.ts paints them).
- * The infrastructure union is closed per level: gaps between its shapes under 1.5 pixels fill (lib/sdf.ts closingRadiusM).
+ * At each level, parts of car parks narrower than 1.5 pixels are not painted (lib/sdf.ts openedArea), nor pieces of what
+ * remains under PARKING_PAINT_M2, before the closing.
+ * Each channel's union is closed per level as drawn: gaps between its shapes, as the app draws them, under 1.5 pixels
+ * fill (lib/sdf.ts closingRadiusM, drawnMarginM).
  * A tile gets a file iff any pixel, apron included, has a code in either channel; terrain/index.json's hasMask flags are rewritten
  * to match and stale mask files removed, so the bake runs again on a fresh pyramid. Writes tools/bake/reports/masks.json
  * and mask-classic.png (or, with GARMISCH_DATA_DIR=<dir>, into <dir> and <dir>/../reports).
@@ -24,8 +27,8 @@ import {
   maskSnowId, paintThresholdM, tileKey, tileSize, type Difficulty, type MapFeatures, type PaintKind, type TerrainIndex,
 } from '../../src/data/formats';
 import { DATA_DIR, TERRAIN_REPORTS_DIR } from './lib/dataDir';
-import { selectInfrastructure, type InfraElement } from './features/paint';
-import { extractChoice, linesOf, readExtract, ringsOf, type OsmElement, type OsmQueryName } from './lib/osm';
+import { PARKING_PAINT_M2, selectInfrastructure, type InfraElement } from './features/paint';
+import { extractChoice, linesOf, osmId, readExtract, ringsOf, type OsmElement, type OsmQueryName } from './lib/osm';
 import { pointAt2 } from './features/common';
 import { EASE_M, riverRibbons, taperedCapsule, type RiverPolygon } from './features/riverWidth';
 import { MaskPainter, PAINT_ORDER, closingRadiusM, idReachM, type PaintShape, type Pt } from './lib/sdf';
@@ -276,7 +279,7 @@ export function bakeMasks(): void {
   const infra = selectInfrastructure({ roads: elements('roads'), railways: elements('railways'), water: elements('water'),
     waterways: elements('waterways'), parking: elements('parking') }).painted;
   const shapes = paintShapes(features, infra);
-  const painter = new MaskPainter(shapes);
+  const painter = new MaskPainter(shapes, PARKING_PAINT_M2);
   const [snowEdges, infraEdges] = painter.edgeCounts;
   log(`${shapes.length} shapes; union edges: snow ${snowEdges}, infrastructure ${infraEdges} segments`);
 
@@ -288,7 +291,9 @@ export function bakeMasks(): void {
   const pairs = new Map<string, { a: string; b: string; px: number; sx: number; sz: number; won: Record<string, number> }>();
 
   type Channels = { snow: number; infrastructure: number };
-  const levels: { level: number; tiles: number; masks: number; bytes: number; speckleCleaned: Channels; lonePixels: Channels }[] = [];
+  const levels: { level: number; tiles: number; masks: number; bytes: number; speckleCleaned: Channels; lonePixels: Channels;
+    thinParking: { dropped: string[]; cut: string[] } }[] = [];
+  const osmOf = (id: number) => osmId(infra[id - features.paint.length].element);
   const shaOut: Record<string, string> = {};
   for (let level = 0; level < MASK_LEVELS; level++) {
     const s = levelSpacing(level);
@@ -353,8 +358,10 @@ export function bakeMasks(): void {
         entry[5] = 0;
       }
     }
-    levels.push({ level, tiles: entries.length, masks, bytes, speckleCleaned: cleaned, lonePixels: lone });
-    log(`level ${level}: ${masks} of ${entries.length} tiles have a mask, ${bytes} bytes; speckle pixels cleaned ${JSON.stringify(cleaned)}, lone pixels left ${JSON.stringify(lone)}`);
+    const thin = painter.thinParking(s);
+    const thinParking = { dropped: thin.dropped.map(osmOf), cut: thin.cut.map(osmOf) };
+    levels.push({ level, tiles: entries.length, masks, bytes, speckleCleaned: cleaned, lonePixels: lone, thinParking });
+    log(`level ${level}: ${masks} of ${entries.length} tiles have a mask, ${bytes} bytes; speckle pixels cleaned ${JSON.stringify(cleaned)}, lone pixels left ${JSON.stringify(lone)}; car parks thinner than 1.5 px dropped ${thinParking.dropped.length}, cut ${thinParking.cut.length}`);
   }
   for (const entry of index.tiles) if (entry[0] >= MASK_LEVELS) entry[5] = 0;
   // Mask files of an earlier bake that this one did not write (stale, or beside a tile no longer in the index).
@@ -388,8 +395,8 @@ export function bakeMasks(): void {
     // How far outside a shape of each kind pixels carry its id, and where the app paints it (formats.ts), per level.
     idReachM: Object.fromEntries(PAINT_ORDER.map((k) => [k, [0, 1, 2].map((l) => r2(idReachM(k, levelSpacing(l))))])),
     paintThresholdM: Object.fromEntries(PAINT_ORDER.map((k) => [k, [0, 1, 2].map((l) => r2(paintThresholdM(k, levelSpacing(l))))])),
-    // The infrastructure union is closed per level with a disc of this radius: gaps under twice it fill (lib/sdf.ts).
-    infraClosingRadiusM: [0, 1, 2].map((l) => r2(closingRadiusM(levelSpacing(l)))),
+    // Both channels' unions are closed per level, as drawn, with a disc of this radius: gaps under twice it fill (lib/sdf.ts).
+    closingRadiusM: [0, 1, 2].map((l) => r2(closingRadiusM(levelSpacing(l)))),
     // Snow: the paint table's entries (mask snowId); infrastructure: the elements painted, by kind (mask infraKind).
     paint: { entries: features.paint.length, byKind: kinds, infrastructureElements: infraKinds, infraKindCodes: INFRA_KINDS },
     unionEdgeSegments: { snow: snowEdges, infrastructure: infraEdges },
