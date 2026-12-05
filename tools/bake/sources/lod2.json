@@ -1,0 +1,815 @@
+{
+  "metalink": "https://geodaten.bayern.de/odd/a/lod2/citygml/meta/metalink/09180.meta4",
+  "published": "2026-12-03T13:49:07Z",
+  "countyFiles": 311,
+  "selection": "tiles overlapping the map box grown by 1 km",
+  "tileKm": 2,
+  "count": 134,
+  "bytes": 471951816,
+  "files": [
+    {
+      "name": "644_5258.gml",
+      "size": 1085,
+      "sha256": "a44eb8ee83eabc093f39c44e3110f830a0cb584a4e2cbf0655b46b341c18898e",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/644_5258.gml"
+    },
+    {
+      "name": "644_5260.gml",
+      "size": 66342,
+      "sha256": "7447a5ab0145764083c02bac0028c346f83109a6e1653f208d7259255f8134fc",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/644_5260.gml"
+    },
+    {
+      "name": "644_5262.gml",
+      "size": 11130,
+      "sha256": "e6e647376e718b244e58930f96aa17dc050c923caa259740d4efb5ba71b93251",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/644_5262.gml"
+    },
+    {
+      "name": "644_5264.gml",
+      "size": 1085,
+      "sha256": "310e538b879547a0aadc1815ab6c88ede5f003a9d5d1f4ea4b5cf576cfd226a2",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/644_5264.gml"
+    },
+    {
+      "name": "644_5266.gml",
+      "size": 1085,
+      "sha256": "4947e2300b2cee98f862abfdc99a3b19a24ea468033d558a9fa9be95cb273c15",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/644_5266.gml"
+    },
+    {
+      "name": "644_5268.gml",
+      "size": 165015,
+      "sha256": "6998ae0c6797107d41805eb2f28b00b98987d2f93d6535b04f4cb3bf1519b63f",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/644_5268.gml"
+    },
+    {
+      "name": "644_5270.gml",
+      "size": 103706,
+      "sha256": "3e62147603453e3a3a03ba9774102ec205b7fe2aa72710b953c0de8d982cd83d",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/644_5270.gml"
+    },
+    {
+      "name": "644_5272.gml",
+      "size": 25772,
+      "sha256": "edbb4769237a6568cc432f2784fe71589ca11a09a8bce9f1e799f6f17090e256",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/644_5272.gml"
+    },
+    {
+      "name": "646_5256.gml",
+      "size": 1085,
+      "sha256": "19129916ff33d82de7cb9eb9a2d1470ff664b6ed7db7f7a7cd04a63c87e06f34",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/646_5256.gml"
+    },
+    {
+      "name": "646_5258.gml",
+      "size": 70284,
+      "sha256": "ac6552033e087f8fdce8e1cb978c9a7fdd295fab2c0a86dfd2a5e38a14c761ad",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/646_5258.gml"
+    },
+    {
+      "name": "646_5260.gml",
+      "size": 949280,
+      "sha256": "77b42d1a2757273d06b98c323f5e698ae5e79c91943430c82fd90f95993a3688",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/646_5260.gml"
+    },
+    {
+      "name": "646_5262.gml",
+      "size": 21881,
+      "sha256": "13110e2ef50234442f61288ae32c510e0b7f7216ca61d0a65e1b378f4428d9f7",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/646_5262.gml"
+    },
+    {
+      "name": "646_5264.gml",
+      "size": 1085,
+      "sha256": "df2f77c608877de21a057935f045e2d5d1f0b68333515718b0c65e8702cb9953",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/646_5264.gml"
+    },
+    {
+      "name": "646_5266.gml",
+      "size": 12622,
+      "sha256": "4f348b2445b37700708ebe2383bae27a77f33343fd6cbe5d6c12b7567cf5a8ee",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/646_5266.gml"
+    },
+    {
+      "name": "646_5268.gml",
+      "size": 63632,
+      "sha256": "aa3f82fdb1159d216780e68de7858eaf2db7742ec9ecd3f9fde09e54b0665a12",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/646_5268.gml"
+    },
+    {
+      "name": "646_5270.gml",
+      "size": 1310616,
+      "sha256": "5b568f3d75ad026a8cf69fa6af5a50af78b74d691f25cec610373afa6ce53677",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/646_5270.gml"
+    },
+    {
+      "name": "646_5272.gml",
+      "size": 40613,
+      "sha256": "cd25c8e54db27d9d8fcb80be9431efd6ccf8447d8ba9915f782391a9d0b7a6a3",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/646_5272.gml"
+    },
+    {
+      "name": "648_5250.gml",
+      "size": 33770,
+      "sha256": "d9cc151901adf98de39a09a5dec0070bd0293327c025940431127d3bc78e736d",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/648_5250.gml"
+    },
+    {
+      "name": "648_5252.gml",
+      "size": 1064830,
+      "sha256": "2a0687526bb604f283be9d7d94d809715c91265b86469965a3a06684256f28dd",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/648_5252.gml"
+    },
+    {
+      "name": "648_5254.gml",
+      "size": 31901,
+      "sha256": "bfadfb5097561dfb5d90c3aeb3ab9cdb2714e11039cb4adc1fff9f1094910cb6",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/648_5254.gml"
+    },
+    {
+      "name": "648_5256.gml",
+      "size": 427718,
+      "sha256": "5b352d0f41e8007a122e269d4c7a838726fef99aeb18d2efccafef2ed46efea7",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/648_5256.gml"
+    },
+    {
+      "name": "648_5258.gml",
+      "size": 111779,
+      "sha256": "1b227372204d749bac8c3def0142a6d358cf20819749b299d91af81d7aba1b65",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/648_5258.gml"
+    },
+    {
+      "name": "648_5260.gml",
+      "size": 132490,
+      "sha256": "a8840d9fa48b41a0a4979f42c8a4125934032499f6a21bf6439ed8040386a539",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/648_5260.gml"
+    },
+    {
+      "name": "648_5262.gml",
+      "size": 66760,
+      "sha256": "9f494f57fe0efddbc9eccf0e5733380378bfa45c3e6a12f5508072e06c282e2b",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/648_5262.gml"
+    },
+    {
+      "name": "648_5264.gml",
+      "size": 32448,
+      "sha256": "7c8c050f0df5d38c813e7b8dab699111e62534db0dc0bde0e9190024ecc34098",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/648_5264.gml"
+    },
+    {
+      "name": "648_5266.gml",
+      "size": 38756,
+      "sha256": "f78996ea1d0ae9f7d8dad9ff2012fd9097a0bf14137c6b17ccf71fac852fcc93",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/648_5266.gml"
+    },
+    {
+      "name": "648_5268.gml",
+      "size": 46461,
+      "sha256": "0151306cb07cf2aabc46bb4aa092ec3f263babf2e30ea12fb05e6c5cc808e7cf",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/648_5268.gml"
+    },
+    {
+      "name": "648_5270.gml",
+      "size": 146541,
+      "sha256": "03049c68b7f836f6142aac11e366cbdfbd9dca084271bcb76fcaf9ea15666a76",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/648_5270.gml"
+    },
+    {
+      "name": "648_5272.gml",
+      "size": 93220,
+      "sha256": "5fcbd5913ce6d29ca5b9cb91ca3f8c15dd19b2fb05c1777f9d0f22152aa2a140",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/648_5272.gml"
+    },
+    {
+      "name": "650_5250.gml",
+      "size": 12616,
+      "sha256": "5635b93abb712262e2abc773b175d7bb67900c1f7327aa1b9ee790a06b5c2449",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/650_5250.gml"
+    },
+    {
+      "name": "650_5252.gml",
+      "size": 158156,
+      "sha256": "bae840f78259ada9e47bc54904121347edfde522aeac28a59c0a210180483fe2",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/650_5252.gml"
+    },
+    {
+      "name": "650_5254.gml",
+      "size": 1085,
+      "sha256": "c0eee17abc2827a5e899c8eccfdc0d0adf8d1a26568f594214f4073d826a3986",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/650_5254.gml"
+    },
+    {
+      "name": "650_5256.gml",
+      "size": 653344,
+      "sha256": "8cc4256b494c4129bbe95ef37af61e59a7218d087c07594c4cdb586a4a217ffc",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/650_5256.gml"
+    },
+    {
+      "name": "650_5258.gml",
+      "size": 4079636,
+      "sha256": "3456fc7464a1453983d2c418ac1bc2e1e4507f62a738bd261a38e9a8b00771cc",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/650_5258.gml"
+    },
+    {
+      "name": "650_5260.gml",
+      "size": 1512245,
+      "sha256": "f75c87d078eddb7e2149cd9f6393738806f71cdab33b85a0dd4051bacbb850ff",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/650_5260.gml"
+    },
+    {
+      "name": "650_5262.gml",
+      "size": 18155,
+      "sha256": "41020556337adf86cf8dce2584b324dc3eadac79d49cb92605c37ab96cf45c0c",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/650_5262.gml"
+    },
+    {
+      "name": "650_5264.gml",
+      "size": 64877,
+      "sha256": "40155e81b5f716392abc01d6cb74d5a818da6e24c5c16898c3dece26c9d7527e",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/650_5264.gml"
+    },
+    {
+      "name": "650_5266.gml",
+      "size": 23325,
+      "sha256": "453ebcc8eac200fc6bae9935d726646e1248c2b07ef436e7ac318677d8704e1c",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/650_5266.gml"
+    },
+    {
+      "name": "650_5268.gml",
+      "size": 23334,
+      "sha256": "a83aa9ee4f767de1523f7ff16813370aeccb352398f85f54c4dc9a48df46de3d",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/650_5268.gml"
+    },
+    {
+      "name": "650_5270.gml",
+      "size": 522305,
+      "sha256": "994d1a9338610150f73976a6064993ab3bbd1ef3fba1623e905e736098f0034d",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/650_5270.gml"
+    },
+    {
+      "name": "650_5272.gml",
+      "size": 186600,
+      "sha256": "efb0f33ea379dafe3cddaf8daa7b1fb9bbb8208499f1eb6c0abfd6f4e804fc68",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/650_5272.gml"
+    },
+    {
+      "name": "652_5250.gml",
+      "size": 1085,
+      "sha256": "c7b1590fa40d85a583d3c0f693a07b4d8f0c6bdbb8c73f64075d1d6afb571264",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/652_5250.gml"
+    },
+    {
+      "name": "652_5252.gml",
+      "size": 87701,
+      "sha256": "cbca02861fd52b9c7e50d6f2d062df935a5271fe058a8f5d2c91bd3b9e4e5605",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/652_5252.gml"
+    },
+    {
+      "name": "652_5254.gml",
+      "size": 83201,
+      "sha256": "58e9aadfce567973ccc5de48941fee938a337351bea52b54c97c38afa7b4da7b",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/652_5254.gml"
+    },
+    {
+      "name": "652_5256.gml",
+      "size": 76569,
+      "sha256": "8ba525fd907532ac483569708274b21c33764749611d1e280d708179f834cef1",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/652_5256.gml"
+    },
+    {
+      "name": "652_5258.gml",
+      "size": 16898341,
+      "sha256": "ee1b4e4757b5233df412ce242cdd33c885fa78e48a49f7d99ddea15157c561dd",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/652_5258.gml"
+    },
+    {
+      "name": "652_5260.gml",
+      "size": 13396093,
+      "sha256": "5aff7067e88be3bd1d6f2030571051d9ed3f3b2ea440098119eb24583e145a43",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/652_5260.gml"
+    },
+    {
+      "name": "652_5262.gml",
+      "size": 83462,
+      "sha256": "f7d82651bc204b8572252de43638f8c419178aa21d89b74fef73e7efb849d21b",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/652_5262.gml"
+    },
+    {
+      "name": "652_5264.gml",
+      "size": 1085,
+      "sha256": "2103d88302356cf3aa57351af79bd57e1d133c12c5868e20392a8f0bb118f22e",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/652_5264.gml"
+    },
+    {
+      "name": "652_5266.gml",
+      "size": 1085,
+      "sha256": "2885fcdde7fed5ce3c1c3f05e46266518b3968220aa8a7b10e7d8d28d172f7e4",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/652_5266.gml"
+    },
+    {
+      "name": "652_5268.gml",
+      "size": 21965,
+      "sha256": "83894e0230a5d768abbc7807e03f040388ad3abeffa5d29482eb0a2939695429",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/652_5268.gml"
+    },
+    {
+      "name": "652_5270.gml",
+      "size": 3180085,
+      "sha256": "900bc12edd41d1b111bbe09281a68b163951c83e3da6d9392e2cf10d04edf590",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/652_5270.gml"
+    },
+    {
+      "name": "652_5272.gml",
+      "size": 491254,
+      "sha256": "fa7083f99e43a2b415ca7d000f12c87b2771b35c8472967e9be23e3ccea3a038",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/652_5272.gml"
+    },
+    {
+      "name": "654_5250.gml",
+      "size": 1085,
+      "sha256": "9bc1c458fde70349e0c468a5d1142865c428478ea6b76d50212ba90e5aabb3d8",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/654_5250.gml"
+    },
+    {
+      "name": "654_5252.gml",
+      "size": 1085,
+      "sha256": "4f2091f7cf7329194eb23cccadd5471d37da4ab540d6d2ef01aad22725b94d9f",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/654_5252.gml"
+    },
+    {
+      "name": "654_5254.gml",
+      "size": 62000,
+      "sha256": "f9498eb06be4bff1ab607c5bdac7dac6be9fc8b97ead77682ae43602ab43ce8e",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/654_5254.gml"
+    },
+    {
+      "name": "654_5256.gml",
+      "size": 558258,
+      "sha256": "f61e5e3fac86ce36176d297133ad9f2b8d83757516dd624fb735aea9bcab0dbf",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/654_5256.gml"
+    },
+    {
+      "name": "654_5258.gml",
+      "size": 9091826,
+      "sha256": "98b1f18e620f7d90e60d05e14cbd3cefa06a581d7229a61b7b8d4c5dac26daa6",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/654_5258.gml"
+    },
+    {
+      "name": "654_5260.gml",
+      "size": 22576810,
+      "sha256": "578fad06d3ae85c275b654421e73382266afb2242340d7f432a41e36aeebf1c9",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/654_5260.gml"
+    },
+    {
+      "name": "654_5262.gml",
+      "size": 1057975,
+      "sha256": "4f4912f4c132272ff5565d64f2a5736572a0966fc6f2d2757ff54fd39344a56d",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/654_5262.gml"
+    },
+    {
+      "name": "654_5264.gml",
+      "size": 32712,
+      "sha256": "54f918e1e5e62e2f06e050c4e251c06cfde99f00c96d789e982eece6b260242c",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/654_5264.gml"
+    },
+    {
+      "name": "654_5266.gml",
+      "size": 33958,
+      "sha256": "919ff5ae34096983f05bfc59923ba96052a4c786c4b19ef842aceb03d2b25ddf",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/654_5266.gml"
+    },
+    {
+      "name": "654_5268.gml",
+      "size": 1085,
+      "sha256": "771863d07d1784ffb41f7d21709eba94d096b022653081f2fd4829ce342a7255",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/654_5268.gml"
+    },
+    {
+      "name": "654_5270.gml",
+      "size": 319280,
+      "sha256": "5e3ec8886e475d15e373d7b84b32ea42c47f1bb622907968ed6f88749f0b8468",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/654_5270.gml"
+    },
+    {
+      "name": "654_5272.gml",
+      "size": 43984824,
+      "sha256": "af3451db5298ddf77a86283817b01613d080fb75fb2bfb01e0f2c46ffc61d31a",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/654_5272.gml"
+    },
+    {
+      "name": "656_5250.gml",
+      "size": 1085,
+      "sha256": "730ce3d0a25ef5c7c0c6f57e6c81867d9036038665a41d5f410d026714670ca2",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/656_5250.gml"
+    },
+    {
+      "name": "656_5252.gml",
+      "size": 57470,
+      "sha256": "7a40b71a2a1dde1a6942bfb99c41cf5a6537bdbe98c6f2d6be456dcaabfd2069",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/656_5252.gml"
+    },
+    {
+      "name": "656_5254.gml",
+      "size": 52872,
+      "sha256": "270582d198689ae58009bd93b9ec88a1314d4f2fdd701315b80ba55d72d46528",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/656_5254.gml"
+    },
+    {
+      "name": "656_5256.gml",
+      "size": 273064,
+      "sha256": "f694c603f2335e73d16a0e5f9d5f71fff29bc4dd75b9d7a208354988398e645e",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/656_5256.gml"
+    },
+    {
+      "name": "656_5258.gml",
+      "size": 1014792,
+      "sha256": "aff4df2806a77e5d1270505316fc98a7186faae3061c98b57a0345bbd7e054a4",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/656_5258.gml"
+    },
+    {
+      "name": "656_5260.gml",
+      "size": 52728159,
+      "sha256": "783956cd8ea6de216db594ceb6dfeb053099ef324632f2d07f251b2986735147",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/656_5260.gml"
+    },
+    {
+      "name": "656_5262.gml",
+      "size": 48279323,
+      "sha256": "01b54b88ba3e2c77e1a905c2dff99f627eabb0b81d51a2aa6ef177f32ffa473b",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/656_5262.gml"
+    },
+    {
+      "name": "656_5264.gml",
+      "size": 2910049,
+      "sha256": "09486fcf0a4c680f974e4673e577895450f2e3cfd41c3f542ec6200f114855d7",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/656_5264.gml"
+    },
+    {
+      "name": "656_5266.gml",
+      "size": 26368,
+      "sha256": "1831cc757606265225d618f08b654de759557336030d71fda4e17a0104fc0f63",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/656_5266.gml"
+    },
+    {
+      "name": "656_5268.gml",
+      "size": 34431,
+      "sha256": "d79f686e5ba9d62eae0d941dac7b4c07c4cde260b017470bdcaa8728c2d76ad7",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/656_5268.gml"
+    },
+    {
+      "name": "656_5270.gml",
+      "size": 5450161,
+      "sha256": "090c384a37b53e9565e7ac0452d00f998ccc886e827ea46509a9fb0cf362cdf5",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/656_5270.gml"
+    },
+    {
+      "name": "656_5272.gml",
+      "size": 10423562,
+      "sha256": "c671556d5577bd4d24e69392de2a5474ea83144293d7fe3bd621d5c89121222f",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/656_5272.gml"
+    },
+    {
+      "name": "658_5250.gml",
+      "size": 1085,
+      "sha256": "ae8435abd958c730404e3163dbc16bfd89b52a2d02bd4f24648b90c54f9b9938",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/658_5250.gml"
+    },
+    {
+      "name": "658_5252.gml",
+      "size": 156422,
+      "sha256": "8d751eafc8ac886e555a42cec6025e5ab473f8617588532f5b4049404c974648",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/658_5252.gml"
+    },
+    {
+      "name": "658_5254.gml",
+      "size": 62087,
+      "sha256": "600b86ed26da2973a2d527f3dbf6b69ea2e8fd391c5c5622e1f36a7e3a6efe46",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/658_5254.gml"
+    },
+    {
+      "name": "658_5256.gml",
+      "size": 281538,
+      "sha256": "6f6508251ac3f1688480c703bba30f006e21dd6ae2cf7562d64f2eb2816e4866",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/658_5256.gml"
+    },
+    {
+      "name": "658_5258.gml",
+      "size": 2825470,
+      "sha256": "ee4b0e9c11ac857c42c0c24ef0e0c249ff9e4904673acbc3cb0adc3445d49649",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/658_5258.gml"
+    },
+    {
+      "name": "658_5260.gml",
+      "size": 44797704,
+      "sha256": "bfff717067588f96ce9035f7a1071557405d0ae4a13a90cb6e95c30a070a691d",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/658_5260.gml"
+    },
+    {
+      "name": "658_5262.gml",
+      "size": 54893681,
+      "sha256": "edbffb4f94f4484f4dc4c85f9709eea07e423247a9e04c1f0b664638a903e64c",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/658_5262.gml"
+    },
+    {
+      "name": "658_5264.gml",
+      "size": 26303541,
+      "sha256": "723436f61dfa47881a9d2874357adfff33d7964d222c1272e486ed19ae45dcb0",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/658_5264.gml"
+    },
+    {
+      "name": "658_5266.gml",
+      "size": 23921702,
+      "sha256": "cafadfbc8ed90d508d438c6a6d9240627d750b3578bd551032952463b8a1dec4",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/658_5266.gml"
+    },
+    {
+      "name": "658_5268.gml",
+      "size": 4003800,
+      "sha256": "7bb8b9354de9e573a55deb5d10c7216676cf6cfd95c7c16de61b701ab3e7e4ee",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/658_5268.gml"
+    },
+    {
+      "name": "658_5270.gml",
+      "size": 575060,
+      "sha256": "717dbaab8d3dda62262ed1021e5f0d835b7692fbac3bfa07017e1eecd08c0f09",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/658_5270.gml"
+    },
+    {
+      "name": "658_5272.gml",
+      "size": 135424,
+      "sha256": "315a4ee2e7f0fce44a16a43b150bf1c4eda37ff6bbca5775b8e4c71109193439",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/658_5272.gml"
+    },
+    {
+      "name": "660_5250.gml",
+      "size": 1085,
+      "sha256": "d640c1b04ee9378e22ea5376cd345dd10de15d0948a819ac641a88de5d16b083",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/660_5250.gml"
+    },
+    {
+      "name": "660_5252.gml",
+      "size": 33597,
+      "sha256": "d8826222af67e22f4f8ade2e8781cc3882709127aab8b4fb7f897e08057e232a",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/660_5252.gml"
+    },
+    {
+      "name": "660_5254.gml",
+      "size": 56180,
+      "sha256": "238e293a860069af972cd3d66403f9faa5bdadfb03a0c3b34d262090ba11662f",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/660_5254.gml"
+    },
+    {
+      "name": "660_5256.gml",
+      "size": 36829,
+      "sha256": "3bce8244c7d7465c8f7148e58f2100c664cc6999f39f0eed419da391becbb476",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/660_5256.gml"
+    },
+    {
+      "name": "660_5258.gml",
+      "size": 1330212,
+      "sha256": "0f4ffb49bf459bf0d5178e56000674879b702f3beac16f4f99c4e60ee1793b29",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/660_5258.gml"
+    },
+    {
+      "name": "660_5260.gml",
+      "size": 7852417,
+      "sha256": "6584d77822a34a89eab332bc1e903c92da05f21615f4017da4d731570c7fd7d4",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/660_5260.gml"
+    },
+    {
+      "name": "660_5262.gml",
+      "size": 319589,
+      "sha256": "e9a4cf67a058d02cde86310a275f600ef9ac4331dd9bd83660eb6756fdad354e",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/660_5262.gml"
+    },
+    {
+      "name": "660_5264.gml",
+      "size": 100538,
+      "sha256": "b806ed8bd46eb8732fd5116cfe6eabba1f7329a393d7cd7a898fecf339b07dcb",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/660_5264.gml"
+    },
+    {
+      "name": "660_5266.gml",
+      "size": 383359,
+      "sha256": "56b40de9ea0f40d3469b50451729f99d4651605472cf132a93d617bbd2849b38",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/660_5266.gml"
+    },
+    {
+      "name": "660_5268.gml",
+      "size": 22940872,
+      "sha256": "2efea2996bfee373eb6c71195a303c270deab7df5402e29c5def83a9ba873600",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/660_5268.gml"
+    },
+    {
+      "name": "660_5270.gml",
+      "size": 7873438,
+      "sha256": "a0ef6134798102660d136f4a9e675cb110050795fd21a870e5a8d548be78ab27",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/660_5270.gml"
+    },
+    {
+      "name": "660_5272.gml",
+      "size": 197189,
+      "sha256": "1ce12bc743c76fc21bf8572e79c9f757a8a52c61eb235d6cb14fbd028fe0a9a6",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/660_5272.gml"
+    },
+    {
+      "name": "662_5252.gml",
+      "size": 1085,
+      "sha256": "9541bdca793a6e4d4bef044ef1a4dc746e584d4ee4fd7f3dad0f7f439a38323b",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/662_5252.gml"
+    },
+    {
+      "name": "662_5254.gml",
+      "size": 12741,
+      "sha256": "89dcec0af9c76f2df44e094948f2831640b5aa289cfe2c35e313f8962a679c21",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/662_5254.gml"
+    },
+    {
+      "name": "662_5256.gml",
+      "size": 1085,
+      "sha256": "e15b2388fe8a2869c04fa166649b8a06f11d379f41d8e4f48ea27cc2791c2a65",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/662_5256.gml"
+    },
+    {
+      "name": "662_5258.gml",
+      "size": 47323,
+      "sha256": "3f1f0e0be1766211aae45707e2456e7d65c600fb59bd9cd461b9e419d27f09bc",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/662_5258.gml"
+    },
+    {
+      "name": "662_5260.gml",
+      "size": 4505816,
+      "sha256": "6f2c7ba9455c51219b7c65bf15740e7eaf140917f43b9e08c273286f74ef1f3c",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/662_5260.gml"
+    },
+    {
+      "name": "662_5262.gml",
+      "size": 314494,
+      "sha256": "423b6ffc84805caafb6dba5a83f2c8ebf0231892d423654c1698b6869f28b518",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/662_5262.gml"
+    },
+    {
+      "name": "662_5264.gml",
+      "size": 203203,
+      "sha256": "46f7c0dbd1e3f5fb72d85db81244f072f3fd798d7b8eb7bf937e8c47146d7ee5",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/662_5264.gml"
+    },
+    {
+      "name": "662_5266.gml",
+      "size": 1085,
+      "sha256": "391dd62b697e1463ce4f146dcd7be9adcf044ee6dceb6d889dc391b40c110a8f",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/662_5266.gml"
+    },
+    {
+      "name": "662_5268.gml",
+      "size": 32043,
+      "sha256": "fb1df9cc01526e125409d0c1c17bcbe83c7cce242e48aad8044181c0d030bb11",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/662_5268.gml"
+    },
+    {
+      "name": "662_5270.gml",
+      "size": 37983,
+      "sha256": "db9eec57c54e41b44c4af5266058d54e0be4fed1ba5fad42bdf31341ec351d23",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/662_5270.gml"
+    },
+    {
+      "name": "662_5272.gml",
+      "size": 929995,
+      "sha256": "6f220e890ef33ea3705450d06af9f5f307a7515aafda9a001e4e3e48d5f47f44",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/662_5272.gml"
+    },
+    {
+      "name": "664_5254.gml",
+      "size": 1085,
+      "sha256": "869629f0bd4a9f07604d4d85f273ac795cbc4e037d33219784fbf9718eade398",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/664_5254.gml"
+    },
+    {
+      "name": "664_5256.gml",
+      "size": 23400,
+      "sha256": "f697817cbcd5f79ebdc5de0b2cbce7a60fb1ba00117c91e2a6b5a34aba7c13c4",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/664_5256.gml"
+    },
+    {
+      "name": "664_5258.gml",
+      "size": 1995779,
+      "sha256": "629422881c5319b9e0d675388daf95cb98f6cf1bb8e6ec0c301ef90aabd8a8c8",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/664_5258.gml"
+    },
+    {
+      "name": "664_5260.gml",
+      "size": 2215360,
+      "sha256": "6627f24276d6949c6331da1be9285a2e957a175249277908f7e3dc112e966de1",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/664_5260.gml"
+    },
+    {
+      "name": "664_5262.gml",
+      "size": 281043,
+      "sha256": "46ff4a3b30d575cb5723fb3c730965e77d0ab05de9e43e3dfeba5b094d0d3ecb",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/664_5262.gml"
+    },
+    {
+      "name": "664_5264.gml",
+      "size": 1085,
+      "sha256": "b305ebbe848d062916e8fb0b407b3a7ecb962b317a48e990e702c4dca81d8eb9",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/664_5264.gml"
+    },
+    {
+      "name": "664_5266.gml",
+      "size": 21930,
+      "sha256": "4fd022db7c7ebc89e6163e073595a3f30ddd1c0be8b043139b5468a9630b27e5",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/664_5266.gml"
+    },
+    {
+      "name": "664_5268.gml",
+      "size": 80945,
+      "sha256": "d1d90df28ab2bd191b246464d95970773189ded3bc913435b1159710e56798d3",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/664_5268.gml"
+    },
+    {
+      "name": "664_5270.gml",
+      "size": 12664,
+      "sha256": "084f6c47c09416a7efcbf703b75903a93c9f8ad036f600a949aea337ce22bee4",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/664_5270.gml"
+    },
+    {
+      "name": "664_5272.gml",
+      "size": 11967292,
+      "sha256": "1fc3cedab6ae84e6a465d058a203d3bfc887b7796fec096a5c3db48220f26a03",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/664_5272.gml"
+    },
+    {
+      "name": "666_5250.gml",
+      "size": 1085,
+      "sha256": "06bfcf015b526041347af4ac81c0fe4fa46162a53361cacd76af315e21052a3c",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/666_5250.gml"
+    },
+    {
+      "name": "666_5252.gml",
+      "size": 1085,
+      "sha256": "f648fe588005df4e04a5c549f414e02e513acd4b0aec1eeb5590d01107ef8c88",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/666_5252.gml"
+    },
+    {
+      "name": "666_5254.gml",
+      "size": 12752,
+      "sha256": "7aeb6a8b726034b5d2ef6bc8a42acb0ab4a479dc8ab9d29f11d40a2d4069318c",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/666_5254.gml"
+    },
+    {
+      "name": "666_5256.gml",
+      "size": 625383,
+      "sha256": "fb403827ec711c668a7869848cf9ca9decb88ec29cff164b7fea20980ecb543c",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/666_5256.gml"
+    },
+    {
+      "name": "666_5258.gml",
+      "size": 160422,
+      "sha256": "50569c71a8f9b2a422d0e9272b4b99d96d96dd8acef32b6392a7407adccc7cf5",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/666_5258.gml"
+    },
+    {
+      "name": "666_5260.gml",
+      "size": 1952076,
+      "sha256": "31f600665b6833eff9fc2b2a25ccf748d69674f0084211291f214a2b8991879a",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/666_5260.gml"
+    },
+    {
+      "name": "666_5262.gml",
+      "size": 1302957,
+      "sha256": "3bd37c963d168b276d88bf3752e3967e80eab7ef85d2c7c5a2294fb79aec5609",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/666_5262.gml"
+    },
+    {
+      "name": "666_5264.gml",
+      "size": 102950,
+      "sha256": "5289e6d9b1320a61735d962b2becfccf2d1573232fe9bef0d01c027978a64030",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/666_5264.gml"
+    },
+    {
+      "name": "666_5266.gml",
+      "size": 63390,
+      "sha256": "4389f6ad39c04991fdd1fad2f6fe67f5cac81a2af85d5e1daa38bd6a880e29b3",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/666_5266.gml"
+    },
+    {
+      "name": "666_5268.gml",
+      "size": 78542,
+      "sha256": "a45822c98610662d85d854cf409e7298e40a3a455685a697d7ba4b99dca8ccda",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/666_5268.gml"
+    },
+    {
+      "name": "666_5270.gml",
+      "size": 34200,
+      "sha256": "0bcd965aee319a75f15a302e56370a9f0cb9a7102723953980ae5826b46c9990",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/666_5270.gml"
+    },
+    {
+      "name": "666_5272.gml",
+      "size": 223889,
+      "sha256": "2ed39307b0ca2ab7c39fdc7de2274fe7e5b5e7ac222943c522040d6a4e4f2140",
+      "url": "https://download1.bayernwolke.de/a/lod2/citygml/666_5272.gml"
+    }
+  ]
+}

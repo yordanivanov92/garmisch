@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
-import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { download, downloadAll } from '../../tools/bake/lib/download';
 
 const DIR = resolve(import.meta.dirname, '../../.cache/test/download');
@@ -32,8 +32,13 @@ let requests = 0;
 let cutNext = 0;
 
 beforeAll(async () => {
-  server = createServer((_req, res) => {
+  server = createServer((req, res) => {
     requests++;
+    if (req.url === '/broken') {
+      res.writeHead(500, { 'Content-Type': 'text/html' });
+      res.end('<html><body><p>Some preamble.</p><p><strong>Error</strong>: runtime error: database missing</p></body></html>');
+      return;
+    }
     res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(SIZE) });
     if (cutNext > 0) {
       cutNext--;
@@ -105,7 +110,15 @@ test('validate can refuse a file', async () => {
 test('a cached file that fails its checks is fetched again', async () => {
   const dest = join(DIR, 'stale.bin');
   await download({ url: `${base}/stale.bin`, dest }, fast);
-  await expect(download({ url: `${base}/stale.bin`, dest, size: SIZE + 1 }, { attempts: 1 })).rejects.toThrow(/size/);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await expect(download({ url: `${base}/stale.bin`, dest, size: SIZE + 1 }, { attempts: 1 })).rejects.toThrow(/size/);
+    // One line says why the cached file was dropped.
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toMatch(/stale\.bin.*size 1048576, expected 1048577/);
+  } finally {
+    warn.mockRestore();
+  }
   expect(existsSync(dest)).toBe(false);
   expect(requests).toBe(2);
 });
@@ -115,4 +128,24 @@ test('downloadAll counts downloads and cache hits', async () => {
   await expect(downloadAll(specs.slice(0, 2))).resolves.toEqual({ downloaded: 2, cached: 0 });
   await expect(downloadAll(specs, 2)).resolves.toEqual({ downloaded: 3, cached: 2 });
   expect(requests).toBe(5);
+});
+
+test('an error status fails with what the server said', async () => {
+  const dest = join(DIR, 'broken.bin');
+  await expect(download({ url: `${base}/broken`, dest }, { attempts: 2, backoffMs: [10] }))
+    .rejects.toThrow(/500.*server said: .*Error : runtime error: database missing/);
+  expect(requests).toBe(2);
+  expect(existsSync(dest)).toBe(false);
+  expect(existsSync(`${dest}.part`)).toBe(false);
+});
+
+test('reports each failed attempt', async () => {
+  cutNext = 2;
+  const failures: [number, string][] = [];
+  const onFailedAttempt = (attempt: number, err: unknown): void => { failures.push([attempt, String(err)]); };
+  const dest = join(DIR, 'counted.bin');
+  await expect(download({ url: `${base}/counted.bin`, dest, size: SIZE, sha256: BODY_SHA }, { ...fast, onFailedAttempt }))
+    .resolves.toBe('downloaded');
+  expect(failures.map(([attempt]) => attempt)).toEqual([1, 2]);
+  expect(failures[0][1]).toMatch(/curl|size/);
 });

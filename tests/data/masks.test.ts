@@ -1,0 +1,543 @@
+// The baked ground-paint masks (npm run bake:masks): public/data/terrain/{0,1,2}/*.mask.zl and the hasMask flags of
+// terrain/index.json against the contract in src/data/formats.ts, features.json, the extract and
+// tools/bake/reports/masks.json (or GARMISCH_DATA_DIR's). While the extract is provisional, the parts that need a
+// category whose query has no answer yet (lakes, rivers, parking) are skipped, and switch on once the real freeze lands.
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { inflateSync } from 'node:zlib';
+import { describe, expect, test } from 'vitest';
+import {
+  INFRA_KINDS, MASK_LEVELS, MASK_SAMPLES, SDF_UNIT, SDF_ZERO, TILE_CELLS, levelSpacing, maskInfraKind, maskSnowId, paintThresholdM, tileKey,
+  type MapFeatures, type PaintKind, type TerrainIndex,
+} from '../../src/data/formats';
+import { selectInfrastructure, type InfraElement } from '../../tools/bake/features/paint';
+import { DATA_DIR, TERRAIN_REPORTS_DIR } from '../../tools/bake/lib/dataDir';
+import { extractChoice, linesOf, readExtract, ringsOf, type OsmElement, type OsmQueryName, type XZ } from '../../tools/bake/lib/osm';
+import { idReachM, polygonDistance, polylineDistance } from '../../tools/bake/lib/sdf';
+import { LOGIC, insideMap } from '../../tools/bake/lib/world';
+
+const HALF_W = (LOGIC.W * LOGIC.mPerPx) / 2;
+const HALF_H = (LOGIC.H * LOGIC.mPerPx) / 2;
+const MASK_BYTES = MASK_SAMPLES * MASK_SAMPLES * 4;   // 266 256
+const SNOW: PaintKind[] = ['piste', 'nordic'];
+const INFRA: PaintKind[] = INFRA_KINDS.slice(1);
+/** The sdf byte at the distance outside a shape of this kind up to which pixels carry its code. */
+const reachByte = (kind: PaintKind, s: number): number => SDF_ZERO + Math.round(-idReachM(kind, s) / SDF_UNIT);
+/** [snow, infrastructure]: above these sdf bytes some shape of the layer reaches the pixel, so it has a code. */
+const layerReach = (s: number): [number, number] => [Math.max(...SNOW.map((k) => reachByte(k, s))), Math.max(...INFRA.map((k) => reachByte(k, s)))];
+
+const need = (path: string, bake: string): string => {
+  if (!existsSync(path)) throw new Error(`${path} is missing: run npm run ${bake} first`);
+  return path;
+};
+const readJson = <T>(path: string, bake: string): T => JSON.parse(readFileSync(need(path, bake), 'utf8')) as T;
+const index = (): TerrainIndex => readJson<TerrainIndex>(join(DATA_DIR, 'terrain/index.json'), 'bake:pyramid');
+let featuresCache: MapFeatures | null = null;
+const features = (): MapFeatures => (featuresCache ??= readJson<MapFeatures>(join(DATA_DIR, 'features.json'), 'bake:features'));
+
+/** Category -> the queries it is made from (as in features.test.ts). */
+const SOURCES: Record<string, OsmQueryName[]> = { water: ['water'], waterways: ['waterways'], parking: ['parking'], roads: ['roads'],
+  railways: ['railways'] };
+const CHOICE = extractChoice();
+const pending = (...categories: string[]): boolean => categories.some((c) => SOURCES[c].some((q) => CHOICE.missing.includes(q)));
+const elements = (q: OsmQueryName): OsmElement[] => (CHOICE.missing.includes(q) ? [] : readExtract(q, CHOICE.dir).elements);
+let infraCache: InfraElement[] | null = null;
+/** The infrastructure the masks bake paints (features/paint.ts selectInfrastructure on the extract). */
+const infrastructure = (): InfraElement[] => (infraCache ??= selectInfrastructure({ roads: elements('roads'), railways: elements('railways'),
+  water: elements('water'), waterways: elements('waterways'), parking: elements('parking') }).painted);
+const code = (kind: PaintKind): number => INFRA_KINDS.indexOf(kind);
+
+// ------------------------------------------------------------------------------------------------ reading masks
+
+const maskPath = (level: number, tx: number, tz: number): string => join(DATA_DIR, 'terrain', String(level), `${tileKey(tx, tz)}.mask.zl`);
+const maskCache = new Map<string, Uint8Array | null>();
+/** The inflated mask of a tile, or null when it has none. */
+function mask(level: number, tx: number, tz: number): Uint8Array | null {
+  const key = `${level}/${tx}_${tz}`;
+  if (!maskCache.has(key)) {
+    const path = maskPath(level, tx, tz);
+    maskCache.set(key, existsSync(path) ? new Uint8Array(inflateSync(readFileSync(path))) : null);
+  }
+  return maskCache.get(key)!;
+}
+const offset = (c: number, r: number): number => 4 * ((r + 1) * MASK_SAMPLES + c + 1);
+/** [snowId, infraKind] at byte offset k. */
+const codes = (m: Uint8Array, k: number): [number, number] => [maskSnowId(m[k], m[k + 1]), maskInfraKind(m[k + 1])];
+type Pixel = [number, number, number, number];
+
+/** One level's masks as a map-wide pixel grid: pixel (i, j) is centred at (−HALF_W + (i + 0.5)s, −HALF_H + (j + 0.5)s). */
+class Level {
+  readonly s: number;
+  readonly cols: number;
+  readonly rows: number;
+  constructor(readonly level: number) {
+    this.s = levelSpacing(level);
+    this.cols = (2 * HALF_W) / this.s;
+    this.rows = (2 * HALF_H) / this.s;
+  }
+
+  /** [snowId, infraKind, sdfSnow, sdfInfra] of the pixel; zeros where the tile has no mask. */
+  pixel(i: number, j: number, ti = Math.floor(i / TILE_CELLS), tj = Math.floor(j / TILE_CELLS)): Pixel {
+    const m = mask(this.level, ti, tj);
+    if (!m) return [0, 0, 0, 0];
+    const k = offset(i - ti * TILE_CELLS, j - tj * TILE_CELLS);
+    return [...codes(m, k), m[k + 2], m[k + 3]];
+  }
+
+  /** The pixel containing (x, z). */
+  at(x: number, z: number): Pixel {
+    return this.pixel(Math.floor((x + HALF_W) / this.s), Math.floor((z + HALF_H) / this.s));
+  }
+
+  /** Bilinear signed distance in metres (channel 2 snow, 3 infrastructure), read from one tile with its aprons. */
+  sdf(x: number, z: number, channel: 2 | 3): number {
+    const u = (x + HALF_W) / this.s - 0.5;
+    const v = (z + HALF_H) / this.s - 0.5;
+    const i = Math.floor(u);
+    const j = Math.floor(v);
+    const ti = Math.min(this.cols / TILE_CELLS - 1, Math.max(0, Math.floor(i / TILE_CELLS)));
+    const tj = Math.min(this.rows / TILE_CELLS - 1, Math.max(0, Math.floor(j / TILE_CELLS)));
+    const fu = u - i;
+    const fv = v - j;
+    const g = (a: number, b: number) => (this.pixel(a, b, ti, tj)[channel] - SDF_ZERO) * SDF_UNIT;
+    const top = g(i, j) + fu * (g(i + 1, j) - g(i, j));
+    const bottom = g(i, j + 1) + fu * (g(i + 1, j + 1) - g(i, j + 1));
+    return top + fv * (bottom - top);
+  }
+}
+const levels = [0, 1, 2].map((l) => new Level(l));
+const L2 = levels[2];
+
+/** Points every `step` metres along a line (its first point included), on the map only. */
+function along(line: XZ[], step: number): XZ[] {
+  const out: XZ[] = [];
+  let next = 0;
+  let done = 0;
+  for (let k = 0; k + 1 < line.length; k++) {
+    const a = line[k];
+    const b = line[k + 1];
+    const len = Math.hypot(b.x - a.x, b.z - a.z);
+    for (; len > 0 && next <= done + len; next += step) {
+      const t = (next - done) / len;
+      out.push({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t });
+    }
+    done += len;
+  }
+  return out.filter((p) => insideMap(p.x, p.z));
+}
+const plan = (line: number[]): XZ[] => {
+  const out: XZ[] = [];
+  for (let i = 0; i < line.length; i += 3) out.push({ x: line[i], z: line[i + 2] });
+  return out;
+};
+const ringOf = (flat: number[]): XZ[] => {
+  const out: XZ[] = [];
+  for (let i = 0; i < flat.length; i += 2) out.push({ x: flat[i], z: flat[i + 1] });
+  return out;
+};
+const ringArea = (r: XZ[]): number => Math.abs(r.slice(1).reduce((s, p, i) => s + r[i].x * p.z - p.x * r[i].z, 0)) / 2;
+function insideRings(p: XZ, rings: XZ[][]): boolean {
+  let inside = false;
+  for (const r of rings) {
+    for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+      if ((r[i].z > p.z) !== (r[j].z > p.z) && p.x < ((r[j].x - r[i].x) * (p.z - r[i].z)) / (r[j].z - r[i].z) + r[i].x) inside = !inside;
+    }
+  }
+  return inside;
+}
+/** Pixels of level 2 whose centre lies inside the rings, with their pixel indices. */
+function pixelsInside(rings: XZ[][]): [number, number][] {
+  const xs = rings.flat().map((p) => p.x);
+  const zs = rings.flat().map((p) => p.z);
+  const s = L2.s;
+  const out: [number, number][] = [];
+  for (let j = Math.floor((Math.min(...zs) + HALF_H) / s); j <= Math.floor((Math.max(...zs) + HALF_H) / s); j++) {
+    for (let i = Math.floor((Math.min(...xs) + HALF_W) / s); i <= Math.floor((Math.max(...xs) + HALF_W) / s); i++) {
+      const c = { x: -HALF_W + (i + 0.5) * s, z: -HALF_H + (j + 0.5) * s };
+      if (i >= 0 && j >= 0 && i < L2.cols && j < L2.rows && insideRings(c, rings)) out.push([i, j]);
+    }
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------------------------------------ the tests
+
+describe('ground-paint masks', () => {
+  test('mask files match the index', () => {
+    const idx = index();
+    let masks = 0;
+    for (const [level, tx, tz, , , hasMask] of idx.tiles) {
+      const path = maskPath(level, tx, tz);
+      if (level >= MASK_LEVELS) {
+        expect(hasMask, `${level}/${tx}_${tz}`).toBe(0);
+        continue;
+      }
+      expect(existsSync(path), `${level}/${tx}_${tz}.mask.zl vs hasMask ${hasMask}`).toBe(hasMask === 1);
+      if (hasMask) {
+        masks++;
+        expect(inflateSync(readFileSync(path)).length).toBe(MASK_BYTES);
+      }
+    }
+    expect(masks).toBeGreaterThan(0);
+    for (let level = 0; level < 4; level++) {
+      const listed = new Set(idx.tiles.filter((t) => t[0] === level && t[5] === 1).map((t) => `${tileKey(t[1], t[2])}.mask.zl`));
+      for (const f of readdirSync(join(DATA_DIR, 'terrain', String(level)))) {
+        if (f.endsWith('.mask.zl')) expect(listed.has(f), `${level}/${f} is not flagged in the index`).toBe(true);
+      }
+    }
+  });
+
+  test('codes are valid', () => {
+    const paint = features().paint;
+    // The paint table holds snow entries only (and entry 0); infrastructure is stored by kind.
+    expect(paint[0]).toEqual({ kind: 'none', ref: null });
+    for (const p of paint.slice(1)) expect(SNOW, `${p.kind} ${p.ref}`).toContain(p.kind);
+    expect(paint.length).toBeLessThanOrEqual(4096);
+    for (const [level, tx, tz, , , hasMask] of index().tiles) {
+      if (!hasMask) continue;
+      const m = mask(level, tx, tz)!;
+      const s = levelSpacing(level);
+      const [snowReach, infraReach] = layerReach(s);
+      let any = 0;
+      for (let k = 0; k < m.length; k += 4) {
+        const [id, kind] = codes(m, k);
+        const snow = m[k + 2];
+        const infra = m[k + 3];
+        const where = `${level}/${tx}_${tz} pixel ${k / 4}`;
+        if (!(id < paint.length)) expect.fail(`${where}: snowId ${id}`);
+        if (!(kind < INFRA_KINDS.length)) expect.fail(`${where}: infraKind ${kind}`);
+        // A pixel inside paint, or as near it as codes reach, always has its channel's code; a code lies within its reach.
+        if (id === 0 && snow > snowReach) expect.fail(`${where}: no snowId at sdf ${snow}`);
+        if (kind === 0 && infra > infraReach) expect.fail(`${where}: no infraKind at sdf ${infra}`);
+        if (id !== 0 && snow < reachByte(paint[id].kind, s)) expect.fail(`${where}: snowId ${id} (${paint[id].kind}) at sdf ${snow}`);
+        if (kind !== 0 && infra < reachByte(INFRA_KINDS[kind], s)) expect.fail(`${where}: ${INFRA_KINDS[kind]} at sdf ${infra}`);
+        if (id !== 0 || kind !== 0) any++;
+      }
+      expect(any, `${level}/${tx}_${tz} has a mask without codes`).toBeGreaterThan(0);
+    }
+  });
+
+  test('mask aprons equal neighbours', () => {
+    for (const lv of levels) {
+      const [snowReach, infraReach] = layerReach(lv.s);
+      const tilesX = lv.cols / TILE_CELLS;
+      const tilesZ = lv.rows / TILE_CELLS;
+      for (let tz = 0; tz < tilesZ; tz++) {
+        for (let tx = 0; tx < tilesX; tx++) {
+          const own = mask(lv.level, tx, tz);
+          if (!own) continue;
+          for (let dz = -1; dz <= 1; dz++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              const nx = tx + dx;
+              const nz = tz + dz;
+              if ((dx === 0 && dz === 0) || nx < 0 || nz < 0 || nx >= tilesX || nz >= tilesZ) continue;
+              const other = mask(lv.level, nx, nz);
+              // Global pixel indices both tiles hold (cores and aprons).
+              const i0 = Math.max(tx, nx) * TILE_CELLS - 1;
+              const i1 = Math.min(tx, nx) * TILE_CELLS + TILE_CELLS;
+              const j0 = Math.max(tz, nz) * TILE_CELLS - 1;
+              const j1 = Math.min(tz, nz) * TILE_CELLS + TILE_CELLS;
+              for (let j = j0; j <= j1; j++) {
+                for (let i = i0; i <= i1; i++) {
+                  const a = offset(i - tx * TILE_CELLS, j - tz * TILE_CELLS);
+                  const where = `level ${lv.level} tile ${tx}_${tz} pixel (${i - tx * TILE_CELLS}, ${j - tz * TILE_CELLS}) vs ${nx}_${nz}`;
+                  if (other) {
+                    const b = offset(i - nx * TILE_CELLS, j - nz * TILE_CELLS);
+                    if (own[a] !== other[b] || own[a + 1] !== other[b + 1] || own[a + 2] !== other[b + 2] || own[a + 3] !== other[b + 3]) {
+                      expect.fail(`${where}: ${[...own.subarray(a, a + 4)]} != ${[...other.subarray(b, b + 4)]}`);
+                    }
+                  } else if (own[a] !== 0 || own[a + 1] !== 0 || own[a + 2] > snowReach || own[a + 3] > infraReach) {
+                    // The neighbour has no mask, so none of its pixels carries an id: paint does not reach them.
+                    expect.fail(`${where} (no mask): ${[...own.subarray(a, a + 4)]}`);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  test('every piste is painted', () => {
+    const f = features();
+    const s = L2.s;
+    const segOfId = new Map(f.segments.map((sg, i) => [sg.paintId, i]));
+    const covers = (i: number, p: XZ): boolean => {
+      const sg = f.segments[i];
+      const d = sg.area ? polygonDistance(p, ringOf(sg.outline!), []) : sg.widthM / 2 - polylineDistance(p, plan(sg.line));
+      return d > -0.75 * s;
+    };
+    const failures: string[] = [];
+    f.segments.forEach((sg, i) => {
+      // Lines: their centreline. (An area's line is a path along its outline, so areas are judged by area below.)
+      const points = sg.area ? [] : along(plan(sg.line), 2.5);
+      let good = 0;
+      for (const p of points) {
+        const [id] = L2.at(p.x, p.z);
+        const other = segOfId.get(id);
+        const ok = L2.sdf(p.x, p.z, 2) > 0 && other !== undefined && (f.segments[other].pisteId === sg.pisteId || covers(other, p));
+        if (ok) good++;
+      }
+      if (points.length > 0 && good < 0.97 * points.length) failures.push(`${sg.pisteId} seg ${i} (${sg.osmId}): ${good}/${points.length}`);
+      if (sg.area) {
+        const outline = ringOf(sg.outline!);
+        const area = ringArea(outline);
+        // Painted: pixels whose id is this segment, plus pixels inside the outline that another overlapping piste won.
+        // Areas under 2 000 m² (a few dozen level-2 pixels) only need some pixel painted with their id.
+        let painted = 0;
+        const counted = new Set<string>();
+        const xs = outline.map((p) => p.x);
+        const zs = outline.map((p) => p.z);
+        for (let j = Math.floor((Math.min(...zs) - 10 + HALF_H) / s); j <= Math.floor((Math.max(...zs) + 10 + HALF_H) / s); j++) {
+          for (let k = Math.floor((Math.min(...xs) - 10 + HALF_W) / s); k <= Math.floor((Math.max(...xs) + 10 + HALF_W) / s); k++) {
+            const [id, , snow] = L2.pixel(k, j);
+            if (snow < SDF_ZERO || id === 0) continue;
+            if (id === sg.paintId) { painted++; counted.add(`${k},${j}`); }
+          }
+        }
+        if (area < 2000) {
+          if (painted === 0) failures.push(`${sg.pisteId} area ${sg.osmId} (${area.toFixed(0)} m²): no pixel has its id`);
+          return;
+        }
+        for (const [k, j] of pixelsInside([outline])) {
+          const [id, , snow] = L2.pixel(k, j);
+          if (counted.has(`${k},${j}`) || snow < SDF_ZERO) continue;
+          if (segOfId.has(id)) painted++;
+        }
+        const ratio = (painted * s * s) / area;
+        if (Math.abs(ratio - 1) > 0.1) failures.push(`${sg.pisteId} area ${sg.osmId}: painted ${(painted * s * s).toFixed(0)} m² of ${area.toFixed(0)} m²`);
+      }
+    });
+    expect(failures).toEqual([]);
+  });
+
+  test('tracks, roads and railways are painted (and piste lines at levels 0 and 1)', () => {
+    // At every level with masks, with the app's drawing rule, centreline points every half pixel:
+    // - drawn: bilinear sdf above paintThresholdM(kind, pixel) at ≥ 95 %, every kind and level;
+    // - right kind at the nearest pixel (its channel's code) at ≥ 95 %; except roads and railways at level 0, where one
+    //   20 m pixel often holds a road and a railway (formats.ts: not told apart at level 0): there a point counts when
+    //   the pixel has any infrastructure kind (≥ 95 %), and the own kind must still hold ≥ 85 %, so a collapse of the
+    //   kind order fails.
+    const f = features();
+    const lines: [PaintKind, XZ[], 2 | 3, number[]][] = [];
+    for (const t of f.nordic) lines.push(['nordic', plan(t.line), 2, [0, 1, 2]]);
+    for (const { kind, element, polygon } of infrastructure()) {
+      if (polygon || (kind !== 'road_major' && kind !== 'road_minor' && kind !== 'railway')) continue;
+      for (const line of linesOf(element)) lines.push([kind, line, 3, [0, 1, 2]]);
+    }
+    for (const sg of f.segments) if (!sg.area) lines.push(['piste', plan(sg.line), 2, [0, 1]]);   // level 2: 'every piste is painted'
+    const tally = new Map<string, { all: number; drawn: number; kind: number; anyPaint: number }>();
+    for (const [kind, line, channel, lvls] of lines) {
+      for (const level of lvls) {
+        const lv = levels[level];
+        const threshold = paintThresholdM(kind, lv.s);
+        const key = `${kind} L${level}`;
+        const t = tally.get(key) ?? { all: 0, drawn: 0, kind: 0, anyPaint: 0 };
+        for (const p of along(line, lv.s / 2)) {
+          t.all++;
+          if (lv.sdf(p.x, p.z, channel) > threshold) t.drawn++;
+          const [id, infraKind] = lv.at(p.x, p.z);
+          const got = channel === 2 ? f.paint[id].kind : INFRA_KINDS[infraKind];
+          if (got === kind) t.kind++;
+          if (got !== 'none') t.anyPaint++;
+        }
+        tally.set(key, t);
+      }
+    }
+    const pct = (n: number, all: number) => `${(100 * n / all).toFixed(1)} %`;
+    const shares = [...tally].map(([k, t]) => `${k}: drawn ${pct(t.drawn, t.all)}, kind ${pct(t.kind, t.all)}, any ${pct(t.anyPaint, t.all)} of ${t.all}`).join('; ');
+    expect(tally.size).toBe(14);
+    const low: string[] = [];
+    for (const [k, t] of tally) {
+      expect(t.all, k).toBeGreaterThan(500);
+      if (t.drawn < 0.95 * t.all) low.push(`${k} drawn`);
+      const infraL0 = k.endsWith(' L0') && !k.startsWith('nordic') && !k.startsWith('piste');
+      if (infraL0) {
+        if (t.anyPaint < 0.95 * t.all) low.push(`${k} any infrastructure kind`);
+        if (t.kind < 0.85 * t.all) low.push(`${k} own kind (85 %)`);
+      } else if (t.kind < 0.95 * t.all) low.push(`${k} kind`);
+    }
+    expect(low, shares).toEqual([]);
+  });
+
+  test('every fragment the drawing rule paints finds a code at its nearest pixel', () => {
+    // Per level, 4 x 4 points per core pixel of every mask: where the bilinear distance of a channel exceeds the
+    // threshold of any kind of that channel present among the 4 pixels the bilinear reads (none present: the most
+    // negative of the channel), the rule may paint there, and the nearest pixel (the one containing the point) must
+    // have a code of that channel.
+    const paint = features().paint;
+    const summary: string[] = [];
+    const short: string[] = [];
+    for (const lv of levels) {
+      const s = lv.s;
+      const kindsOf = [SNOW, INFRA];
+      const threshold = (kind: PaintKind) => paintThresholdM(kind, s);
+      const minThreshold = kindsOf.map((ks) => Math.min(...ks.map(threshold)));
+      const tally = [{ painted: 0, coded: 0 }, { painted: 0, coded: 0 }];
+      for (const [level, tx, tz, , , hasMask] of index().tiles) {
+        if (level !== lv.level || !hasMask) continue;
+        const m = mask(level, tx, tz)!;
+        const sd = (c: number, r: number, ch: number) => (m[offset(c, r) + 2 + ch] - SDF_ZERO) * SDF_UNIT;
+        const kindAt = (c: number, r: number, ch: number): PaintKind => {
+          const [id, kind] = codes(m, offset(c, r));
+          return ch === 0 ? paint[id].kind : INFRA_KINDS[kind];
+        };
+        for (let r = 0; r < TILE_CELLS; r++) {
+          for (let c = 0; c < TILE_CELLS; c++) {
+            for (let ch = 0; ch < 2; ch++) {
+              // No point near this pixel can be painted if none of the 3 x 3 pixels around it reaches the lowest threshold.
+              let hi = -Infinity;
+              for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) hi = Math.max(hi, sd(c + dc, r + dr, ch));
+              if (hi <= minThreshold[ch]) continue;
+              const nearCoded = codes(m, offset(c, r))[ch] !== 0;
+              for (let a = 0; a < 4; a++) {
+                for (let b = 0; b < 4; b++) {
+                  // The point at (c + (a + 0.5)/4, r + (b + 0.5)/4) in pixel units from the tile corner.
+                  const u = c + (a + 0.5) / 4 - 0.5;
+                  const v = r + (b + 0.5) / 4 - 0.5;
+                  const i = Math.floor(u), j = Math.floor(v);
+                  const fu = u - i, fv = v - j;
+                  const val = (sd(i, j, ch) * (1 - fu) + sd(i + 1, j, ch) * fu) * (1 - fv) + (sd(i, j + 1, ch) * (1 - fu) + sd(i + 1, j + 1, ch) * fu) * fv;
+                  const present = [kindAt(i, j, ch), kindAt(i + 1, j, ch), kindAt(i, j + 1, ch), kindAt(i + 1, j + 1, ch)].filter((k) => k !== 'none');
+                  const t = present.length ? Math.min(...present.map(threshold)) : minThreshold[ch];
+                  if (!(val > t)) continue;
+                  tally[ch].painted++;
+                  if (nearCoded) tally[ch].coded++;
+                  else if (short.length < 20) short.push(`level ${level} ${tx}_${tz} (${c}, ${r}) ${ch ? 'infrastructure' : 'snow'} sdf ${val.toFixed(2)} > ${t}`);
+                }
+              }
+            }
+          }
+        }
+      }
+      tally.forEach((t, ch) => {
+        summary.push(`L${lv.level} ${ch ? 'infrastructure' : 'snow'}: ${t.coded}/${t.painted} = ${(100 * t.coded / t.painted).toFixed(4)} %`);
+        expect(t.painted).toBeGreaterThan(10_000);
+      });
+    }
+    expect(short, summary.join('; ')).toEqual([]);
+  });
+
+  test.skipIf(pending('water', 'waterways'))('rivers are painted', () => {
+    let good = 0;
+    let all = 0;
+    for (const { kind, element, polygon } of infrastructure()) {
+      if (kind !== 'river' || polygon) continue;
+      for (const q of along(linesOf(element).flat(), 2.5)) {
+        all++;
+        if (L2.sdf(q.x, q.z, 3) > 0 && L2.at(q.x, q.z)[1] === code('river')) good++;
+      }
+    }
+    expect(all).toBeGreaterThan(1000);
+    expect(good / all).toBeGreaterThanOrEqual(0.95);
+  });
+
+  test.skipIf(pending('parking'))('parking is painted', () => {
+    let painted = 0;
+    let area = 0;
+    for (const { kind, element } of infrastructure()) {
+      if (kind !== 'parking') continue;
+      const { outer, inner } = ringsOf(element);
+      area += outer.reduce((s, r) => s + ringArea(r), 0) - inner.reduce((s, r) => s + ringArea(r), 0);
+      for (const [i, j] of pixelsInside([...outer, ...inner])) {
+        const [, kindCode, , infra] = L2.pixel(i, j);
+        if (infra >= SDF_ZERO && kindCode !== 0) painted++;
+      }
+    }
+    expect(Math.abs((painted * L2.s * L2.s) / area - 1)).toBeLessThanOrEqual(0.1);
+  });
+
+  test.skipIf(pending('water'))('Eibsee is ice', () => {
+    const eibsee = elements('water').filter((e) => e.tags.name === 'Eibsee' && ringsOf(e).outer.length > 0);
+    expect(eibsee.length).toBe(1);
+    expect(infrastructure().find((p) => p.element === eibsee[0])?.kind).toBe('lake');
+    const { outer, inner } = ringsOf(eibsee[0]);
+    const area = outer.reduce((s, r) => s + ringArea(r), 0) - inner.reduce((s, r) => s + ringArea(r), 0);
+    // Painted: pixels inside infrastructure paint whose kind is lake (a track across the ice keeps its own channel).
+    let painted = 0;
+    const xs = outer.flat().map((p) => p.x);
+    const zs = outer.flat().map((p) => p.z);
+    for (let j = Math.floor((Math.min(...zs) - 10 + HALF_H) / L2.s); j <= Math.floor((Math.max(...zs) + 10 + HALF_H) / L2.s); j++) {
+      for (let i = Math.floor((Math.min(...xs) - 10 + HALF_W) / L2.s); i <= Math.floor((Math.max(...xs) + 10 + HALF_W) / L2.s); i++) {
+        const [, kind, , infra] = L2.pixel(i, j);
+        if (infra >= SDF_ZERO && kind === code('lake')) painted++;
+      }
+    }
+    expect(Math.abs((painted * L2.s * L2.s) / area - 1), `painted ${painted * 25} m² of ${area.toFixed(0)} m²`).toBeLessThanOrEqual(0.05);
+  });
+
+  test('coarse levels keep wide features', () => {
+    const failures: string[] = [];
+    for (const lv of [levels[0], levels[1]]) {
+      for (let j = 0; j < lv.rows; j++) {
+        for (let i = 0; i < lv.cols; i++) {
+          const x = -HALF_W + (i + 0.5) * lv.s;
+          const z = -HALF_H + (j + 0.5) * lv.s;
+          const px = lv.pixel(i, j);
+          for (const channel of [2, 3] as const) {
+            if (px[channel] > SDF_ZERO) continue;
+            const fine = L2.sdf(x, z, channel);
+            if (fine > 2 * lv.s) failures.push(`level ${lv.level} (${x}, ${z}) channel ${channel}: level 2 says ${fine.toFixed(2)} m, here ${px[channel]}`);
+          }
+        }
+      }
+    }
+    expect(failures.slice(0, 20)).toEqual([]);
+  });
+
+  test('no single-pixel codes inside paint', () => {
+    // Speckle, per channel: a pixel inside the channel's paint whose code none of its eight neighbours shares. None at
+    // levels 1 and 2. At level 0 a 20 m pixel can hold several ways of one kind (a station's tracks), so there only the
+    // look counts: no pixel's look (difficulty for pistes, else the kind) differs from all its neighbours'.
+    const paint = features().paint;
+    const segOf = new Map(features().segments.map((sg) => [sg.paintId, sg]));
+    const look = (ch: number, v: number): string => (ch === 1 ? INFRA_KINDS[v] : segOf.has(v) ? `piste ${segOf.get(v)!.difficulty}` : paint[v].kind);
+    const lone: string[] = [];
+    const odd: string[] = [];
+    const counts = [0, 0];
+    for (const [level, tx, tz, , , hasMask] of index().tiles) {
+      if (!hasMask || level >= MASK_LEVELS) continue;
+      const m = mask(level, tx, tz)!;
+      for (let r = 0; r < TILE_CELLS; r++) {
+        for (let c = 0; c < TILE_CELLS; c++) {
+          for (let ch = 0; ch < 2; ch++) {
+            const k = offset(c, r);
+            const v = codes(m, k)[ch];
+            if (v === 0 || m[k + 2 + ch] < SDF_ZERO) continue;
+            const around: number[] = [];
+            for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) if (dr || dc) around.push(codes(m, offset(c + dc, r + dr))[ch]);
+            if (around.includes(v)) continue;
+            counts[ch]++;
+            const what = `${level}/${tx}_${tz} (${c}, ${r}) ${ch ? 'infrastructure' : 'snow'} ${v} ${look(ch, v)}`;
+            if (level > 0) lone.push(what);
+            if (!around.some((n) => n !== 0 && look(ch, n) === look(ch, v))) odd.push(what);
+          }
+        }
+      }
+    }
+    expect(lone.slice(0, 20), `${lone.length} lone pixels`).toEqual([]);
+    expect(odd.slice(0, 20), `${odd.length} pixels of a look no neighbour shares`).toEqual([]);
+  });
+
+  test('size', () => {
+    let bytes = 0;
+    for (const [level, tx, tz, , , hasMask] of index().tiles) if (hasMask) bytes += statSync(maskPath(level, tx, tz)).size;
+    expect(bytes).toBeLessThanOrEqual(20_000_000);
+  });
+
+  test('the report lists what is pending and the sha-256 of every mask', () => {
+    const r = readJson<{ extract: string; pending: string[]; sha256: Record<string, string>; levels: { level: number; masks: number; bytes: number }[] }>(
+      join(TERRAIN_REPORTS_DIR, 'masks.json'), 'bake:masks');
+    expect(r.extract).toBe(CHOICE.kind);
+    expect(r.pending).toEqual(Object.keys(SOURCES).filter((c) => pending(c)).sort());
+    const files = index().tiles.filter((t) => t[5] === 1).map(([level, tx, tz]) => `terrain/${level}/${tileKey(tx, tz)}.mask.zl`);
+    expect(Object.keys(r.sha256).filter((k) => k.endsWith('.mask.zl')).sort()).toEqual([...files].sort());
+    for (const f of files) expect(createHash('sha256').update(readFileSync(join(DATA_DIR, f))).digest('hex'), f).toBe(r.sha256[f]);
+    for (const l of r.levels) {
+      expect(l.masks).toBe(files.filter((f) => f.startsWith(`terrain/${l.level}/`)).length);
+      expect(l.bytes).toBe(files.filter((f) => f.startsWith(`terrain/${l.level}/`)).reduce((s, f) => s + statSync(join(DATA_DIR, f)).size, 0));
+    }
+  });
+});

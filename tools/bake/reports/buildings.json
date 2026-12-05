@@ -1,0 +1,1940 @@
+{
+  "format": "garmisch-buildings-report-1",
+  "attribution": "3D buildings: Bayerische Vermessungsverwaltung – www.geodaten.bayern.de, LoD2 Bayern, licence CC BY 4.0. Simplified and placed on the terrain for this map.",
+  "sources": {
+    "lod2": "LoD2 Bayern CityGML 1.0, tiles of tools/bake/sources/lod2.json; urn:adv:crs:ETRS89_UTM32*DE_DHHN2016_NH read as EPSG:25832 with DHHN2016 heights",
+    "tiles": 134,
+    "bytes": 471951816
+  },
+  "buildings": {
+    "source": 29296,
+    "baked": 23955,
+    "dropped": {
+      "duplicate": 0,
+      "no_geometry": 0,
+      "outside_map": 4695,
+      "buried": 646,
+      "no_roof": 0,
+      "no_walls": 0
+    },
+    "withoutGroundPolygon": 0,
+    "withSeveralGroundPolygons": 0,
+    "flatRoofs": 5171,
+    "buriedByHeight": {
+      "under2m": 205,
+      "from2to4m": 422,
+      "over4m": 19
+    },
+    "buriedTallest": [
+      {
+        "gmlId": "DEBY_LOD2_105197368",
+        "heightM": 7.64,
+        "roofAboveTerrainM": 0.2
+      },
+      {
+        "gmlId": "DEBY_LOD2_3362767",
+        "heightM": 5.63,
+        "roofAboveTerrainM": 1.87
+      },
+      {
+        "gmlId": "DEBY_LOD2_3119361",
+        "heightM": 5.58,
+        "roofAboveTerrainM": 0.05
+      },
+      {
+        "gmlId": "DEBY_LOD2_3361815",
+        "heightM": 5.36,
+        "roofAboveTerrainM": 0
+      },
+      {
+        "gmlId": "DEBY_LOD2_2788950",
+        "heightM": 5.22,
+        "roofAboveTerrainM": 0.65
+      },
+      {
+        "gmlId": "DEBY_LOD2_50421677",
+        "heightM": 5.21,
+        "roofAboveTerrainM": 0.11
+      },
+      {
+        "gmlId": "DEBY_LOD2_3297522",
+        "heightM": 5.06,
+        "roofAboveTerrainM": 1.81
+      },
+      {
+        "gmlId": "DEBY_LOD2_108155295",
+        "heightM": 4.89,
+        "roofAboveTerrainM": -1.91
+      },
+      {
+        "gmlId": "DEBY_LOD2_21226753",
+        "heightM": 4.86,
+        "roofAboveTerrainM": 0.24
+      },
+      {
+        "gmlId": "DEBY_LOD2_3420403",
+        "heightM": 4.77,
+        "roofAboveTerrainM": 1.85
+      },
+      {
+        "gmlId": "DEBY_LOD2_3420384",
+        "heightM": 4.68,
+        "roofAboveTerrainM": 1.02
+      },
+      {
+        "gmlId": "DEBY_LOD2_3362603",
+        "heightM": 4.52,
+        "roofAboveTerrainM": 0.97
+      },
+      {
+        "gmlId": "DEBY_LOD2_107572894",
+        "heightM": 4.4,
+        "roofAboveTerrainM": 1.85
+      },
+      {
+        "gmlId": "DEBY_LOD2_107799524",
+        "heightM": 4.37,
+        "roofAboveTerrainM": 1.33
+      },
+      {
+        "gmlId": "DEBY_LOD2_14781878",
+        "heightM": 4.27,
+        "roofAboveTerrainM": 1.87
+      },
+      {
+        "gmlId": "DEBY_LOD2_3420404",
+        "heightM": 4.27,
+        "roofAboveTerrainM": 0.62
+      },
+      {
+        "gmlId": "DEBY_LOD2_21226751",
+        "heightM": 4.13,
+        "roofAboveTerrainM": 0.3
+      },
+      {
+        "gmlId": "DEBY_LOD2_3421231",
+        "heightM": 4.12,
+        "roofAboveTerrainM": 0.19
+      },
+      {
+        "gmlId": "DEBY_LOD2_107583372",
+        "heightM": 4,
+        "roofAboveTerrainM": 0.14
+      },
+      {
+        "gmlId": "DEBY_LOD2_3420288",
+        "heightM": 3.97,
+        "roofAboveTerrainM": 1.1
+      }
+    ],
+    "noRoofOrWalls": []
+  },
+  "osmBuildingCount": "pending",
+  "polygons": {
+    "source": 323725,
+    "drawnRoof": 57112,
+    "drawnWall": 191264,
+    "ground": 24601,
+    "small": 1615,
+    "facingDown": 47,
+    "degenerate": 0,
+    "duplicates": 1,
+    "wallsRaised": 8547,
+    "wallsOnRaisedGround": 111,
+    "raisedStretched": {
+      "over3m": 53,
+      "over10m": 7,
+      "buildings": 22,
+      "finsOver3m": 3,
+      "finsOver8m": 0
+    },
+    "wallsFacingIn": 63,
+    "wallsFacingOut": 182285,
+    "wallsUndecided": 9989,
+    "roofsFacingDown": 0,
+    "roofsVertical": 82,
+    "retyped": {
+      "wall": 146,
+      "roof": 57,
+      "ground": 0
+    },
+    "buildingsRetyped": 58
+  },
+  "groundContact": {
+    "note": "m; sourceGround: LoD2 ground height minus terrain at each footprint vertex, per building its extremes (positive: the source would float, negative: sunk); bottomGap: wall foot minus the lowest terrain along the footprint edges after the plinth, per building its largest value (positive would be a visible gap; bridges, capped and cliff-cut buildings counted apart); plinthDepth: terrain minus wall foot at wall vertices, per building its largest value (bridges have none)",
+    "sourceGroundMax": {
+      "n": 23955,
+      "min": -5.62,
+      "p01": -1.51,
+      "p10": -0.3,
+      "p50": -0.07,
+      "p90": 0.12,
+      "p99": 0.59,
+      "max": 10.14
+    },
+    "sourceGroundMin": {
+      "n": 23955,
+      "min": -64.94,
+      "p01": -3.93,
+      "p10": -1.5,
+      "p50": -0.41,
+      "p90": -0.14,
+      "p99": 0.01,
+      "max": 1.48
+    },
+    "bottomGap": {
+      "n": 23845,
+      "min": -2.09,
+      "p01": -1.01,
+      "p10": -1,
+      "p50": -1,
+      "p90": -1,
+      "p99": -1,
+      "max": -1
+    },
+    "bottomGapOver0m": 0,
+    "bottomGapOverMinus1m": 0,
+    "bottomGapOver0mCapped": 0,
+    "bottomGapOver0mCliffCut": 1,
+    "bottomGapOver0mBridges": 109,
+    "plinthDepth": {
+      "n": 23845,
+      "min": 1,
+      "p01": 1.03,
+      "p10": 1.11,
+      "p50": 1.33,
+      "p90": 2.34,
+      "p99": 4.83,
+      "max": 41.26
+    },
+    "worstFloatingSource": [
+      {
+        "gmlId": "DEBY_LOD2_107687518",
+        "chunk": "5_9",
+        "x": -2995,
+        "z": -1207,
+        "aboveTerrainM": 10.14
+      },
+      {
+        "gmlId": "DEBY_LOD2_107637061",
+        "chunk": "10_2",
+        "x": 2577,
+        "z": -9877,
+        "aboveTerrainM": 9.63
+      },
+      {
+        "gmlId": "DEBY_LOD2_107641646",
+        "chunk": "10_2",
+        "x": 3198,
+        "z": -9868,
+        "aboveTerrainM": 9.36
+      },
+      {
+        "gmlId": "DEBY_LOD2_107654026",
+        "chunk": "12_8",
+        "x": 6078,
+        "z": -1795,
+        "aboveTerrainM": 8.81
+      },
+      {
+        "gmlId": "DEBY_LOD2_107658384",
+        "chunk": "9_7",
+        "x": 1535,
+        "z": -2714,
+        "aboveTerrainM": 7.06
+      },
+      {
+        "gmlId": "DEBY_LOD2_107646012",
+        "chunk": "10_2",
+        "x": 3582,
+        "z": -10166,
+        "aboveTerrainM": 6.79
+      },
+      {
+        "gmlId": "DEBY_LOD2_107658437",
+        "chunk": "10_8",
+        "x": 3696,
+        "z": -1329,
+        "aboveTerrainM": 6.48
+      },
+      {
+        "gmlId": "DEBY_LOD2_108197989",
+        "chunk": "6_9",
+        "x": -1926,
+        "z": -781,
+        "aboveTerrainM": 6.18
+      },
+      {
+        "gmlId": "DEBY_LOD2_107652416",
+        "chunk": "10_2",
+        "x": 2929,
+        "z": -9822,
+        "aboveTerrainM": 6.17
+      },
+      {
+        "gmlId": "DEBY_LOD2_108461454",
+        "chunk": "11_3",
+        "x": 3920,
+        "z": -8720,
+        "aboveTerrainM": 5.99
+      },
+      {
+        "gmlId": "DEBY_LOD2_107657070",
+        "chunk": "7_9",
+        "x": -424,
+        "z": -705,
+        "aboveTerrainM": 5.92
+      },
+      {
+        "gmlId": "DEBY_LOD2_107630857",
+        "chunk": "10_9",
+        "x": 2969,
+        "z": -186,
+        "aboveTerrainM": 5.84
+      },
+      {
+        "gmlId": "DEBY_LOD2_107639087",
+        "chunk": "9_6",
+        "x": 2451,
+        "z": -4567,
+        "aboveTerrainM": 5.67
+      },
+      {
+        "gmlId": "DEBY_LOD2_107656344",
+        "chunk": "9_6",
+        "x": 2535,
+        "z": -4981,
+        "aboveTerrainM": 5.33
+      },
+      {
+        "gmlId": "DEBY_LOD2_108795913",
+        "chunk": "6_9",
+        "x": -1839,
+        "z": -706,
+        "aboveTerrainM": 5.27
+      },
+      {
+        "gmlId": "DEBY_LOD2_107656445",
+        "chunk": "9_6",
+        "x": 2163,
+        "z": -4451,
+        "aboveTerrainM": 5.12
+      },
+      {
+        "gmlId": "DEBY_LOD2_107648425",
+        "chunk": "7_9",
+        "x": -827,
+        "z": -1138,
+        "aboveTerrainM": 5.03
+      },
+      {
+        "gmlId": "DEBY_LOD2_107654022",
+        "chunk": "4_9",
+        "x": -4678,
+        "z": -858,
+        "aboveTerrainM": 4.86
+      },
+      {
+        "gmlId": "DEBY_LOD2_107658692",
+        "chunk": "10_5",
+        "x": 2582,
+        "z": -5203,
+        "aboveTerrainM": 4.85
+      },
+      {
+        "gmlId": "DEBY_LOD2_107638086",
+        "chunk": "9_6",
+        "x": 2107,
+        "z": -4442,
+        "aboveTerrainM": 4.79
+      }
+    ],
+    "worstSunkSource": [
+      {
+        "gmlId": "DEBY_LOD2_107404754",
+        "chunk": "2_14",
+        "x": -6479,
+        "z": 5915,
+        "belowTerrainM": 64.94
+      },
+      {
+        "gmlId": "DEBY_LOD2_2788943",
+        "chunk": "2_15",
+        "x": -6933,
+        "z": 6440,
+        "belowTerrainM": 39.69
+      },
+      {
+        "gmlId": "DEBY_LOD2_8302683",
+        "chunk": "10_9",
+        "x": 3489,
+        "z": -807,
+        "belowTerrainM": 24.12
+      },
+      {
+        "gmlId": "DEBY_LOD2_3608343",
+        "chunk": "14_8",
+        "x": 7785,
+        "z": -2247,
+        "belowTerrainM": 17.06
+      },
+      {
+        "gmlId": "DEBY_LOD2_2788956",
+        "chunk": "2_14",
+        "x": -6523,
+        "z": 5945,
+        "belowTerrainM": 16.66
+      },
+      {
+        "gmlId": "DEBY_LOD2_8302686",
+        "chunk": "10_9",
+        "x": 3368,
+        "z": -873,
+        "belowTerrainM": 15.1
+      },
+      {
+        "gmlId": "DEBY_LOD2_8504788",
+        "chunk": "6_12",
+        "x": -1598,
+        "z": 3781,
+        "belowTerrainM": 15.06
+      },
+      {
+        "gmlId": "DEBY_LOD2_3361848",
+        "chunk": "10_8",
+        "x": 3181,
+        "z": -1942,
+        "belowTerrainM": 14.76
+      },
+      {
+        "gmlId": "DEBY_LOD2_2788964",
+        "chunk": "2_14",
+        "x": -6511,
+        "z": 5924,
+        "belowTerrainM": 13.47
+      },
+      {
+        "gmlId": "DEBY_LOD2_3182433",
+        "chunk": "8_7",
+        "x": 565,
+        "z": -3061,
+        "belowTerrainM": 13.12
+      },
+      {
+        "gmlId": "DEBY_LOD2_3119153",
+        "chunk": "7_11",
+        "x": -428,
+        "z": 2297,
+        "belowTerrainM": 12.63
+      },
+      {
+        "gmlId": "DEBY_LOD2_2788961",
+        "chunk": "2_14",
+        "x": -6510,
+        "z": 5930,
+        "belowTerrainM": 12.53
+      },
+      {
+        "gmlId": "DEBY_LOD2_3361840",
+        "chunk": "10_8",
+        "x": 3526,
+        "z": -1532,
+        "belowTerrainM": 12.47
+      },
+      {
+        "gmlId": "DEBY_LOD2_3420090",
+        "chunk": "11_15",
+        "x": 4357,
+        "z": 6602,
+        "belowTerrainM": 12.26
+      },
+      {
+        "gmlId": "DEBY_LOD2_2832615",
+        "chunk": "2_0",
+        "x": -6412,
+        "z": -12114,
+        "belowTerrainM": 12.18
+      },
+      {
+        "gmlId": "DEBY_LOD2_3361308",
+        "chunk": "10_8",
+        "x": 3107,
+        "z": -1983,
+        "belowTerrainM": 12.14
+      },
+      {
+        "gmlId": "DEBY_LOD2_3361310",
+        "chunk": "10_8",
+        "x": 3160,
+        "z": -1954,
+        "belowTerrainM": 12.07
+      },
+      {
+        "gmlId": "DEBY_LOD2_3361307",
+        "chunk": "10_8",
+        "x": 3049,
+        "z": -2022,
+        "belowTerrainM": 12
+      },
+      {
+        "gmlId": "DEBY_LOD2_3361847",
+        "chunk": "10_8",
+        "x": 3136,
+        "z": -1961,
+        "belowTerrainM": 12
+      },
+      {
+        "gmlId": "DEBY_LOD2_3362524",
+        "chunk": "10_7",
+        "x": 2980,
+        "z": -2725,
+        "belowTerrainM": 11.4
+      }
+    ],
+    "worstBottomGap": [
+      {
+        "gmlId": "DEBY_LOD2_107404754",
+        "chunk": "2_14",
+        "x": -6479,
+        "z": 5915,
+        "gapM": 49.33
+      },
+      {
+        "gmlId": "DEBY_LOD2_107641646",
+        "chunk": "10_2",
+        "x": 3198,
+        "z": -9868,
+        "gapM": 10.95
+      },
+      {
+        "gmlId": "DEBY_LOD2_107687518",
+        "chunk": "5_9",
+        "x": -2995,
+        "z": -1207,
+        "gapM": 10.85
+      },
+      {
+        "gmlId": "DEBY_LOD2_107637061",
+        "chunk": "10_2",
+        "x": 2577,
+        "z": -9877,
+        "gapM": 9.9
+      },
+      {
+        "gmlId": "DEBY_LOD2_107656943",
+        "chunk": "12_8",
+        "x": 6198,
+        "z": -1541,
+        "gapM": 9.85
+      },
+      {
+        "gmlId": "DEBY_LOD2_107654026",
+        "chunk": "12_8",
+        "x": 6078,
+        "z": -1795,
+        "gapM": 9.43
+      },
+      {
+        "gmlId": "DEBY_LOD2_107646012",
+        "chunk": "10_2",
+        "x": 3582,
+        "z": -10166,
+        "gapM": 7.36
+      },
+      {
+        "gmlId": "DEBY_LOD2_107658384",
+        "chunk": "9_7",
+        "x": 1535,
+        "z": -2714,
+        "gapM": 7.07
+      },
+      {
+        "gmlId": "DEBY_LOD2_107658437",
+        "chunk": "10_8",
+        "x": 3696,
+        "z": -1329,
+        "gapM": 6.57
+      },
+      {
+        "gmlId": "DEBY_LOD2_107652416",
+        "chunk": "10_2",
+        "x": 2929,
+        "z": -9822,
+        "gapM": 6.47
+      },
+      {
+        "gmlId": "DEBY_LOD2_108197989",
+        "chunk": "6_9",
+        "x": -1926,
+        "z": -781,
+        "gapM": 6.19
+      },
+      {
+        "gmlId": "DEBY_LOD2_108461454",
+        "chunk": "11_3",
+        "x": 3920,
+        "z": -8720,
+        "gapM": 6.13
+      },
+      {
+        "gmlId": "DEBY_LOD2_107657070",
+        "chunk": "7_9",
+        "x": -424,
+        "z": -705,
+        "gapM": 5.96
+      },
+      {
+        "gmlId": "DEBY_LOD2_107639087",
+        "chunk": "9_6",
+        "x": 2451,
+        "z": -4567,
+        "gapM": 5.86
+      },
+      {
+        "gmlId": "DEBY_LOD2_107630857",
+        "chunk": "10_9",
+        "x": 2969,
+        "z": -186,
+        "gapM": 5.85
+      },
+      {
+        "gmlId": "DEBY_LOD2_107656344",
+        "chunk": "9_6",
+        "x": 2535,
+        "z": -4981,
+        "gapM": 5.58
+      },
+      {
+        "gmlId": "DEBY_LOD2_107652611",
+        "chunk": "7_8",
+        "x": -1107,
+        "z": -1753,
+        "gapM": 5.47
+      },
+      {
+        "gmlId": "DEBY_LOD2_107656445",
+        "chunk": "9_6",
+        "x": 2163,
+        "z": -4451,
+        "gapM": 5.42
+      },
+      {
+        "gmlId": "DEBY_LOD2_108795913",
+        "chunk": "6_9",
+        "x": -1839,
+        "z": -706,
+        "gapM": 5.37
+      },
+      {
+        "gmlId": "DEBY_LOD2_107654022",
+        "chunk": "4_9",
+        "x": -4678,
+        "z": -858,
+        "gapM": 5.19
+      }
+    ],
+    "deepestPlinth": [
+      {
+        "gmlId": "DEBY_LOD2_2788943",
+        "chunk": "2_15",
+        "x": -6933,
+        "z": 6440,
+        "depthM": 41.26
+      },
+      {
+        "gmlId": "DEBY_LOD2_8302683",
+        "chunk": "10_9",
+        "x": 3489,
+        "z": -807,
+        "depthM": 24.71
+      },
+      {
+        "gmlId": "DEBY_LOD2_3608343",
+        "chunk": "14_8",
+        "x": 7785,
+        "z": -2247,
+        "depthM": 17.72
+      },
+      {
+        "gmlId": "DEBY_LOD2_2788956",
+        "chunk": "2_14",
+        "x": -6523,
+        "z": 5945,
+        "depthM": 16.93
+      },
+      {
+        "gmlId": "DEBY_LOD2_8302686",
+        "chunk": "10_9",
+        "x": 3368,
+        "z": -873,
+        "depthM": 16.13
+      },
+      {
+        "gmlId": "DEBY_LOD2_8504788",
+        "chunk": "6_12",
+        "x": -1598,
+        "z": 3781,
+        "depthM": 15.76
+      },
+      {
+        "gmlId": "DEBY_LOD2_2832615",
+        "chunk": "2_0",
+        "x": -6412,
+        "z": -12114,
+        "depthM": 15.06
+      },
+      {
+        "gmlId": "DEBY_LOD2_3361848",
+        "chunk": "10_8",
+        "x": 3181,
+        "z": -1942,
+        "depthM": 15.03
+      },
+      {
+        "gmlId": "DEBY_LOD2_3361308",
+        "chunk": "10_8",
+        "x": 3107,
+        "z": -1983,
+        "depthM": 14.12
+      },
+      {
+        "gmlId": "DEBY_LOD2_3119153",
+        "chunk": "7_11",
+        "x": -428,
+        "z": 2297,
+        "depthM": 14.02
+      },
+      {
+        "gmlId": "DEBY_LOD2_3361840",
+        "chunk": "10_8",
+        "x": 3526,
+        "z": -1532,
+        "depthM": 13.86
+      },
+      {
+        "gmlId": "DEBY_LOD2_2788964",
+        "chunk": "2_14",
+        "x": -6511,
+        "z": 5924,
+        "depthM": 13.47
+      },
+      {
+        "gmlId": "DEBY_LOD2_3420090",
+        "chunk": "11_15",
+        "x": 4357,
+        "z": 6602,
+        "depthM": 13.46
+      },
+      {
+        "gmlId": "DEBY_LOD2_3361310",
+        "chunk": "10_8",
+        "x": 3160,
+        "z": -1954,
+        "depthM": 13.28
+      },
+      {
+        "gmlId": "DEBY_LOD2_3361307",
+        "chunk": "10_8",
+        "x": 3049,
+        "z": -2022,
+        "depthM": 13.18
+      },
+      {
+        "gmlId": "DEBY_LOD2_3182433",
+        "chunk": "8_7",
+        "x": 565,
+        "z": -3061,
+        "depthM": 13.17
+      },
+      {
+        "gmlId": "DEBY_LOD2_3361847",
+        "chunk": "10_8",
+        "x": 3136,
+        "z": -1961,
+        "depthM": 13.11
+      },
+      {
+        "gmlId": "DEBY_LOD2_3119195",
+        "chunk": "7_10",
+        "x": -729,
+        "z": 156,
+        "depthM": 12.59
+      },
+      {
+        "gmlId": "DEBY_LOD2_2788961",
+        "chunk": "2_14",
+        "x": -6510,
+        "z": 5930,
+        "depthM": 12.53
+      },
+      {
+        "gmlId": "DEBY_LOD2_107583434",
+        "chunk": "10_8",
+        "x": 3189,
+        "z": -1882,
+        "depthM": 12.27
+      }
+    ]
+  },
+  "cappedPlinths": {
+    "note": "the plinth stops PLINTH_MAX = 6 m under the building's lowest LoD2 wall vertex and a bottom face (part 0, facing down) closes the building there, at both LODs; capDepthM: how much deeper the uncapped plinth would have gone",
+    "plinthMaxM": 6,
+    "count": 0,
+    "buildings": []
+  },
+  "cliffEdgeExtrusions": {
+    "note": "excessM: the tallest wall visible above the terrain minus the building's own height (roof top − highest ground along the footprint edges). Over CLIFF_EXCESS_TRIGGER_M = 20 m the body is cut CLIFF_KEEP_BELOW_TOP_GROUND_M = 10 m under that highest ground and closed underneath there, at both LODs (only where every roof lies above the cut); over10m: every non-bridge building with more than 10 m, cut or not",
+    "triggerM": 20,
+    "keepBelowTopGroundM": 10,
+    "count": 1,
+    "cut": [
+      {
+        "gmlId": "DEBY_LOD2_107404754",
+        "chunk": "2_14",
+        "x": -6479,
+        "z": 5915,
+        "name": "Eibseeseilbahn- Bergstation",
+        "function": "31001_2000",
+        "excessM": 53.2,
+        "cutY": 2940.14
+      }
+    ],
+    "over10m": [
+      {
+        "gmlId": "DEBY_LOD2_107404754",
+        "chunk": "2_14",
+        "x": -6479,
+        "z": 5915,
+        "name": "Eibseeseilbahn- Bergstation",
+        "function": "31001_2000",
+        "excessM": 53.2,
+        "cut": true
+      },
+      {
+        "gmlId": "DEBY_LOD2_8302686",
+        "chunk": "10_9",
+        "x": 3368,
+        "z": -873,
+        "name": null,
+        "function": "31001_2000",
+        "excessM": 15.1,
+        "cut": false
+      },
+      {
+        "gmlId": "DEBY_LOD2_2788943",
+        "chunk": "2_15",
+        "x": -6933,
+        "z": 6440,
+        "name": "Zugspitzplatt Schneefernerhaus",
+        "function": "31001_3091",
+        "excessM": 12.6,
+        "cut": false
+      },
+      {
+        "gmlId": "DEBY_LOD2_2832615",
+        "chunk": "2_0",
+        "x": -6412,
+        "z": -12114,
+        "name": null,
+        "function": "31001_2000",
+        "excessM": 12.6,
+        "cut": false
+      },
+      {
+        "gmlId": "DEBY_LOD2_3182433",
+        "chunk": "8_7",
+        "x": 565,
+        "z": -3061,
+        "name": null,
+        "function": "31001_3000",
+        "excessM": 12.3,
+        "cut": false
+      },
+      {
+        "gmlId": "DEBY_LOD2_3361308",
+        "chunk": "10_8",
+        "x": 3107,
+        "z": -1983,
+        "name": null,
+        "function": "31001_1000",
+        "excessM": 11.7,
+        "cut": false
+      },
+      {
+        "gmlId": "DEBY_LOD2_3119195",
+        "chunk": "7_10",
+        "x": -729,
+        "z": 156,
+        "name": "Talstation Kreuzeckbahn",
+        "function": "31001_2000",
+        "excessM": 11.6,
+        "cut": false
+      },
+      {
+        "gmlId": "DEBY_LOD2_3361307",
+        "chunk": "10_8",
+        "x": 3049,
+        "z": -2022,
+        "name": null,
+        "function": "31001_1000",
+        "excessM": 11.3,
+        "cut": false
+      },
+      {
+        "gmlId": "DEBY_LOD2_2788964",
+        "chunk": "2_14",
+        "x": -6511,
+        "z": 5924,
+        "name": null,
+        "function": "31001_2000",
+        "excessM": 11.1,
+        "cut": false
+      },
+      {
+        "gmlId": "DEBY_LOD2_3420090",
+        "chunk": "11_15",
+        "x": 4357,
+        "z": 6602,
+        "name": null,
+        "function": "31001_2000",
+        "excessM": 11.1,
+        "cut": false
+      },
+      {
+        "gmlId": "DEBY_LOD2_8302685",
+        "chunk": "10_9",
+        "x": 3387,
+        "z": -856,
+        "name": null,
+        "function": "31001_2000",
+        "excessM": 10.4,
+        "cut": false
+      },
+      {
+        "gmlId": "DEBY_LOD2_107583452",
+        "chunk": "2_15",
+        "x": -6768,
+        "z": 6723,
+        "name": null,
+        "function": "31001_2000",
+        "excessM": 10.3,
+        "cut": false
+      },
+      {
+        "gmlId": "DEBY_LOD2_3362524",
+        "chunk": "10_7",
+        "x": 2980,
+        "z": -2725,
+        "name": null,
+        "function": "31001_1000",
+        "excessM": 10.3,
+        "cut": false
+      }
+    ]
+  },
+  "bridges": {
+    "note": "function 53001_1800: LoD2 geometry as modelled, no plinth, open underneath (far LOD from the lowest wall vertex); solidToFloor: modelled as a block 3 m or taller reaching within 1 m of the terrain at its middle",
+    "count": 109,
+    "ids": [
+      "DEBY_LOD2_107628105",
+      "DEBY_LOD2_107628345",
+      "DEBY_LOD2_107628512",
+      "DEBY_LOD2_107629366",
+      "DEBY_LOD2_107629766",
+      "DEBY_LOD2_107629791",
+      "DEBY_LOD2_107630098",
+      "DEBY_LOD2_107630857",
+      "DEBY_LOD2_107630901",
+      "DEBY_LOD2_107631220",
+      "DEBY_LOD2_107631523",
+      "DEBY_LOD2_107632682",
+      "DEBY_LOD2_107632708",
+      "DEBY_LOD2_107634306",
+      "DEBY_LOD2_107634321",
+      "DEBY_LOD2_107634974",
+      "DEBY_LOD2_107635125",
+      "DEBY_LOD2_107635417",
+      "DEBY_LOD2_107635687",
+      "DEBY_LOD2_107635977",
+      "DEBY_LOD2_107636099",
+      "DEBY_LOD2_107637061",
+      "DEBY_LOD2_107637189",
+      "DEBY_LOD2_107637366",
+      "DEBY_LOD2_107637443",
+      "DEBY_LOD2_107638086",
+      "DEBY_LOD2_107638335",
+      "DEBY_LOD2_107638788",
+      "DEBY_LOD2_107639087",
+      "DEBY_LOD2_107639092",
+      "DEBY_LOD2_107639181",
+      "DEBY_LOD2_107639216",
+      "DEBY_LOD2_107641646",
+      "DEBY_LOD2_107641839",
+      "DEBY_LOD2_107641852",
+      "DEBY_LOD2_107642077",
+      "DEBY_LOD2_107643257",
+      "DEBY_LOD2_107643278",
+      "DEBY_LOD2_107643890",
+      "DEBY_LOD2_107644192",
+      "DEBY_LOD2_107644388",
+      "DEBY_LOD2_107644398",
+      "DEBY_LOD2_107644417",
+      "DEBY_LOD2_107644959",
+      "DEBY_LOD2_107645766",
+      "DEBY_LOD2_107646012",
+      "DEBY_LOD2_107646758",
+      "DEBY_LOD2_107646947",
+      "DEBY_LOD2_107648425",
+      "DEBY_LOD2_107649122",
+      "DEBY_LOD2_107651278",
+      "DEBY_LOD2_107651970",
+      "DEBY_LOD2_107652289",
+      "DEBY_LOD2_107652416",
+      "DEBY_LOD2_107652534",
+      "DEBY_LOD2_107652611",
+      "DEBY_LOD2_107653039",
+      "DEBY_LOD2_107654020",
+      "DEBY_LOD2_107654021",
+      "DEBY_LOD2_107654022",
+      "DEBY_LOD2_107654026",
+      "DEBY_LOD2_107654027",
+      "DEBY_LOD2_107654031",
+      "DEBY_LOD2_107656262",
+      "DEBY_LOD2_107656302",
+      "DEBY_LOD2_107656344",
+      "DEBY_LOD2_107656445",
+      "DEBY_LOD2_107656543",
+      "DEBY_LOD2_107656694",
+      "DEBY_LOD2_107656850",
+      "DEBY_LOD2_107656943",
+      "DEBY_LOD2_107656948",
+      "DEBY_LOD2_107656999",
+      "DEBY_LOD2_107657070",
+      "DEBY_LOD2_107657113",
+      "DEBY_LOD2_107657989",
+      "DEBY_LOD2_107658137",
+      "DEBY_LOD2_107658384",
+      "DEBY_LOD2_107658405",
+      "DEBY_LOD2_107658437",
+      "DEBY_LOD2_107658513",
+      "DEBY_LOD2_107658671",
+      "DEBY_LOD2_107658678",
+      "DEBY_LOD2_107658692",
+      "DEBY_LOD2_107658972",
+      "DEBY_LOD2_107659161",
+      "DEBY_LOD2_107660028",
+      "DEBY_LOD2_107660725",
+      "DEBY_LOD2_107662738",
+      "DEBY_LOD2_107670477",
+      "DEBY_LOD2_107676919",
+      "DEBY_LOD2_107677746",
+      "DEBY_LOD2_107683624",
+      "DEBY_LOD2_107684036",
+      "DEBY_LOD2_107684644",
+      "DEBY_LOD2_107684853",
+      "DEBY_LOD2_107684854",
+      "DEBY_LOD2_107687518",
+      "DEBY_LOD2_107689131",
+      "DEBY_LOD2_108197989",
+      "DEBY_LOD2_108460014",
+      "DEBY_LOD2_108460094",
+      "DEBY_LOD2_108460146",
+      "DEBY_LOD2_108460813",
+      "DEBY_LOD2_108461172",
+      "DEBY_LOD2_108461454",
+      "DEBY_LOD2_108795913",
+      "DEBY_LOD2_108796110",
+      "DEBY_LOD2_108796221"
+    ],
+    "solidToFloor": []
+  },
+  "specialStructures": {
+    "note": "function codes of the baked buildings; list: non-residential (not 31001_*) structures other than bridges, 15 m or taller (roof top above the lowest wall vertex), and every building whose name says tower, stadium or ski jump; geometry as modelled",
+    "functions": {
+      "31001_1000": 7980,
+      "31001_2000": 14458,
+      "31001_2072": 1,
+      "31001_2461": 1,
+      "31001_2463": 743,
+      "31001_2465": 1,
+      "31001_2513": 2,
+      "31001_2523": 67,
+      "31001_3000": 95,
+      "31001_3012": 6,
+      "31001_3017": 2,
+      "31001_3020": 39,
+      "31001_3031": 4,
+      "31001_3041": 23,
+      "31001_3043": 32,
+      "31001_3046": 1,
+      "31001_3048": 5,
+      "31001_3051": 11,
+      "31001_3065": 19,
+      "31001_3071": 1,
+      "31001_3072": 10,
+      "31001_3073": 22,
+      "31001_3075": 1,
+      "31001_3091": 12,
+      "31001_3290": 2,
+      "51009_1610": 301,
+      "51009_1700": 3,
+      "53001_1800": 109,
+      "53009_2050": 4
+    },
+    "skiJump": "DEBY_LOD2_8302683",
+    "iceStadium": "DEBY_LOD2_3298735",
+    "tall": [
+      {
+        "gmlId": "DEBY_LOD2_8302683",
+        "chunk": "10_9",
+        "x": 3489,
+        "z": -807,
+        "function": "51009_1610",
+        "name": null,
+        "heightM": 77.4
+      }
+    ],
+    "named": [
+      {
+        "gmlId": "DEBY_LOD2_3298735",
+        "chunk": "9_8",
+        "x": 1650,
+        "z": -1827,
+        "function": "31001_3000",
+        "name": "Eisstadion",
+        "heightM": 25.7
+      }
+    ],
+    "churches": [
+      "DEBY_LOD2_107584941",
+      "DEBY_LOD2_2705549",
+      "DEBY_LOD2_2949459",
+      "DEBY_LOD2_2950508",
+      "DEBY_LOD2_3003769",
+      "DEBY_LOD2_3120068",
+      "DEBY_LOD2_3241071",
+      "DEBY_LOD2_3241557",
+      "DEBY_LOD2_3241779",
+      "DEBY_LOD2_3241865",
+      "DEBY_LOD2_3298956",
+      "DEBY_LOD2_3299227",
+      "DEBY_LOD2_3301096",
+      "DEBY_LOD2_3301564",
+      "DEBY_LOD2_3301997",
+      "DEBY_LOD2_3362419",
+      "DEBY_LOD2_3362526",
+      "DEBY_LOD2_3364223",
+      "DEBY_LOD2_3421130",
+      "DEBY_LOD2_3465856",
+      "DEBY_LOD2_3466146",
+      "DEBY_LOD2_3509139",
+      "DEBY_LOD2_75092"
+    ]
+  },
+  "triangles": {
+    "near": 734806,
+    "far": 301208,
+    "nearPerBuilding": {
+      "n": 23955,
+      "min": 7,
+      "p01": 10,
+      "p10": 10,
+      "p50": 22,
+      "p90": 58,
+      "p99": 134,
+      "max": 1303
+    },
+    "farPerBuilding": {
+      "n": 23955,
+      "min": 7,
+      "p01": 10,
+      "p10": 10,
+      "p50": 10,
+      "p90": 22,
+      "p99": 34,
+      "max": 36
+    },
+    "nearBudget": 600,
+    "nearOutliers": [
+      {
+        "gmlId": "DEBY_LOD2_75092",
+        "chunk": "9_1",
+        "index": 131,
+        "near": 1066
+      },
+      {
+        "gmlId": "DEBY_LOD2_3362526",
+        "chunk": "10_7",
+        "index": 133,
+        "near": 621
+      },
+      {
+        "gmlId": "DEBY_LOD2_3298735",
+        "chunk": "9_8",
+        "index": 1300,
+        "near": 985
+      },
+      {
+        "gmlId": "DEBY_LOD2_3299476",
+        "chunk": "9_8",
+        "index": 1468,
+        "near": 671
+      },
+      {
+        "gmlId": "DEBY_LOD2_3420361",
+        "chunk": "11_8",
+        "index": 70,
+        "near": 1303
+      },
+      {
+        "gmlId": "DEBY_LOD2_3119310",
+        "chunk": "7_9",
+        "index": 56,
+        "near": 770
+      },
+      {
+        "gmlId": "DEBY_LOD2_2788943",
+        "chunk": "2_15",
+        "index": 5,
+        "near": 731
+      }
+    ]
+  },
+  "size": {
+    "bytes": 34310969,
+    "chunks": 169,
+    "biggest": [
+      {
+        "key": "8_8",
+        "bytes": 4540512,
+        "buildings": 2943,
+        "nearTriangles": 100027,
+        "nearVertices": 164199
+      },
+      {
+        "key": "10_8",
+        "bytes": 3279708,
+        "buildings": 2079,
+        "nearTriangles": 72153,
+        "nearVertices": 118677
+      },
+      {
+        "key": "9_8",
+        "bytes": 2848132,
+        "buildings": 1667,
+        "nearTriangles": 64328,
+        "nearVertices": 105876
+      },
+      {
+        "key": "9_7",
+        "bytes": 2755100,
+        "buildings": 1885,
+        "nearTriangles": 59594,
+        "nearVertices": 98724
+      },
+      {
+        "key": "11_2",
+        "bytes": 1883324,
+        "buildings": 1393,
+        "nearTriangles": 39161,
+        "nearVertices": 65966
+      },
+      {
+        "key": "7_8",
+        "bytes": 1738524,
+        "buildings": 1164,
+        "nearTriangles": 38152,
+        "nearVertices": 62491
+      },
+      {
+        "key": "8_7",
+        "bytes": 1531020,
+        "buildings": 1044,
+        "nearTriangles": 32872,
+        "nearVertices": 55166
+      },
+      {
+        "key": "9_6",
+        "bytes": 1217812,
+        "buildings": 974,
+        "nearTriangles": 24999,
+        "nearVertices": 42365
+      },
+      {
+        "key": "10_5",
+        "bytes": 1167644,
+        "buildings": 874,
+        "nearTriangles": 24027,
+        "nearVertices": 40727
+      },
+      {
+        "key": "10_4",
+        "bytes": 1105772,
+        "buildings": 814,
+        "nearTriangles": 22902,
+        "nearVertices": 38720
+      }
+    ],
+    "densest": [
+      {
+        "key": "8_8",
+        "bytes": 4540512,
+        "buildings": 2943,
+        "nearTriangles": 100027,
+        "nearVertices": 164199
+      },
+      {
+        "key": "10_8",
+        "bytes": 3279708,
+        "buildings": 2079,
+        "nearTriangles": 72153,
+        "nearVertices": 118677
+      },
+      {
+        "key": "9_7",
+        "bytes": 2755100,
+        "buildings": 1885,
+        "nearTriangles": 59594,
+        "nearVertices": 98724
+      },
+      {
+        "key": "9_8",
+        "bytes": 2848132,
+        "buildings": 1667,
+        "nearTriangles": 64328,
+        "nearVertices": 105876
+      },
+      {
+        "key": "11_2",
+        "bytes": 1883324,
+        "buildings": 1393,
+        "nearTriangles": 39161,
+        "nearVertices": 65966
+      }
+    ],
+    "mostNearTriangles": [
+      {
+        "key": "8_8",
+        "bytes": 4540512,
+        "buildings": 2943,
+        "nearTriangles": 100027,
+        "nearVertices": 164199
+      },
+      {
+        "key": "10_8",
+        "bytes": 3279708,
+        "buildings": 2079,
+        "nearTriangles": 72153,
+        "nearVertices": 118677
+      },
+      {
+        "key": "9_8",
+        "bytes": 2848132,
+        "buildings": 1667,
+        "nearTriangles": 64328,
+        "nearVertices": 105876
+      }
+    ],
+    "notesForTheApp": "chunk bounds for culling and LOD switching must grow by the overhang: buildings belong to the chunk of their footprint centroid, and their vertices reach up to overhangM outside its 1280 m square",
+    "overhangM": 114.2
+  },
+  "features": {
+    "stations": 89,
+    "pois": 71,
+    "matched": 90,
+    "unmatchedStationsAndHuts": [
+      {
+        "id": "poi:n1396763486",
+        "name": "Breitenkopfhütte",
+        "kind": "wilderness_hut",
+        "x": -6640,
+        "z": 12612
+      },
+      {
+        "id": "poi:w123923649",
+        "name": "Rotmoosalm",
+        "kind": "alpine_hut",
+        "x": 533,
+        "z": 9929
+      },
+      {
+        "id": "poi:w124074836",
+        "name": "Wiener-Neustädter-Hütte",
+        "kind": "alpine_hut",
+        "x": -7640,
+        "z": 5721
+      },
+      {
+        "id": "poi:w124389528",
+        "name": "Steinernes Hüttl",
+        "kind": "alpine_hut",
+        "x": -2404,
+        "z": 9700
+      },
+      {
+        "id": "poi:w217504824",
+        "name": "Trögelhütte",
+        "kind": "wilderness_hut",
+        "x": 637,
+        "z": 1689
+      },
+      {
+        "id": "poi:w220074651",
+        "name": "Waxensteinhütte",
+        "kind": "wilderness_hut",
+        "x": -3416,
+        "z": 2156
+      },
+      {
+        "id": "poi:w237035038",
+        "name": "Gasthof Ehrwalder Alm",
+        "kind": "alpine_hut",
+        "x": -7675,
+        "z": 9983
+      },
+      {
+        "id": "poi:w26931930",
+        "name": "Tillfussalm",
+        "kind": "alpine_hut",
+        "x": -2234,
+        "z": 11327
+      },
+      {
+        "id": "poi:w26932301",
+        "name": "Gaistalalm",
+        "kind": "alpine_hut",
+        "x": -1514,
+        "z": 11520
+      },
+      {
+        "id": "poi:w26932822",
+        "name": "Hämmermoosalm",
+        "kind": "alpine_hut",
+        "x": 955,
+        "z": 11280
+      },
+      {
+        "id": "poi:w26933413",
+        "name": "Wetterstein Hütte",
+        "kind": "alpine_hut",
+        "x": 2894,
+        "z": 10226
+      },
+      {
+        "id": "poi:w26933857",
+        "name": "Wangalm",
+        "kind": "alpine_hut",
+        "x": 3013,
+        "z": 10055
+      },
+      {
+        "id": "poi:w26955651",
+        "name": "Seeben Alm",
+        "kind": "alpine_hut",
+        "x": -9572,
+        "z": 11303
+      },
+      {
+        "id": "station:lift:w150432510:bottom",
+        "name": "Wettersteinbahn bottom station",
+        "kind": "station",
+        "x": -10240,
+        "z": 7586
+      },
+      {
+        "id": "station:lift:w176076149:bottom",
+        "name": "Laber-Bergbahn bottom station",
+        "kind": "station",
+        "x": 1707,
+        "z": -12800
+      },
+      {
+        "id": "station:lift:w256613608:bottom",
+        "name": "Kinderland bottom station",
+        "kind": "station",
+        "x": 1471,
+        "z": 1048
+      },
+      {
+        "id": "station:lift:w256613608:top",
+        "name": "Kinderland top station",
+        "kind": "station",
+        "x": 1477,
+        "z": 975
+      },
+      {
+        "id": "station:lift:w29705471:bottom",
+        "name": "Kreuzeck-Zubringer bottom station",
+        "kind": "station",
+        "x": -497,
+        "z": 2555
+      },
+      {
+        "id": "station:lift:w29705471:top",
+        "name": "Kreuzeck-Zubringer top station",
+        "kind": "station",
+        "x": -456,
+        "z": 2466
+      },
+      {
+        "id": "station:lift:w317500353:top",
+        "name": "Weisses Tal top station",
+        "kind": "station",
+        "x": -7320,
+        "z": 7127
+      },
+      {
+        "id": "station:lift:w331277463:top",
+        "name": "Hochbrand top station",
+        "kind": "station",
+        "x": -7378,
+        "z": 9374
+      },
+      {
+        "id": "station:lift:w331277464:top",
+        "name": "Klämmli top station",
+        "kind": "station",
+        "x": -7205,
+        "z": 9643
+      },
+      {
+        "id": "station:lift:w432391120:top",
+        "name": "Drag lift top station",
+        "kind": "station",
+        "x": 3550,
+        "z": -1021
+      },
+      {
+        "id": "station:lift:w48479534:bottom",
+        "name": "Sonnenhangbahn Sunracer bottom station",
+        "kind": "station",
+        "x": -10240,
+        "z": 8253
+      },
+      {
+        "id": "station:lift:w759937973:top",
+        "name": "Hausberg top station",
+        "kind": "station",
+        "x": 1458,
+        "z": -736
+      },
+      {
+        "id": "station:n11385186007",
+        "name": "Adamswiesenlift bottom station",
+        "kind": "station",
+        "x": 2344,
+        "z": 543
+      },
+      {
+        "id": "station:n1161719331",
+        "name": "Gudiberglift top station",
+        "kind": "station",
+        "x": 3392,
+        "z": -429
+      },
+      {
+        "id": "station:n1485726672",
+        "name": "Rimmlermooslift 2 bottom station",
+        "kind": "station",
+        "x": 1310,
+        "z": 1084
+      },
+      {
+        "id": "station:n1704329529",
+        "name": "Skilift Eschenlohe top station",
+        "kind": "station",
+        "x": 8333,
+        "z": -12650
+      },
+      {
+        "id": "station:n2154998959",
+        "name": "Hexenkesselbahn top station",
+        "kind": "station",
+        "x": -457,
+        "z": 2399
+      },
+      {
+        "id": "station:n2154998980",
+        "name": "Kandahar-Express bottom station",
+        "kind": "station",
+        "x": 99,
+        "z": 982
+      },
+      {
+        "id": "station:n259498581",
+        "name": "Bernadeinlift bottom station",
+        "kind": "station",
+        "x": 174,
+        "z": 4125
+      },
+      {
+        "id": "station:n294251655",
+        "name": "Längenfelderbahn bottom station",
+        "kind": "station",
+        "x": -649,
+        "z": 2691
+      },
+      {
+        "id": "station:n304106826",
+        "name": "Osterfelderkopflift bottom station",
+        "kind": "station",
+        "x": -1345,
+        "z": 4073
+      },
+      {
+        "id": "station:n304106830",
+        "name": "Osterfelderkopflift top station",
+        "kind": "station",
+        "x": -1656,
+        "z": 3794
+      },
+      {
+        "id": "station:n3238363099",
+        "name": "Brunntal bottom station",
+        "kind": "station",
+        "x": -4942,
+        "z": 7508
+      },
+      {
+        "id": "station:n3383359558",
+        "name": "Klämmli bottom station",
+        "kind": "station",
+        "x": -7564,
+        "z": 9946
+      },
+      {
+        "id": "station:n3383359560",
+        "name": "Hochbrand bottom station",
+        "kind": "station",
+        "x": -7965,
+        "z": 9931
+      },
+      {
+        "id": "station:n3543042221",
+        "name": "Tiroler Zugspitzbahn bottom station",
+        "kind": "station",
+        "x": -9716,
+        "z": 5409
+      },
+      {
+        "id": "station:n450162277",
+        "name": "Katzenkopflift",
+        "kind": "station",
+        "x": 7025,
+        "z": 12537
+      },
+      {
+        "id": "station:n450162279",
+        "name": "Katzenkopflift",
+        "kind": "station",
+        "x": 7281,
+        "z": 11932
+      },
+      {
+        "id": "station:n4689656811",
+        "name": "Bernadeinlift top station",
+        "kind": "station",
+        "x": -872,
+        "z": 4164
+      },
+      {
+        "id": "station:n4985695634",
+        "name": "Tiroler Zugspitzbahn Bergstation",
+        "kind": "station",
+        "x": -6592,
+        "z": 5895
+      },
+      {
+        "id": "station:n650746778",
+        "name": "Ganghofer Blitz",
+        "kind": "station",
+        "x": -8877,
+        "z": 10020
+      },
+      {
+        "id": "station:n650746782",
+        "name": "Gaistal",
+        "kind": "station",
+        "x": -6403,
+        "z": 11002
+      },
+      {
+        "id": "station:n650746784",
+        "name": "Ganghofer Blitz",
+        "kind": "station",
+        "x": -7408,
+        "z": 9376
+      },
+      {
+        "id": "station:n650746796",
+        "name": "Gaistal",
+        "kind": "station",
+        "x": -6205,
+        "z": 9814
+      },
+      {
+        "id": "station:n7057824719",
+        "name": "Drag lift top station",
+        "kind": "station",
+        "x": 3530,
+        "z": -5337
+      },
+      {
+        "id": "station:n8674192032",
+        "name": "Trögllift top station",
+        "kind": "station",
+        "x": 983,
+        "z": 1620
+      },
+      {
+        "id": "station:n9382306433",
+        "name": "Bernadeinlift bottom station",
+        "kind": "station",
+        "x": -784,
+        "z": 4081
+      },
+      {
+        "id": "station:n9414836762",
+        "name": "Rimmlermooslift 1 bottom station",
+        "kind": "station",
+        "x": 1330,
+        "z": 996
+      },
+      {
+        "id": "station:n9762135284",
+        "name": "Rimmlermooslift 2 top station",
+        "kind": "station",
+        "x": 1208,
+        "z": 1313
+      },
+      {
+        "id": "station:n9762135288",
+        "name": "Rimmlermooslift 1 top station",
+        "kind": "station",
+        "x": 1165,
+        "z": 1242
+      },
+      {
+        "id": "station:n9762135295",
+        "name": "Adamswiesenlift top station",
+        "kind": "station",
+        "x": 1648,
+        "z": 1013
+      },
+      {
+        "id": "station:w123125010",
+        "name": "Ehrwalder Almbahn Talstation",
+        "kind": "station",
+        "x": -9947,
+        "z": 9769
+      },
+      {
+        "id": "station:w61577689",
+        "name": "Ehrwalder Almbahn Bergstation",
+        "kind": "station",
+        "x": -7722,
+        "z": 9943
+      },
+      {
+        "id": "station:w627403025",
+        "name": "Isentalkopfbahn",
+        "kind": "station",
+        "x": -7714,
+        "z": 10200
+      },
+      {
+        "id": "station:w627403029",
+        "name": "Issentalkopf",
+        "kind": "station",
+        "x": -6478,
+        "z": 9723
+      },
+      {
+        "id": "station:w627813286",
+        "name": "Sonnenhangbahn Sun Racer",
+        "kind": "station",
+        "x": -9750,
+        "z": 8071
+      },
+      {
+        "id": "station:w86112669",
+        "name": "Wettersteinbahn Bergstation",
+        "kind": "station",
+        "x": -9222,
+        "z": 7577
+      }
+    ]
+  },
+  "sha256": {
+    "buildings/0_0.bin": "ee2c56a7fa7df2ee3e24d14df3bcdead02b65891a8d86e49d3a52ac64e414a7d",
+    "buildings/0_1.bin": "9191be7c80846b0b2f8587daaa11be8e72de2237e87671ef68e0a26e13800f69",
+    "buildings/0_10.bin": "50ba1bd78ae41d61d078e45a8161b6681b720ea6854f2af0d613560e9a689ee5",
+    "buildings/0_11.bin": "84eb36fce774f9566b5d59601e54dd02db5e2a251cdbb43659508cc610b23b70",
+    "buildings/0_2.bin": "d3904b704386812c45cac093aa1cad3ecd1834bca426885999ed50a7eefcf38f",
+    "buildings/0_7.bin": "a3d78405c6c27e2398d4d17b2e8cacc19349b279381c94aca75cfc5a6dd74d6a",
+    "buildings/0_8.bin": "c91007789cbfba3da4a500cfa873cb4868635dd72456dcd259fff05de668f387",
+    "buildings/0_9.bin": "9cc8ebf7e6b8d14ba58936a1b21e3b7a6469b68081c6e001e6e142e99ce938b4",
+    "buildings/10_0.bin": "f5f5c00714445afc6d8660411d23cf2d2f345cb2a551cd0a1042932e530b9288",
+    "buildings/10_1.bin": "b5f4bf2ea812070f9a47adc62e509d639a4e1bfa634fed33ee8f2ab027c90cd7",
+    "buildings/10_10.bin": "72b93e787ff1e4f01866c328642d82b8f21a4bd8ba081096921371356b6c35f9",
+    "buildings/10_11.bin": "c27da7e1284b39fe0268ead5cc5aed976beb93e9479b77c1a2f573000be7dfae",
+    "buildings/10_12.bin": "bcb01b2f191fcecd67981ec598adaa93e3fc2b468e3f5801194cfc7f54b49b3a",
+    "buildings/10_14.bin": "dc0f990b9b4522a6f4da1a66a22d5dfa2a7808da1e5f807f4379a22c83d5f6f5",
+    "buildings/10_2.bin": "f408061430ad63d5c1443bce5312842c3567bdde8f94c00f18e2fe46047aad5b",
+    "buildings/10_3.bin": "da71ca092420593d5e61ceda32caa42ef273d8149a0020baa4f204e003f09dad",
+    "buildings/10_4.bin": "8949ffc4fa8e63cb1f14dff075a3f4fb67599ce070e0feca474ef8d893062b5c",
+    "buildings/10_5.bin": "51269f254deba1280c901d7c0d149ef3856096499ad06f117e6c4c802cf81aed",
+    "buildings/10_6.bin": "079cf24728ac5541c3484393790024c01af756de7cec8f0cc8554c3a4b724f0a",
+    "buildings/10_7.bin": "34ab509d1580a94ada67770c646b92df99ae554b36183b491ff622829ec6b602",
+    "buildings/10_8.bin": "8ee087d613e9bdd5b4b351da59b466d81a5a4434035cb7bcad81970070d276d9",
+    "buildings/10_9.bin": "3d6ce3cf562dde7a231533d405386354a63359e9628f841ad7ad277382183b66",
+    "buildings/11_0.bin": "749bcdfd13741711e19c38b8187ae800802dab872a9a8a65b06c672eb3df114f",
+    "buildings/11_1.bin": "f10a6fcc4fcccb56d246c7c45c41b2f0e359c673cbef0c778602ee6ebb27d374",
+    "buildings/11_10.bin": "4d7075c2ca5ecf574c6473a0c42dbfc78b4f5d0f23f88df75bbadfbe412a5c7a",
+    "buildings/11_11.bin": "de5ba19df4a3fb57465bdae6e52c2655861e1a2cbdd3ea4485a072275b9132eb",
+    "buildings/11_14.bin": "b31623ba08226af9dd517426ada3bccebc0101ac6b3bce3f10c8ce6828652d27",
+    "buildings/11_15.bin": "dce70580dd80971b144464cfe42d43766562ae0f4c71163b1146904a5e597458",
+    "buildings/11_2.bin": "3cdf8a28f07982aacdbd4b3b8469c3130f79d4b34be458ff1b18b992f860c11e",
+    "buildings/11_3.bin": "001ab11605ff42a0b09bba7860fcaa263b30816eb1ef6d86871f472d9e651831",
+    "buildings/11_4.bin": "fac3f5e26bcf57d1d9b24fd5a253721ed3ecc7f0cb65b7e8ffae4c985a2edf04",
+    "buildings/11_5.bin": "1895d149f55fdb12221a0de6b497271f6d63d775d05a1910c32af63c44f15976",
+    "buildings/11_6.bin": "299d4905c50d24372a47b80d2652fb5539244855d655670ec3180201fc3883e6",
+    "buildings/11_7.bin": "363723ff0cf3c4c7198a36c439a4f5d0346f57f6a19b9448e27fb671fd468a3e",
+    "buildings/11_8.bin": "65bba09d2e987c82dce3995eef221611a160a5a720c1de0562e79c9c9ba37c6e",
+    "buildings/11_9.bin": "d4a8968fd7e654286301b5428a21e007e612d644c39b748e161443b83a435a4c",
+    "buildings/12_0.bin": "f28dca32cf4d27d5d73760dc40febbefe1ce497123a456118ae5c3aaf511e0b0",
+    "buildings/12_1.bin": "646308c45a6381813288f3cb0e6c72fa4e9061439cbb142d2c3bc21996068271",
+    "buildings/12_10.bin": "53e0ec267602693c3387571743545908e036d0f622aa896fdf8ab931002b2d70",
+    "buildings/12_11.bin": "86d94bdf04e7498ac851bb81d3102201c44d1af9cca51f6e47e94d069fce68ff",
+    "buildings/12_13.bin": "df18243d3844f2d7843c29f2387a2166b6c03c7ba14237724b794ebb3afebd11",
+    "buildings/12_2.bin": "d6e5afb25af2a825a28d8ccaac66d2391448ba10af29e46c12e1e3422c94685a",
+    "buildings/12_3.bin": "4e56c936c25e91b4d93e6670fab205e7816507c1b489a489fd252c1f0b509732",
+    "buildings/12_5.bin": "4a0daab76ce64b03270fa729bc925bf90b6a8ac1a476652850f04e1e3dd2b504",
+    "buildings/12_6.bin": "1884da06d6c8847b5d78f5ce338efe36530358e1189d5958dda9a6e9cdee5f19",
+    "buildings/12_7.bin": "17248ffbdcd9af3162dbb977cfac04f3dd51861a4bbffe0494d3bfd91942c865",
+    "buildings/12_8.bin": "0438fe5e2d432df378f4eff6bb41a9aef98eded0b539d42e23a38b6ca07a3577",
+    "buildings/12_9.bin": "496850aa4d9cc5a428e646dd8b73ec64ffcb90dd08679b48592bded721ed4734",
+    "buildings/13_0.bin": "dc9feb23fd49a9e38a09339bd701360535ef6a5068f7df4505381203eb220676",
+    "buildings/13_1.bin": "705d2c2b89c5c0abd4e9623a47d6f79fe4830fcca849335a1335d3e4f27829c4",
+    "buildings/13_10.bin": "98e6d4992f781fd3ea7d92ef64174e168c6a4d44e42cf839618656ec6b788510",
+    "buildings/13_13.bin": "67397a22ffb036df18e5dfaad8394077f8ad5f8c1c3f01b663c10e9b3798f140",
+    "buildings/13_5.bin": "4c8d8234529b27357b05cfb14706b35bfea74d0b9fb657ea9066666810f8a88b",
+    "buildings/13_7.bin": "5a809bd52b804cb053c38a1ca9fff97988a3c7834dd6604713ee90e889d17ce6",
+    "buildings/13_8.bin": "a68f0655cac034890b11ff893d76507f89f552f218c94b092254fed205eb5297",
+    "buildings/13_9.bin": "fabb5ad07d952319569cdd4e559a60b06b4165ba9eec7f1bfa82446ba9505d02",
+    "buildings/14_0.bin": "a6f23623a81e4162916fff7c2b1a607462518a0f04a62b8330e6e566832b413a",
+    "buildings/14_1.bin": "60ccf1043b6ffb1d4c9f601da0fb7f4cbea13edc04292b465a697e780d58ade2",
+    "buildings/14_10.bin": "6303343e7e6d2215a86b7e6bec291a2d5fe753be8bc8b8b8311a13dc9fd7dbf6",
+    "buildings/14_11.bin": "48f7b8a0460ab5e00903b637879694f046875afea313cbb7e4bfc6907b3805c8",
+    "buildings/14_3.bin": "92d4bd63e910d15934f103c6b89cdd970dac717dbf2d42d2c4320a2443a5f1ec",
+    "buildings/14_4.bin": "8ef2f9b17ce4ac73d6146b680906d6a5211f068d06b80d7f4d6733e4c875818f",
+    "buildings/14_8.bin": "edc79d110c4eb78f75d4d4033329c9a659934007bdb42bcda38ceb0c19e89235",
+    "buildings/14_9.bin": "626878182e875a5576c7c5639e8aada61bfc914ccfae8973d2d2b43ab77b807c",
+    "buildings/15_10.bin": "38e73f6521484da3ce54130abbb6b57060dcbe6c5d5b2c2f9e5b88df8f0c8cf2",
+    "buildings/15_12.bin": "a94e78a9364e6d8c3320fa5c5a788ed7918bd99cfce3788a6c51c46b986518a8",
+    "buildings/15_4.bin": "806e783789e0339e069e28da0f0153de3ad1b6d672902a4f64f0819b52b63f5f",
+    "buildings/15_5.bin": "7b318327c5f723e5ba2d859041f23e700f98b15899883dbc8b9aff20347a2e7e",
+    "buildings/15_6.bin": "3475613d7e7a3e7e7437c9963d26894fa5214f28d881723f8fa54d693d376f98",
+    "buildings/15_7.bin": "15aa0cbe3f975fc7ecc528a74d76f894e95613e62f37e39710b3c736a9cdb96a",
+    "buildings/15_8.bin": "181f61ba6fa92cd01369af06a5aabd6cbbda268886219269077d841b9c39502e",
+    "buildings/15_9.bin": "bc5513d7c91b95e531251504c795560d194c8d5c1acabaf2ba0a50ccc1f62923",
+    "buildings/1_0.bin": "a8d7b33abc4ae02fef6d4001e9c791712f30ac4bdacf5666e573c4ee9670a2a7",
+    "buildings/1_1.bin": "42304afbe01cbfcdd2687fca115da7df63ca774f92b6d49ac7bb6b863b30ec19",
+    "buildings/1_10.bin": "7e6696057e3962deaa4907e3e55324ece0fc4d282983afd1e829efddc597a359",
+    "buildings/1_11.bin": "db10a2eae5c689a0d982e9b280344b4e17661693a4ca9d827995827d562ddfb2",
+    "buildings/1_2.bin": "0f31eb8704b748ab0c4eb6198f262267517ed8a2ad2a9268b5cebd1ce3ea3f55",
+    "buildings/1_3.bin": "b16cdca79ffb6a83e794ecc47f645bc179d43d381b4a728d5d63cd81e55d2c34",
+    "buildings/1_4.bin": "1067ecec931d2473a8e2a1ef0c630fe74a4b8bc39763c95635d38a35ec6ececb",
+    "buildings/1_6.bin": "6972375b53c707d66cadf03c43e4384d564470ab27a5ce8225f4173668f17451",
+    "buildings/1_7.bin": "af9fb7d4bc254aaf57334f2a29e7db1b6014af0b950ebef01fae24fd03bfe686",
+    "buildings/1_9.bin": "5e6ffaf195570e5425e81d8c7a29a3ca356820ac6b7eb481b07c0c44cdccb01f",
+    "buildings/2_0.bin": "818f89657a6a76ffdabdd33a5ba97bb7871df7726f01548330b6cc9954d95b2f",
+    "buildings/2_1.bin": "844b443db25591f11fb87b8a962e56375d67adac1f5044b9e70e7f9d6c55e8ba",
+    "buildings/2_10.bin": "c8d41c313d3b7afbb55f2d7347e1708a175a44a0e030ce48e1f199a7c4b0d434",
+    "buildings/2_11.bin": "ad34120a22514a38d576932beb220f5f8c8dfd9586e27779b85b2b9ac90b783e",
+    "buildings/2_12.bin": "cc09eef7aaaedc07fa0f5dad83f44a32f43ef4ca9c64cb6c267ebc6f877effc4",
+    "buildings/2_13.bin": "f0277bfd495bab742c23ec7c81ed2f3ac900deea39e4fb59e666ba17b6221ed4",
+    "buildings/2_14.bin": "a4f2e19f3f44580309b39245f64a76b05aa6b6927fbd3afca2eca4b5857a36f0",
+    "buildings/2_15.bin": "3dd87a3af75dbe164ac318d2051c103e004234ef75dc63bd13fe12d0b7d7afde",
+    "buildings/2_16.bin": "b1f77237290e3bbf384f7c81d998fcc32d9449470da500822ce97904bdc46034",
+    "buildings/2_2.bin": "2330e8d408a1f70a79fc2e6265321008e39467b51cbea94e53a1ffcf6577a90f",
+    "buildings/2_5.bin": "4c5fef5939b0db97ae8eabf4a2c6054b6607e39049594999e83c2605fe00b9ed",
+    "buildings/2_7.bin": "3692d035f62fa1b1886df9a4994191c16560f4fe33de8ba66598867b0c9990a5",
+    "buildings/2_9.bin": "6d4a3c21104b50ac80259f43547426a3bfb24b150724caa87a6ee10a3d44496c",
+    "buildings/3_0.bin": "11cee0752d367d16a9b363070498cabdf6544750ab47e8c643d37ef9f8d8187c",
+    "buildings/3_1.bin": "abfea0d57efc044dd2c01d91fac5773df10261cdaac735c4b14367521f218323",
+    "buildings/3_10.bin": "9998a265c7440c5764576dcb1118916305c7249d5d64988339550c798da91dfe",
+    "buildings/3_11.bin": "fed428d5fd119bcc3bb6427682fdad9f0bd2cb1bfcb890b07811062db3ec3263",
+    "buildings/3_12.bin": "575ad5c4c7f8aeae7deef14fd84b6c3b60ba37eacb542d795a5b73113e63cf96",
+    "buildings/3_15.bin": "7938f8776757d501c0f427fdfefd9d9eb9ecb975d620a3b10684700ec933b2c4",
+    "buildings/3_5.bin": "09d29a60c139a3612249f85c2a5e29c8cf582edbcf9c78d0094dfb01ee6c43f1",
+    "buildings/3_6.bin": "493c4944a7b6b692132095b659466d820434cad993c21a2f28312ddc3240c0e4",
+    "buildings/3_8.bin": "fc7dac115845260b0b10aa5c845e9a362ca21608ab199c87e05885bd1db0960d",
+    "buildings/4_0.bin": "0a0c1ec67bbbddeae1246c658ab0c471c4de9117885b897af9d7f206e23fbda6",
+    "buildings/4_1.bin": "231b9bd2b39a23370377e3d3d3d57015d6bb80c8c5ee9e4596aa2a7c6d036e78",
+    "buildings/4_10.bin": "826ece93b552f8a1d66be21c41e7d973e75097a1f09b0fef3fc8641c5b5fed7d",
+    "buildings/4_11.bin": "fdceef30164d2c63d728b3d939e3d042369ca31432a2be0c5f87533e21f26980",
+    "buildings/4_15.bin": "302dc179352e78f532797fe20bb56f7a8838d19f94f9f5ce20de8fb941650952",
+    "buildings/4_16.bin": "7d477d62dbaa74089067fde765c5a3d45f8622f175e7ee3dc3f5d277de3dd05f",
+    "buildings/4_2.bin": "918ac81e83cbd1838ab72a087f29fb31b4fc13db76a0da421f876a61e4b78e12",
+    "buildings/4_4.bin": "bdf165a7d412c7a47091d65aebb0b97e929da704f0c8f88a5b566a15447be381",
+    "buildings/4_5.bin": "e029a199eb43221de2b6c312b2a81fbf2d256437bb767b8ba2a9eb86a8f08730",
+    "buildings/4_6.bin": "7396b63545ca49218b7fd8099421ca108dd4e2e8b5400593b776bc6e207570d6",
+    "buildings/4_8.bin": "fbd39c776ca69b895aac87ccf4eb2b79f116a5311f52eebd39c797f03ef211ef",
+    "buildings/4_9.bin": "79ac47e4f4a0c0d4caf38a53be18ffeffd9b08746629142c8dd740db3b2fef71",
+    "buildings/5_1.bin": "a61c84b66ceede6126b3624e1bed6da55593c4ff1d4253973b5229800e886cd1",
+    "buildings/5_10.bin": "9f59bb2e331b157bf12e7ef21c6c149e44a316282515d06d3124429b25b1565a",
+    "buildings/5_13.bin": "67220a4708d648c0e0de9db493f0b06b709f5497fee3244c0fc640a41c258da9",
+    "buildings/5_15.bin": "bebf87c6794952107a389ffedba0bba6179758a373f35ab11566573e4cbde4b0",
+    "buildings/5_2.bin": "bdb074a3478f27793893b080e826afff8f0a9e3898c16b60604c266049f7a7f9",
+    "buildings/5_9.bin": "6abaa166bcc47ba77816dd191658b3ed9eec6edd0e46f5f83d7012325533ed87",
+    "buildings/6_1.bin": "5c3e4f2f078f85c414974c83c2b32c91e968377d0354cb0861e213f7b913cce7",
+    "buildings/6_10.bin": "cb711b2a919348488aed5b5036f27faf5a6e77d2e912d037bfde8334d4745764",
+    "buildings/6_11.bin": "95c6b5fd03bce931e63486cc5e9f980ec38c83d8a984cabcce44df8fe1533d70",
+    "buildings/6_12.bin": "df59cab20543614ac0ba2e2ec26e4b949a72796516c1a7efd720941676f6162d",
+    "buildings/6_13.bin": "877f80365dc42f53d82720ac83891c71d140e60e7cc69a02e69c584618178283",
+    "buildings/6_3.bin": "6b488dc2a3d0a2bafae54ac8b551e5eef9770ac7f4281310b8ef12e44d8bc8a7",
+    "buildings/6_5.bin": "78dfd87cfcb04c68789450a8f175dd85ec08aa805cb1c42a0296811739c5859c",
+    "buildings/6_8.bin": "207529d8d1ee61025f7490384f9eadf169eff844675be1c315ef1924dce6ca32",
+    "buildings/6_9.bin": "1cae6012a1fbf0b86e13abf963c95f906c48579a1ac36b17c4574e4fa68ce7e5",
+    "buildings/7_0.bin": "8223c422a6b6061a339b934c2eb2816794c9870ea9e40f7a2c4a957ce20a4624",
+    "buildings/7_1.bin": "d510d46a0c226f5d231deed5ba91c24d47ffb4ab7d28930e9ccc6b95bcea71e8",
+    "buildings/7_10.bin": "a6b508afbb4c7ba32c8eac7597615fb3a2aeab9f1336d02a42a4f5e8ff793ea9",
+    "buildings/7_11.bin": "9a31b489e08bec181e3083385fafd82d294e78de3edac2f5d5d4778aa3f633d9",
+    "buildings/7_12.bin": "7b2913eb1d2862f31ee0195006197ae0e9d5d4be853e6be1b0bd6e271fd10b65",
+    "buildings/7_13.bin": "4bffe0ff3638087dd97b2dc954c043d9b60481dce9f4abd6aa9d3b6703ed0554",
+    "buildings/7_15.bin": "55c5d948d14c7468e41ab2178353b14e1ecebb6b04163751ebd0f47d27436f98",
+    "buildings/7_4.bin": "82f712a45f364ea3598f25f129b0911a6e7172324fa7cbf18ead62c1f7068909",
+    "buildings/7_5.bin": "2920712e086067c0206a729283f748ba4947ae2c196f2fb30e2c876f30d158f7",
+    "buildings/7_7.bin": "745855f981315948476c51cda345c2d2e7ddb1f9b17f13e03a93f5613a89b284",
+    "buildings/7_8.bin": "b6a3815775628c54fe36d809dfff837a732a2228bbbaeb7e32054a93ad11b090",
+    "buildings/7_9.bin": "b0805c70008626fd5d6bb27fbff8e8ceea735e60b37e53656aba159831c881a7",
+    "buildings/8_1.bin": "cacc6bc64e0695a725c9b683103e156e641a3c03c153ac38efa0d265c180b162",
+    "buildings/8_10.bin": "6f46adf823272ad63b6b14b06b69f822f677305bb1a86b5c528e0d2ce7c46986",
+    "buildings/8_11.bin": "4253f8baa6ae91955a6f7d50afd413a83ca1e68bd4e19057f8a8b1b354ebac40",
+    "buildings/8_12.bin": "e2a360d200910210421ca45bf385a2eb35a415babdaff77e0a93cadbcc56bb3c",
+    "buildings/8_13.bin": "31ef8f31b14aa50bb02c15f02c15104d9c17fdc78a36d848ec7526d8e67a7363",
+    "buildings/8_3.bin": "d6db88bebdac5d939dc6fe5869e5ad434c4be6caa7b233d2634df356dc9a6246",
+    "buildings/8_5.bin": "66e305fe37a8f83b05684db94178d70b5da9b8d0fcaf2a6b73cc346e0773cf1a",
+    "buildings/8_6.bin": "308148237c0fca21b5e53f49f821b153ea71fae470d6e7c9eb89aee81d4c1028",
+    "buildings/8_7.bin": "32b097b443e67284c324fc3abb9e128b51fbe5d1edca7badf6d0ca7576d3b089",
+    "buildings/8_8.bin": "9febb792a8c46f9807e3dde2e34e2d3af0488d5addedeb3a9d983d207f75b3f9",
+    "buildings/8_9.bin": "fb773438af47fc9f01f4f6a038c34909e6d39ed5c517fe49d96360069cbb676a",
+    "buildings/9_0.bin": "1a8f28dcd156172f58029afd40cf87253794a5fbf72951028f42cc9fece474c1",
+    "buildings/9_1.bin": "4099c65439823980e0afbad4a314224115aba3e5bb4ab730363518504354d0b8",
+    "buildings/9_10.bin": "a04bbf87fe37ed2007726d622d4b9e95617f083edb865c91cc96d22035f77185",
+    "buildings/9_11.bin": "abb70f06e4323087e7fea9ea3c0355855f4cdcc256f82791be5adb3ce8fe7cab",
+    "buildings/9_12.bin": "899220cf417363d4273fa72d59d18fd5a08fec4b62ba0aecaf0a309d88b96344",
+    "buildings/9_14.bin": "23d2ba546a83547bc322a44747311308cf8154ba50d04bf16813f7374333a93a",
+    "buildings/9_15.bin": "1b74dfbc9d395239431e628f76fd80cb21e4bf1c34280cd89e7df0654ef7bc4e",
+    "buildings/9_2.bin": "d7bc69ea17e807f5c04a492e0929c73144ba4fa3e43834e27dcfe30714197c3f",
+    "buildings/9_3.bin": "53b5f373533dcc6602716090b3b4f39c9ae8b3cd31470ccbf08455cf6be70cee",
+    "buildings/9_4.bin": "29359a52defdc902a1e563edc3e08668361e63db3df2bce75f0b387093975471",
+    "buildings/9_5.bin": "687fb48d6eb8563da395ce65b173b2da0510430b5b6a6e7d6c48b9e1b35dd1f2",
+    "buildings/9_6.bin": "590dab8330556324b60b1fb448ed8dddadadf59166e5f1292d673a96f742d6d8",
+    "buildings/9_7.bin": "e25b78a875244fac804f435e108a1acd9d9e70c46b39e747b24e7b51df6330a1",
+    "buildings/9_8.bin": "ac7351ce2c54bf20874c487dabc993e4bd8e3f21a365729d2f12a09399783cb3",
+    "buildings/9_9.bin": "8f0674c18330d6804a4882bc766cfffbf628ff45fb009f6ad5149e5c80bd4b5e",
+    "buildings/index.json": "5e6ced137954ebce61ae8f58dd3b89d1652eb7a5d7b62d14308919e530eaaa15"
+  }
+}

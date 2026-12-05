@@ -43,3 +43,7 @@ test('refuses an entry without a sha-256', () => {
   const xml = SAMPLE.replace(/<hash type="sha-256">82f8[0-9a-f]+<\/hash>/, '');
   expect(() => parseMetalink(xml)).toThrow(/654_5254\.tif/);
 });
+
+test('refuses a metalink without a published date', () => {
+  expect(() => parseMetalink(SAMPLE.replace(/<published>[^<]*<\/published>/, ''))).toThrow(/published/);
+});
