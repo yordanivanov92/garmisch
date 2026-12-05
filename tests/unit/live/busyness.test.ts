@@ -3,6 +3,7 @@ import {
   B, berlinParts, dayKind, estimate, liftCapacityPerHour, queueMinutes, skiersPerPiste,
   type BusyEstimate, type BusyInputs, type LiftInfo,
 } from '../../../src/live/busyness';
+import type { Area } from '../../../src/live/resort';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -35,7 +36,7 @@ function inputs(o: Partial<BusyInputs> = {}): BusyInputs {
 
 const REASONS = new Set(['Christmas holidays', 'school holidays', 'weekend', 'weekday', 'public holiday', 'sunny',
   'fresh snow', 'rain', 'strong wind at the top', 'very cold', 'few lifts open', 'car parks full', 'early',
-  'late in the day', 'lunch time', 'lifts closed']);
+  'late in the day', 'lunch time', 'lifts closed', 'no pistes open', 'outside the usual season']);
 const LABELS = ['closed', 'quiet', 'moderate', 'busy', 'very busy'];
 
 /** Checks every estimate must pass, whatever went in. */
@@ -43,7 +44,7 @@ function wellFormed(e: BusyEstimate): void {
   expect(Number.isFinite(e.load)).toBe(true);
   expect(e.load).toBeGreaterThanOrEqual(0);
   expect(e.load).toBeLessThanOrEqual(B.loadMax);
-  expect(Number.isInteger(e.skiers / B.skiersStep)).toBe(true);
+  expect(Number.isFinite(e.skiers)).toBe(true);
   expect(e.skiers).toBeGreaterThanOrEqual(0);
   expect(e.label).toBe(LABELS[e.level]);
   expect(e.basis).toBe('estimate');
@@ -53,15 +54,58 @@ function wellFormed(e: BusyEstimate): void {
   // Nothing meant to be read by a person carries a number: no text may read as a count.
   for (const s of [e.label, ...e.reasons, ...(e.missing ?? [])]) expect(s).not.toMatch(/\d/);
   if (e.missing) expect(e.missing.length).toBeGreaterThan(0);
+  if (e.flows) for (const v of [e.flows.upPerHour, e.flows.downPerHour]) expect(Number.isFinite(v) && v >= 0).toBe(true);
   if (e.level === 0) {
     expect(e.load).toBe(0);
     expect(e.skiers).toBe(0);
-  } else {
-    expect(e.load).toBeGreaterThan(0);
+  } else if (e.load > 0) {
     const [q, m, b] = B.levels;
     expect(e.level).toBe(e.load < q ? 1 : e.load < m ? 2 : e.load < b ? 3 : 4);
+  } else {
+    expect(e.level).toBe(1);                                  // status says open, but outside the usual hours
   }
 }
+
+/** The resort page's lift types; lengths are rough (m). The Hochalmbahn is a cable car inside the area. */
+const GC_LIFTS: LiftInfo[] = ([
+  ['Alpspitzbahn', 'Pendelbahn', 2100], ['Hochalmbahn', 'Pendelbahn', 1300, 'area'], ['Kreuzeckbahn', 'ZUB (Zweiseil-Umlaufbahn)', 2800],
+  ['Adamswiesenlift', 'Schlepplift', 600], ['Übungslift', 'Schlepplift', 200], ['Rimmlermoos-Lift I', 'Schlepplift', 500],
+  ['Rimmlermoos-Lift II', 'Schlepplift', 500], ['Zauberteppich Kinderland', 'Förderband', 80], ['Trögllift', 'Schlepplift', 900],
+  ['Kreuzwankl', '8er Sesselbahn', 1600], ['Hausbergbahn', 'Einseil-Umlauf-Bahn', 1900], ['Kandahar-Express', '4er Sesselbahn', 1500],
+  ['Hexenkesselbahn', '2er Sesselbahn', 1100], ['Kreuzeckzubringer', 'Förderband', 60], ['Bernadeinlift', 'Schlepplift', 800],
+  ['Längenfelderbahn', '2er Sesselbahn', 900], ['Osterfelderkopflift', 'Schlepplift', 600],
+] as [string, string, number, ('area' | 'access')?][]).map(([id, type, lengthM, role]) =>
+  ({ id, type, lengthM, area: 'garmisch-classic', open: true, ...(role ? { role } : {}) }));
+const ZUG_LIFTS: LiftInfo[] = ([
+  ['Seilbahn Zugspitze', 'Pendelbahn', 4500], ['Zahnradbahn', 'Zahnradbahn', 11000], ['Zahnradbahn-Talstrecke', 'Zahnradbahn', 8000],
+  ['Gletscherbahn', 'Pendelbahn', 1000], ['Sonnenkar', '6er Sesselbahn', 1100], ['Wetterwandeck', '6er Sesselbahn', 900],
+  ['Skilift Weißes Tal', 'Schlepplift', 900], ['Brunntallift', 'Schlepplift', 700],
+] as [string, string, number][]).map(([id, type, lengthM]) => ({ id, type, lengthM, area: 'zugspitze', open: true }));
+const LIFTS: Record<Area, LiftInfo[]> = {
+  'garmisch-classic': GC_LIFTS, zugspitze: ZUG_LIFTS,
+  wank: [{ id: 'Wankbahn', type: 'Einseil-Umlauf-Bahn', lengthM: 2800, area: 'wank', open: true }],
+};
+const ACCESS = new Set(['Alpspitzbahn', 'Kreuzeckbahn', 'Hausbergbahn', 'Seilbahn Zugspitze', 'Zahnradbahn',
+  'Zahnradbahn-Talstrecke', 'Gletscherbahn', 'Wankbahn']);
+
+/** Whether a series rises (or stays) to its highest value and then only falls (or stays). */
+function unimodal(xs: number[], tol = 1e-12): boolean {
+  let i = 1;
+  while (i < xs.length && xs[i] >= xs[i - 1] - tol) i++;
+  while (i < xs.length && xs[i] <= xs[i - 1] + tol) i++;
+  return i === xs.length;
+}
+
+const DAYS: [string, number, number, number][] = [
+  ['weekday', 2027, 1, 12], ['school-holiday-weekday', 2027, 2, 10], ['saturday', 2027, 1, 16], ['sunday', 2027, 1, 17],
+  ['holiday', 2027, 3, 26], ['peak-holiday', 2026, 12, 29],
+];
+/** Weathers whose forecast share stays the same all day (0 of the steps, or all of them). */
+const WEATHERS: Partial<BusyInputs>[] = [
+  { cloud: 1, sunnyHoursAhead: 0 }, { cloud: 0, sunnyHoursAhead: 24 }, { cloud: 0.3, sunnyHoursAhead: 0 },
+  { cloud: 0.5, sunnyHoursAhead: 24, freshSnowCm: 20 }, { cloud: 0, sunnyHoursAhead: 24, freshSnowCm: 30, parkingFull: 1 },
+  { cloud: 1, rainMmH: 1.5, windSummitMs: 16, parkingFull: 2 },
+];
 
 describe('busyness', () => {
   test('local time and calendar', () => {
@@ -123,17 +167,18 @@ describe('busyness', () => {
 
   test('closed means zero', () => {
     const lifts: LiftInfo[] = [{ id: 'a', type: '8er Sesselbahn', lengthM: 1500, area: 'garmisch-classic', open: false }];
-    for (const o of [
-      { liftsOpen: 0, liftsTotal: 18 },
-      { liftsOpen: 0, liftsTotal: 18, tMs: cet(2026, 12, 26, 11), cloud: 0, freshSnowCm: 40, parkingFull: 2 },
-    ]) {
+    for (const [o, why] of [
+      [{ liftsOpen: 0, liftsTotal: 18 }, 'lifts closed'],
+      [{ liftsOpen: 0, liftsTotal: 18, tMs: cet(2026, 12, 26, 11), cloud: 0, freshSnowCm: 40, parkingFull: 2 }, 'lifts closed'],
+      [{ pistesOpen: 0, pistesTotal: 25 }, 'no pistes open'],
+    ] as [Partial<BusyInputs>, string][]) {
       const e = estimate(inputs(o));
       wellFormed(e);
-      expect(e).toMatchObject({ level: 0, label: 'closed', load: 0, skiers: 0, reasons: ['lifts closed'] });
+      expect(e).toMatchObject({ level: 0, label: 'closed', load: 0, skiers: 0, reasons: [why] });
       expect(queueMinutes(lifts, e).get('a')).toBe(0);
       expect(skiersPerPiste([{ id: 'p', lengthM: 1000, difficulty: 'easy', open: true }], e).get('p')).toBe(0);
     }
-    // No lift open but the total unknown: not "closed", and the estimate says the lift status is missing.
+    // No lift open but the total unknown, in the season: not "closed", and the estimate says the status is missing.
     const unknown = estimate(inputs({ liftsOpen: 0, liftsTotal: 0 }));
     wellFormed(unknown);
     expect(unknown.level).toBeGreaterThan(0);
@@ -141,27 +186,89 @@ describe('busyness', () => {
   });
 
   test('night means zero', () => {
-    const sunnyPeak = { tMs: 0, cloud: 0, freshSnowCm: 30, sunnyHoursAhead: 8, parkingFull: 2 };
+    const sunnyPeak = { cloud: 0, freshSnowCm: 30, sunnyHoursAhead: 8, parkingFull: 2 };
     for (const area of ['garmisch-classic', 'zugspitze', 'wank'] as const) {
       for (const [h, min] of [[3, 0], [7, 0], [7, 59], [17, 30], [20, 0], [23, 59]]) {
-        const e = estimate(inputs({ ...sunnyPeak, area, tMs: cet(2026, 12, 27, h, min) }));
+        // No status: the clock says closed.
+        const e = estimate(inputs({ ...sunnyPeak, area, tMs: cet(2026, 12, 27, h, min), liftsOpen: 0, liftsTotal: 0 }));
         wellFormed(e);
         expect(e).toMatchObject({ level: 0, label: 'closed', load: 0, skiers: 0, reasons: ['lifts closed'] });
+        // The status says lifts are open: the clock alone does not claim "closed"; quiet, nobody drawn.
+        const o = estimate(inputs({ ...sunnyPeak, area, tMs: cet(2026, 12, 27, h, min) }));
+        wellFormed(o);
+        expect(o).toMatchObject({ level: 1, label: 'quiet', load: 0, skiers: 0 });
+        expect(o.reasons).toEqual([h < 12 ? 'early' : 'late in the day']);
+        expect([...queueMinutes(LIFTS[area], o).values()].every((v) => v === 0)).toBe(true);
       }
     }
     // The same at 03:00 and 20:00 local in summer time (Zugspitze glacier, early May).
-    for (const t of [Date.UTC(2027, 4, 8, 1), Date.UTC(2027, 4, 8, 18)]) {
+    for (const t of [Date.UTC(2027, 4, 1, 1), Date.UTC(2027, 4, 1, 18)]) {
       expect(estimate(inputs({ area: 'zugspitze', tMs: t })).load).toBe(0);
     }
-    // The Zugspitze day runs half an hour later: open at 16:50 when Garmisch-Classic has closed.
-    expect(estimate(inputs({ tMs: cet(2027, 1, 12, 16, 50) })).level).toBe(0);
-    expect(estimate(inputs({ area: 'zugspitze', tMs: cet(2027, 1, 12, 16, 50) })).level).toBeGreaterThan(0);
-    // No jumps in time: over a whole day, load changes by little from one minute to the next.
-    let prev = 0;
-    for (let t = cet(2027, 1, 16, 0); t < cet(2027, 1, 17, 0); t += MIN) {
-      const e = estimate(inputs({ tMs: t, cloud: 0.2, freshSnowCm: 12, sunnyHoursAhead: 4, parkingFull: 1 }));
-      expect(Math.abs(e.load - prev)).toBeLessThan(0.05);
-      prev = e.load;
+    // The Zugspitze day starts half an hour later and ends a quarter of an hour earlier than Garmisch-Classic's.
+    const noStatus = { liftsOpen: 0, liftsTotal: 0 };
+    for (const [h, min] of [[8, 20], [16, 35]]) {
+      expect(estimate(inputs({ ...noStatus, tMs: cet(2027, 1, 12, h, min) })).level).toBeGreaterThan(0);
+      expect(estimate(inputs({ ...noStatus, area: 'zugspitze', tMs: cet(2027, 1, 12, h, min) })).level).toBe(0);
+    }
+  });
+
+  test('the day rises once and falls once: no flicker', () => {
+    for (const area of ['garmisch-classic', 'zugspitze', 'wank'] as const) {
+      for (const [name, y, m, d] of DAYS) {
+        for (const wx of WEATHERS) {
+          const loads: number[] = [], levels: number[] = [];
+          const queues = new Map<string, number[]>();
+          for (let min = 7 * 60; min <= 18 * 60; min++) {
+            const e = estimate(inputs({ area, tMs: cet(y, m, d, 0, min), ...wx }));
+            loads.push(e.load);
+            if (levels.length === 0 || levels[levels.length - 1] !== e.level) levels.push(e.level);
+            for (const [id, q] of queueMinutes(LIFTS[area], e)) queues.set(id, [...(queues.get(id) ?? []), q]);
+          }
+          const what = `${area} ${name} ${JSON.stringify(wx)}`;
+          expect(unimodal(loads), what).toBe(true);
+          // The level rises once and falls once: it never goes back to a level it has left on the same side of the day.
+          expect(unimodal(levels, 0), `${what}: levels ${levels.join(' ')}`).toBe(true);
+          for (let i = 1; i < loads.length; i++) expect(Math.abs(loads[i] - loads[i - 1]), what).toBeLessThan(0.03);
+          for (const [id, qs] of queues) {
+            // An access lift has a morning wave (people coming up) and may have an afternoon one (going down):
+            // each half of the day rises once and falls once. Every other lift follows the load.
+            if (ACCESS.has(id)) {
+              const noon = 12 * 60 - 7 * 60;
+              expect(unimodal(qs.slice(0, noon)), `${what} ${id} morning`).toBe(true);
+              expect(unimodal(qs.slice(noon)), `${what} ${id} afternoon`).toBe(true);
+            } else {
+              expect(unimodal(qs), `${what} ${id}`).toBe(true);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  test('the forecast makes no step on the full hour', () => {
+    // The caller counts the sunny hourly forecast steps from now (now, now + 1 h, … before 16:00), either every
+    // minute (as the engine does) or once at each full hour, held until the next.
+    const count = (minutes: number, coverAt: (hour: number) => number): number => {
+      let n = 0;
+      for (let k = 0; minutes + k * 60 < 16 * 60; k++) if (coverAt(Math.floor((minutes + k * 60) / 60)) < 0.3) n++;
+      return n;
+    };
+    const patterns: [string, (h: number) => number][] = [['all sunny', () => 0.1], ['all cloudy', () => 0.9]];
+    for (const [name, coverAt] of patterns) {
+      for (const cloud of [0, 0.5, 1]) {
+        for (const hourly of [false, true]) {
+          let prev = NaN;
+          for (let min = 7 * 60 + 59; min <= 17 * 60; min++) {
+            const sunnyHoursAhead = count(hourly ? min - (min % 60) : min, coverAt);
+            const e = estimate(inputs({ tMs: cet(2027, 1, 16, 0, min), cloud, sunnyHoursAhead }));
+            if (min % 60 === 0 && !Number.isNaN(prev)) {
+              expect(Math.abs(e.load - prev), `${name} cloud ${cloud} hourly ${hourly} at ${min / 60}:00`).toBeLessThanOrEqual(0.01);
+            }
+            prev = e.load;
+          }
+        }
+      }
     }
   });
 
@@ -209,7 +316,7 @@ describe('busyness', () => {
     }
   });
 
-  test('bounded and rounded', () => {
+  test('bounded, and absurd inputs are reported, not guessed', () => {
     const r = rng(9);
     const odd = [NaN, Infinity, -Infinity, -1, -50, 0, 1e9, 0.5];
     const pick = (normal: number): number => (r() < 0.3 ? odd[Math.floor(r() * odd.length)] : normal);
@@ -219,12 +326,14 @@ describe('busyness', () => {
         tMs: r() < 0.02 ? NaN : Date.UTC(2026, 9, 1) + Math.floor(r() * 900 * 24 * 60) * MIN,
         area: areas[Math.floor(r() * 3)],
         liftsOpen: pick(Math.floor(r() * 20)), liftsTotal: pick(Math.floor(r() * 20)),
+        pistesOpen: pick(Math.floor(r() * 30)), pistesTotal: pick(Math.floor(r() * 30)),
         parkingFull: pick(Math.floor(r() * 4)), parkingTotal: pick(Math.floor(r() * 4)),
         cloud: pick(r()), rainMmH: pick(r() * 5), snowMmH: pick(r() * 5), windSummitMs: pick(r() * 40),
         tempC: pick(-30 + r() * 40), freshSnowCm: pick(r() * 60), sunnyHoursAhead: pick(r() * 9),
       };
       const e = estimate(inp);
       wellFormed(e);
+      for (const q of queueMinutes(LIFTS[inp.area], e).values()) expect(q >= 0 && q <= 30 && q % 5 === 0).toBe(true);
       if (!Number.isFinite(inp.tMs)) expect(e.missing).toContain('time');
       if (Number.isNaN(inp.cloud) || inp.rainMmH < 0 || inp.snowMmH < 0 || inp.windSummitMs < 0) {
         expect(e.missing).toContain('weather');
@@ -232,18 +341,56 @@ describe('busyness', () => {
       if (inp.freshSnowCm < 0 || Number.isNaN(inp.freshSnowCm)) expect(e.missing).toContain('fresh snow');
       if (inp.parkingFull > inp.parkingTotal) expect(e.missing).toContain('car parks');
     }
+    // Values a rounding error outside their range count as the edge, not as absurd.
+    const sunny = { cloud: 0, sunnyHoursAhead: 5 };
+    expect(estimate(inputs({ cloud: 1 + 1e-12, sunnyHoursAhead: 5 }))).toEqual(estimate(inputs({ cloud: 1, sunnyHoursAhead: 5 })));
+    expect(estimate(inputs({ ...sunny, cloud: -1e-4 }))).toEqual(estimate(inputs(sunny)));
+    expect(estimate(inputs({ ...sunny, rainMmH: -1e-9 }))).toEqual(estimate(inputs(sunny)));
+    // Cloud unknown, forecast known: the forecast is still used.
+    expect(estimate(inputs({ cloud: NaN, sunnyHoursAhead: 5 })).load).toBeGreaterThan(estimate(inputs({ cloud: NaN })).load);
+    // An area or a difficulty that names an object property is not looked up on the prototype.
+    for (const area of ['constructor', '__proto__', 'toString']) {
+      const e = estimate(inputs({ area: area as Area }));
+      wellFormed(e);
+      expect(e.load).toBe(0);
+    }
   });
 
-  test('car parks full lift the estimate', () => {
+  test('calibration: very busy is the exception', () => {
+    const sun = { cloud: 0, sunnyHoursAhead: 5 };
+    const storm = { windSummitMs: 24, liftsOpen: 9, snowMmH: 3 };
+    const sat = cet(2027, 1, 16, 11);
+    const zug = { area: 'zugspitze' as const, liftsOpen: 6, liftsTotal: 8, parkingTotal: 3 };
+    const cases: [string, Partial<BusyInputs>, string, number][] = [
+      ['overcast Saturday', { tMs: sat }, 'busy', 0.70],
+      ['sunny Saturday', { tMs: sat, ...sun }, 'very busy', 0.98],
+      ['overcast Christmas week', { tMs: cet(2026, 12, 29, 11) }, 'very busy', 0.82],
+      ['sunny weekday', sun, 'moderate', 0.40],
+      ['storm Saturday, one car park occupied', { tMs: sat, ...storm, parkingFull: 1 }, 'moderate', 0.31],
+      ['Zugspitze overcast Tuesday, one car park occupied', { ...zug, parkingFull: 1 }, 'moderate', 0.43],
+      ['sunny Saturday at -20 °C', { tMs: sat, ...sun, tempC: -20 }, 'busy', 0.69],
+    ];
+    for (const [name, o, label, load] of cases) {
+      const e = estimate(inputs(o));
+      expect(e.label, name).toBe(label);
+      expect(Math.abs(e.load - load), name).toBeLessThanOrEqual(0.03);
+    }
+  });
+
+  test('car parks full raise the estimate, weighed against the weather', () => {
     const rainy = inputs({ rainMmH: 2, parkingTotal: 3 });
     const none = estimate(rainy);
     const one = estimate({ ...rainy, parkingFull: 1 });
     const all = estimate({ ...rainy, parkingFull: 3 });
-    expect(none.load).toBeLessThan(0.3);
-    expect(one.load).toBeGreaterThanOrEqual(0.75);
-    expect(all.load).toBeGreaterThanOrEqual(0.9);
+    expect(one.load).toBeGreaterThan(none.load);
+    expect(all.load).toBeGreaterThan(one.load);
+    expect(all.load).toBeLessThan(B.parkingAllFull);                       // the rain keeps its say
     expect(one.reasons).toContain('car parks full');
     expect(none.reasons).not.toContain('car parks full');
+    // A sunny Saturday is already busier than the car parks suggest: no effect, no reason.
+    const sunny = inputs({ tMs: cet(2027, 1, 16, 11), cloud: 0, sunnyHoursAhead: 5 });
+    expect(estimate({ ...sunny, parkingFull: 2 }).load).toBe(estimate(sunny).load);
+    expect(estimate({ ...sunny, parkingFull: 2 }).reasons).not.toContain('car parks full');
     // Not before the morning has started (profile below 0.3 at 08:20) and not when the report contradicts itself.
     expect(estimate({ ...rainy, parkingFull: 3, tMs: cet(2027, 1, 12, 8, 20) }).load)
       .toBe(estimate({ ...rainy, tMs: cet(2027, 1, 12, 8, 20) }).load);
@@ -252,16 +399,50 @@ describe('busyness', () => {
     expect(absurd.missing).toContain('car parks');
   });
 
+  test('season, pistes and the non-ski area', () => {
+    const sunnySat = { cloud: 0, sunnyHoursAhead: 5, tempC: 2 };
+    // Summer: the cable cars run, no piste is open.
+    const july = estimate(inputs({ ...sunnySat, tMs: Date.UTC(2027, 6, 10, 9), pistesOpen: 0, pistesTotal: 25 }));
+    expect(july).toMatchObject({ level: 0, label: 'closed', reasons: ['no pistes open'] });
+    // Today, before Garmisch-Classic opens, with no status: closed, outside the usual season, status named missing.
+    const preSeason = estimate(inputs({ ...sunnySat, tMs: cet(2026, 12, 5, 11), liftsOpen: 0, liftsTotal: 0 }));
+    expect(preSeason).toMatchObject({ level: 0, label: 'closed', reasons: ['outside the usual season'] });
+    expect(preSeason.missing).toContain('lift status');
+    // The status, when known, wins over the season window.
+    expect(estimate(inputs({ ...sunnySat, tMs: cet(2026, 12, 5, 11) })).level).toBeGreaterThan(0);
+    expect(estimate(inputs({ ...sunnySat, tMs: cet(2026, 12, 5, 11), liftsOpen: 0, liftsTotal: 0, pistesOpen: 4, pistesTotal: 25 })).level)
+      .toBeGreaterThan(0);
+    // The Zugspitze season has started: no status means "less certain", not "closed".
+    const zug = estimate(inputs({ ...sunnySat, area: 'zugspitze', tMs: cet(2026, 12, 5, 11), liftsOpen: 0, liftsTotal: 0 }));
+    expect(zug.level).toBeGreaterThan(0);
+    expect(zug.missing).toContain('lift status');
+
+    // The Wank has no skiing: no figures on pistes, damped levels, a queue only at its cable car.
+    const peak = { tMs: cet(2026, 12, 29, 11), cloud: 0, sunnyHoursAhead: 5, freshSnowCm: 30 };
+    const wank = estimate(inputs({ ...peak, area: 'wank', liftsOpen: 1, liftsTotal: 1, pistesOpen: 0, pistesTotal: 2 }));
+    wellFormed(wank);
+    expect(wank.skiers).toBe(0);
+    expect(wank.level).toBeGreaterThan(0);
+    expect(wank.load).toBeCloseTo(estimate(inputs(peak)).load * B.nonSkiShare, 12);
+    expect(estimate(inputs({ area: 'wank', liftsOpen: 1, liftsTotal: 1 })).label).toBe('quiet');   // overcast weekday
+    expect([...skiersPerPiste([{ id: 'p', lengthM: 1000, difficulty: 'easy', open: true }], wank).values()]).toEqual([0]);
+    const wankQueues = queueMinutes([...LIFTS.wank, { id: 'tow', type: 'Schlepplift', lengthM: 300, area: 'wank', open: true }],
+      { ...wank, flows: { upPerHour: 1e5, downPerHour: 0 } });
+    expect(wankQueues.get('Wankbahn')).toBeGreaterThan(0);
+    expect(wankQueues.get('tow')).toBe(0);
+  });
+
   test('queues', () => {
     const area = 'garmisch-classic';
     const lifts: LiftInfo[] = [
-      { id: 'gondola', type: 'Einseil-Umlauf-Bahn', lengthM: 2000, area, open: true },
+      { id: 'gondola', type: 'Einseil-Umlauf-Bahn', lengthM: 2000, area, open: true, role: 'area' },
       { id: 'chair', type: '2er Sesselbahn', lengthM: 2000, area, open: true },
       { id: 'shut', type: 'Schlepplift', lengthM: 800, area, open: false },
       { id: 'elsewhere', type: 'Pendelbahn', lengthM: 4500, area: 'zugspitze', open: true },
     ];
     const base = estimate(inputs());
     let chairFirst = false;
+    let prevChair = 0;
     for (let skiers = 0; skiers <= 20_000; skiers += 50) {
       const q = queueMinutes(lifts, { ...base, skiers });
       expect(q.has('elsewhere')).toBe(false);                     // another area's lift is not this estimate's
@@ -272,12 +453,45 @@ describe('busyness', () => {
         expect(v).toBeLessThanOrEqual(30);
       }
       expect(q.get('chair')!).toBeGreaterThanOrEqual(q.get('gondola')!);
+      expect(q.get('chair')!).toBeGreaterThanOrEqual(prevChair);    // more people never shorten a queue
+      prevChair = q.get('chair')!;
       if (q.get('chair')! > 0 && q.get('gondola') === 0) chairFirst = true;
     }
     expect(chairFirst).toBe(true);
     expect(queueMinutes(lifts, { ...base, skiers: 100_000 }).get('chair')).toBe(30);
-    // Few people for these two lifts: no queues.
     expect([...queueMinutes(lifts, { ...base, skiers: 500 }).values()].every((v) => v === 0)).toBe(true);
+    // The Trögllift (a T-bar) does not queue before the eight-seat Kreuzwankl; nor does a conveyor without a length.
+    const mixed: LiftInfo[] = [
+      { id: 't-bar', type: 'Schlepplift', lengthM: 900, area, open: true },
+      { id: '8er', type: '8er Sesselbahn', lengthM: 1600, area, open: true },
+      { id: 'carpet', type: 'Förderband', area, open: true },
+    ];
+    for (let skiers = 0; skiers <= 20_000; skiers += 250) {
+      const q = queueMinutes(mixed, { ...base, skiers });
+      expect(q.get('t-bar')!).toBeLessThanOrEqual(q.get('8er')!);
+      expect(q.get('carpet')!).toBeLessThanOrEqual(q.get('8er')!);
+    }
+
+    // The real lift list on a sunny Christmas Saturday with fresh snow: the valley lifts queue in the morning wave
+    // and not at midday; the chairs carry the midday queue; conveyors and nursery lifts stay clear; nothing sits at
+    // the 30-minute display limit for more than an hour.
+    const peak = (h: number, min = 0): Map<string, number> => queueMinutes(GC_LIFTS, estimate(inputs({
+      tMs: cet(2026, 12, 26, h, min), cloud: 0, sunnyHoursAhead: 8, freshSnowCm: 30 })));
+    expect(peak(9, 30).get('Alpspitzbahn')!).toBeGreaterThanOrEqual(10);
+    expect(peak(13).get('Alpspitzbahn')).toBe(0);
+    expect(peak(9, 30).get('Hexenkesselbahn')!).toBeLessThan(peak(13).get('Hexenkesselbahn')!);
+    for (const id of ['Zauberteppich Kinderland', 'Kreuzeckzubringer', 'Übungslift']) {
+      for (const h of [9, 11, 13, 15]) expect(peak(h).get(id), `${id} ${h}:00`).toBe(0);
+    }
+    const atLimit = new Map<string, number>();
+    for (let min = 8 * 60; min < 17 * 60; min++) {
+      for (const [id, q] of peak(0, min)) if (q >= 30) atLimit.set(id, (atLimit.get(id) ?? 0) + 1);
+    }
+    for (const [id, n] of atLimit) expect(n, id).toBeLessThanOrEqual(60);
+    // An overcast Tuesday: no queues anywhere.
+    for (const h of [9, 11, 13, 15]) {
+      expect([...queueMinutes(GC_LIFTS, estimate(inputs({ tMs: cet(2027, 1, 12, h) }))).values()].every((v) => v === 0)).toBe(true);
+    }
 
     // Capacities from the resort's own wording and from the map's lift types.
     const caps: [string, number][] = [
@@ -285,7 +499,7 @@ describe('busyness', () => {
       ['Gondelbahn', 2000], ['8er Sesselbahn', 3200], ['6er-Sesselbahn', 2600], ['4er Sesselbahn', 2000],
       ['2er Sesselbahn', 1200], ['Schlepplift', 900], ['Skilift', 900], ['Förderband', 600], ['Zauberteppich', 600],
       ['cable_car', 580], ['gondola', 2000], ['chair_lift', 2000], ['t-bar', 900], ['drag_lift', 900],
-      ['magic_carpet', 600], ['funicular', 500], ['', 1000], ['Hubschrauber', 1000],
+      ['magic_carpet', 600], ['funicular', 500], ['', 1000], ['Hubschrauber', 1000], ['3er Sesselbahn', 2000],
     ];
     for (const [type, cap] of caps) expect(liftCapacityPerHour(type), type).toBe(cap);
   });
@@ -298,9 +512,12 @@ describe('busyness', () => {
       { id: 'nursery', lengthM: 200, difficulty: 'novice', open: true },
       { id: 'route', lengthM: 2000, difficulty: 'freeride', open: true },
       { id: 'closed', lengthM: 2500, difficulty: 'easy', open: false },
+      { id: 'odd1', lengthM: 500, difficulty: 'constructor', open: true },
+      { id: 'odd2', lengthM: 500, difficulty: '__proto__', open: true },
+      { id: 'odd3', lengthM: 500, difficulty: 'toString', open: true },
     ];
     const base = estimate(inputs());
-    for (let skiers = 0; skiers <= 9000; skiers += 50) {
+    for (let skiers = 0; skiers <= 9000; skiers += 37.3) {
       const m = skiersPerPiste(pistes, { ...base, skiers });
       let sum = 0;
       for (const v of m.values()) {
@@ -315,6 +532,7 @@ describe('busyness', () => {
     const m = skiersPerPiste(pistes, { ...base, skiers: 4000 });
     expect(m.get('blue')!).toBeGreaterThan(m.get('red')!);
     expect(m.get('red')!).toBeGreaterThan(m.get('route')!);
+    expect(m.get('odd1')).toBe(m.get('odd3'));                     // unknown difficulties weigh as "other"
     expect(skiersPerPiste([], { ...base, skiers: 4000 }).size).toBe(0);
   });
 
@@ -325,7 +543,7 @@ describe('busyness', () => {
       [{ tMs: cet(2027, 1, 16, 11), windSummitMs: 25, liftsOpen: 4 }, ['strong wind at the top', 'few lifts open']],
       [{ tMs: cet(2027, 1, 12, 8, 30) }, ['early']],
       [{ tMs: cet(2027, 1, 12, 16, 15) }, ['late in the day']],
-      [{ tMs: cet(2027, 1, 12, 12, 40) }, ['lunch time']],
+      [{ tMs: cet(2027, 1, 12, 12, 50) }, ['lunch time']],
       [{ tMs: cet(2027, 1, 16, 11), tempC: -20 }, ['weekend', 'very cold']],
       [{ tMs: cet(2027, 2, 10, 11) }, ['school holidays']],
       [{ tMs: cet(2026, 12, 25, 11) }, ['public holiday']],
