@@ -16,6 +16,10 @@ import { extractChoice, readExtract, ringsOf, type XZ } from '../../tools/bake/l
 import { FinestTerrain } from '../../tools/bake/lib/sampler';
 import { polygonDistance, polylineDistance } from '../../tools/bake/lib/sdf';
 import { LOGIC } from '../../tools/bake/lib/world';
+import { POISSON_R_M } from '../../tools/bake/trees';
+
+/** Trees keep the Poisson radius, less the 1/50 m position quantisation (at most 0.03 m between two trees). */
+const MIN_SPACING_M = POISSON_R_M - 0.1;
 
 const HALF_W = (LOGIC.W * LOGIC.mPerPx) / 2;
 const HALF_H = (LOGIC.H * LOGIC.mPerPx) / 2;
@@ -302,7 +306,7 @@ test('spacing', () => {
   const rnd = seeded(2020);
   const picked = new Set<Chunk>();
   while (picked.size < Math.min(20, chunks.length)) picked.add(chunks[Math.floor(rnd() * chunks.length)]);
-  for (const c of picked) expect(minDistance(c.trees, c.trees)).toBeGreaterThanOrEqual(7.4);
+  for (const c of picked) expect(minDistance(c.trees, c.trees)).toBeGreaterThanOrEqual(MIN_SPACING_M);
 });
 
 test('spacing holds across chunk borders', () => {
@@ -314,7 +318,8 @@ test('spacing holds across chunk borders', () => {
     for (const [dx, dz] of [[1, 0], [0, 1], [1, 1], [-1, 1]]) {
       const n = byKey.get(tileKey(c.tx + dx, c.tz + dz));
       if (!n) continue;
-      const edge = (t: Tree, o: Chunk) => t.x > o.x0 - 8 && t.x < o.x0 + CHUNK_SIZE + 8 && t.z > o.z0 - 8 && t.z < o.z0 + CHUNK_SIZE + 8;
+      const m = POISSON_R_M + 2;
+      const edge = (t: Tree, o: Chunk) => t.x > o.x0 - m && t.x < o.x0 + CHUNK_SIZE + m && t.z > o.z0 - m && t.z < o.z0 + CHUNK_SIZE + m;
       const a = c.trees.filter((t) => edge(t, n));
       const b = n.trees.filter((t) => edge(t, c));
       if (a.length === 0 || b.length === 0) continue;
@@ -323,7 +328,7 @@ test('spacing holds across chunk borders', () => {
     }
   }
   expect(pairs).toBeGreaterThan(100);
-  expect(worst).toBeGreaterThanOrEqual(7.4);
+  expect(worst).toBeGreaterThanOrEqual(MIN_SPACING_M);
 });
 
 test('land cover agrees with the trees', () => {
@@ -359,6 +364,36 @@ test('land cover agrees with the trees', () => {
   let built = 0;
   for (let k = 0; k < W * LOGIC.H; k++) if (lc[2 * k + 1] > 0) built++;
   expect(built).toBeGreaterThan(10_000);
+});
+
+test('a prefix keeps the same share of closed forest in every chunk and across chunk borders', () => {
+  // Closed forest: trees in land cover cells whose forest value is at least 230 (mean suitability ≥ 0.9). The app draws
+  // the first N trees of a chunk at lower quality; that prefix must thin closed forest alike in every chunk, or a
+  // density step shows along the straight chunk border.
+  const lc = landcover();
+  const closed = (t: Tree) => lc[2 * (Math.min(LOGIC.H - 1, Math.floor((t.z + HALF_H) / 10)) * LOGIC.W
+    + Math.min(LOGIC.W - 1, Math.floor((t.x + HALF_W) / 10)))] >= 230;
+  const share = new Map<string, number>();
+  const off: string[] = [];
+  for (const c of baked().chunks) {
+    const n = c.trees.filter(closed).length;
+    if (n < 400) continue;
+    const s = c.trees.slice(0, Math.ceil(c.count / 10)).filter(closed).length / n;
+    share.set(tileKey(c.tx, c.tz), s);
+    if (s < 0.075 || s > 0.125) off.push(`${tileKey(c.tx, c.tz)}: ${(100 * s).toFixed(1)} % of ${n}`);
+  }
+  expect(share.size).toBeGreaterThan(100);
+  expect(off).toEqual([]);
+  const steps: string[] = [];
+  for (const c of baked().chunks) {
+    const a = share.get(tileKey(c.tx, c.tz));
+    if (a === undefined) continue;
+    for (const [dx, dz] of [[1, 0], [0, 1], [1, 1], [-1, 1]]) {
+      const b = share.get(tileKey(c.tx + dx, c.tz + dz));
+      if (b !== undefined && Math.max(a, b) / Math.min(a, b) > 1.25) steps.push(`${tileKey(c.tx, c.tz)} | ${tileKey(c.tx + dx, c.tz + dz)}`);
+    }
+  }
+  expect(steps).toEqual([]);
 });
 
 test('prefixes are even thinnings', () => {

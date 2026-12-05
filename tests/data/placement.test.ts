@@ -3,7 +3,7 @@
 // a window (union of polygons, exact inside test, distance to the union's edge).
 import { describe, expect, test } from 'vitest';
 import {
-  ForestCover, edgeFactor, evenOrder, poissonDisc, shuffle, slopeFactor, treelineFactor, valueNoise, type Pt,
+  ForestCover, edgeFactor, hash01, poissonDisc, rankedSurvivors, shuffle, slopeFactor, treelineFactor, valueNoise, type Pt,
 } from '../../tools/bake/trees/placement';
 
 const minDistance = (a: Pt[], b: Pt[] = a): number => {
@@ -30,9 +30,8 @@ const minDistance = (a: Pt[], b: Pt[] = a): number => {
   return best;
 };
 
-/** The largest distance from a point of the square (on a 2.5 m lattice) to its nearest sample. */
-function largestGap(points: Pt[], x0: number, z0: number, size: number): number {
-  const cell = 16;
+/** The largest distance from a point of the square (on a 2.5 m lattice) to its nearest sample, found within 2 cells. */
+function largestGap(points: Pt[], x0: number, z0: number, size: number, cell = 16): number {
   const grid = new Map<string, Pt[]>();
   for (const p of points) {
     const k = `${Math.floor(p.x / cell)},${Math.floor(p.z / cell)}`;
@@ -143,30 +142,54 @@ test('shuffle is Fisher-Yates with a seed', () => {
   expect([...a].sort((p, q) => p - q)).toEqual(items);
 });
 
-test('even order: every prefix is an even thinning, isolated trees come early', () => {
-  // A dense block of forest and, 300 m away, a sliver of 6 trees.
-  const dense = poissonDisc(0, 0, 640, 7.5, 1);
-  const sliver = Array.from({ length: 6 }, (_, i) => ({ x: 1000 + 8 * i, z: 600 }));
-  const all = [...dense, ...sliver];
-  const a = evenOrder(all, 7.5, 77);
-  expect(evenOrder(all, 7.5, 77)).toEqual(a);
-  expect([...a].sort((p, q) => p.x - q.x || p.z - q.z)).toEqual([...all].sort((p, q) => p.x - q.x || p.z - q.z));
-  const tenth = a.slice(0, Math.ceil(a.length / 10));
-  // The sliver is represented in the first 10 %, and the prefix spans the whole block.
-  expect(tenth.filter((p) => p.x >= 1000).length).toBeGreaterThan(0);
-  expect(Math.min(...tenth.map((p) => p.x))).toBeLessThan(40);
-  expect(Math.max(...tenth.filter((p) => p.x < 1000).map((p) => p.x))).toBeGreaterThan(600);
-  // No clumps: the first 5 % keep r / √0.05 from each other.
-  expect(minDistance(a.slice(0, Math.floor(0.05 * a.length)))).toBeGreaterThanOrEqual(7.5 / Math.sqrt(0.05));
-  // Even density: each 160 m block of the dense part holds 10 % ± 4 % of its trees in the first 10 %.
-  for (let bx = 0; bx < 640; bx += 160) {
-    for (let bz = 0; bz < 640; bz += 160) {
-      const inBlock = (p: Pt) => p.x >= bx && p.x < bx + 160 && p.z >= bz && p.z < bz + 160;
-      const share = tenth.filter(inBlock).length / dense.filter(inBlock).length;
-      expect(share).toBeGreaterThan(0.06);
-      expect(share).toBeLessThan(0.14);
+describe('prefix order: the candidates are ranked, then thinned', () => {
+  // A synthetic chunk: Poisson candidates at r = 6 m; the west half is closed forest (every candidate kept), the east
+  // half thin (a fifth kept, by a positional hash, as the bake thins by suitability).
+  const r = 6;
+  const size = 640;
+  const candidates = poissonDisc(0, 0, size, r, 31);
+  const thin = (p: Pt): Pt | null => (p.x < size / 2 || hash01(Math.round(p.x * 50), Math.round(p.z * 50), 5) < 0.2 ? p : null);
+  const trees = rankedSurvivors(candidates, r, 77, thin);
+  const dense = (p: Pt) => p.x < size / 2;
+
+  test('deterministic; the survivors, each once', () => {
+    expect(rankedSurvivors(candidates, r, 77, thin)).toEqual(trees);
+    expect(rankedSurvivors(candidates, r, 78, thin)).not.toEqual(trees);
+    const key = (p: Pt) => `${p.x},${p.z}`;
+    expect(trees.map(key).sort()).toEqual(candidates.filter((p) => thin(p) !== null).map(key).sort());
+    // The thin half really is thin: about a fifth of the dense half's count.
+    const ratio = trees.filter((p) => !dense(p)).length / trees.filter(dense).length;
+    expect(ratio).toBeGreaterThan(0.15);
+    expect(ratio).toBeLessThan(0.25);
+  });
+
+  test('every part keeps its share of every prefix (dense and thin halves within ±25 %)', () => {
+    const nDense = trees.filter(dense).length;
+    const nThin = trees.length - nDense;
+    for (const f of [0.1, 0.25, 0.5]) {
+      const prefix = trees.slice(0, Math.round(f * trees.length));
+      const denseShare = prefix.filter(dense).length / nDense;
+      const thinShare = (prefix.length - prefix.filter(dense).length) / nThin;
+      expect(denseShare, `dense half, ${f} prefix`).toBeGreaterThanOrEqual(0.75 * f);
+      expect(denseShare, `dense half, ${f} prefix`).toBeLessThanOrEqual(1.25 * f);
+      expect(thinShare, `thin half, ${f} prefix`).toBeGreaterThanOrEqual(0.75 * f);
+      expect(thinShare, `thin half, ${f} prefix`).toBeLessThanOrEqual(1.25 * f);
     }
-  }
+  });
+
+  test('no holes: a prefix of an even stretch leaves no empty circle wider than 1.7 r / √f', () => {
+    // The ideal spacing of a share f of an r-disc set is about r / √f. Measured on two candidate sets (r = 6 m, 640 m):
+    // the ranked order leaves 1.12–1.54 r / √f at f = 0.05–0.5 (widest at 0.5, which cuts through a random part of
+    // the last pass); a plain Fisher–Yates shuffle leaves 1.97–2.19.
+    const all = rankedSurvivors(candidates, r, 77, (p) => p);
+    expect(minDistance(all.slice(0, Math.floor(0.05 * all.length)))).toBeGreaterThanOrEqual(r / Math.sqrt(0.05));
+    for (const f of [0.05, 0.1, 0.25, 0.5]) {
+      const prefix = all.slice(0, Math.round(f * all.length));
+      // Inside the square only, 30 m from its sides (a prefix does not see the points beyond them).
+      const gap = largestGap(prefix, 30, 30, size - 60, 30);
+      expect(gap, `${f} prefix`).toBeLessThanOrEqual((1.7 * r) / Math.sqrt(f));
+    }
+  });
 });
 
 describe('forest cover', () => {

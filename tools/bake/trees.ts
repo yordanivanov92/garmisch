@@ -10,21 +10,23 @@
  *
  * Suitability at a point, 0..1: forest × edge fade × clearing × treeline × slope.
  * - forest: inside the union of the forest polygons (exact);
- * - edge fade: 0 at the union's edge, full EDGE_START_M + EDGE_FADE_M inside, the ramp moved by ±3 m of 30 m value
+ * - edge fade: 0 at the union's edge, full EDGE_START_M + EDGE_FADE_M inside, the ramp moved by ± EDGE_NOISE_M of value
  *   noise, so the outermost trees scatter instead of lining up along the polygon;
  * - clearings (0): a non-zero snow id or infrastructure kind in the level-2 mask pixel there; within SNOW_MARGIN_M of
  *   painted snow or INFRA_MARGIN_M of painted infrastructure (bilinear distances); inside a building's far footprint
  *   grown by FOOTPRINT_MARGIN_M; within LIFT_MARGIN_M of a lift's support polyline; within STATION_MARGIN_M of a station;
- * - treeline: 1 up to 1550 m, 0 at 1800 m ± 60 m of 400 m value noise (seed 1); slope: 1 below 35°, 0 at 42°, measured
- *   on the finest terrain over ±1 sample.
+ * - treeline: 1 up to TREELINE_FULL_M, 0 at TREELINE_ZERO_M ± TREELINE_NOISE_M of value noise; slope: 1 below
+ *   SLOPE_FULL_DEG, 0 at SLOPE_ZERO_DEG, measured on the finest terrain over ±1 sample (trees/placement.ts).
  *
  * Trees: one map-wide Poisson disc of radius POISSON_R_M, built chunk by chunk in row-major order with seed
  * tx · 1000 + tz; each chunk's sampler is given the points its four earlier neighbours placed near the shared borders,
- * so spacing holds and the pattern runs on across chunk borders. Each candidate (at its stored, quantised position)
- * is kept with probability = suitability (a hash of its position), and dropped where the land cover cell's forest
- * value is 0. Height (14 + 12u)(0.6 + 0.4 · treeline), at least 10 m (the format's floor), yaw uniform, trunk base on
- * the finest terrain − 0.5 m. Each chunk's trees are written in placement.ts evenOrder with the chunk's seed (Fisher–Yates,
- * then passes of growing density), so every prefix is an even thinning.
+ * so spacing holds and the pattern runs on across chunk borders. The candidates are ranked first (placement.ts
+ * rankedSurvivors: evenOrder over the evenly spread candidates, with the chunk's seed); then each candidate (at its
+ * stored, quantised position) is kept with probability = suitability (a hash of its position), and dropped where the
+ * land cover cell's forest value is 0. The trees are written in their candidates' rank, so any prefix keeps the same
+ * share of every part of the chunk (closed forest, thin forest) and is evenly spread within each. Height
+ * (HEIGHT_BASE_M + HEIGHT_SPREAD_M · u)(HEIGHT_AT_TREELINE + (1 − HEIGHT_AT_TREELINE) · treeline), at least HEIGHT_MIN_M
+ * (the format's floor), yaw uniform, trunk base on the finest terrain − TRUNK_SINK_M.
  *
  * Land cover per 10 m cell: forest = 255 × mean suitability over 4 × 4 sub-samples; built-up = 255 × far-footprint
  * coverage (1 m sub-samples), then a 3 × 3 box blur. A pure function of its inputs: re-running gives byte-identical files.
@@ -40,13 +42,14 @@ import {
   type TreeIndex,
 } from '../../src/data/formats';
 import { DATA_DIR, TERRAIN_REPORTS_DIR } from './lib/dataDir';
-import { extractChoice, readExtract, ringsOf, type ExtractChoice } from './lib/osm';
+import { extractChoice, readExtract, ringsOf, type ExtractChoice, type OsmQueryName } from './lib/osm';
 import { FinestTerrain } from './lib/sampler';
 import { polygonDistance, polylineDistance } from './lib/sdf';
 import { LOGIC } from './lib/world';
 import {
-  EDGE_NOISE_SEED, EDGE_NOISE_WAVELENGTH_M, EVEN_ORDER_SHARES, ForestCover, TREELINE_NOISE_M, TREELINE_NOISE_SEED, TREELINE_NOISE_WAVELENGTH_M, edgeFactor,
-  evenOrder, hash01, poissonDisc, slopeFactor, treelineFactor, valueNoise, type ForestPolygon, type Pt,
+  EDGE_FADE_M, EDGE_NOISE_M, EDGE_NOISE_SEED, EDGE_NOISE_WAVELENGTH_M, EDGE_START_M, EVEN_ORDER_SHARES, ForestCover, SLOPE_FULL_DEG,
+  SLOPE_ZERO_DEG, TREELINE_FULL_M, TREELINE_NOISE_M, TREELINE_NOISE_SEED, TREELINE_NOISE_WAVELENGTH_M, TREELINE_ZERO_M, edgeFactor, hash01,
+  poissonDisc, rankedSurvivors, slopeFactor, treelineFactor, valueNoise, type ForestPolygon, type Pt,
 } from './trees/placement';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -56,7 +59,8 @@ const COLS = (2 * HALF_W) / CHUNK_SIZE;   // 16
 const ROWS = (2 * HALF_H) / CHUNK_SIZE;   // 20
 const CELLS = CHUNK_SIZE / LOGIC.mPerPx;  // 128 land cover cells per chunk side
 
-export const POISSON_R_M = 7.5;
+/** Poisson disc radius: about 60 m² per candidate, 165 trees per ha in closed forest. */
+export const POISSON_R_M = 6;
 /** A tree's crown radius, at most (what the app draws). */
 export const CROWN_RADIUS_M = 3;
 /**
@@ -70,15 +74,21 @@ export const LIFT_MARGIN_M = 12;
 export const STATION_MARGIN_M = 6;
 /** The forest cover of a chunk is computed this far beyond it (edge fade plus its noise, and more). */
 const WINDOW_MARGIN_M = 16;
-/** Base trunk height (m) and its random spread, before the treeline factor; the format's floor. */
+/** Base trunk height (m) and its random spread; the share of it left at the treeline; the format's floor. */
 const HEIGHT_BASE_M = 14;
 const HEIGHT_SPREAD_M = 12;
+const HEIGHT_AT_TREELINE = 0.6;
 const HEIGHT_MIN_M = 10;
+/** The trunk base lies this far below the finest terrain. */
+const TRUNK_SINK_M = 0.5;
 /** Seeds of the positional hashes. */
 const KEEP_SEED = 11;
 const HEIGHT_SEED = 12;
 const YAW_SEED = 13;
 const Q = 50;   // tree position quantisation, steps per metre (formats.ts)
+/** Queries whose paint clears trees through the masks, and what they paint (masks.ts). */
+const PAINT_QUERIES: Partial<Record<OsmQueryName, string>> = { pistes: 'pistes', nordic: 'loipen', roads: 'roads', railways: 'railways',
+  water: 'lakes and rivers', waterways: 'rivers', parking: 'parking' };
 
 const sha256 = (data: Buffer | Uint8Array | string): string => createHash('sha256').update(data).digest('hex');
 function log(msg: string): void {
@@ -288,7 +298,7 @@ export function suitability(x: number, z: number): number {
 
 // ------------------------------------------------------------------------------------------------ the bake
 
-export interface TreeRecord extends Pt { qx: number; qz: number; y: number; h: number; yaw: number }
+export interface TreeRecord { qx: number; qz: number; y: number; h: number; yaw: number }
 
 /** A 'GTRE' chunk (formats.ts): header, then the trees in the given order. */
 export function encodeTrees(tx: number, tz: number, trees: readonly TreeRecord[]): Buffer {
@@ -393,40 +403,37 @@ export function bakeTrees(): void {
       candidates.set(tileKey(tx, tz), points);
       candidates.delete(tileKey(tx - 1, tz - 1));   // its last neighbour, (tx, tz), is done
       candidateCount += points.length;
-      const trees: TreeRecord[] = [];
-      if (site.cover.anyForest) {
-        for (const p of points) {
-          const qx = Math.min(CHUNK_SIZE * Q - 1, Math.round((p.x - x0) * Q));
-          const qz = Math.min(CHUNK_SIZE * Q - 1, Math.round((p.z - z0) * Q));
-          const x = x0 + qx / Q;
-          const z = z0 + qz / Q;
-          const s = site.at(x, z);
-          if (s === 0) {
-            zero[site.reason!]++;
-            continue;
-          }
-          const gx = tx * CHUNK_SIZE * Q + qx;
-          const gz = tz * CHUNK_SIZE * Q + qz;
-          if (hash01(gx, gz, KEEP_SEED) >= s) {
-            thinned++;
-            continue;
-          }
-          const cell = Math.floor(qz / Q / 10) * CELLS + Math.floor(qx / Q / 10);
-          if (forestCell[cell] === 0) {
-            droppedForestZero++;
-            continue;
-          }
-          if (forestCell[cell] === 255) treesInFullCells++;
-          const height = (HEIGHT_BASE_M + HEIGHT_SPREAD_M * hash01(gx, gz, HEIGHT_SEED)) * (0.6 + 0.4 * site.treeline);
-          if (height < HEIGHT_MIN_M) heightFloored++;
-          const h = Math.min(255, Math.max(0, Math.round((height - HEIGHT_MIN_M) * 10)));
-          heights[Math.floor(h / 10)]++;
-          trees.push({ x, z, qx, qz, y: site.ground - 0.5, h, yaw: Math.floor(hash01(gx, gz, YAW_SEED) * 256) });
+      // Ranked first, then thinned: the trees keep their candidates' rank (placement.ts rankedSurvivors).
+      const trees = !site.cover.anyForest ? [] : rankedSurvivors(points, POISSON_R_M, seed, (p): TreeRecord | null => {
+        const qx = Math.min(CHUNK_SIZE * Q - 1, Math.round((p.x - x0) * Q));
+        const qz = Math.min(CHUNK_SIZE * Q - 1, Math.round((p.z - z0) * Q));
+        const s = site.at(x0 + qx / Q, z0 + qz / Q);
+        if (s === 0) {
+          zero[site.reason!]++;
+          return null;
         }
-      }
+        const gx = tx * CHUNK_SIZE * Q + qx;
+        const gz = tz * CHUNK_SIZE * Q + qz;
+        if (hash01(gx, gz, KEEP_SEED) >= s) {
+          thinned++;
+          return null;
+        }
+        const cell = Math.floor(qz / Q / 10) * CELLS + Math.floor(qx / Q / 10);
+        if (forestCell[cell] === 0) {
+          droppedForestZero++;
+          return null;
+        }
+        if (forestCell[cell] === 255) treesInFullCells++;
+        const height = (HEIGHT_BASE_M + HEIGHT_SPREAD_M * hash01(gx, gz, HEIGHT_SEED))
+          * (HEIGHT_AT_TREELINE + (1 - HEIGHT_AT_TREELINE) * site.treeline);
+        if (height < HEIGHT_MIN_M) heightFloored++;
+        const h = Math.min(255, Math.max(0, Math.round((height - HEIGHT_MIN_M) * 10)));
+        heights[Math.floor(h / 10)]++;
+        return { qx, qz, y: site.ground - TRUNK_SINK_M, h, yaw: Math.floor(hash01(gx, gz, YAW_SEED) * 256) };
+      });
       const rel = `trees/${tileKey(tx, tz)}.bin`;
       if (trees.length > 0) {
-        const bytes = encodeTrees(tx, tz, evenOrder(trees, POISSON_R_M, seed));
+        const bytes = encodeTrees(tx, tz, trees);
         writeFileSync(join(DATA_DIR, rel), bytes);
         shaOut[rel] = sha256(bytes);
         treeBytes += bytes.length;
@@ -467,20 +474,28 @@ export function bakeTrees(): void {
     if (lc[2 * k + 1] > 0) builtCells++;
   }
   const mapHa = (4 * HALF_W * HALF_H) / 10_000;
+  const pendingPaint = (Object.entries(PAINT_QUERIES) as [OsmQueryName, string][]).filter(([q]) => inputs.choice.missing.includes(q));
   const r1 = (v: number) => Math.round(v * 10) / 10;
   const report = {
     format: 'garmisch-trees-report-1',
     extract: { kind: inputs.choice.kind, dir, forestTimestamp: inputs.forestTimestamp, missing: inputs.choice.missing },
-    pending: inputs.choice.missing.includes('water') || inputs.choice.missing.includes('waterways')
-      ? 'lakes and rivers are not in the masks yet (water, waterways unanswered): trees may stand where a river will be painted; '
-        + 'the re-bake after the real freeze clears them. Not counted: the raw download cache holds no water or waterways answer either.'
-      : 'none',
-    parameters: { poissonRadiusM: POISSON_R_M, crownRadiusM: CROWN_RADIUS_M, snowMarginM: SNOW_MARGIN_M, infraMarginM: INFRA_MARGIN_M,
+    // Clearings that are not in the masks yet: the paint of queries the extract has no answer for.
+    pending: pendingPaint.length === 0 ? 'none'
+      : `${pendingPaint.map(([q]) => q).join(', ')} unanswered, so ${[...new Set(pendingPaint.map(([, k]) => k))].join(', ')} `
+        + 'not painted in the masks yet: trees may stand there until a re-bake on a complete extract',
+    parameters: {
+      poissonRadiusM: POISSON_R_M, crownRadiusM: CROWN_RADIUS_M, snowMarginM: SNOW_MARGIN_M, infraMarginM: INFRA_MARGIN_M,
       footprintMarginM: FOOTPRINT_MARGIN_M, liftMarginM: LIFT_MARGIN_M, stationMarginM: STATION_MARGIN_M,
-      edgeFade: 'linear from 1 m to 10 m inside the forest union edge, shifted ±3 m by 30 m value noise (seed 2)',
-      treeline: '1 up to 1550 m, 0 at 1800 m ± 60 m (400 m value noise, seed 1)', slope: '1 below 35°, 0 at 42° (finest terrain, ±1 sample)',
-      height: '(14 + 12u)(0.6 + 0.4 treeline), at least 10 m', chunkSeed: 'tx * 1000 + tz',
-      order: `Fisher-Yates with the chunk seed, then passes taking trees at least 7.5 m / sqrt(share) from those taken (shares ${EVEN_ORDER_SHARES.join(', ')}), then the rest` },
+      edgeFade: { startM: EDGE_START_M, fadeM: EDGE_FADE_M, noiseM: EDGE_NOISE_M, noiseWavelengthM: EDGE_NOISE_WAVELENGTH_M,
+        noiseSeed: EDGE_NOISE_SEED },
+      treeline: { fullM: TREELINE_FULL_M, zeroM: TREELINE_ZERO_M, noiseM: TREELINE_NOISE_M, noiseWavelengthM: TREELINE_NOISE_WAVELENGTH_M,
+        noiseSeed: TREELINE_NOISE_SEED },
+      slope: { fullDeg: SLOPE_FULL_DEG, zeroDeg: SLOPE_ZERO_DEG },
+      height: { baseM: HEIGHT_BASE_M, spreadM: HEIGHT_SPREAD_M, atTreeline: HEIGHT_AT_TREELINE, minM: HEIGHT_MIN_M },
+      trunkSinkM: TRUNK_SINK_M,
+      seeds: { chunk: 'tx * 1000 + tz', keep: KEEP_SEED, height: HEIGHT_SEED, yaw: YAW_SEED },
+      order: { rule: 'candidates ranked by evenOrder, then thinned; trees keep their rank', evenOrderShares: EVEN_ORDER_SHARES },
+    },
     forestPolygons: inputs.forest.length,
     total: index.total,
     chunks: index.chunks.length,

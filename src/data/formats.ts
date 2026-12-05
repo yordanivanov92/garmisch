@@ -133,7 +133,11 @@ export interface TreeIndex { format: 'garmisch-trees-1'; total: number; chunks: 
 // trees/{tx}_{tz}.bin: header 24 bytes: 'GTRE', u16 version = 1, u16 0, u32 count, f32 x0, f32 z0, f32 y0; then count x 8 bytes:
 //   u16 qx, qz (x = x0 + qx/50, z = z0 + qz/50), u16 qy (trunk base y = y0 + qy/20), u8 h (height = 10 + h/10 m),
 //   u8 yaw (yaw/256 of a turn). x0, z0: the chunk's north-west corner (every tree lies in [x0, x0 + CHUNK_SIZE) and
-//   [z0, z0 + CHUNK_SIZE)); y0: at or below the chunk's lowest trunk base. Seeded random order: every prefix is an even
-//   thinning of the chunk.
+//   [z0, z0 + CHUNK_SIZE)); y0: at or below the chunk's lowest trunk base. The stored trunk base is the finest baked
+//   terrain (level 3 bilinear inside a detail area, level 2 elsewhere) minus 0.5 m: where the app draws a coarser
+//   surface it must seat each tree on the surface it draws, or trees float or sink. Crowns the app draws must not exceed
+//   3 m in radius: trunks keep 4 m from level-2 snow paint on that assumption. Order: any prefix of a chunk (its first N
+//   trees, for any N) is an even thinning of the whole chunk: it keeps about the same share of every part of it, closed
+//   and thin forest alike, evenly spread within each.
 export interface Attribution { format: 'garmisch-attribution-1';
   lines: { id: 'bvv' | 'osm' | 'copernicus'; text: string; url: string }[] }

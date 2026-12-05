@@ -106,10 +106,12 @@ export function shuffle<T>(items: T[], seed: number): T[] {
 export const EVEN_ORDER_SHARES = [0.05, 0.1, 0.2, 0.4];
 
 /**
- * An order in which every prefix is an even thinning: Fisher–Yates with the seed, then passes that take, in that order,
- * each point with no point taken so far within r / √share (EVEN_ORDER_SHARES; a disc set of radius R holds about
- * (r / R)² of a maximal r-disc set), then the rest. Each prefix is thus itself a disc set of growing density with no
- * clumps or holes, and an isolated point comes early instead of by chance. Returns the points in that order.
+ * An order of an evenly spread point set (a chunk's Poisson candidates) in which every prefix is evenly spread too:
+ * Fisher–Yates with the seed, then passes that take, in that order, each point with no point taken so far within
+ * r / √share (EVEN_ORDER_SHARES; a disc set of radius R holds about (r / R)² of a maximal r-disc set), then the rest.
+ * Each prefix is thus a disc set of growing density (no clumps, no holes) plus a uniform random part of the next.
+ * Apply it to evenly spread points only: on a set of mixed density its first passes favour the sparse parts.
+ * Returns the points in that order.
  */
 export function evenOrder<T extends Pt>(points: T[], r: number, seed: number): T[] {
   const order = shuffle([...points], seed);
@@ -144,6 +146,21 @@ export function evenOrder<T extends Pt>(points: T[], r: number, seed: number): T
     }
   }
   for (let n = 0; n < order.length; n++) if (!taken[n]) out.push(order[n]);
+  return out;
+}
+
+/**
+ * The trees of a chunk in prefix order: its evenly spread candidates are ranked with evenOrder, then thinned, and the
+ * survivors keep their rank. `keep` returns a candidate's tree, or null to drop it. Since the rank does not depend on
+ * which candidates survive, any prefix keeps about the same share of every part of the chunk, closed forest and thin
+ * forest alike, and stays evenly spread within each.
+ */
+export function rankedSurvivors<T>(candidates: readonly Pt[], r: number, seed: number, keep: (p: Pt) => T | null): T[] {
+  const out: T[] = [];
+  for (const p of evenOrder([...candidates], r, seed)) {
+    const tree = keep(p);
+    if (tree !== null) out.push(tree);
+  }
   return out;
 }
 
