@@ -87,7 +87,8 @@ export function paintShapes(features: MapFeatures, infra: InfraElement[]): Paint
     }
     throw new Error(`paint ${id}: kind ${p.kind} is not snow; the paint table holds snow entries only`);
   });
-  const riverPolygons: RiverPolygon[] = infra.filter((e) => e.kind === 'river' && e.polygon).map((e) => ringsOf(e.element));
+  const riverPolygons: RiverPolygon[] = infra.filter((e) => e.kind === 'river' && e.polygon)
+    .map((e) => ({ ...ringsOf(e.element), rivers: e.rivers }));
   infra.forEach(({ kind, element, polygon }, k) => {
     const id = features.paint.length + k;
     if (kind === 'none' || kind === 'piste' || kind === 'nordic') throw new Error(`infrastructure ${k}: kind ${kind}`);
@@ -114,14 +115,14 @@ export function riverWidthM(tags: Record<string, string>): number {
 
 /**
  * The shapes of a river line (features/riverWidth.ts): outside the river polygons, ribbon pieces whose width eases to
- * the polygons' where they meet. Stretches at the line's own width on the line are one ribbon; easing stretches are
+ * the polygons' where they meet (not where the line is a tributary of the polygon's river). Stretches at the line's own width on the line are one ribbon; easing stretches are
  * tapered capsules, one per step.
  */
 function riverShapes(id: number, element: OsmElement, polys: RiverPolygon[]): PaintShape[] {
   const own = riverWidthM(element.tags) / 2;
   const out: PaintShape[] = [];
   for (const line of linesOf(element)) {
-    for (const piece of riverRibbons(line, polys, 2 * own, EASE_M, PAINT_WIDTH_M.river!)) {
+    for (const piece of riverRibbons(line, polys, 2 * own, EASE_M, PAINT_WIDTH_M.river!, element.tags.name)) {
       const plain = (i: number) => piece.halfWidth[i] === own && Math.abs(piece.centre[i].x - pointOn(line, piece, i).x) < 1e-9
         && Math.abs(piece.centre[i].z - pointOn(line, piece, i).z) < 1e-9;
       let run: Pt[] = [];

@@ -487,7 +487,8 @@ describe('ground-paint masks', () => {
   // ---- river width (features/riverWidth.ts): measured on level 2 across the line, every 20 m.
   /** Neighbouring samples may differ by at most this (the ruled continuity bound). */
   const RIVER_STEP_M = 3;
-  const riverPolygons = (): RiverPolygon[] => infrastructure().filter((e) => e.kind === 'river' && e.polygon).map((e) => ringsOf(e.element));
+  const riverPolygons = (): RiverPolygon[] => infrastructure().filter((e) => e.kind === 'river' && e.polygon)
+    .map((e) => ({ ...ringsOf(e.element), rivers: e.rivers }));
   const inRiverPolygon = (q: XZ, polys: RiverPolygon[]) => polys.some((g) => insideRings(q, g.outer) && !(g.inner.length && insideRings(q, g.inner)));
   const lineAt = (line: XZ[]) => {
     const cum = [0];
@@ -542,16 +543,18 @@ describe('ground-paint masks', () => {
     const lines = infrastructure().filter((e) => e.kind === 'river' && !e.polygon)
       .flatMap((e) => linesOf(e.element).map((line) => ({ id: osmId(e.element), line, half: riverWidthM(e.element.tags) / 2 })));
     const report: string[] = [];
-    let ends = 0, skipped = 0, sampled = 0;
+    let ends = 0, skipped = 0, sampled = 0, tributaries = 0;
     for (const { kind, element, polygon } of infrastructure()) {
       if (kind !== 'river' || polygon) continue;
       for (const line of linesOf(element)) {
         const others = lines.filter((o) => o.id !== osmId(element));
         const { length } = lineAt(line);
-        for (const piece of riverRibbons(line, polys, riverWidthM(element.tags), EASE_M, riverWidthM({}))) {
+        for (const piece of riverRibbons(line, polys, riverWidthM(element.tags), EASE_M, riverWidthM({}), element.tags.name)) {
           piece.atPolygon.forEach((touches, e) => {
             if (!touches) return;
             ends++;
+            const tributary = !piece.eased[e];
+            if (tributary) tributaries++;
             const s0 = e === 0 ? piece.s[0] : piece.s.at(-1)!;
             const out = e === 0 ? 1 : -1;
             const exit = 2 * (e === 0 ? piece.halfWidth[0] : piece.halfWidth.at(-1)!);
@@ -564,20 +567,46 @@ describe('ground-paint masks', () => {
             const st = steps(widths);
             skipped += st.skipped;
             sampled += widths.length - 1;
-            report.push(`${osmId(element)} ${e ? 'end' : 'start'} at ${s0.toFixed(0)} m: ribbon at the polygon ${exit.toFixed(1)} m, painted ${widths.slice(1).map((w) => (w === null ? '-' : w.toFixed(1))).join(' ')}`);
+            report.push(`${osmId(element)} ${element.tags.name ?? '(unnamed)'}${tributary ? ' (tributary)' : ''} ${e ? 'end' : 'start'} at ${s0.toFixed(0)} m: ribbon at the polygon ${exit.toFixed(1)} m, painted ${widths.slice(1).map((w) => (w === null ? '-' : w.toFixed(1))).join(' ')}`);
             if (st.worst > RIVER_STEP_M) report.push(`  STEP ${st.worst.toFixed(1)} m at sample ${st.at}`);
             if (widths.some((w) => w === 0)) report.push('  GAP');
             // No bulge: never wider than where it leaves the polygon (or its own width), within a pixel.
             const cap = Math.max(exit, riverWidthM(element.tags));
             if (widths.some((w) => w !== null && w > cap + L2.s)) report.push(`  BULGE over ${cap.toFixed(1)} m`);
+            // A tributary keeps its own width up to the polygon.
+            const own = riverWidthM(element.tags);
+            if (tributary && widths.some((w) => w !== null && Math.abs(w - own) > RIVER_STEP_M)) report.push(`  TRIBUTARY not at its own ${own} m`);
           });
         }
       }
     }
-    console.log(`${ends} ends, ${sampled} samples, ${skipped} of them beside another river shape or at a bridge\n${report.join('\n')}`);
+    console.log(`${ends} ends (${tributaries} tributaries), ${sampled} samples, ${skipped} of them beside another river shape or at a bridge\n${report.join('\n')}`);
     expect(ends).toBeGreaterThanOrEqual(10);
     expect(skipped / sampled).toBeLessThanOrEqual(0.25);
     expect(report.filter((r) => r.startsWith('  ')), report.join('\n')).toEqual([]);
+  });
+
+  test('the Lahnenwiesgraben keeps its own width in its last 400 m before the Loisach', () => {
+    const e = infrastructure().find((p) => p.kind === 'river' && !p.polygon && p.element.tags.name === 'Lahnenwiesgraben')!;
+    expect(e).toBeDefined();
+    const loisach = infrastructure().filter((p) => p.kind === 'river' && p.polygon && p.rivers?.includes('Loisach'));
+    expect(loisach.length).toBeGreaterThan(0);
+    const line = linesOf(e.element).flat();
+    const { length } = lineAt(line);
+    // Where it meets the Loisach polygon: the last ribbon piece's end.
+    const pieces = riverRibbons(line, riverPolygons(), riverWidthM(e.element.tags), EASE_M, riverWidthM({}), 'Lahnenwiesgraben');
+    const last = pieces.at(-1)!;
+    expect(last.atPolygon[1]).toBe(true);
+    expect(last.eased[1]).toBe(false);
+    const end = last.s.at(-1)!;
+    const own = riverWidthM(e.element.tags);
+    const polys = riverPolygons();
+    const widths: (number | null)[] = [];
+    for (let d = 20; d <= 400; d += 20) if (end - d >= 0 && end - d <= length) widths.push(riverWidthAcross(line, end - d, { polys, lines: [] }));
+    console.log(`Lahnenwiesgraben, last 400 m: ${widths.map((w) => (w === null ? '-' : w.toFixed(1))).join(' ')}`);
+    const ok = widths.filter((w): w is number => w !== null);
+    expect(ok.length).toBeGreaterThanOrEqual(15);
+    for (const w of ok) expect(Math.abs(w - own)).toBeLessThanOrEqual(RIVER_STEP_M);
   });
 
   test('the Loisach below Farchant is drawn by its riverbank polygon alone', () => {

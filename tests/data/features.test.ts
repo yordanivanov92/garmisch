@@ -140,6 +140,15 @@ describe('rules on synthetic input', () => {
     expect(bakePaint(MAX_SNOW_ID - 1, ['a'], infra).paint).toHaveLength(MAX_SNOW_ID + 1);
   });
 
+  test('a river polygon knows its river: the names of the centre lines inside it', () => {
+    const infra = { roads: [], railways: [], parking: [],
+      water: [way(74, { natural: 'water', water: 'river' }, square(3000, 0, 100))],
+      waterways: [way(83, { waterway: 'river', name: 'Loisach' }, [[2950, 0], [3050, 0]]), way(84, { waterway: 'river', name: 'Bach' }, [[3080, 0], [3300, 0]])] };
+    const { painted } = selectInfrastructure(infra);
+    expect(painted.find((p) => osmId(p.element) === 'w74')?.rivers).toEqual(['Loisach']);
+    expect(painted.find((p) => osmId(p.element) === 'w84')?.rivers).toBeUndefined();
+  });
+
   test('parking under 500 m² is not painted', () => {
     // 400 m² (20 m square) and 600 m² (24.49 m square); the car-park markers (features.json carParks) are not affected.
     const half600 = Math.sqrt(600) / 2;

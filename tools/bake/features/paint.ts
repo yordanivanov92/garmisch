@@ -85,7 +85,8 @@ export const MAX_SNOW_ID = 4095;
 
 export type InfraVerdicts = { roads: Verdicts; railways: Verdicts; water: Verdicts; waterways: Verdicts; parking: Verdicts };
 /** A painted infrastructure element: lines (ribbons) or a polygon. */
-export interface InfraElement { kind: PaintKind; element: OsmElement; polygon: boolean }
+/** `rivers`, on river polygons only: the names of the river centre lines inside it (dropped as duplicates), sorted. */
+export interface InfraElement { kind: PaintKind; element: OsmElement; polygon: boolean; rivers?: string[] }
 
 export interface PaintBake {
   paint: PaintEntry[];
@@ -131,12 +132,18 @@ export function selectInfrastructure(infra: Infrastructure): { painted: InfraEle
   }
   // River polygons first: river lines inside them are not painted again.
   const riverPolygons: XZ[][] = [];
+  const riverPolygonOf: { ring: XZ[]; element: OsmElement }[] = [];
+  const riverNames = new Map<OsmElement, Set<string>>();
   for (const e of firstOnly(infra.water)) {
     const v = verdicts.water;
     const isRiver = e.tags.water === 'river' || e.tags.waterway === 'riverbank';
     if (polygons(e).outer.length === 0) v.set(osmId(e), { reason: 'unsupported_type', note: 'not a closed polygon' });
     else if (!onMapPolygon(e)) v.set(osmId(e), { reason: 'outside_map' });
-    else if (isRiver) { add('river', e, v, true); riverPolygons.push(...polygons(e).outer); }
+    else if (isRiver) {
+      add('river', e, v, true);
+      riverPolygons.push(...polygons(e).outer);
+      for (const ring of polygons(e).outer) riverPolygonOf.push({ ring, element: e });
+    }
     else if (polygonArea(e) < LAKE_PAINT_M2) v.set(osmId(e), { reason: 'too_small', note: `${Math.round(polygonArea(e))} m²` });
     else add('lake', e, v, true);
   }
@@ -147,8 +154,11 @@ export function selectInfrastructure(infra: Infrastructure): { painted: InfraEle
     const line = longest(linesOf(e));
     if (!line || !onMapLine(e)) { v.set(osmId(e), { reason: 'outside_map' }); continue; }
     const mid = pointAt2(line, length2(line) / 2);
-    if (riverPolygons.some((r) => insideRing(mid, r))) v.set(osmId(e), { reason: 'duplicate', note: 'inside a river polygon' });
-    else add('river', e, v);
+    if (riverPolygons.some((r) => insideRing(mid, r))) {
+      v.set(osmId(e), { reason: 'duplicate', note: 'inside a river polygon' });
+      const host = riverPolygonOf.find((p) => insideRing(mid, p.ring));
+      if (host && e.tags.name) riverNames.set(host.element, (riverNames.get(host.element) ?? new Set()).add(e.tags.name));
+    } else add('river', e, v);
   }
   for (const e of firstOnly(infra.parking)) {
     const v = verdicts.parking;
@@ -159,6 +169,7 @@ export function selectInfrastructure(infra: Infrastructure): { painted: InfraEle
       v.set(osmId(e), { reason: 'too_small', note: `${Math.round(polygonArea(e))} m², but it paints a ${smallestPiece(e)} m² piece at ${FINE_PIXEL_M} m` });
     } else add('parking', e, v, true);
   }
+  for (const p of kinds.get('river')!) if (p.polygon && riverNames.has(p.element)) p.rivers = [...riverNames.get(p.element)!].sort();
   const painted = [...kinds.values()].flatMap((list) => list.sort((a, b) => cmpOsmId(osmId(a.element), osmId(b.element))));
   return { painted, verdicts };
 }

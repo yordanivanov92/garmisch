@@ -127,14 +127,14 @@
   },
   "unionEdgeSegments": {
     "snow": 47719,
-    "infrastructure": 64718
+    "infrastructure": 64708
   },
   "levels": [
     {
       "level": 0,
       "tiles": 20,
       "masks": 20,
-      "bytes": 208225,
+      "bytes": 208183,
       "speckleCleaned": {
         "snow": 52,
         "infrastructure": 9
@@ -148,7 +148,7 @@
       "level": 1,
       "tiles": 80,
       "masks": 62,
-      "bytes": 666192,
+      "bytes": 666050,
       "speckleCleaned": {
         "snow": 23,
         "infrastructure": 2
@@ -162,7 +162,7 @@
       "level": 2,
       "tiles": 320,
       "masks": 162,
-      "bytes": 2039553,
+      "bytes": 2039160,
       "speckleCleaned": {
         "snow": 12,
         "infrastructure": 1
@@ -173,7 +173,7 @@
       }
     }
   ],
-  "totalBytes": 2913970,
+  "totalBytes": 2913393,
   "pisteOverlapsLevel2": {
     "samePisteM2": 815250,
     "otherPisteSameDifficultyM2": 88475,
@@ -379,7 +379,7 @@
     ]
   },
   "images": {
-    "mask-classic.png": "2b96074dea5c05d95c5f642cec0605f93921abb277571ac24f8210910ce797a5"
+    "mask-classic.png": "479577fa3002d0d7a57ba5214efe2cad719feb5d8b5b23ce30400716ffc64d56"
   },
   "sha256": {
     "terrain/index.json": "578428a2a04bec1aa15745b151480c0665f17c63e45d45ae3c06d0ab57bc30de",
@@ -390,11 +390,11 @@
     "terrain/0/0_4.mask.zl": "d56637fe669c1923735bf1118a363a646e475de7e2962944e46395e59f06a30f",
     "terrain/0/1_0.mask.zl": "9926ef89884143dd42fa213f915823c0eece47012f50a147fc5038a462443571",
     "terrain/0/1_1.mask.zl": "5b3360e38f7d400d9c870dabe9b0b93e36322526f726656067c506305154654c",
-    "terrain/0/1_2.mask.zl": "521f9f7523653364223ef83bc2682dc8f8b6756697d9695691bb9ac77a0d94f5",
+    "terrain/0/1_2.mask.zl": "d4d27484ef03309c0f4d2a75390a7fba980437286d61e323ce9a0a4f3781fbe6",
     "terrain/0/1_3.mask.zl": "e090f8031ff67f5a3e28cee7641e8f52197aaae8f04fe8a7e5e34ad09e8e631f",
     "terrain/0/1_4.mask.zl": "dc466ddb4b9c43c9fb1f32fc500c6826080e4e3ec6a4047be2768b0e9ec36327",
     "terrain/0/2_0.mask.zl": "ae6096dcfa95265b080074d109c734528a9567f885afbf27b2298828a71bbd3c",
-    "terrain/0/2_1.mask.zl": "04a8b66c78387d29ced53706f9427898d2bda7ab62b5c7c683d486a671554e5b",
+    "terrain/0/2_1.mask.zl": "1619ff9b3946fcc5187c5eef00835b2b683ce17bb99086f95219137538bd6788",
     "terrain/0/2_2.mask.zl": "1a44f67d8a61319d99121dc3348f7f13d1f5f634b6f73a9019ea45562c59373f",
     "terrain/0/2_3.mask.zl": "47a96da3bb6e34e8c12e2d0f8b7c47decec9d5730dfd6d21474df052df7dcff6",
     "terrain/0/2_4.mask.zl": "87bd1699850ec4303d28c23a55a7610a16fd7265d365f4899bcb195c323f1346",
@@ -429,7 +429,7 @@
     "terrain/1/2_9.mask.zl": "34d9da9f33305e016ca6cbb9daa575bd89e2d4611acc0fd01e855782fec80df6",
     "terrain/1/3_0.mask.zl": "8dbf624b5e90f28e56bb0df2098d6b86f4f36c57cbd373c23e3902170a48f262",
     "terrain/1/3_2.mask.zl": "47d3e4de1d3f4ced95dfc190b5606f882a7f99debf15f417c9599b201fbaacda",
-    "terrain/1/3_4.mask.zl": "9a270f2e99a60e4987d99267c44c71142eacd83830f91d8c692944c5ce29af85",
+    "terrain/1/3_4.mask.zl": "e3948064eb73431ecf6315ec1c5892df5b49be4f3e785e3ce5c62ed0293172cb",
     "terrain/1/3_5.mask.zl": "2f26aeb2299d09bf601e019a58438d4a79002e88f1ade23326616ff06c6b746c",
     "terrain/1/3_6.mask.zl": "4cd52ea176e85f51fd7a3c8e36c66cb67c0eda0784332f7d75c351ec57bf6664",
     "terrain/1/3_7.mask.zl": "a55c44a1af6a219ab84e63789b6b7c5762887da5253946bab391810c85d7eb94",
@@ -437,7 +437,7 @@
     "terrain/1/4_0.mask.zl": "d79d72cfdf135d2e610483600a84df67a93b12039ad3be60fe538365b22b9791",
     "terrain/1/4_1.mask.zl": "88e7682696055533d006f83a25fcf8d4ee9df5de2ee6cb4cf14657d1ede63ebe",
     "terrain/1/4_2.mask.zl": "78bba18d3e9a802a016aab1711e445b372e9e03122a29601d61de8c51bf63de0",
-    "terrain/1/4_3.mask.zl": "9cb6bcab19103e566a95a89bacad72a40df675f4e1fb2933d7f67176ca85abea",
+    "terrain/1/4_3.mask.zl": "19a01588b21edb49db27de05250d5f2cb3d0a76c334a577486b61fb094d9ce78",
     "terrain/1/4_4.mask.zl": "678bf39246e0cf0b1b618531463b1874f7dff0fba0266ff68a9e1c12001385b6",
     "terrain/1/4_5.mask.zl": "eeb4ad230330c7f25f4e5af1f14c8fe01e321c2f3d2a82d0b75396e935b1c1f4",
     "terrain/1/4_6.mask.zl": "7d1e4e2de91edda9a6fc5992acf8e2fb1517bbe0b100757fe5d78145543ccdd5",
@@ -587,7 +587,7 @@
     "terrain/2/6_15.mask.zl": "80376475698c0372fd658bcf894376b985fb7149fe666f7f42d8da48ec71b8cc",
     "terrain/2/6_18.mask.zl": "56f807b86d9b794f726e7ba67b03c2eae6ce8e678b6e6462f5c66284f2996ed8",
     "terrain/2/6_19.mask.zl": "5b063cb09266b4ce037fd969a61e16bc3a701dc0030d2d1b60252ab56760cb69",
-    "terrain/2/6_9.mask.zl": "cd5ab3860c820e138cc94b6da32dbf067f46ed7353ec4fe9841c369526abcc30",
+    "terrain/2/6_9.mask.zl": "f69b3075ba68da2d7c7fba3610d27642b482181849df9ee87e594c8bfe966886",
     "terrain/2/7_0.mask.zl": "b1605de6756b9320800640d6fa704f686e969ee4bda7ae65bfd5dd609e29933b",
     "terrain/2/7_1.mask.zl": "e87e6e3e74758433a4e197280fac0297d4bcb327f3088a6bde740ae60b51e6a2",
     "terrain/2/7_10.mask.zl": "e9ee15ab9d98521fa07b05213f31393cfaaa80cdf7108d921bd7b25a54124d01",
@@ -623,7 +623,7 @@
     "terrain/2/9_2.mask.zl": "ad0167e928e27d0807625e9dd21d6d4879a08aa3a58ce4eb10b3379828c690f9",
     "terrain/2/9_4.mask.zl": "9d7465f5aa7566be1af6ff8eff8389e3f5234061908801b1b2e19e89aef4fcc4",
     "terrain/2/9_5.mask.zl": "3ef964f75025e53d2dbfe3479486b2e184c8244b981b0254d2976dd1c271b359",
-    "terrain/2/9_6.mask.zl": "ea30e981d47ef1a723c4435fb3743c3d95ad60f7d625a741547c9230844989ba",
+    "terrain/2/9_6.mask.zl": "341fa3171586bb1c604dfe4a6bd494f536efb685b80a15886bb710b43bbed604",
     "terrain/2/9_7.mask.zl": "66e32efa333de830e60fcbaaaff449c8ac973945112ee7d5dd6c2b54f82e387b",
     "terrain/2/9_8.mask.zl": "818ba971de8fbe92dc050643fa4bb2e91067650f72aa5c83a673a6e2b6e7658b",
     "terrain/2/9_9.mask.zl": "7f4a76390eedb0023992c47d1aa9b0a6ff6122b85907f31c0ccbe98875ce3d92"

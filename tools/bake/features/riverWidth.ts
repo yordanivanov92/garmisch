@@ -5,7 +5,8 @@
  * two polygons less than 2 * EASE_M apart along the line it runs from one polygon's width to the other's. Where the line
  * runs off-centre in the polygon, the ribbon's centre eases from the middle of the polygon's cross-section back onto the
  * line the same way, so the ribbon's edges meet the polygon's edges. Inside the polygons the line is not painted (the
- * polygon is).
+ * polygon is). A tributary — a named line meeting a polygon whose river (the names of the centre lines inside it) is
+ * named otherwise — is not eased: it starts at its own width.
  */
 import type { XZ } from '../lib/osm';
 import { insideRing } from './common';
@@ -21,17 +22,19 @@ const SECTION_STEP_M = 0.25;
 /** How far past its own end a line may stop short of a polygon and still be taken to meet it. */
 const TOUCH_M = 1.5;
 
-export interface RiverPolygon { outer: XZ[][]; inner: XZ[][] }
+/** A riverbank polygon; `rivers`: the names of the river centre lines inside it (the polygon's river), if any. */
+export interface RiverPolygon { outer: XZ[][]; inner: XZ[][]; rivers?: string[] }
 /**
- * One painted piece of a river line: centre points and half widths, the distance along the line of each point, and
- * whether its start and its end meet a polygon.
+ * One painted piece of a river line: centre points and half widths, the distance along the line of each point,
+ * whether its start and its end meet a polygon, and whether they ease to it (not where the line is a tributary).
  */
-export interface RibbonPiece { centre: XZ[]; halfWidth: number[]; s: number[]; atPolygon: [boolean, boolean] }
+export interface RibbonPiece { centre: XZ[]; halfWidth: number[]; s: number[]; atPolygon: [boolean, boolean]; eased: [boolean, boolean] }
 
 const smoothstep = (t: number): number => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
 
+const insideOne = (p: XZ, g: RiverPolygon): boolean => g.outer.some((r) => insideRing(p, r)) && !g.inner.some((r) => insideRing(p, r));
 function insideAny(p: XZ, polys: RiverPolygon[]): boolean {
-  return polys.some((g) => g.outer.some((r) => insideRing(p, r)) && !g.inner.some((r) => insideRing(p, r)));
+  return polys.some((g) => insideOne(p, g));
 }
 
 /** The line as cumulative distances, and the point and unit direction at a distance along it. */
@@ -118,7 +121,8 @@ function section(walk: Walk, s: number, inward: number, polys: RiverPolygon[]): 
  * under `minWidthM` (the masks bake passes PAINT_MIN_WIDTH_M.river: a narrower ribbon would not survive the app's
  * drawing threshold, so where a polygon is narrower the ribbon starts at the minimum and still covers it).
  */
-export function riverRibbons(line: XZ[], polys: RiverPolygon[], ownWidthM: number, easeM = EASE_M, minWidthM = 0): RibbonPiece[] {
+export function riverRibbons(line: XZ[], polys: RiverPolygon[], ownWidthM: number, easeM = EASE_M, minWidthM = 0,
+  name?: string): RibbonPiece[] {
   const walk = new Walk(line);
   const L = walk.length;
   if (!(L > 0)) return [];
@@ -132,9 +136,12 @@ export function riverRibbons(line: XZ[], polys: RiverPolygon[], ownWidthM: numbe
     const end = (s: number, inward: number) => {
       // A line's own end touches a polygon when the line, continued straight for TOUCH_M, is inside one (a shared node).
       const free = ((inward < 0 && s === 0) || (inward > 0 && s === L)) && !insideAny(walk.at(s + inward * TOUCH_M), polys);
-      const sec = free ? null : section(walk, s, inward, polys);
-      return sec ? { h: Math.max(minWidthM / 2, (sec.left + sec.right) / 2), o: (sec.left - sec.right) / 2, polygon: true }
-        : { h: own, o: 0, polygon: false };
+      // A tributary (named, meeting a polygon whose river has other names) starts at its own width: no easing.
+      const met = free ? undefined : polys.find((g) => insideOne(walk.at(s + inward * TOUCH_M), g));
+      const tributary = !!name && !!met?.rivers?.length && !met.rivers.includes(name);
+      const sec = free || tributary ? null : section(walk, s, inward, polys);
+      return sec ? { h: Math.max(minWidthM / 2, (sec.left + sec.right) / 2), o: (sec.left - sec.right) / 2, polygon: true, touches: true }
+        : { h: own, o: 0, polygon: false, touches: !free };
     };
     const A = end(s0, -1), B = end(s1, 1);
     const D = s1 - s0;
@@ -147,7 +154,7 @@ export function riverRibbons(line: XZ[], polys: RiverPolygon[], ownWidthM: numbe
       return v;
     };
     const n = Math.max(1, Math.ceil(D / RIBBON_STEP_M));
-    const piece: RibbonPiece = { centre: [], halfWidth: [], s: [], atPolygon: [A.polygon, B.polygon] };
+    const piece: RibbonPiece = { centre: [], halfWidth: [], s: [], atPolygon: [A.touches, B.touches], eased: [A.polygon, B.polygon] };
     for (let i = 0; i <= n; i++) {
       const s = s0 + (D * i) / n;
       const p = walk.at(s);

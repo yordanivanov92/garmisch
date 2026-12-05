@@ -88,6 +88,21 @@ describe('river width where a line leaves a riverbank polygon', () => {
     expect(p.centre[0].z + p.halfWidth[0]).toBeGreaterThanOrEqual(4);
   });
 
+  test('tributaries: a line named unlike the polygon\'s river starts at its own width; same name or no name eases', () => {
+    const polys: RiverPolygon[] = [{ ...bank(0, 1000, -20, 20), rivers: ['Loisach'] }];
+    const exitWidth = (name?: string) => 2 * riverRibbons(line(1000, 2500), polys, OWN, EASE_M, 0, name)[0].halfWidth[0];
+    expect(Math.abs(exitWidth('Loisach') - 40)).toBeLessThanOrEqual(PIXEL);   // the polygon's own river: eases
+    expect(Math.abs(exitWidth() - 40)).toBeLessThanOrEqual(PIXEL);            // unnamed line: eases
+    const side = riverRibbons(line(1000, 2500), polys, OWN, EASE_M, 0, 'Lahnenwiesgraben')[0];
+    expect(side.halfWidth.every((h) => h === OWN / 2)).toBe(true);           // tributary: its own width throughout
+    expect(side.centre.every((c) => Math.abs(c.z) < 1e-9)).toBe(true);
+    expect(side.atPolygon).toEqual([true, false]);
+    expect(side.eased).toEqual([false, false]);
+    // A polygon with no named centreline inside: every line eases.
+    const unnamed = riverRibbons(line(1000, 2500), [bank(0, 1000, -20, 20)], OWN, EASE_M, 0, 'Lahnenwiesgraben')[0];
+    expect(Math.abs(2 * unnamed.halfWidth[0] - 40)).toBeLessThanOrEqual(PIXEL);
+  });
+
   test('a line away from any polygon keeps its own width', () => {
     const [p] = riverRibbons(line(0, 1000), [bank(5000, 6000, -20, 20)], 20);
     expect(p.halfWidth.every((h) => h === 10)).toBe(true);
