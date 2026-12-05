@@ -60,16 +60,16 @@ export function roundDue(sinceMonotonicMs: number, sinceWallMs: number): boolean
   return Math.max(sinceMonotonicMs, wall) > STALE_AFTER_MS;
 }
 
-/** Calls every listener; one that throws does not keep the others from being called, and the first throw is logged. */
+/** Calls every listener; one that throws does not keep the others from being called, and is logged at its first throw. */
 function notifier(listeners: Set<() => void>): () => void {
-  let reported = false;
+  const reported = new WeakSet<() => void>();
   return () => {
     for (const cb of [...listeners]) {
       try {
         cb();
       } catch (e) {
-        if (!reported) console.error('snow: a listener of the snow client failed', e);
-        reported = true;
+        if (!reported.has(cb)) console.error('snow: a listener of the snow client failed', e);
+        reported.add(cb);
       }
     }
   };

@@ -45,7 +45,7 @@ test('a round is due on return after more than 10 min by the larger of the monot
   expect(roundDue(Infinity, NaN)).toBe(true);
 });
 
-test('a listener that throws does not keep the others from being called, and is reported once', () => {
+test('a listener that throws does not keep the others from being called, and each is reported once', () => {
   vi.stubGlobal('location', { href: 'http://localhost/' });
   const error = vi.spyOn(console, 'error').mockImplementation(() => {});
   const w = fakeWorker();
@@ -53,11 +53,14 @@ test('a listener that throws does not keep the others from being called, and is 
   const calls: string[] = [];
   client.onChange(() => { calls.push('a'); throw new Error('a listener failed'); });
   client.onChange(() => { calls.push('b'); });
+  client.onChange(() => { calls.push('c'); throw new Error('c listener failed'); });
   w.emit({ type: 'view', view: { phase: 'baked' } });
   w.emit({ type: 'view', view: { phase: 'baked' } });
-  expect(calls).toEqual(['a', 'b', 'a', 'b']);
-  expect(error).toHaveBeenCalledTimes(1);
+  expect(calls).toEqual(['a', 'b', 'c', 'a', 'b', 'c']);
+  // once per listener that throws: a later, different fault is still seen
+  expect(error).toHaveBeenCalledTimes(2);
   expect(String(error.mock.calls[0][0])).toMatch(/^snow: /);
+  expect(error.mock.calls.map((c) => (c[1] as Error).message)).toEqual(['a listener failed', 'c listener failed']);
   client.dispose();
 });
 

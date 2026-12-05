@@ -139,7 +139,10 @@ export class SnowService {
   private set = 0;
   private shown: { at: number }[] = [];
   private started: Promise<void> | null = null;
-  /** Readings of a dropped state (saved for another grid): given to the engine with the next update that succeeds. */
+  /**
+   * Readings of a stored state this session cannot restore (saved for another grid): given to the engine with the next
+   * update that succeeds. That state stays in the store, only a source of readings, until the first save replaces it.
+   */
   private carried: Reading[] = [];
   /** The store could not be read at start: this session writes nothing to it (it may hold a state it cannot show). */
   private readOnly = false;
@@ -183,9 +186,10 @@ export class SnowService {
 
   /**
    * The saved state if it is for this grid and can be read, however old; else the baked state. A saved state of another
-   * grid, or one that cannot be read, is cleared, its readings carried to the next update; the rows stay. A store that
-   * cannot be read (twice) leaves this session on the baked state, writing nothing. Throws DataError when the baked
-   * state is needed and broken.
+   * grid, or one that cannot be read, is never restored and is not cleared: its readings are carried to the next update,
+   * and the first save after it (which writes everything) replaces it, so a session that ends before that loses nothing
+   * and the next start carries them again. The rows stay. A store that cannot be read (twice) leaves this session on
+   * the baked state, writing nothing. Throws DataError when the baked state is needed and broken.
    */
   private async begin(): Promise<void> {
     const { store, grid, meta } = this.deps;
@@ -214,7 +218,6 @@ export class SnowService {
         } catch (e) {
           console.info(`snow: the readings of the old saved snow cannot be read (${(e as Error).message}); going on without them`);
         }
-        await store.clearState().catch(() => {});
       }
     }
     let rows = storedRows;
@@ -339,7 +342,8 @@ export class SnowService {
   /**
    * Both stations' answers for their windows; else the phase the round ends in: 'offline' if either had no answer at
    * all (no connection, or none in time), 'waiting' if a server answered with an error, a host is in back-off, or an
-   * answer is not a Bright Sky answer.
+   * answer is not a Bright Sky answer. One side with an error answer and the other with none is 'offline': a missing
+   * answer says more about the phone's network than an error does about the server.
    */
   private async fetchWeather(w: Record<Side, Window>): Promise<Record<Side, Fetched | null> | 'offline' | 'waiting'> {
     const urls = { valley: brightSkyUrl(STATIONS_OF_WEATHER.valley, w.valley.from, w.valley.to),

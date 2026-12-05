@@ -416,27 +416,48 @@ test('a forcing that does not reach back to the state is fetched once more from 
   expect(h.view().computedUntil).toBe(Date.UTC(2026, 11, 5, 23));
 });
 
-test('a saved state for another grid is dropped; its readings and the rows are kept', async () => {
+test('a saved state for another grid gives way to the baked start; its readings and the rows are kept until a save', async () => {
   const OTHER = '0123456789abcdef';
   const { saved } = await bakedWith(EXTRA);
   const store = memoryStore();
   await store.writeState({ ...saved, grid: { ...saved.grid, fingerprint: OTHER }, current: reprint(saved.current, OTHER), keep: [], newSnapshots: [] });
-  expect(readingsOf((await store.readState())!.parts.current)).toContainEqual(EXTRA);
+  const old = await store.readState();
+  expect(readingsOf(old!.parts.current)).toContainEqual(EXTRA);
   const rows: WeatherRows = {
     valley: { rows: fixtureRows[VALLEY.dwd].slice(0, 200), firstForecastAt: null },
     summit: { rows: fixtureRows[SUMMIT.dwd].slice(0, 200), firstForecastAt: null },
   };
   await store.writeRows(rows);
   const info = vi.spyOn(console, 'info');
-  const h = harness({ store });
-  await h.service.start();
-  expect(h.view().phase).toBe('baked');
-  expect(h.view().computedUntil).toBe(BAKED);
-  expect(await store.readState()).toBeNull();
+
+  // the first session after the change is offline: no update succeeds, and the old state stays as the only copy
+  const offline = harness({ store, world: { offline: ['https://'] } });
+  await offline.service.start();
+  expect(offline.view().phase).toBe('baked');
+  expect(offline.view().computedUntil).toBe(BAKED);
+  await offline.service.refresh();
+  expect(offline.view().phase).toBe('offline');
+  expect(await store.readState()).toEqual(old);
   expect(await store.readRows()).toEqual(rows);
-  // the old state's reading, which the bake does not have, is in the next save
-  await h.service.refresh();
-  expect(h.view().phase).toBe('current');
+
+  // the next session decodes the readings again; its first successful round saves them with its own state
+  const online = harness({ store });
+  await online.service.start();
+  expect(online.view().phase).toBe('baked');
+  expect(online.view().computedUntil).toBe(BAKED);
+  await online.service.refresh();
+  expect(online.view().phase).toBe('current');
+  const now = await store.readState();
+  expect(now!.parts.grid.fingerprint).toBe(meta.fingerprint);
+  expect(await holds(store, EXTRA)).toBe(true);
+  expect(SnowEngine.restore(grid, now!.parts).status().computedUntil).toBe(online.view().computedUntil);
+
+  // a third start finds a state on the app's grid: restored, no grid change, no baked read
+  const third = harness({ store, world: { present: online.world.present + HOUR } });
+  await third.service.start();
+  expect(third.view().phase).toBe('restored');
+  expect(third.bakedReads).toEqual([]);
+  await third.service.refresh();
   expect(await holds(store, EXTRA)).toBe(true);
   expect(info).not.toHaveBeenCalled();
 });
