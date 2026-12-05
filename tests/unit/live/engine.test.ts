@@ -5,8 +5,8 @@ import { describe, expect, test } from 'vitest';
 import { busyInputs, busyness, holdBusyness, shownBusyness, type BusyHold } from '../../../src/live/busy';
 import { LEVEL_LABELS, type BusyEstimate, type BusyReason } from '../../../src/live/busyness';
 import {
-  LIVE, NOTICES, SOURCES, SOURCE_ORDER, accept, due, emptyLive, isNight, reject, snapshot, started, type LiveSnapshot, type LiveState,
-  type SourceId, type XZ,
+  LIVE, NOTICES, SOURCES, SOURCE_ORDER, applyAnswer, due, emptyLive, isNight, parseAnswer, reject, snapshot, started, type LiveSnapshot,
+  type LiveState, type ParsedAnswer, type SourceId, type XZ,
 } from '../../../src/live/engine';
 import { restoreLive, saveLive } from '../../../src/live/persist';
 import { createSampler, driftAtHeight } from '../../../src/live/sampler';
@@ -113,6 +113,11 @@ const PARKING: GroupSpec[] = [
   { area: 'garmisch-classic', group: 'parking', rows: [{ name: 'Parkplatz Kreuzeck', state: 'closed' }, { name: 'Parkplatz Hausberg', state: 'open' }] },
   { area: 'zugspitze', group: 'parking', rows: [{ name: 'Parkplatz Kreuzeck', state: 'closed' }, { name: 'Parkplatz Eibsee', state: 'open' }] },
 ];
+
+/** An answer read and recorded at once, as a caller that handles one answer at a time does. */
+async function accept(state: LiveState, id: SourceId, body: unknown, nowMs: number): Promise<LiveState> {
+  return applyAnswer(state, await parseAnswer(id, body, nowMs), nowMs);
+}
 
 async function must(state: LiveState, id: SourceId, body: unknown, nowMs: number): Promise<LiveState> {
   const next = await accept(state, id, body, nowMs);
@@ -462,6 +467,109 @@ describe('live engine', () => {
     s = await must(s, 'radar', radarBody(dryFrames(), t), t + 20_000);
     expect(s.sources.radar.inFlightSinceMs).toBeNull();
     expect(restoreLive(saveLive(started(s, 'parking', t))).sources.parking.inFlightSinceMs).toBeNull();
+  });
+
+  /** A state as text for comparing, the large arrays by length, ends and sum. */
+  const fingerprint = (s: LiveState): string => JSON.stringify(s, (_k, v: unknown) => {
+    if (ArrayBuffer.isView(v)) {
+      const a = v as unknown as ArrayLike<number>;
+      let sum = 0;
+      for (let i = 0; i < a.length; i++) sum += a[i];
+      return `${v.constructor.name}:${a.length}:${sum}`;
+    }
+    if (Array.isArray(v) && v.length > 8 && typeof v[0] === 'object' && v[0] !== null && 'timestamp' in v[0]) {
+      return `rows:${v.length}:${(v[0] as SkyRow).timestamp}:${(v[v.length - 1] as SkyRow).timestamp}`;
+    }
+    return v;
+  });
+
+  test('answers read together and recorded in any arrival order: nothing is lost', async () => {
+    const t = DAY;
+    const hours = Array.from({ length: 40 }, (_, i) => floorHour(t) + (i - 20) * HOUR);
+    const rows = hours.map((h) => row(h, { cloud_cover: 50, wind_speed: 10, wind_direction: 240 }));
+    const bodies: Record<SourceId, unknown> = {
+      radar: radarBody(dryFrames(3), t, 1), 'weather-valley': weatherBody(rows, floorHour(t) + HOUR),
+      'weather-summit': weatherBody(rows.map((r) => ({ ...r, temperature: -8 })), floorHour(t) + HOUR), 'cloud-base': CLOUD_BASE,
+      satellite: { ...SAT_DAY, timeMs: t - 10 * MIN }, facilities: makeResortHtml(LIFTS), parking: makeResortHtml(PARKING),
+    };
+    // first start: all seven requests go out at once, and each answer is recorded as soon as it has been read
+    let first = emptyLive();
+    for (const id of due(first, t, ALL)) first = started(first, id, t);
+    let live = first;
+    await Promise.all(SOURCE_ORDER.map(async (id) => {
+      const p = await parseAnswer(id, bodies[id], t + 1000);
+      live = applyAnswer(live, p, t + 1000);
+    }));
+    const complete = (s: LiveState, how: string): void => {
+      for (const id of SOURCE_ORDER) {
+        expect(s.sources[id].lastOkMs, `${id}, ${how}`).not.toBeNull();
+        expect([s.sources[id].failures, s.sources[id].inFlightSinceMs], `${id}, ${how}`).toEqual([0, null]);
+      }
+      for (const part of [s.radar, s.valley, s.summit, s.cloudBase, s.satellite, s.facilities, s.parking]) expect(part, how).not.toBeNull();
+      expect(s.revision, how).toBe(first.revision + 7);
+    };
+    complete(live, 'as read');
+    expect(due(live, t + 2000, ALL)).toEqual([]);
+    // in every one of the 5040 arrival orders: read together, recorded in that order, the same state as one by one
+    const together = await Promise.all(SOURCE_ORDER.map((id) => parseAnswer(id, bodies[id], t + 1000)));
+    const oneByOne: ParsedAnswer[] = [];
+    for (const id of SOURCE_ORDER) oneByOne.push(await parseAnswer(id, bodies[id], t + 1000));
+    let orders = 0;
+    const walk = (a: LiveState, b: LiveState, left: number[], order: string): void => {
+      if (left.length === 0) {
+        orders++;
+        complete(a, order);
+        expect(fingerprint(a), order).toBe(fingerprint(b));
+        return;
+      }
+      const at = t + (8 - left.length) * 1000;
+      for (const k of left) {
+        walk(applyAnswer(a, together[k], at), applyAnswer(b, oneByOne[k], at), left.filter((q) => q !== k), `${order} ${SOURCE_ORDER[k]}`);
+      }
+    };
+    walk(first, first, SOURCE_ORDER.map((_, k) => k), '');
+    expect(orders).toBe(5040);
+  }, 30_000);
+
+  test('a request started or failed while an answer is read is kept when the answer is recorded', async () => {
+    const t = DAY;
+    let s = await withFreshWeather(emptyLive(), t - 30 * MIN);
+    s = started(s, 'radar', t);
+    const reading = parseAnswer('radar', radarBody(dryFrames(), t), t + 1000);    // the radar's frames are inflated
+    s = started(s, 'weather-valley', t + 1200);
+    s = reject(s, 'facilities', 'HTTP 503', t + 1300);
+    const sky = s.skyInputs;
+    s = applyAnswer(s, await reading, t + 1500);
+    expect(s.sources.radar).toMatchObject({ lastOkMs: t + 1500, failures: 0, inFlightSinceMs: null });
+    expect(s.sources['weather-valley'].inFlightSinceMs).toBe(t + 1200);
+    expect(s.sources.facilities).toMatchObject({ failures: 1, lastError: 'HTTP 503', lastTryMs: t + 1300 });
+    expect(s.skyInputs).toBe(sky);
+    expect(due(s, t + 2000, ALL)).toEqual(['weather-summit', 'parking', 'cloud-base', 'satellite']);
+  });
+
+  test('an answer with older data than the state holds does not replace it, and counts as a success', async () => {
+    const t = DAY;
+    let s = await must(emptyLive(), 'radar', radarBody(dryFrames(), t), t);
+    s = await withFreshWeather(s, t);
+    const radar = s.radar, valley = s.valley, sky = s.skyInputs;
+    // a cached radar answer, ten minutes older, arriving late
+    let late = await accept(s, 'radar', radarBody(Array.from({ length: 25 }, () => blob(17, 20, 400)), t - 10 * MIN), t + 5 * MIN);
+    expect(late.radar).toBe(radar);
+    expect(late.radarPrevious).toBeNull();
+    expect(late.sources.radar).toMatchObject({ lastOkMs: t + 5 * MIN, failures: 0, lastError: '', dataMs: t });
+    expect(snapshot(late, t + 5 * MIN).ages.radar.ageMs).toBe(5 * MIN);
+    expect(due(late, t + 6 * MIN, ALL)).not.toContain('radar');
+    // a weather answer observed two hours less far
+    const oldRows = Array.from({ length: 40 }, (_, i) => row(floorHour(t) + (i - 22) * HOUR, { cloud_cover: 100 }));
+    late = await accept(late, 'weather-valley', weatherBody(oldRows, floorHour(t) - HOUR), t + 6 * MIN);
+    expect(late.valley).toBe(valley);
+    expect(late.skyInputs).toBe(sky);
+    expect(late.sources['weather-valley']).toMatchObject({ lastOkMs: t + 6 * MIN, failures: 0, dataMs: valley?.lastObservedMs });
+    // the same time or newer replaces it
+    const same = await accept(late, 'radar', radarBody(dryFrames(), t), t + 7 * MIN);
+    expect(same.radar).not.toBe(radar);
+    const newer = await accept(late, 'radar', radarBody(dryFrames(), t + 5 * MIN), t + 7 * MIN);
+    expect(newer.sources.radar.dataMs).toBe(t + 5 * MIN);
   });
 
   test('absurd times: nothing throws, nothing is due, inputs unknown', async () => {

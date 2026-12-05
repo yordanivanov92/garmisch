@@ -1,25 +1,33 @@
 /**
  * The live engine: the one object the app talks to about live data. It says which source is due to be fetched (it
- * never fetches: the caller does, and hands the answer to `accept` or the error to `reject`), keeps the newest good
- * data of each source with its age, and answers "what is the weather, the status, the busyness at time t" in a form
- * the renderer can draw without jumps.
+ * never fetches: the caller does), reads the answers (`parseAnswer`) and records them (`applyAnswer`) or the error
+ * (`reject`), keeps the newest good data of each source with its age, and answers "what is the weather, the status,
+ * the busyness at time t" in a form the renderer can draw without jumps.
  *
  * Pure and deterministic: no clock, no network, no randomness. Every function takes `nowMs`; the same inputs give the
- * same outputs. A LiveState is treated as immutable: `started`, `accept` and `reject` return a new one. A time that is
+ * same outputs. A LiveState is treated as immutable: `started`, `applyAnswer` and `reject` return a new one. They are
+ * synchronous, so answers that arrive together are never lost: always pass the state the last of them returned.
+ * Reading an answer (`parseAnswer`, asynchronous: the radar's frames are inflated) touches no state. A time that is
  * not valid (NaN, infinite, beyond a Date's range) makes nothing due, records nothing and shows nothing; nothing
  * throws.
  *
- * The module family: engine.ts (sources, state, schedule, accept/reject, snapshot), sampler.ts (the per-frame
- * questions), busy.ts (the busyness estimate's inputs and the shown level), persist.ts (save and restore).
+ * The module family: engine.ts (sources, state, schedule, answers, snapshot), sampler.ts (the per-frame questions),
+ * busy.ts (the busyness estimate's inputs and the shown level), persist.ts (save and restore), calendar.ts (local
+ * time).
  *
- * Calls and their cost:
- *   - `due`, `started`, `accept`, `reject`, `snapshot`, `shownBusyness`: when something arrives, or about once a
- *     second. They allocate. Call `snapshot` at least once a second while the map is shown: the cross-fades after a
- *     new radar series and after new weather (LIVE.fadeMs) advance with the snapshot's `nowMs`.
- *   - A `LiveSampler` (createSampler) for every frame: `precipAt`, `precipFrame`, `cloudsAt`, `driftAtHeight`. They do
+ * Call order:
+ *   - When something may be due (about once a second, in the foreground): for each id of `due(state, now, opts)`,
+ *     `state = started(state, id, now)`, then fetch `SOURCES[id].url(now)`. When the fetch fails:
+ *     `state = reject(state, id, error, now)`. When it answers: `p = await parseAnswer(id, body, now)`, then
+ *     `state = applyAnswer(state, p, now)` with the state as it is at that moment and the time then.
+ *   - About once a second while the map is shown: `snapshot(state, now, show)`, and `shownBusyness` per area. Always
+ *     pass `show`. The cross-fades after a new radar series and after new weather (LIVE.fadeMs) advance with the
+ *     snapshot's `nowMs`.
+ *   - Every frame: one `LiveSampler` (createSampler): `precipAt`, `precipFrame`, `cloudsAt`, `driftAtHeight`. They do
  *     not allocate in steady state. `precipAt` and `cloudsAt` return objects OWNED BY THE SAMPLER and overwritten by
  *     the next call: read them at once, never keep them. `cloudsAt` works out the two whole hours around `tMs` once per
  *     hour and sky (that allocates, once).
+ *   - `due`, `started`, `parseAnswer`, `applyAnswer`, `reject`, `snapshot` and `shownBusyness` allocate.
  *
  * Honest by construction: a part that is too old is null ("gone"); an old part is kept with a notice ("stale"); lift
  * and parking states older than their stale limit are shown as `unknown`, never as the last known `open`; radar rain
@@ -172,7 +180,7 @@ export interface XZ { x: number; z: number }
 
 export interface LiveState {
   version: typeof LIVE_VERSION;
-  /** Goes up by one with every accept and reject, so the app can tell that something changed. */
+  /** Goes up by one with every applyAnswer and reject (and started), so the app can tell that something changed. */
   revision: number;
   sources: Record<SourceId, SourceStatus>;
   radar: RadarSeries | null;
@@ -264,11 +272,11 @@ export function due(state: LiveState, nowMs: number, opts: { foreground: boolean
   return out;
 }
 
-// ---------------------------------------------------------------------------------------------------- accept / reject
+// ---------------------------------------------------------------------------------------------------- answers
 
 /**
  * Records that a request for the source was sent at `nowMs`, so that `due` does not name it again while it is in
- * flight. `accept` and `reject` end it. Optional: without it the caller keeps at most one request per source.
+ * flight. `applyAnswer` and `reject` end it. Optional: without it the caller keeps at most one request per source.
  */
 export function started(state: LiveState, id: SourceId, nowMs: number): LiveState {
   if (!isValidTime(nowMs)) return state;
@@ -297,7 +305,7 @@ function clockMovedBack(state: LiveState, nowMs: number): boolean {
 
 /**
  * Takes a device clock that moved back (by more than LIVE.clockAheadMs) into the state, the first time `started`,
- * `accept` or `reject` sees it: times ahead of now are forgotten (every source is then due once at once, and
+ * `applyAnswer` or `reject` sees it: times ahead of now are forgotten (every source is then due once at once, and
  * back-off applies again from its next failure), fades end, and the data held is marked `clockMoved` and moved to
  * just past its stale limit, where it stays stale, then gone, until an answer is accepted. Saved with the state.
  */
@@ -379,61 +387,106 @@ function satellitePixels(rgba: unknown): Uint8Array | null {
   return null;
 }
 
-type Parsed = { ok: true; apply: (s: LiveState) => LiveState; summary: string; dataMs: number } | { ok: false; reason: string };
+/** The data an accepted answer brings, by source. */
+type AnswerData =
+  | { id: 'radar'; series: RadarSeries }
+  | { id: 'weather-valley' | 'weather-summit'; rows: StationRows }
+  | { id: 'cloud-base'; readings: NonNullable<LiveState['cloudBase']> }
+  | { id: 'satellite'; hint: SatHint }
+  | { id: 'facilities' | 'parking'; items: StatusItem[] };
 
-async function parse(id: SourceId, body: unknown, nowMs: number): Promise<Parsed> {
+/**
+ * What parseAnswer made of one answer: the data to hold with its time (`dataMs`) and a summary, or why it was not
+ * used (`refused`: the parser refused it, so a resort page's items are unknown until one is accepted; false: the
+ * answer could not be judged). Holds no state; applyAnswer records it.
+ */
+export type ParsedAnswer = (AnswerData & { ok: true; summary: string; dataMs: number })
+  | { id: SourceId; ok: false; reason: string; refused: boolean };
+
+/**
+ * Reads an answer, without the state: parsed JSON for the radar and the weather, text for the cloud base and the
+ * resort pages, `{ rgba, cols, rows, timeMs? }` for the satellite (`rgba` as base64 or bytes, `timeMs` the picture's
+ * time when the server named it; without it the picture counts as stale). `receivedMs` is when the answer arrived: the
+ * time of a resort page and of the cloud base. Asynchronous (the radar's frames are inflated); never rejects. Hand
+ * the result to applyAnswer with the state as it is then.
+ */
+export async function parseAnswer(id: SourceId, body: unknown, receivedMs: number): Promise<ParsedAnswer> {
+  if (!isValidTime(receivedMs)) return { id, ok: false, reason: 'the time the answer arrived is not valid', refused: false };
+  try {
+    return await parse(id, body, receivedMs);
+  } catch (e) {
+    return { id, ok: false, reason: `unreadable answer (${String((e as Error)?.message ?? e).slice(0, 100)})`, refused: true };
+  }
+}
+
+async function parse(id: SourceId, body: unknown, nowMs: number): Promise<ParsedAnswer> {
+  const no = (reason: string): ParsedAnswer => ({ id, ok: false, reason, refused: true });
   switch (id) {
     case 'radar': {
       const r = await decodeRadar(body);
-      if (!r.ok) return { ok: false, reason: r.reason };
+      if (!r.ok) return no(r.reason);
       const s = r.series;
       return {
-        ok: true, dataMs: s.analysisMs,
+        id, ok: true, dataMs: s.analysisMs, series: s,
         summary: `${s.frames.length} frames, analysis ${iso(s.analysisMs)}, max ${s.maxRate.toFixed(1)} mm/h`,
-        apply: (st) => ({ ...st, radar: s, radarPrevious: isAnalysisFresh(st.radar, nowMs) ? st.radar : null, radarAcceptedMs: nowMs }),
       };
     }
     case 'weather-valley': case 'weather-summit': {
       const rows = stationRows(body);
-      if (typeof rows === 'string') return { ok: false, reason: rows };
-      const which = id === 'weather-valley' ? 'valley' : 'summit';
-      return {
-        ok: true, dataMs: rows.lastObservedMs, summary: `${rows.rows.length} rows, observed until ${iso(rows.lastObservedMs)}`,
-        apply: (st) => withSky({ ...st, [which]: rows }, st, nowMs),
-      };
+      if (typeof rows === 'string') return no(rows);
+      return { id, ok: true, dataMs: rows.lastObservedMs, summary: `${rows.rows.length} rows, observed until ${iso(rows.lastObservedMs)}`, rows };
     }
     case 'cloud-base': {
       if (typeof body !== 'string' || !body.includes('height_of_base_of_lowest_cloud_above_station')) {
-        return { ok: false, reason: 'not the DWD observation file (no cloud-base column)' };
+        return no('not the DWD observation file (no cloud-base column)');
       }
       const readings = parseCloudBaseCsv(body);
-      return { ok: true, dataMs: nowMs, summary: `${readings.length} cloud-base readings`, apply: (st) => withSky({ ...st, cloudBase: readings }, st, nowMs) };
+      return { id, ok: true, dataMs: nowMs, summary: `${readings.length} cloud-base readings`, readings };
     }
     case 'satellite': {
-      if (typeof body !== 'object' || body === null) return { ok: false, reason: 'not a picture' };
+      if (typeof body !== 'object' || body === null) return no('not a picture');
       const b = body as { rgba?: unknown; cols?: unknown; rows?: unknown; timeMs?: unknown };
       const px = satellitePixels(b.rgba);
       const timed = typeof b.timeMs === 'number' && isValidTime(b.timeMs);
       const timeMs = timed ? (b.timeMs as number) : nowMs;
-      if (!px || typeof b.cols !== 'number' || typeof b.rows !== 'number') return { ok: false, reason: 'not a picture' };
+      if (!px || typeof b.cols !== 'number' || typeof b.rows !== 'number') return no('not a picture');
       const hint = satelliteHint(px, b.cols, b.rows, timeMs, sunAt(timeMs - HOUR / 2).elevation);
-      if (!hint) return { ok: false, reason: 'not a usable cloud mask (night, wrong size or not the mask colours)' };
+      if (!hint) return no('not a usable cloud mask (night, wrong size or not the mask colours)');
       // A picture of unknown time may be hours old: it is kept as stale, and a stale picture is not shown.
       return {
-        ok: true, dataMs: timed ? timeMs : nowMs - SOURCES.satellite.staleMs - 1,
-        summary: timed ? `cloud mask of ${iso(timeMs)}` : 'cloud mask of unknown time', apply: (st) => ({ ...st, satellite: hint }),
+        id, ok: true, dataMs: timed ? timeMs : nowMs - SOURCES.satellite.staleMs - 1,
+        summary: timed ? `cloud mask of ${iso(timeMs)}` : 'cloud mask of unknown time', hint,
       };
     }
     case 'facilities': case 'parking': {
-      if (typeof body !== 'string') return { ok: false, reason: 'the page is not text' };
+      if (typeof body !== 'string') return no('the page is not text');
       const r = id === 'facilities' ? parseFacilities(body) : parseParking(body);
-      if (!r.ok) return { ok: false, reason: r.reason };
-      const items = r.items;
-      return {
-        ok: true, dataMs: nowMs, summary: r.counters.map((c) => `${c.area}/${c.group} ${c.open}/${c.total}`).join(', '),
-        apply: (st) => ({ ...st, [id]: items }),
-      };
+      if (!r.ok) return no(r.reason);
+      return { id, ok: true, dataMs: nowMs, summary: r.counters.map((c) => `${c.area}/${c.group} ${c.open}/${c.total}`).join(', '), items: r.items };
     }
+  }
+}
+
+/** Whether an accepted answer holds older data than the state holds (a cached or late radar or weather answer). */
+function isOlder(state: LiveState, p: AnswerData): boolean {
+  if (p.id === 'radar') return state.radar !== null && p.series.analysisMs < state.radar.analysisMs;
+  if (p.id === 'weather-valley' || p.id === 'weather-summit') {
+    const held = p.id === 'weather-valley' ? state.valley : state.summit;
+    return held !== null && p.rows.lastObservedMs < held.lastObservedMs;
+  }
+  return false;
+}
+
+/** The state with an accepted answer's data held. */
+function hold(st: LiveState, p: AnswerData, nowMs: number): LiveState {
+  switch (p.id) {
+    case 'radar': return { ...st, radar: p.series, radarPrevious: isAnalysisFresh(st.radar, nowMs) ? st.radar : null, radarAcceptedMs: nowMs };
+    case 'weather-valley': return withSky({ ...st, valley: p.rows }, st, nowMs);
+    case 'weather-summit': return withSky({ ...st, summit: p.rows }, st, nowMs);
+    case 'cloud-base': return withSky({ ...st, cloudBase: p.readings }, st, nowMs);
+    case 'satellite': return { ...st, satellite: p.hint };
+    case 'facilities': return { ...st, facilities: p.items };
+    case 'parking': return { ...st, parking: p.items };
   }
 }
 
@@ -508,26 +561,27 @@ function withSky(next: LiveState, before: LiveState, nowMs: number): LiveState {
 }
 
 /**
- * Runs the source's parser on an answer: parsed JSON for the radar and the weather, text for the cloud base and the
- * resort pages, `{ rgba, cols, rows, timeMs? }` for the satellite (`rgba` as base64 or bytes, `timeMs` the picture's
- * time when the server named it; without it the picture counts as stale). A refusal is a failure that keeps the
- * previous data but marks the source `refused`: a resort page's items are then unknown until a page is accepted.
- * At a time that is not valid nothing is recorded. Never throws.
+ * Records an answer parseAnswer has read, at `nowMs`, in the state as it is now: synchronous, so that answers, `started`
+ * and `reject` arriving in any order are all kept (apply each to the state the one before returned). A refused
+ * answer is a failure that keeps the previous data but marks the source `refused`: a resort page's items are then
+ * unknown until a page is accepted. A radar or weather answer with older data than the state holds (a cached or late
+ * answer) leaves the data as it is and counts as a success for the schedule. At a time that is not valid nothing is
+ * recorded: the state is returned as it is.
  */
-export async function accept(state: LiveState, id: SourceId, body: unknown, nowMs: number): Promise<LiveState> {
+export function applyAnswer(state: LiveState, parsed: ParsedAnswer, nowMs: number): LiveState {
   if (!isValidTime(nowMs)) return state;
   state = settleClock(state, nowMs);
-  let p: Parsed;
-  try {
-    p = await parse(id, body, nowMs);
-  } catch (e) {
-    p = { ok: false, reason: `unreadable answer (${String((e as Error)?.message ?? e).slice(0, 100)})` };
+  const id = parsed.id;
+  if (!parsed.ok) return failed(state, id, parsed.reason, nowMs, parsed.refused || state.sources[id].refused);
+  const st = state.sources[id];
+  if (isOlder(state, parsed)) {
+    const kept: SourceStatus = { ...st, lastOkMs: nowMs, lastTryMs: nowMs, failures: 0, lastError: '', inFlightSinceMs: null };
+    return { ...state, revision: state.revision + 1, sources: { ...state.sources, [id]: kept } };
   }
-  if (!p.ok) return failed(state, id, p.reason, nowMs, true);
-  const next = p.apply(state);
+  const next = hold(state, parsed, nowMs);
   const status: SourceStatus = {
-    lastOkMs: nowMs, lastTryMs: nowMs, failures: 0, lastError: '', summary: p.summary, dataMs: p.dataMs, refused: false, inFlightSinceMs: null,
-    clockMoved: false,
+    lastOkMs: nowMs, lastTryMs: nowMs, failures: 0, lastError: '', summary: parsed.summary, dataMs: parsed.dataMs, refused: false,
+    inFlightSinceMs: null, clockMoved: false,
   };
   return { ...next, revision: state.revision + 1, sources: { ...next.sources, [id]: status } };
 }

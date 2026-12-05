@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PerformanceObserver, constants } from 'node:perf_hooks';
 import { deflateSync } from 'node:zlib';
-import { accept, emptyLive, snapshot } from '../../src/live/engine';
+import { applyAnswer, emptyLive, parseAnswer, snapshot, type LiveState, type SourceId } from '../../src/live/engine';
 import { createSampler } from '../../src/live/sampler';
 import { RADAR_BOX } from '../../src/live/radar';
 
@@ -35,6 +35,9 @@ function frame(k: number): string {
   }
   return deflateSync(b).toString('base64');
 }
+
+const accept = async (s: LiveState, id: SourceId, body: unknown, t: number): Promise<LiveState> =>
+  applyAnswer(s, await parseAnswer(id, body, t), t);
 
 async function main(): Promise<void> {
   const now = W.recordedMs as number;
