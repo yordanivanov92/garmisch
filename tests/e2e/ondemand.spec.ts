@@ -51,8 +51,12 @@ test('once settled, the map draws nothing until something changes; then it draws
     ['back in view', async (p) => { await setHidden(p, true); await setHidden(p, false); }],
   ];
   for (const [name, fire] of triggers) {
+    // Counted from before the trigger: its one render comes in the next frame, which may pass before another
+    // round trip to the page could start counting.
+    const before = await page.evaluate(() => window.__garmisch.stats().renders);
     await fire(page);
-    expect(await rendersOver(page, 5), name).toBeGreaterThan(0);
+    await rendersOver(page, 5);
+    expect(await page.evaluate(() => window.__garmisch.stats().renders), name).toBeGreaterThan(before);
     await settle(page);
   }
   expect(consoleErrors(page)).toEqual([]);
@@ -169,6 +173,10 @@ test('after a pan over the whole map, the terrain holds the preset\'s layers and
     await page.evaluate((quality) => window.__garmisch.setQuality(quality), q);
     await settle(page);
   }
+  // Back where it started: the building meshes, rebuilt with each quality, hold their textures on the graphics chip
+  // once they draw something (out here, by a corner of the map, they draw nothing).
+  await page.evaluate(() => window.__garmisch.flyTo('classic', false));
+  await settle(page);
   expect((await page.evaluate(() => window.__garmisch.stats())).textures, 'textures after low, high and back to medium')
     .toBe(start.s.textures);
   expect(consoleErrors(page)).toEqual([]);
@@ -212,6 +220,50 @@ test('tile loads and level fades keep the loop drawing until they are done; the 
   expect(last.fading).toBe(0);
   expect(await rendersOver(page, 60)).toBe(0);
   // The picture on screen is the finished one: a forced frame changes nothing.
+  const shown = await canvasShot(page);
+  await page.evaluate(() => window.__garmisch.frame());
+  expect(changed(shown, await canvasShot(page))).toBe(0);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+// Buildings (buildingView.ts): chunks arrive from the worker, cells upload a few per frame and fade in, the ranges grow
+// towards the fit. Each keeps the loop drawing while it lasts, and the loop rests only on the finished picture.
+test('building loads, uploads and fades keep the loop drawing until they are done; the last frame is the settled picture', async ({ page }) => {
+  test.setTimeout(240_000);
+  // Over Garmisch, settled facing one way, then the other, then back: the terrain and the trees hold both views. Then
+  // turned round again: what the buildings do (cells arriving, fading in; the ranges growing back towards their fit
+  // for the new view) is about all that keeps the loop going.
+  await open(page, { quality: 'medium', view: 'overview', time: TIME });
+  for (const deg of [200, 20, 200]) {
+    await page.evaluate((a) => window.__garmisch.setCamera({ tx: 800, tz: -2100, distance: 700, azimuth: a * Math.PI / 180, tilt: 30 * Math.PI / 180 }), deg);
+    await settle(page);
+  }
+  type Sample = { renders: number; busy: boolean };
+  const samples: Sample[] = await page.evaluate(async () => {
+    const g = window.__garmisch;
+    g.setCamera({ azimuth: g.getCamera().azimuth + Math.PI });
+    const out: { renders: number; busy: boolean }[] = [];
+    let quiet = 0;
+    for (let k = 0; k < 3000 && quiet < 20; k++) {
+      await new Promise((r) => requestAnimationFrame(r));
+      const b = g.buildingStats();
+      const renders = g.stats().renders;
+      quiet = out.length > 0 && renders === out[out.length - 1].renders ? quiet + 1 : 0;
+      out.push({ renders, busy: b.pending || b.changing });
+    }
+    return out;
+  });
+  expect(samples.filter((s) => s.busy).length, 'frames with buildings on their way or fading').toBeGreaterThan(0);
+  const gaps: number[] = [];
+  for (let k = 1; k + 2 < samples.length; k++) {
+    if (samples[k].busy && samples[k + 2].renders === samples[k].renders) gaps.push(k);
+  }
+  expect(gaps, 'busy frames followed by two undrawn ones').toEqual([]);
+  const b = await page.evaluate(() => window.__garmisch.buildingStats());
+  expect(b.pending).toBe(false);
+  expect(b.changing).toBe(false);
+  expect(b.nearDrawn + b.farDrawn).toBeGreaterThan(0);
+  expect(await rendersOver(page, 60)).toBe(0);
   const shown = await canvasShot(page);
   await page.evaluate(() => window.__garmisch.frame());
   expect(changed(shown, await canvasShot(page))).toBe(0);

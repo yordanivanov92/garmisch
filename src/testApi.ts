@@ -28,6 +28,10 @@ export interface TestApi {
   /** Draws frames until the terrain (later: every view) has nothing pending and no fade running. */
   settle(): Promise<void>;
   terrainStats(): ReturnType<App['terrainView']['stats']>;
+  /** The buildings' ranges, cells, memory and update times; reset: start a new worst update time. */
+  buildingStats(reset?: boolean): ReturnType<App['buildingView']['stats']>;
+  /** Shows or hides the buildings (still chosen and counted as before); resolves once a frame is drawn so. */
+  showBuildings(shown: boolean): Promise<void>;
   /**
    * Scales the terrain's level-of-detail ranges (1: the quality's), leaving the camera where it is; resolves once a
    * frame is drawn with them, and rejects if it throws.
@@ -90,6 +94,16 @@ export function createTestApi(appReady: Promise<App>): TestApi {
       await a.frame();
     },
     terrainStats: () => need().terrainView.stats(),
+    buildingStats: (reset = false) => {
+      const s = need().buildingView.stats();
+      if (reset) need().buildingView.resetWorst();
+      return s;
+    },
+    showBuildings: async (shown) => {
+      const a = need();
+      a.buildingView.object.visible = shown;
+      await a.frame();
+    },
     setTerrainLodScale: async (k) => {
       const a = need();
       a.terrainView.lodScale = k;
