@@ -17,8 +17,9 @@
  * "belegt" and carry no counts of spaces.
  *
  * Beyond the counters, a page is refused when it does not end in `</html>` after its last list (cut off), and when a
- * dot or a note carries a state marker this parser does not know. A row whose dot says open or limited while its note
- * says closed ("geschlossen", "gesperrt", "außer Betrieb", in any wording around them) is kept with state `unknown`.
+ * dot or a note carries a state marker this parser does not know. A row whose dot says open or limited while any text
+ * in the row (note, time, name, hidden text …) says closed ("geschlossen", "gesperrt", "außer Betrieb", in any wording
+ * around them) is kept with state `unknown`.
  * Text in the time element that holds a clock time but is not a valid range of opening hours is dropped.
  *
  * The scan is a hand-written, single-pass tokenizer (no regular expression runs over the page as a whole, so nothing
@@ -246,10 +247,10 @@ function timeOf(s: string): { hours: string; route: string } {
   return /\d[:.]\d\d/.test(s) ? { hours: '', route: '' } : { hours: '', route: s };
 }
 
-/** Words that, in a note, say a lift or piste is not running, compared after `foldNote`. */
+/** Words that, anywhere in a row's text, say a lift, piste or car park is not running, compared after `foldNote`. */
 const CLOSING_WORDS = ['geschlossen', 'gesperrt', 'ausser betrieb'];
 
-/** A note's text for comparing words: NFC, lower case, ß as ss. */
+/** Text for comparing words: NFC, lower case, ß as ss. */
 const foldNote = (s: string): string => s.normalize('NFC').toLowerCase().replace(/ß/g, 'ss');
 
 /** A piste's trailing "(3)" or "(5a)" as its number. */
@@ -306,19 +307,24 @@ function parseRow(toks: Tok[], from: number, end: number, kind: Kind, where: str
       if (s !== dot) return `${where} "${name}": note (${s}) and dot (${dot}) contradict each other`;
     }
   }
+  // Every text node of the row, whichever element holds it and hidden or not (name, type, time, note, screen-reader
+  // text, and any text the fields above do not read). With an open or limited dot, a closing word anywhere in it makes
+  // this row's state unknown; the counter, which counts dots, is still checked as it stands. Not looked at: attribute
+  // values, comments and script/style contents, none of which is shown as text.
+  let all = '';
+  for (let j = from; j < end; j++) if (toks[j].kind === 'text') all += toks[j].text;
+  const rowText = foldNote(clean(all));
+  const saysClosed = (dot === 'open' || dot === 'limited') && CLOSING_WORDS.some((w) => rowText.includes(w));
   const word = foldNote(note);
   if (kind === 'parking') {
-    const state: State = dot === 'open' && word === 'verfügbar' ? 'open' : dot === 'closed' && word === 'belegt' ? 'closed' : 'unknown';
+    const state: State = saysClosed ? 'unknown'
+      : dot === 'open' && word === 'verfügbar' ? 'open' : dot === 'closed' && word === 'belegt' ? 'closed' : 'unknown';
     return { item: { name, type: '', state, hours: '', note, ref: '' }, dot };
   }
   if (word === 'geöffnet' && dot === 'closed') return `${where} "${name}": note "${note}" and dot (${dot}) contradict each other`;
   const { hours, route } = timeOf(time);
   if (route) note = note ? `${route}, ${note}` : route;               // a route where hours would be
-  // An open or limited dot beside a note that says closed: this row's state is not known (the counter, which counts
-  // dots, is still checked as it stands).
-  const folded = foldNote(note);
-  const state: State = (dot === 'open' || dot === 'limited') && CLOSING_WORDS.some((w) => folded.includes(w)) ? 'unknown' : dot;
-  return { item: { name, type, state, hours, note, ref: '' }, dot };
+  return { item: { name, type, state: saysClosed ? 'unknown' : dot, hours, note, ref: '' }, dot };
 }
 
 function parsePage(html: unknown, kind: Kind): ResortResult {

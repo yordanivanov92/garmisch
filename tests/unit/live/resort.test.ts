@@ -229,6 +229,38 @@ describe('lift and piste page', () => {
       counter: '7 von 8 geöffnet' }])));
     expect(route.items[7]).toMatchObject({ state: 'unknown', hours: '', note: 'Tal – Berg gesperrt' });
     expect(ok(parseFacilities(makeResortHtml(ZUGSPITZE))).items.filter((i) => i.state === 'unknown')).toEqual([]);
+    // a closing word beside clock times in the time element (that text is dropped from hours and note, but still read)
+    for (const time of ['geschlossen ab 12:00', '08:30 – 16:45 Uhr, gesperrt', '08:30–16:45 außer Betrieb']) {
+      for (const state of ['open', 'limited']) {
+        const r = ok(parseFacilities(makeResortHtml([{ ...lifts, rows: [...lifts.rows.slice(0, 7), { name: 'Neu', state, time }],
+          counter: '7 von 8 geöffnet' }])));
+        expect(r.items[7], `${state} ${time}`).toMatchObject({ state: 'unknown', hours: '' });
+      }
+    }
+    // anywhere else in the row: an element the parser does not read, the screen-reader text, the type, the name
+    const base = makeResortHtml(ZUGSPITZE);
+    const firstRowEnd = base.indexOf('</li>');
+    const inRow = (from: string, to: string): StatusItem => {
+      const at = base.indexOf(from);
+      expect(at).toBeGreaterThan(-1);
+      expect(at).toBeLessThanOrEqual(firstRowEnd);
+      return ok(parseFacilities(base.slice(0, at) + to + base.slice(at + from.length))).items[0];
+    };
+    expect(inRow('</li>', '<div class="status-list__extra">Heute gesperrt</div></li>')).toMatchObject({ name: 'Seilbahn Zugspitze', state: 'unknown' });
+    expect(inRow('hidden, ', 'geschlossen, ')).toMatchObject({ state: 'unknown', hours: '08:30–16:45' });
+    expect(inRow('>Pendelbahn<', '>Pendelbahn (au&szlig;er Betrieb)<')).toMatchObject({ state: 'unknown' });
+    expect(inRow('Seilbahn Zugspitze', 'Seilbahn Zugspitze <small>GESPERRT</small>')).toMatchObject({ state: 'unknown' });
+    expect(inRow('</li>', '<!-- gesperrt --><span data-x="gesperrt"></span></li>')).toMatchObject({ state: 'open' });
+    // a closed dot beside a closing word stays closed
+    expect(ok(parseFacilities(base)).items[6]).toMatchObject({ state: 'closed', note: 'geschlossen' });
+  });
+
+  test('a closing word in a car park row is never open', () => {
+    const page = makeResortHtml([{ area: 'zugspitze', group: 'parking', rows: [{ name: 'Parkplatz Eibsee', state: 'open' },
+      { name: 'Parkplatz Kreuzeck', state: 'open' }] }]);
+    expect(ok(parseParking(page)).items.map((i) => i.state)).toEqual(['open', 'open']);
+    const changed = page.replace('Parkplatz Eibsee', 'Parkplatz Eibsee <em>gesperrt</em>');
+    expect(ok(parseParking(changed)).items.map((i) => i.state)).toEqual(['unknown', 'open']);
   });
 
   test('opening hours are valid or dropped', () => {
