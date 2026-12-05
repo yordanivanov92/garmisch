@@ -154,12 +154,27 @@ export async function decodeRadar(json: unknown): Promise<RadarResult> {
 const MAX_SHIFT = 6;          // cells, each way
 const WET_VALUE = 5;          // a cell counts as wet from 0.6 mm/h
 const MIN_WET_CELLS = 12;     // in both frames
-const MIN_GAIN = 1.3;         // best score against the score at zero shift
 /**
- * Best overlap against the frames' mean mass, 2·Σmin / (ΣF₀ + ΣF₁). A shower that moved keeps most of its mass
- * aligned (0.7–1); scattered specks only line up by chance (about 0.1), and such a match is no motion at all.
+ * The score of a shift d is the overlap of the rain both frames have where they are compared, as a share of that rain:
+ * 2·Σmin(F₀(p), F₁(p + d)) / (ΣF₀ + ΣF₁), each sum over the compared cells only. Taking the share rather than the
+ * raw Σmin matters for widespread rain: shifting it moves rain out of the compared area (about 3 % of it per cell), and
+ * the raw sum then pulls the estimate towards zero by as much as the true shift gains (tests: 1.1 instead of 1.5).
+ * For a shower inside the box both sums are the frames' whole mass, so the share is the raw Σmin scaled.
+ */
+/** A shift is not considered when the compared cells hold less than this share of the two frames' rain. */
+const MIN_COMPARED = 0.5;
+/**
+ * Least score of the best shift. A shower that moved keeps most of its rain aligned (0.7–1); scattered specks only
+ * line up by chance (about 0.1), and such a match is no motion at all.
  */
 const MIN_MATCH = 0.4;
+/**
+ * Least gain of the best shift's score over the zero shift's. Widespread rain overlaps itself well even unmoved, so its
+ * true shift gains little (raw best/zero 1.05–1.28 for 1.5–5 cells per 5 min in tests; the brief's ratio rule of
+ * 1.3 × zero left it cross-fading). Stationary rain with independent noise per frame has its best at zero shift in
+ * every case tried, and specks are already stopped by MIN_MATCH.
+ */
+const MIN_GAIN = 0.015;
 
 /** Σ min(F₀(p), F₁(p + d)) over the cells where both exist. */
 function overlap(f0: Uint16Array, f1: Uint16Array, dc: number, dr: number): number {
@@ -171,6 +186,26 @@ function overlap(f0: Uint16Array, f1: Uint16Array, dc: number, dr: number): numb
     for (let c = c0; c < c1; c++) s += Math.min(f0[a + c], f1[b + c]);
   }
   return s;
+}
+
+/** Summed-area table, (ROWS + 1) × (COLS + 1): entry (r, c) is the sum of f over rows < r and columns < c. */
+function summedArea(f: Uint16Array): Float64Array {
+  const w = COLS + 1;
+  const t = new Float64Array((ROWS + 1) * w);
+  for (let r = 0; r < ROWS; r++) {
+    let row = 0;
+    for (let c = 0; c < COLS; c++) {
+      row += f[r * COLS + c];
+      t[(r + 1) * w + c + 1] = t[r * w + c + 1] + row;
+    }
+  }
+  return t;
+}
+
+/** Sum of f over rows r0..r1 − 1 and columns c0..c1 − 1 from its summed-area table. */
+function rectSum(t: Float64Array, r0: number, r1: number, c0: number, c1: number): number {
+  const w = COLS + 1;
+  return t[r1 * w + c1] - t[r0 * w + c1] - t[r1 * w + c0] + t[r0 * w + c0];
 }
 
 /** Peak offset (−0.5..0.5) of a parabola through three scores; 0 when they do not form a peak. */
@@ -193,21 +228,25 @@ function wetAndMass(f: Uint16Array): { wet: number; mass: number } {
 function pairShift(f0: Uint16Array, f1: Uint16Array): [number, number] | null {
   const a = wetAndMass(f0), b = wetAndMass(f1);
   if (a.wet < MIN_WET_CELLS || b.wet < MIN_WET_CELLS) return null;
+  const t0 = summedArea(f0), t1 = summedArea(f1);
   const size = 2 * MAX_SHIFT + 1;
   const score = new Float64Array(size * size);
   const at = (dc: number, dr: number): number => score[(dr + MAX_SHIFT) * size + dc + MAX_SHIFT];
   let best = -1, bc = 0, br = 0, bestDist = Infinity;
   for (let dr = -MAX_SHIFT; dr <= MAX_SHIFT; dr++) {
     for (let dc = -MAX_SHIFT; dc <= MAX_SHIFT; dc++) {
-      const s = overlap(f0, f1, dc, dr);
+      const r0 = Math.max(0, -dr), r1 = Math.min(ROWS, ROWS - dr);
+      const c0 = Math.max(0, -dc), c1 = Math.min(COLS, COLS - dc);
+      const compared = rectSum(t0, r0, r1, c0, c1) + rectSum(t1, r0 + dr, r1 + dr, c0 + dc, c1 + dc);
+      const s = compared >= MIN_COMPARED * (a.mass + b.mass) ? (2 * overlap(f0, f1, dc, dr)) / compared : 0;
       score[(dr + MAX_SHIFT) * size + dc + MAX_SHIFT] = s;
       const dist = dc * dc + dr * dr;
       // On a tie the shorter shift wins, so the result does not depend on the search order.
       if (s > best || (s === best && dist < bestDist)) { best = s; bc = dc; br = dr; bestDist = dist; }
     }
   }
-  if ((2 * best) / (a.mass + b.mass) < MIN_MATCH) return null;
-  if ((bc !== 0 || br !== 0) && best < MIN_GAIN * at(0, 0)) return null;
+  if (best < MIN_MATCH) return null;
+  if ((bc !== 0 || br !== 0) && best - at(0, 0) < MIN_GAIN) return null;
   const fc = Math.abs(bc) < MAX_SHIFT ? parabolaPeak(at(bc - 1, br), best, at(bc + 1, br)) : 0;
   const fr = Math.abs(br) < MAX_SHIFT ? parabolaPeak(at(bc, br - 1), best, at(bc, br + 1)) : 0;
   return [bc + fc, br + fr];

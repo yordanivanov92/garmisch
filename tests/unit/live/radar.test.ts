@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { describe, expect, test } from 'vitest';
-import { lonLatToWorld, radarToLonLat } from '../../../src/live/geo';
+import { lonLatToRadar, lonLatToWorld, radarToLonLat } from '../../../src/live/geo';
 import {
   MM_PER_H, RADAR_BOX, WORLD_TO_CELL_MAX_ERROR_M, decodeRadar, frameAt, isForecast, precipKind, rateAt, worldToCell,
   type RadarSeries,
@@ -85,6 +85,24 @@ function centroid(field: ArrayLike<number>): { col: number; row: number; sum: nu
   return { col: sc / sum, row: sr / sum, sum };
 }
 
+/**
+ * The response's `geometry` polygon is the outer edge of the requested cells: its corners (NW, SW, SE, NE as Bright
+ * Sky lists them) must land on the cell-edge corners of the bbox through our projection, within 0.02 cell.
+ */
+function expectGeometryMatches(json: unknown, box: { top: number; left: number; bottom: number; right: number }): void {
+  const corners = (json as { geometry: { coordinates: [number, number][] } }).geometry.coordinates;
+  const want = [
+    [box.left - 0.5, box.top - 0.5], [box.left - 0.5, box.bottom + 0.5],
+    [box.right + 0.5, box.bottom + 0.5], [box.right + 0.5, box.top - 0.5],
+  ];
+  expect(corners).toHaveLength(4);
+  corners.forEach(([lon, lat], i) => {
+    const g = lonLatToRadar(lon, lat);
+    expect(Math.abs(g.col - want[i][0]), `corner ${i} col`).toBeLessThan(0.02);
+    expect(Math.abs(g.row - want[i][1]), `corner ${i} row`).toBeLessThan(0.02);
+  });
+}
+
 const motionOf = (s: RadarSeries, i: number): [number, number] => [s.motion[2 * i], s.motion[2 * i + 1]];
 
 describe('radar', () => {
@@ -154,6 +172,67 @@ describe('radar', () => {
       // The same frames cross-faded (no motion) fail that bar: the test tells the two apart.
       frameAt(still, t, out);
       expect(Math.max(...out)).toBeLessThan(0.85 * framesPeak);
+    }
+  });
+
+  test('widespread textured rain moves', async () => {
+    // Frontal rain over most of the box: many overlapping cells of random size and strength, thresholded so that
+    // about 85 % of the box is wet, translated as a whole. Over such a field the overlap at zero shift is already
+    // large, so the gain of the true shift over it is small (best/zero 1.05–1.28 here).
+    const rand = rng(21);
+    const bumps = Array.from({ length: 400 }, () => ({
+      x: -30 + 94 * rand(), y: -30 + 100 * rand(), a: 20 + 60 * rand(), s: 1.5 + 2.5 * rand(),
+    }));
+    const field = (x: number, y: number): number => {
+      let v = 0;
+      for (const b of bumps) {
+        const d = (x - b.x) ** 2 + (y - b.y) ** 2;
+        if (d < 50 * b.s * b.s) v += b.a * Math.exp(-d / (2 * b.s * b.s));
+      }
+      return Math.max(0, Math.round(v - 55));
+    };
+    const shifted = (ox: number, oy: number): Uint16Array => {
+      const f = new Uint16Array(N);
+      for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) f[r * COLS + c] = field(c - ox, r - oy);
+      return f;
+    };
+    const wet = shifted(0, 0).filter((v) => v >= 5).length / N;
+    expect(wet).toBeGreaterThan(0.8);
+    expect(wet).toBeLessThan(0.9);
+    /** Standard deviation over the interior (6 cells from the edges, where no rain enters from outside the box). */
+    const contrast = (f: ArrayLike<number>): number => {
+      let n = 0, s = 0, s2 = 0;
+      for (let r = 6; r < ROWS - 6; r++) {
+        for (let c = 6; c < COLS - 6; c++) {
+          const v = f[r * COLS + c];
+          n++; s += v; s2 += v * v;
+        }
+      }
+      return Math.sqrt(s2 / n - (s / n) ** 2);
+    };
+    const out = new Float32Array(N);
+    for (const v of [[1.5, 0.5], [3, 1], [4, 1], [5, 1], [4, -2]]) {
+      const frames = Array.from({ length: 5 }, (_, k) => shifted(k * v[0], k * v[1]));
+      const s = await decodeOk(response(frames));
+      for (let i = 0; i < 4; i++) {
+        const [dc, dr] = motionOf(s, i);
+        expect(Math.abs(dc - v[0]), `v=${v} pair ${i}`).toBeLessThan(0.4);
+        expect(Math.abs(dr - v[1]), `v=${v} pair ${i}`).toBeLessThan(0.4);
+      }
+      // Contrast half-way between frames against a radar frame of the same field at that time, over the same window
+      // (the frames themselves show other parts of the texture in the window, so they are no fair reference).
+      const still: RadarSeries = { ...s, motion: new Float32Array(s.motion.length) };
+      let fadeSum = 0;
+      for (let k = 0; k < 4; k++) {
+        const t = T0 + k * STEP + STEP / 2;
+        const midContrast = contrast(shifted((k + 0.5) * v[0], (k + 0.5) * v[1])) * MM_PER_H;
+        frameAt(s, t, out);
+        expect(contrast(out), `v=${v} frame ${k}`).toBeGreaterThanOrEqual(0.95 * midContrast);
+        frameAt(still, t, out);
+        fadeSum += contrast(out) / midContrast;
+      }
+      // From 3 cells per 5 min on, a cross-fade of the same frames visibly loses contrast (0.80–0.93).
+      if (Math.hypot(v[0], v[1]) >= 3) expect(fadeSum / 4, `v=${v} cross-fade`).toBeLessThan(0.95);
     }
   });
 
@@ -302,7 +381,9 @@ describe('radar', () => {
     const files = readdirSync(FIXTURES).filter((f) => /^radar-.*\.json$/.test(f));
     expect(files.length).toBeGreaterThan(0);
     for (const f of files) {
-      const s = await decodeOk(JSON.parse(readFileSync(join(FIXTURES, f), 'utf8')));
+      const json: unknown = JSON.parse(readFileSync(join(FIXTURES, f), 'utf8'));
+      expectGeometryMatches(json, RADAR_BOX);
+      const s = await decodeOk(json);
       expect(s.frames.length).toBeGreaterThanOrEqual(20);
       expect(s.frames.length).toBeLessThanOrEqual(30);
       for (let i = 1; i < s.timesMs.length; i++) expect(s.timesMs[i] - s.timesMs[i - 1]).toBe(STEP);
