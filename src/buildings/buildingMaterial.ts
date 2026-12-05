@@ -11,7 +11,7 @@
  * old ranges to those at the new ones in its own turn within the ease (EASE_TURN): nothing switches in one frame.
  * The casters draw the same pattern into the shadow map, so a building's shadow fades with it.
  */
-import { Color, MeshDepthMaterial, MeshStandardMaterial, Vector3, Vector4 } from 'three';
+import { Color, MeshDepthMaterial, MeshStandardMaterial, Vector2, Vector3, Vector4 } from 'three';
 import { KIND_BRIDGE, KIND_WOOD } from './chunkGeometry';
 import { FADE_FROM } from './lod';
 
@@ -63,6 +63,11 @@ export interface BuildingUniforms {
   uRanges: { value: Vector4 };
   /** How far the ease from the old ranges to the new has come, 0..1. */
   uEase: { value: number };
+  /**
+   * How far the far level casts shadows (eased with the ranges): from, to, in metres. Each far building's shadow
+   * fades out over the band below it in its own turn (the far casters' share of the budget, buildingView.ts).
+   */
+  uCast: { value: Vector2 };
   /** How far night has come for the windows: 0 by day (none lit), 1 at night (WINDOW.lit of them lit). */
   uWindows: { value: number };
   /** The roof snow's slope threshold (see buildingRoofSnow): a later stage drives it from the snow model. */
@@ -70,7 +75,7 @@ export interface BuildingUniforms {
 }
 
 export function createBuildingUniforms(): BuildingUniforms {
-  return { uEye: { value: new Vector3() }, uRanges: { value: new Vector4() }, uEase: { value: 1 }, uWindows: { value: 0 },
+  return { uEye: { value: new Vector3() }, uRanges: { value: new Vector4() }, uEase: { value: 1 }, uCast: { value: new Vector2() }, uWindows: { value: 0 },
     uRoofSnowMinNy: { value: ROOF_SNOW_MIN_NY } };
 }
 
@@ -83,6 +88,7 @@ const f = (v: number) => v.toFixed(4);
 const SEED_NEAR = 0.618034;
 const SEED_FAR = 0.7548777;
 const SEED_EASE = 0.4142136;
+const SEED_CAST = 0.3247180;
 
 /** Fading by distance and by the range ease, levels and casters alike. */
 const FADE_PARS = /* glsl */ `
@@ -91,6 +97,7 @@ attribute vec2 aRef;
 uniform vec3 uEye;
 uniform vec4 uRanges;
 uniform float uEase;
+uniform vec2 uCast;
 // Opacity in a range's fade band: 1 up to FADE_FROM of the range, 0 from the range on.
 float buildingBand(float range, float d) {
   if (range <= 0.0) return 0.0;
@@ -126,6 +133,15 @@ vec2 buildingDraw(bool far) {
   vec2 a = buildingAmounts(distance(ref, uEye), buildingSeed());
   float near = a.x * state.x;
   return far ? vec2(near, a.y * state.y) : vec2(0.0, near);
+}
+// A far building's shadow, 0..1: whole within the far casters' reach, fading out in its turn over the band below it.
+float buildingCast() {
+  vec3 ref = vec3(position.x + aRef.x / 32.0, position.y - aInfo.x / 32.0, position.z + aRef.y / 32.0);
+  float d = distance(ref, uEye);
+  float sc = fract(buildingSeed() * ${SEED_CAST.toFixed(7)});
+  float from = buildingTurn(buildingBand(uCast.x, d), sc, ${f(BUILDING_TURN)});
+  float to = buildingTurn(buildingBand(uCast.y, d), sc, ${f(BUILDING_TURN)});
+  return mix(from, to, buildingTurn(uEase, fract(buildingSeed() * ${SEED_EASE.toFixed(7)}), ${f(EASE_TURN)}));
 }`;
 
 const BAYER = /* glsl */ `
@@ -265,7 +281,8 @@ totalEmissiveRadiance += uWindowColour * (${f(WINDOW_INTENSITY)} * bGlow);`);
 /**
  * A level's caster depth material: each fragment is kept where its building draws that level (the same pattern as the
  * level's material, at the shadow map's pixels), so a building's shadow fades with its building, whichever level it is
- * drawn at.
+ * drawn at. It reads position, the building's height and seed, its reference point and the cell's fades: no normals.
+ * The far level's shadows also end at the far casters' reach (uCast), each building's in its own turn.
  */
 export function createBuildingCasterMaterial(level: 'near' | 'far', u: BuildingUniforms): MeshDepthMaterial {
   const material = new MeshDepthMaterial();
@@ -273,7 +290,9 @@ export function createBuildingCasterMaterial(level: 'near' | 'far', u: BuildingU
     Object.assign(shader.uniforms, u);
     shader.vertexShader = shader.vertexShader
       .replace('#include <batching_pars_vertex>', `#include <batching_pars_vertex>\n${FADE_PARS}\nvarying vec2 vDraw;`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvDraw = buildingDraw(${level === 'far'});`);
+      .replace('#include <begin_vertex>', level === 'far'
+        ? '#include <begin_vertex>\nvDraw = buildingDraw(true);\nvDraw.y = mix(vDraw.x, vDraw.y, buildingCast());'
+        : '#include <begin_vertex>\nvDraw = buildingDraw(false);');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${BAYER}\nvarying vec2 vDraw;`)
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${DISCARD}`);

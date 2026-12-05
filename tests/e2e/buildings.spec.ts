@@ -99,8 +99,56 @@ for (const [name, view] of Object.entries(VIEWS)) {
       const b = await page.evaluate(() => window.__garmisch.buildingStats());
       expect(b.dropped, `${q}: cells that found their mesh full`).toBe(0);
       console.log(`BUDGET ${name} ${q}: frame ${s.triangles} triangles ${s.calls} calls; buildings ${a.triangles} triangles `
-        + `(${(100 * a.triangles / BUDGET_TRIANGLES[q]).toFixed(1)} % of the budget, ${b.shadowTriangles} in the shadow pass) ${a.calls} calls; `
-        + `ranges ${b.near.toFixed(0)} / ${b.far.toFixed(0)} m`);
+        + `(${(100 * a.triangles / BUDGET_TRIANGLES[q]).toFixed(1)} % of the budget, ${b.shadowTriangles} in the shadow pass, `
+        + `${b.farShadowTriangles} of them far) ${a.calls} calls; ranges ${b.near.toFixed(0)} / ${b.far.toFixed(0)} m, `
+        + `far shadows to ${b.cast.toFixed(0)} m`);
     }
   });
 }
+
+// In the running app (the live loop on the page's own clock, paused, stepped 1/30 s at a time): turning towards
+// Partenkirchen, the drawn ranges ease to each new fit over about 0.75 s, frame by frame, as the app's near and far
+// planes move with the camera; they do not follow the fit in one frame.
+test('in the app, turning, the ranges ease over about 0.75 s', async ({ page }, info) => {
+  test.skip(info.project.name === 'landscape', 'portrait');
+  test.setTimeout(300_000);
+  await page.clock.install();
+  await open(page, { quality: 'medium', time: NOON });
+  const start = { tx: 2800, tz: -2350, distance: 400, azimuth: 45 * DEG, tilt: 15 * DEG };
+  await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, start);
+  for (let quiet = 0, k = 0; quiet < 20 && k < 2000; k++) {
+    const before = await page.evaluate(() => window.__garmisch.stats().renders);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+    quiet = (await page.evaluate(() => window.__garmisch.stats().renders)) === before ? quiet + 1 : 0;
+  }
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  const settled = await page.evaluate(() => window.__garmisch.buildingStats());
+  // Turned north towards the town at 45° a second, then held.
+  const frames: { near: number; fromNear: number; ease: number; renders: number }[] = [];
+  for (let k = 1; k <= 75; k++) {
+    await page.evaluate((a) => window.__garmisch.setCamera({ azimuth: a }), (45 - 45 * Math.min(1, k / 30)) * DEG);
+    await page.clock.runFor(1000 / 30);
+    const b = await page.evaluate(() => window.__garmisch.buildingStats());
+    frames.push({ near: b.near, fromNear: b.fromNear, ease: b.ease, renders: await page.evaluate(() => window.__garmisch.stats().renders) });
+  }
+  const log = `settled near ${settled.near.toFixed(0)} m; then per 1/30 s (from → to, ease, renders): `
+    + frames.map((f, k) => `${k + 1}: ${f.fromNear.toFixed(0)}→${f.near.toFixed(0)} ${f.ease.toFixed(2)} r${f.renders}`).join(', ');
+  console.log(`TURN ${log}`);
+  await info.attach('turn', { body: log });
+  // Each ease: the frames that draw the same pair of ranges, from → to (the next fit waits for the ease to end). Each
+  // one that ends within the frames took about EASE_S, and its ease stepped by the frames' time.
+  const eases: { from: number; to: number; frames: number }[] = [];
+  for (const f of frames) {
+    const e = eases[eases.length - 1];
+    if (e && e.from === f.fromNear && e.to === f.near) e.frames++;
+    else eases.push({ from: f.fromNear, to: f.near, frames: 1 });
+  }
+  const ended = eases.slice(0, -1).filter((e) => e.from !== e.to);
+  expect(ended.length, `eases that ended; ${log}`).toBeGreaterThanOrEqual(1);
+  for (const e of ended) {
+    expect(e.frames / 30, `seconds the ease ${e.from.toFixed(0)} → ${e.to.toFixed(0)} m took; ${log}`).toBeGreaterThanOrEqual(0.7);
+    expect(e.frames / 30, `seconds the ease ${e.from.toFixed(0)} → ${e.to.toFixed(0)} m took; ${log}`).toBeLessThanOrEqual(0.8);
+  }
+  const first = frames.findIndex((f) => f.fromNear !== f.near);
+  expect(Math.abs(frames[first].near - frames[first].fromNear), 'the near range changes').toBeGreaterThan(50);
+});

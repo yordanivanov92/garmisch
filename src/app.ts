@@ -407,7 +407,7 @@ export class App {
       minY: hf.meta.minElev, maxY: hf.meta.maxElev,
     });
     const ground = this.terrain.update(this.view, this.sky.shadowCamera, performance.now() / 1000);
-    const houses = this.buildings.update(this.view, this.sky.shadowCamera, windowLight(sun.elevationRad), dt);
+    const houses = this.buildings.update(this.view, this.sky.shadowCamera, windowLight(sun.elevationRad), dt, this.state.distance);
     // Trees get what the frame budget leaves after the terrain and the buildings, up to the quality's tree cap. The
     // logic grid they stand on never changes: one ground version.
     const budget = QUALITY[this.level].budget.triangles;

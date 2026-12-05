@@ -1,17 +1,19 @@
 /**
- * The buildings as drawn: every LoD2 building of the map, at two levels (lod.ts), in up to four BatchedMeshes: the
- * near level and the far level, drawn in the view, and a caster for each, drawn into the shadow map only (layer 1).
- * The far level casts at medium and high quality only (FAR_CASTS). So at most four draw calls, two of them in the
- * shadow pass.
+ * The buildings as drawn: every LoD2 building of the map, at two levels (lod.ts), in two BatchedMeshes, the near level
+ * and the far level. Each casts its own shadow through a depth material (the far level at medium and high quality only,
+ * FAR_CASTS, and only as far as the share left by the fitted ranges allows). So at most four draw calls, two of them in
+ * the shadow pass.
  *
  * Chunks are fetched as they come within reach of the ranges, decoded and split into 320 m cells in a worker
- * (chunkGeometry.ts, buildingWorker.ts), and their cells' levels are uploaded into slots of the meshes as they come
- * into range and near a pass's frustum, a few per frame. The ranges are fitted to what the passes draw: each cell level
+ * (chunkGeometry.ts, buildingWorker.ts), which packs only the cell levels asked for: those coming within their upload
+ * reach, as they come (the worker keeps the raw bytes of the chunks asked for last, RAW_CACHE, so a chunk is downloaded
+ * once on the way). The cell levels are uploaded into slots of the meshes as they come into range and near a pass's
+ * frustum, a few per frame. The ranges are fitted to what the passes draw: each cell level
  * counts for each frustum it lies in (see inside()), so the near level reaches further where the view looks over few
  * buildings. Slots of cells that leave range are released and reused (best fit by size); when a mesh is full, the
  * slots of cells out of every frustum make room (and, if no slot fits, the free slots are compacted away). Each mesh
- * has a fixed capacity per quality, allocated when the first cell is uploaded, and the decoded data waiting for its
- * upload is held within DATA_CAP: the memory held is bounded (buildingCapacity).
+ * has a fixed capacity per quality, allocated when the first cell is uploaded, the packed data waiting for its upload is
+ * held within DATA_CAP, and the raw bytes within RAW_CACHE: the memory held is bounded (buildingCapacity).
  *
  * In live frames the drawn ranges ease to the fit over EASE_S, growing or shrinking, and every building that changes
  * level on the way does so in its own turn of the ease (buildingMaterial.ts): nothing switches in one frame. While
@@ -25,15 +27,17 @@
  * In still mode nothing fades or eases: a cell is drawn at once, and pictures wait until every cell they need is in.
  */
 import {
-  BatchedMesh, BufferAttribute, BufferGeometry, Frustum, Group, Matrix4, MeshBasicMaterial, Sphere, Vector3, Vector4,
-  type Camera, type OrthographicCamera,
+  BatchedMesh, BufferAttribute, BufferGeometry, Frustum, Group, Matrix4, Sphere, Vector3, Vector4,
+  type Camera, type OrthographicCamera, type PerspectiveCamera,
 } from 'three';
 import { CHUNK_SIZE, type BuildingIndex, type MapMeta } from '../data/formats';
 import { fetchBuildingBytes, loadBuildingIndex, parseBuildingChunk } from '../data/load';
 import { QUALITY, type Quality } from '../quality';
 import { createBuildingCasterMaterial, createBuildingMaterial, createBuildingUniforms, type BuildingUniforms } from './buildingMaterial';
 import type { DecodeReply, DecodeRequest } from './buildingWorker';
-import { CELLS, packBuildingChunk, type ChunkPlace, type PackedChunk, type PackedLod } from './chunkGeometry';
+import {
+  CELL_SIZE, CELLS, packBuildingChunk, packedLodBytes, type ChunkPlace, type LodSize, type PackedChunk, type PackedLod, type PackWant,
+} from './chunkGeometry';
 import {
   BUILDING_SHARE, boxReach, chooseBuildingLods, chunkBox, drawsFar, drawsNear, fitBuildingRanges, nearOpacity,
   type Box, type LodItem, type MapCorner,
@@ -43,10 +47,15 @@ import {
 const NEAR_AHEAD_M = 150;
 /** Cells' far levels are uploaded this far ahead of the far range, and released twice as far out. */
 const FAR_AHEAD_M = 300;
-/** Chunks are fetched this far ahead of the far range, and forgotten twice as far out. */
+/** Chunks are fetched this far ahead of the far range (their cells' sizes, for the fit), and forgotten twice as far out. */
 const LOAD_AHEAD_M = 800;
-/** A decoded cell's near level waiting for its upload is kept only this far beyond the near range; past it, it is fetched again when needed. */
-const NEAR_KEEP_M = 1200;
+/**
+ * A cell level's data is fetched once it comes within the distance its slot is kept to (the range plus twice the margin
+ * ahead: so what is released is not fetched again at once), with the other levels of its chunk a fetch is made for; it
+ * is held until uploaded, and let go only once it lies this much further out (or, over DATA_CAP, to make room for a
+ * level within reach).
+ */
+const PREFETCH_M = 320;
 /** Chunk fetches in flight at once, and attempts before a chunk is given up (with a console warning). */
 const CONCURRENCY = 2;
 const ATTEMPTS = 3;
@@ -59,11 +68,13 @@ export const EASE_S = 0.75;
 /** A fit within this many metres of the ranges drawn is the same. */
 const RANGE_EPS_M = 0.01;
 /**
- * An eye that moved more than this since the last frame jumped (a preset, a reset), and so did a view whose projection
- * changed (a resize): the whole picture changes in that frame, there is nothing to ease from, and the ranges are the
- * fit at once.
+ * An eye that moved more than this share of the camera's distance to the ground since the last frame jumped (a
+ * teleport, a reset), and so did a view whose aspect or field of view changed (a resize): the whole picture changes in
+ * that frame, there is nothing to ease from, and the ranges are the fit at once. Nothing else snaps: the near and far
+ * planes, which the app moves with every step of the camera, do not count. (A fast fling at 1500 m and 10 frames a
+ * second moves the eye about 250 m a frame, a third of this.)
  */
-const JUMP_M = 250;
+export const JUMP_PER_DISTANCE = 0.5;
 /** A frame steps at most this many seconds. */
 const MAX_DT_S = 0.1;
 /**
@@ -80,64 +91,74 @@ const CASTER_REACH_M = 300;
 /** Whether the far level casts shadows, per quality (the near level always does). */
 export const FAR_CASTS: Record<Quality, boolean> = { low: false, medium: true, high: true };
 /**
- * Vertices each mesh holds at most, per quality (indices: INDICES_PER_VERTEX per vertex; each caster as many as its
- * level's mesh). Measured over the towns, from 300 m to 3 km away, turning all round, in portrait and landscape: the
- * slots held (rounded up to their size class; while the ranges ease both ends' cells are held) reach at most about
- * 201 000 / 362 000 / 666 000 near and 331 000 / 438 000 / 607 000 far vertices at low / medium / high
- * (tests/unit/buildingView.test.ts checks that no cell finds its mesh full there). Should a mesh still be full, a cell
- * waits for room and the far level stands in. The meshes are allocated at the first cell upload, not before.
+ * Vertices each mesh holds at most, per quality (indices: INDICES_PER_VERTEX per vertex; each mesh casts its own
+ * shadow, from the same buffers). Measured over the towns, from 300 m to 3 km away, turning all round, in portrait and
+ * landscape: the slots held (rounded up to their size class; while the ranges ease both ends' cells are held) reach
+ * about 199 000 / 420 000 / 760 000 near and 330 000 / 510 000 / 643 000 far vertices at low / medium / high; where a
+ * mesh fills, the slots kept ahead of the range make room (tests/unit/buildingView.test.ts checks that no cell finds its
+ * mesh full there). Should a mesh still be full, a cell waits for room and the far level stands in. The meshes are
+ * allocated at the first cell upload, not before.
  */
 const CAPACITY: Record<Quality, { near: number; far: number }> = {
-  low: { near: 240_000, far: 360_000 },
+  low: { near: 215_000, far: 345_000 },
   medium: { near: 420_000, far: 520_000 },
   high: { near: 760_000, far: 680_000 },
 };
 const INDICES_PER_VERTEX = 1.9;
 /**
- * Bytes of decoded cell data held on the page while waiting for its upload, at most, per quality: past it the data
- * farthest away (and first what no pass needs now) is dropped, and fetched again when needed. A chunk received counts
- * from the next frame on, so up to CONCURRENCY chunks more are held for a moment (the largest decodes to about
- * MAX_CHUNK_BYTES).
+ * Bytes of packed cell data held on the page while waiting for its upload, and asked for in fetches on their way, at
+ * most, per quality. A fetch asks for the levels within reach first and then those a little ahead, as many as fit
+ * what is left (the worker packs no more), and at least the first: so up to CONCURRENCY levels of at most
+ * MAX_LEVEL_BYTES each may come on top. Data is held only until uploaded (a few frames for what is within reach); over
+ * the cap, what is held ahead of its reach goes first.
  */
-export const DATA_CAP: Record<Quality, number> = { low: 16_000_000, medium: 28_000_000, high: 40_000_000 };
-/** The largest chunk of the map, decoded and packed (measured; tests/unit/buildingView.test.ts checks it). */
-export const MAX_CHUNK_BYTES = 12_000_000;
+export const DATA_CAP: Record<Quality, number> = { low: 3_000_000, medium: 4_000_000, high: 6_000_000 };
+/**
+ * Bytes of raw chunk data kept for chunks asked for (their cells' levels are asked for one after another, as they come
+ * within reach; the largest chunk is 4.5 MB, Garmisch's four 11.6 MB), per quality; past it, the chunk needed last
+ * goes first (see neededIn). Crossing Garmisch, a chunk is downloaded at most twice (tests/unit/buildingView.test.ts).
+ */
+export const RAW_CACHE: Record<Quality, number> = { low: 12_000_000, medium: 12_000_000, high: 16_000_000 };
+/** The largest cell level of the map, packed, is 0.66 MB (measured; tests/unit/buildingView.test.ts checks it). */
+export const MAX_LEVEL_BYTES = 750_000;
 
 /** How far night has come for lit windows, from the sun's elevation: none at sunset, all of them 6° below the horizon. */
 export function windowLight(sunElevationRad: number): number {
   return Math.min(1, Math.max(0, -sunElevationRad / (6 * Math.PI / 180)));
 }
 
-/** Bytes per vertex in the near and far meshes (29) and in the casters (20), each plus 4 per index. */
+/** Bytes per vertex in the near and far meshes, plus 4 per index. */
 const VERTEX_BYTES = 29;
-const CASTER_VERTEX_BYTES = 20;
 
 export interface BuildingCapacity {
   near: { vertices: number; indices: number }; far: { vertices: number; indices: number };
   /** Bytes the meshes hold at most, graphics chip and the CPU copies three keeps. */
   meshBytes: number;
-  /** Bytes of decoded data held at most (DATA_CAP, plus the chunks in flight). */
+  /** Bytes of packed cell data held on the page at most (DATA_CAP, plus the levels in flight). */
   dataBytes: number;
+  /** Bytes of raw chunk data kept at most (RAW_CACHE, in the worker). */
+  rawBytes: number;
   /** All of it. */
   bytes: number;
 }
 
 /**
- * The memory the buildings may hold for a quality: at low / medium / high about 57 / 121 / 185 MB of meshes (half on
- * the graphics chip, half the CPU copies; allocated at the first cell upload) and 40 / 52 / 64 MB of decoded cell data
- * in JS (released once uploaded): 97 / 173 / 249 MB in all.
+ * The memory the buildings may hold for a quality: at low / medium / high about 41 / 69 / 105 MB of meshes (half on
+ * the graphics chip, half the CPU copies three keeps to update slots; allocated at the first cell upload; the shadow
+ * pass draws the same buffers), 4.5 / 5.5 / 7.5 MB of packed cell data on the page (released once uploaded) and 12 /
+ * 12 / 16 MB of raw chunk bytes in the worker: 58 / 86 / 129 MB in all. (While the worker decodes a chunk it also
+ * holds the chunk decoded, up to 11 MB for the largest, for a moment.)
  */
 export function buildingCapacity(q: Quality): BuildingCapacity {
   const { near, far } = CAPACITY[q];
   const nearIdx = Math.round(near * INDICES_PER_VERTEX);
   const farIdx = Math.round(far * INDICES_PER_VERTEX);
-  const farCasts = FAR_CASTS[q] ? 1 : 0;
-  // The CPU copies are as large as the graphics chip's.
-  const meshBytes = 2 * (near * (VERTEX_BYTES + CASTER_VERTEX_BYTES) + 2 * nearIdx * 4
-    + far * (VERTEX_BYTES + farCasts * CASTER_VERTEX_BYTES) + (1 + farCasts) * farIdx * 4);
-  const dataBytes = DATA_CAP[q] + CONCURRENCY * MAX_CHUNK_BYTES;
+  // The CPU copies are as large as the graphics chip's. The shadow pass draws the same buffers.
+  const meshBytes = 2 * ((near + far) * VERTEX_BYTES + (nearIdx + farIdx) * 4);
+  const dataBytes = DATA_CAP[q] + CONCURRENCY * MAX_LEVEL_BYTES;
+  const rawBytes = RAW_CACHE[q];
   return { near: { vertices: near, indices: nearIdx }, far: { vertices: far, indices: farIdx }, meshBytes, dataBytes,
-    bytes: meshBytes + dataBytes };
+    rawBytes, bytes: meshBytes + dataBytes + rawBytes };
 }
 
 /** Rounds a slot size up to a size class (steps of 2^¼), so freed slots fit later cells. */
@@ -146,6 +167,33 @@ function sizeClass(n: number): number {
 }
 
 interface Slot { geometryId: number; instanceId: number; vertices: number; indices: number; sphere: Sphere }
+
+/**
+ * A cell level a fetch is made for: its distance, whether it is within its upload reach now (else it is fetched ahead),
+ * and its packed bytes (0 where not known yet: the chunk is not decoded).
+ */
+interface Want { cell: number; level: 'near' | 'far'; d: number; now: boolean; bytes: number }
+
+/**
+ * A BatchedMesh that casts its own shadow, but leaves some of the slots it draws in the view out of the shadow pass
+ * (noShadow: the far cells beyond the far casters' reach). three culls each pass's slots to that pass's camera; this
+ * hides the listed ones for the shadow pass only, and shows them again right after it.
+ */
+class CastingMesh extends BatchedMesh {
+  noShadow: number[] = [];
+  private hidden: number[] = [];
+
+  override onBeforeShadow(...args: Parameters<BatchedMesh['onBeforeShadow']>): void {
+    this.hidden = this.noShadow.filter((id) => this.getVisibleAt(id));
+    for (const id of this.hidden) this.setVisibleAt(id, false);
+    super.onBeforeShadow(...args);
+  }
+
+  override onAfterShadow(): void {
+    for (const id of this.hidden) this.setVisibleAt(id, true);
+    this.hidden = [];
+  }
+}
 
 /** Slots in a BatchedMesh: one geometry and one instance per drawn cell level. */
 class SlotPool {
@@ -157,7 +205,7 @@ class SlotPool {
   /** Slots freed so far. */
   freed = 0;
 
-  constructor(readonly mesh: BatchedMesh) {}
+  constructor(readonly mesh: CastingMesh) {}
 
   add(g: BufferGeometry, sphere: Sphere): Slot | null {
     const v = g.getAttribute('position').count;
@@ -197,23 +245,26 @@ class SlotPool {
   }
 }
 
-/** A level's mesh and its caster's (null where the level casts no shadow at this quality). */
-interface LevelPools { mesh: SlotPool; caster: SlotPool | null }
 
 /** One level of one cell: its data until uploaded, its slots once uploaded, and how far it has faded in. */
 interface LevelState {
   data: PackedLod | null; triangles: number; vertices: number;
-  slot: Slot | null; casterSlot: Slot | null;
+  slot: Slot | null;
   /** Bounds of its vertices (the slots' spheres), null without any. */
   sphere: Sphere | null;
-  /** Whether its shadow may reach the view this frame (its caster draws it). */
-  casts: boolean;
+  /**
+   * Whether it, or its shadow, may reach the view this frame (within CASTER_REACH_M of the view's frustum): only then
+   * is its slot drawn, in the view (where three culls it to the frustum) and into the shadow map (culled to the box).
+   */
+  reaches: boolean;
   /** In how many passes' frustums it lies this frame (see inside()). */
   weight: number;
   /** Arrival fade, 0..1. */
   fade: number;
   /** Not uploaded for want of room while its mesh had freed this many slots; -1 if not waiting. */
   waitFor: number;
+  /** Its slot was released to make room in a full mesh: it is fetched again only once within its upload reach. */
+  roomed: boolean;
   /** What the meshes were last told: drawn or not, and the instance colour (both fades), to skip unchanged updates. */
   shown: boolean; colour: string;
 }
@@ -222,6 +273,8 @@ interface CellState { cell: number; box: Box; dMin: number; dMax: number; near: 
 
 interface ChunkState {
   entry: BuildingIndex['chunks'][number];
+  /** Bytes the fetch on its way may bring (counted against DATA_CAP until it is in). */
+  asked: number;
   place: ChunkPlace;
   box: Box; sphere: Sphere; dMin: number; dMax: number;
   /** Cells once decoded; null before. */
@@ -241,10 +294,19 @@ export interface BuildingFrame {
 export interface BuildingStats {
   /** The ranges eased to (the fit, once settled), and from, in metres; how far the ease has come, 0..1. */
   near: number; far: number; fromNear: number; fromFar: number; ease: number;
+  /** How far the far level casts shadows, eased to and from (0 where it casts none). */
+  cast: number; fromCast: number;
   /** Triangles and draw calls submitted in the last frame (shadow pass included), and the shadow pass's triangles. */
   triangles: number; calls: number; shadowTriangles: number;
+  /** Of the shadow pass's triangles, the far level's. */
+  farShadowTriangles: number;
   /** Chunks fetched and decoded, fetching, given up, and fetches so far. */
   chunks: number; loading: number; failed: number; fetches: number;
+  /**
+   * Cell levels' data taken in so far, how many of those had been taken before (fetched again: released as the ranges
+   * shrank, or to make room, and needed again), and the most times one level was taken.
+   */
+  levelsTaken: number; retaken: number; mostTaken: number;
   /** Cell levels drawn, and held in the meshes; drawn ones not yet fully faded in. */
   nearDrawn: number; farDrawn: number; nearHeld: number; farHeld: number; partFaded: number;
   /** Vertices reserved in the near and far meshes, and their capacity. */
@@ -263,8 +325,11 @@ export interface BuildingStats {
 export interface BuildingViewOptions {
   /** Loads the index; default from data/. */
   loadIndex?: () => Promise<BuildingIndex>;
-  /** Fetches, decodes and packs a chunk; default: chunkLoader(). */
-  loadChunk?: (key: string, place: ChunkPlace) => Promise<PackedChunk>;
+  /**
+   * Fetches, decodes and packs a chunk: every cell's sizes, and the data of the cell levels asked for (want; a loader
+   * may bring more, or all: what is not wanted is let go on arrival); default: chunkLoader().
+   */
+  loadChunk?: (key: string, place: ChunkPlace, want?: PackWant | null) => Promise<PackedChunk>;
   /** Whether WEBGL_multi_draw is there (one draw call per mesh) or not (one per drawn cell level); default true. */
   multiDraw?: boolean;
 }
@@ -299,22 +364,13 @@ function dataBytes(p: PackedLod): number {
   return p.position.byteLength + p.normal.byteLength + p.info.byteLength + p.ref.byteLength + p.eave.byteLength + p.index.byteLength;
 }
 
-/** A level's geometry for its mesh, or for its caster: position, the building's height and seed, and its reference point. */
-function geometryOf(p: PackedLod, caster: boolean): BufferGeometry {
+/** A level's geometry for its mesh: position, normal, the building's height, seed and wall data, its reference point. */
+function geometryOf(p: PackedLod): BufferGeometry {
   const g = new BufferGeometry();
   g.setAttribute('position', new BufferAttribute(p.position, 3));
-  if (caster) {
-    const info = new Uint16Array((p.info.length / 4) * 2);
-    for (let v = 0; v < info.length / 2; v++) {
-      info[v * 2] = p.info[v * 4];
-      info[v * 2 + 1] = p.info[v * 4 + 1];
-    }
-    g.setAttribute('aInfo', new BufferAttribute(info, 2));
-  } else {
-    g.setAttribute('normal', new BufferAttribute(p.normal, 4, true));
-    g.setAttribute('aInfo', new BufferAttribute(p.info, 4));
-    g.setAttribute('aEave', new BufferAttribute(p.eave, 1));
-  }
+  g.setAttribute('normal', new BufferAttribute(p.normal, 4, true));
+  g.setAttribute('aInfo', new BufferAttribute(p.info, 4));
+  g.setAttribute('aEave', new BufferAttribute(p.eave, 1));
   g.setAttribute('aRef', new BufferAttribute(p.ref, 2));
   g.setIndex(new BufferAttribute(p.index, 1));
   // (The mesh culls each slot by a bounding sphere it computes from the geometry's vertices.)
@@ -322,14 +378,19 @@ function geometryOf(p: PackedLod, caster: boolean): BufferGeometry {
 }
 
 /**
- * The default chunk loader: fetches a chunk's bytes on the page (data/load.ts) and decodes and packs them in a worker;
- * on the page itself where no worker can be made, or once the worker has failed (its waiting chunks then fail, and are
- * fetched again by the view). makeWorker and getBytes: for tests.
+ * The default chunk loader: fetches a chunk's bytes on the page (data/load.ts), and decodes them and packs the levels
+ * asked for in a worker; on the page itself where no worker can be made, or once the worker has failed (its waiting
+ * chunks then fail, and are fetched again by the view). The raw bytes of the chunks asked for last are kept (in the
+ * worker, or on the page), within cacheBytes(): a chunk whose levels are asked for one after another, as they come
+ * within reach, is downloaded once; past it, those that rank highest (farthest from the eye, by default those asked
+ * for least recently) are let go first. makeWorker and getBytes: for tests.
  */
 export function chunkLoader(
   makeWorker: () => Worker = () => new Worker(new URL('./buildingWorker.ts', import.meta.url), { type: 'module' }),
   getBytes: (key: string) => Promise<{ bytes: ArrayBuffer; path: string }> = (key) => fetchBuildingBytes(key),
-): (key: string, place: ChunkPlace) => Promise<PackedChunk> {
+  cacheBytes: () => number = () => RAW_CACHE.medium,
+  rank: (key: string) => number = () => 0,
+): (key: string, place: ChunkPlace, want?: PackWant | null) => Promise<PackedChunk> {
   let worker: Worker | null = null;
   try {
     worker = makeWorker();
@@ -338,11 +399,15 @@ export function chunkLoader(
   }
   const waiting = new Map<number, { resolve: (p: PackedChunk) => void; reject: (e: Error) => void }>();
   let next = 1;
+  // The chunks whose bytes are kept (in the worker, or in `page`), least recently asked for first, and their sizes.
+  const kept = new Map<string, { bytes: number; path: string }>();
+  const page = new Map<string, ArrayBuffer>();
   const fail = (why: string) => {
     if (!worker) return;
     console.warn(`The building worker failed (${why}); buildings are decoded on the page.`);
     worker.terminate();
     worker = null;
+    kept.clear();
     for (const w of waiting.values()) w.reject(new Error(`the building worker failed: ${why}`));
     waiting.clear();
   };
@@ -360,15 +425,51 @@ export function chunkLoader(
     };
     worker.onmessageerror = () => fail('a message could not be read');
   }
-  return async (key, place) => {
-    const { bytes, path } = await getBytes(key);
+  return async (key, place, want = null) => {
+    let fresh: ArrayBuffer | null = null;
+    let path = kept.get(key)?.path ?? '';
+    if (!kept.has(key)) {
+      const got = await getBytes(key);
+      fresh = got.bytes;
+      path = got.path;
+    }
+    // Most recently asked for last; let go of the least recent beyond the cache (never this one).
+    const size = fresh ? fresh.byteLength : kept.get(key)!.bytes;
+    kept.delete(key);
+    kept.set(key, { bytes: size, path });
+    let total = 0;
+    for (const k of kept.values()) total += k.bytes;
+    const drop: string[] = [];
+    // (A stable sort: equal ranks go least recently asked for first.)
+    for (const k of [...kept.keys()].filter((k) => k !== key).sort((a, b) => rank(b) - rank(a))) {
+      if (total <= cacheBytes()) break;
+      drop.push(k);
+      total -= kept.get(k)!.bytes;
+      kept.delete(k);
+    }
     const w = worker;
-    if (!w) return packBuildingChunk(parseBuildingChunk(key, bytes, path), place);
+    if (!w) {
+      for (const k of drop) page.delete(k);
+      if (fresh) page.set(key, fresh);
+      const bytes = page.get(key);
+      if (!bytes) {
+        // Kept by a worker that has failed since: fetched again.
+        kept.delete(key);
+        const got = await getBytes(key);
+        page.set(key, got.bytes);
+        kept.set(key, { bytes: got.bytes.byteLength, path: got.path });
+        return packBuildingChunk(parseBuildingChunk(key, got.bytes, got.path), place, want);
+      }
+      return packBuildingChunk(parseBuildingChunk(key, bytes, path), place, want);
+    }
     const id = next++;
     return new Promise<PackedChunk>((resolve, reject) => {
-      waiting.set(id, { resolve, reject });
-      const msg: DecodeRequest = { id, key, place, bytes, path };
-      w.postMessage(msg, [bytes]);
+      waiting.set(id, { resolve, reject: (e) => {
+        kept.delete(key);   // the worker may not keep it: fetched again next time
+        reject(e);
+      } });
+      const msg: DecodeRequest = { id, key, place, bytes: fresh, path, want, drop };
+      w.postMessage(msg, fresh ? [fresh] : []);
     });
   };
 }
@@ -377,33 +478,39 @@ export class BuildingView {
   readonly object = new Group();
   private readonly uniforms: BuildingUniforms = createBuildingUniforms();
   private readonly corner: MapCorner;
+  private readonly minElev: number;
   private readonly still: boolean;
   private quality: Quality;
-  private readonly loadChunk: (key: string, place: ChunkPlace) => Promise<PackedChunk>;
+  private readonly loadChunk: (key: string, place: ChunkPlace, want?: PackWant | null) => Promise<PackedChunk>;
   private readonly multiDraw: boolean;
   private index: BuildingIndex | null = null;
   private indexState: 'loading' | 'ready' | 'failed' = 'loading';
   private chunks: ChunkState[] = [];
+  private byKey = new Map<string, ChunkState>();
   /** The meshes, once the first cell is uploaded at this quality. */
-  private pools: { near: LevelPools; far: LevelPools } | null = null;
+  private pools: { near: SlotPool; far: SlotPool } | null = null;
   private readonly nearMaterial = createBuildingMaterial('near', this.uniforms);
   private readonly farMaterial = createBuildingMaterial('far', this.uniforms);
   private readonly nearCasterMaterial = createBuildingCasterMaterial('near', this.uniforms);
   private readonly farCasterMaterial = createBuildingCasterMaterial('far', this.uniforms);
-  /** A front-side material: the shadow pass draws the casters' back faces (see createBuildingCasterMaterial). */
-  private readonly casterFront = new MeshBasicMaterial();
   /** The ranges eased from and to, and how far the ease has come. */
-  private from = { near: 0, far: 0 };
-  private to = { near: 0, far: 0 };
+  private from = { near: 0, far: 0, cast: 0 };
+  private to = { near: 0, far: 0, cast: 0 };
   private ease = 1;
   private lastEye: Vector3 | null = null;
-  private lastProjection = '';
+  private lastLens = '';
   private loading = 0;
   private fetches = 0;
+  /** How often each cell level's data was taken in (chunk/cell/level), and how many times one came again. */
+  private taken = new Map<string, number>();
+  private retaken = 0;
+  /** The ranges as of the last frame (fetches arrive between frames). */
+  private lastRanges = { N: 0, F: 0 };
   private dropped = 0;
   private last: BuildingFrame = { triangles: 0, pending: true, changing: false };
   private lastCalls = 0;
   private lastShadowTriangles = 0;
+  private lastFarShadowTriangles = 0;
   private drawn = { near: 0, far: 0, partFaded: 0 };
   private held = 0;
   private worstHeld = 0;
@@ -411,10 +518,11 @@ export class BuildingView {
   private worstUpdateMs = 0;
 
   constructor(meta: MapMeta, quality: Quality, still: boolean, opts: BuildingViewOptions = {}) {
+    this.minElev = meta.minElev;
     this.corner = { x: -(meta.W * meta.mPerPx) / 2, z: -(meta.H * meta.mPerPx) / 2 };
     this.still = still;
     this.quality = quality;
-    this.loadChunk = opts.loadChunk ?? chunkLoader();
+    this.loadChunk = opts.loadChunk ?? chunkLoader(undefined, undefined, () => RAW_CACHE[this.quality], (key) => this.neededIn(key));
     this.multiDraw = opts.multiDraw ?? true;
     this.object.name = 'buildings';
     this.object.matrixAutoUpdate = false;
@@ -428,56 +536,72 @@ export class BuildingView {
     });
   }
 
+  /**
+   * How far a chunk's bytes are from being needed, as of the last frame (for the loader's cache, which lets go of the
+   * highest first): how far its nearest cell level that is in or near a pass's frustum, has triangles, and has neither
+   * slot nor data lies beyond its upload reach (0 within it); Infinity if it has none (all its levels in view are in,
+   * or it lies behind). A chunk not decoded yet: how far it lies beyond the far level's reach.
+   */
+  neededIn(key: string): number {
+    const c = this.byKey.get(key);
+    if (!c) return Infinity;
+    const { N, F } = this.lastRanges;
+    if (!c.cells) return Math.max(0, c.dMin - F - FAR_AHEAD_M);
+    let d = Infinity;
+    for (const cell of c.cells) {
+      for (const [l, reach] of [[cell.near, N + NEAR_AHEAD_M], [cell.far, F + FAR_AHEAD_M]] as const) {
+        if (l.triangles > 0 && l.weight > 0 && !l.slot && !l.data) d = Math.min(d, Math.max(0, cell.dMin - reach));
+      }
+    }
+    return d;
+  }
+
   /** Disposes the meshes (if any) and forgets every chunk: they are fetched again as needed. */
   private reset(): void {
     if (!this.index) return;
     this.disposeMeshes();
     this.chunks = this.index.chunks.map((entry) => ({
-      entry, box: chunkBox(entry, this.corner), sphere: sphereOf(chunkBox(entry, this.corner)), dMin: Infinity, dMax: Infinity, cells: null, loading: false, failed: false,
+      entry, asked: 0, box: chunkBox(entry, this.corner), sphere: sphereOf(chunkBox(entry, this.corner)), dMin: Infinity, dMax: Infinity, cells: null, loading: false, failed: false,
       attempts: 0, place: { tx: entry.tx, tz: entry.tz, x0: this.corner.x + entry.tx * CHUNK_SIZE, z0: this.corner.z + entry.tz * CHUNK_SIZE },
     }));
+    this.byKey = new Map(this.chunks.map((c) => [c.entry.key, c]));
   }
 
   private disposeMeshes(): void {
     if (!this.pools) return;
-    for (const l of [this.pools.near, this.pools.far]) {
-      for (const p of [l.mesh, l.caster]) {
-        if (!p) continue;
-        p.mesh.dispose();
-        this.object.remove(p.mesh);
-      }
+    for (const p of [this.pools.near, this.pools.far]) {
+      p.mesh.dispose();
+      this.object.remove(p.mesh);
     }
     this.pools = null;
   }
 
   /** Creates the meshes, empty, at the quality's capacity. */
-  private meshes(): { near: LevelPools; far: LevelPools } {
+  /**
+   * Creates the meshes, empty, at the quality's capacity. Each casts its own shadow (no second copy of the geometry):
+   * the shadow pass draws its slots inside the shadow box, through the caster depth material (position, height, seed
+   * and reference point only: the building's draw rule, no normals, no windows). The far level casts at medium and
+   * high only.
+   */
+  private meshes(): { near: SlotPool; far: SlotPool } {
     if (this.pools) return this.pools;
     const cap = buildingCapacity(this.quality);
     const instances = this.index!.chunks.length * CELLS * CELLS;
-    const make = (name: string, v: number, i: number, material: MeshBasicMaterial | ReturnType<typeof createBuildingMaterial>) => {
-      const m = new BatchedMesh(instances, v, i, material);
+    const make = (name: string, v: number, i: number, material: ReturnType<typeof createBuildingMaterial>,
+      depth: ReturnType<typeof createBuildingCasterMaterial>, casts: boolean) => {
+      const m = new CastingMesh(instances, v, i, material);
       m.name = name;
       m.frustumCulled = false;
       m.matrixAutoUpdate = false;
+      m.receiveShadow = true;
+      m.castShadow = casts;
+      m.customDepthMaterial = depth;
       this.object.add(m);
       return new SlotPool(m);
     };
-    // Drawn into the shadow map only (layer 1).
-    const caster = (name: string, v: number, i: number, depth: ReturnType<typeof createBuildingCasterMaterial>) => {
-      const p = make(name, v, i, this.casterFront);
-      p.mesh.layers.set(1);
-      p.mesh.castShadow = true;
-      p.mesh.customDepthMaterial = depth;
-      return p;
-    };
-    const near = make('buildings-near', cap.near.vertices, cap.near.indices, this.nearMaterial);
-    const far = make('buildings-far', cap.far.vertices, cap.far.indices, this.farMaterial);
-    near.mesh.receiveShadow = true;
-    far.mesh.receiveShadow = true;
     this.pools = {
-      near: { mesh: near, caster: caster('buildings-near-caster', cap.near.vertices, cap.near.indices, this.nearCasterMaterial) },
-      far: { mesh: far, caster: FAR_CASTS[this.quality] ? caster('buildings-far-caster', cap.far.vertices, cap.far.indices, this.farCasterMaterial) : null },
+      near: make('buildings-near', cap.near.vertices, cap.near.indices, this.nearMaterial, this.nearCasterMaterial, true),
+      far: make('buildings-far', cap.far.vertices, cap.far.indices, this.farMaterial, this.farCasterMaterial, FAR_CASTS[this.quality]),
     };
     return this.pools;
   }
@@ -492,20 +616,21 @@ export class BuildingView {
   /**
    * Chooses, loads, uploads and fades the cells for this frame. camera: the view, its matrices up to date;
    * shadowCamera: the sun's, matrices up to date, or null; windows: windowLight(); dt: seconds since the last frame
-   * (0 for the first frame after a rest; ignored in still mode).
+   * (0 for the first frame after a rest; ignored in still mode); distance: the camera's distance to the ground (the
+   * map camera's), which scales what counts as a jump (JUMP_PER_DISTANCE; by default the eye's height over the map's
+   * lowest point).
    */
-  update(camera: Camera, shadowCamera: OrthographicCamera | null, windows: number, dt: number): BuildingFrame {
+  update(camera: PerspectiveCamera, shadowCamera: OrthographicCamera | null, windows: number, dt: number, distance?: number): BuildingFrame {
     const t0 = performance.now();
-    const frame = this.step(camera, shadowCamera, windows, this.still ? 0 : Math.min(MAX_DT_S, Math.max(0, dt)));
+    const frame = this.step(camera, shadowCamera, windows, this.still ? 0 : Math.min(MAX_DT_S, Math.max(0, dt)), distance);
     this.updateMs = performance.now() - t0;
     this.worstUpdateMs = Math.max(this.worstUpdateMs, this.updateMs);
     this.last = frame;
     return frame;
   }
 
-  private step(camera: Camera, shadowCamera: OrthographicCamera | null, windows: number, dt: number): BuildingFrame {
+  private step(camera: PerspectiveCamera, shadowCamera: OrthographicCamera | null, windows: number, dt: number, distance?: number): BuildingFrame {
     this.uniforms.uWindows.value = windows;
-    if (shadowCamera) shadowCamera.layers.enable(1);
     if (!this.index) {
       this.lastCalls = 0;
       return { triangles: 0, pending: this.indexState === 'loading', changing: false };
@@ -530,38 +655,45 @@ export class BuildingView {
         const v = inside(view, c.sphere);
         const cast = inside(shadow, c.sphere) * inside(view, c.sphere, CASTER_REACH_M);
         nearItems.push({ dMin: c.dMin, dMax: c.dMax, triangles: c.entry.nearTriangles * (v + cast) });
-        farItems.push({ dMin: c.dMin, dMax: c.dMax, triangles: c.entry.farTriangles * (v + (farCasts ? cast : 0)) });
+        farItems.push({ dMin: c.dMin, dMax: c.dMax, triangles: c.entry.farTriangles * v });
         continue;
       }
       for (const cell of c.cells) {
         Object.assign(cell, boxReach(cell.box, eye));
-        // A caster draws a cell in the shadow box whose shadow may reach the view (casts, below).
-        for (const [l, casts] of [[cell.near, true], [cell.far, farCasts]] as const) {
-          l.casts = casts && l.sphere !== null && inside(view, l.sphere, CASTER_REACH_M) === 1;
-          l.weight = l.sphere ? inside(view, l.sphere) + (casts ? inside(shadow, l.sphere) * inside(view, l.sphere, CASTER_REACH_M) : 0) : 0;
+        // A slot is drawn where it or its shadow may reach the view (reaches); the shadow pass draws it inside the shadow
+        // box. The fit counts the near level in both passes, the far level in the view only: far shadows never shorten
+        // the ranges (they take what the share leaves, see FAR_CASTS).
+        for (const l of [cell.near, cell.far]) {
+          l.reaches = l.sphere !== null && inside(view, l.sphere, CASTER_REACH_M) === 1;
         }
+        const n = cell.near.sphere;
+        cell.near.weight = n ? inside(view, n) + inside(shadow, n) * inside(view, n, CASTER_REACH_M) : 0;
+        cell.far.weight = cell.far.sphere ? inside(view, cell.far.sphere) : 0;
         nearItems.push({ dMin: cell.dMin, dMax: cell.dMax, triangles: cell.near.triangles * cell.near.weight });
         farItems.push({ dMin: cell.dMin, dMax: cell.dMax, triangles: cell.far.triangles * cell.far.weight });
       }
     }
     const preset = QUALITY[this.quality];
-    const fit = fitBuildingRanges(nearItems, farItems, preset.buildingNear, preset.buildingFar,
-      BUILDING_SHARE * preset.budget.triangles);
+    const share = BUILDING_SHARE * preset.budget.triangles;
+    const fitted = fitBuildingRanges(nearItems, farItems, preset.buildingNear, preset.buildingFar, share);
+    const fit = { near: fitted.near, far: fitted.far, cast: farCasts && shadow ? this.castReach(fitted, share - fitted.triangles, shadow) : 0 };
     // The ranges drawn ease to the fit: in still mode, and after a jump, at once; in live frames over EASE_S, one ease
     // at a time (a new fit waits for the running ease to end).
-    const projection = camera.projectionMatrix.elements.join(' ');
-    const jumped = this.lastEye === null || this.lastEye.distanceTo(_v) > JUMP_M || projection !== this.lastProjection;
+    const lens = `${camera.aspect} ${camera.fov}`;
+    const jumpM = JUMP_PER_DISTANCE * Math.max(1, distance ?? eye.y - this.minElev);
+    const jumped = this.lastEye === null || this.lastEye.distanceTo(_v) > jumpM || lens !== this.lastLens;
     this.lastEye = (this.lastEye ?? new Vector3()).copy(_v);
-    this.lastProjection = projection;
+    this.lastLens = lens;
     if (this.still || jumped) {
-      this.from = this.to = { near: fit.near, far: fit.far };
+      this.from = this.to = fit;
       this.ease = 1;
     } else {
       this.ease = Math.min(1, this.ease + dt / EASE_S);
       if (this.ease >= 1) {
         this.from = this.to;
-        if (Math.abs(fit.near - this.to.near) > RANGE_EPS_M || Math.abs(fit.far - this.to.far) > RANGE_EPS_M) {
-          this.to = { near: fit.near, far: fit.far };
+        if (Math.abs(fit.near - this.to.near) > RANGE_EPS_M || Math.abs(fit.far - this.to.far) > RANGE_EPS_M
+          || Math.abs(fit.cast - this.to.cast) > RANGE_EPS_M) {
+          this.to = fit;
           this.ease = 0;
         }
       }
@@ -569,26 +701,40 @@ export class BuildingView {
     // Drawn at all: what either the old ranges or the new draw.
     const N = Math.max(this.from.near, this.to.near);
     const F = Math.max(this.from.far, this.to.far);
+    const C = Math.max(this.from.cast, this.to.cast);
     this.uniforms.uRanges.value.set(this.from.near, this.to.near, this.from.far, this.to.far);
+    this.uniforms.uCast.value.set(this.from.cast, this.to.cast);
     this.uniforms.uEase.value = this.ease;
 
-    // Fetches: the chunks within reach of the ranges, a margin ahead.
+    // Fetches: the chunks within reach of the ranges (for their cells' sizes), and the cell levels coming within reach
+    // of their uploads, nearest first.
+    this.lastRanges = { N, F };
     const reach = new Set(chooseBuildingLods(this.index, eye, N + NEAR_AHEAD_M, F + LOAD_AHEAD_M, this.corner).map((c) => c.key));
     const needed = new Set(chooseBuildingLods(this.index, eye, N, F, this.corner).map((c) => c.key));
     let pending = false;
-    const lost = (l: LevelState, within: boolean) => within && l.weight > 0 && l.triangles > 0 && !l.slot && !l.data;
+    const asks: { c: ChunkState; want: Want[] }[] = [];
     for (const c of this.chunks) {
       const key = c.entry.key;
       if (c.failed) continue;
-      // A level let go (or its data dropped while waiting), now wanted again: the chunk is fetched again.
-      const refetch = c.cells?.some((cell) => lost(cell.near, cell.dMin < N + NEAR_AHEAD_M)
-        || lost(cell.far, cell.dMin < F + FAR_AHEAD_M)) ?? false;
-      if ((reach.has(key) && !c.cells) || refetch) {
-        // Until a chunk within reach is in, the fit counts it whole: the ranges are not final.
-        if (!c.cells || needed.has(key)) pending = true;
-        if (!c.loading && this.loading < CONCURRENCY) this.fetch(c);
-      } else if (!reach.has(key) && c.dMin > F + 2 * LOAD_AHEAD_M && c.cells) {
+      if (!c.cells && !reach.has(key)) continue;
+      if (c.cells && !reach.has(key) && c.dMin > F + 2 * LOAD_AHEAD_M) {
         this.forget(c);
+        continue;
+      }
+      const want = this.wanted(c, N, F, eye, view, shadow);
+      const now = want.some((w) => w.now);
+      // Until a chunk within reach is in, the fit counts it whole: the ranges are not final; nor is the picture while
+      // a level within reach has no data.
+      if (!c.cells || (now && needed.has(key))) pending = true;
+      if (!c.loading && (!c.cells || want.length > 0)) asks.push({ c, want });
+    }
+    asks.sort((a, b) => Number(b.want.some((w) => w.now)) - Number(a.want.some((w) => w.now)) || a.c.dMin - b.c.dMin);
+    if (asks.length > 0 && this.loading < CONCURRENCY) {
+      const room = { left: DATA_CAP[this.quality] - this.heldBytes(N, F).total };
+      for (const c of this.chunks) room.left -= c.asked;
+      for (const a of asks) {
+        if (this.loading >= CONCURRENCY) break;
+        this.ask(a.c, a.want, room, N, F);
       }
     }
 
@@ -600,10 +746,11 @@ export class BuildingView {
         const n = cell.near;
         if (n.slot && cell.dMin > N + 2 * NEAR_AHEAD_M) this.release(n, this.pools!.near);
         else if (!n.slot && n.data && n.weight > 0 && cell.dMin < N + NEAR_AHEAD_M && !this.waits(n, 'near')) uploads.push({ cell, level: 'near' });
-        else if (!n.slot && n.data && cell.dMin > N + NEAR_KEEP_M) n.data = null;
+        else if (!n.slot && n.data && cell.dMin > N + 2 * NEAR_AHEAD_M + PREFETCH_M) n.data = null;
         const f = cell.far;
         if (f.slot && cell.dMin > F + 2 * FAR_AHEAD_M) this.release(f, this.pools!.far);
         else if (!f.slot && f.data && f.weight > 0 && cell.dMin < F + FAR_AHEAD_M && !this.waits(f, 'far')) uploads.push({ cell, level: 'far' });
+        else if (!f.slot && f.data && cell.dMin > F + 2 * FAR_AHEAD_M + PREFETCH_M) f.data = null;
       }
     }
     uploads.sort((a, b) => a.cell.dMin - b.cell.dMin);
@@ -619,10 +766,12 @@ export class BuildingView {
     // What each held cell draws, its fade, and what the frame costs.
     let triangles = 0;
     let shadowTriangles = 0;
+    let farShadowTriangles = 0;
     let changing = this.ease < 1;
     const calls = { near: 0, far: 0, nearCaster: 0, farCaster: 0 };
     this.drawn = { near: 0, far: 0, partFaded: 0 };
     const step = this.still ? 1 : dt / ARRIVAL_S;
+    const noShadow: number[] = [];
     for (const c of this.chunks) {
       if (!c.cells) continue;
       for (const cell of c.cells) {
@@ -638,7 +787,7 @@ export class BuildingView {
         _colour.set(showNear ? n.fade : 0, f.slot ? f.fade : 0, 0, 1);
         if (n.slot) this.show(this.pools!.near, n, showNear);
         if (f.slot) this.show(this.pools!.far, f, showFar);
-        for (const [l, shown, pools, key] of [[n, showNear, this.pools?.near, 'near'], [f, showFar, this.pools?.far, 'far']] as const) {
+        for (const [l, shown, key, casts] of [[n, showNear, 'near', true], [f, showFar, 'far', farCasts]] as const) {
           if (!shown) continue;
           this.drawn[key]++;
           // Drawn and still fading in: the picture changes, in view or in a shadow cast into it.
@@ -646,13 +795,20 @@ export class BuildingView {
             changing = true;
             this.drawn.partFaded++;
           }
+          if (!l.reaches) continue;
           if (view.intersectsSphere(l.slot!.sphere)) {
             triangles += l.triangles;
             calls[key]++;
           }
-          if (pools!.caster && l.casts && shadow?.intersectsSphere(l.casterSlot!.sphere)) {
+          // The far level casts within the far casters' reach only.
+          if (key === 'far' && casts && cell.dMin >= C) {
+            noShadow.push(l.slot!.instanceId);
+            continue;
+          }
+          if (casts && shadow?.intersectsSphere(l.slot!.sphere)) {
             triangles += l.triangles;
             shadowTriangles += l.triangles;
+            if (key === 'far') farShadowTriangles += l.triangles;
             calls[key === 'near' ? 'nearCaster' : 'farCaster']++;
           }
         }
@@ -662,44 +818,128 @@ export class BuildingView {
           || (f.weight > 0 && f.triangles > 0 && drawsFar(cell, N, F) && !f.slot && !this.waits(f, 'far'))) pending = true;
       }
     }
+    if (this.pools) this.pools.far.mesh.noShadow = noShadow;
     const count = (k: number) => (this.multiDraw ? Math.min(k, 1) : k);
     this.lastCalls = count(calls.near) + count(calls.far) + count(calls.nearCaster) + count(calls.farCaster);
     this.lastShadowTriangles = shadowTriangles;
+    this.lastFarShadowTriangles = farShadowTriangles;
     return { triangles, pending, changing };
   }
 
   /**
-   * Tells a level's mesh, and its caster's, whether its slot is drawn (the caster: where its shadow may reach the
-   * view) and the slot's colour (_colour: both fades), when either changed (each change uploads instance data again).
+   * How far the far level casts shadows, for these fitted ranges: far shadows take what the fit leaves of the share
+   * (left), never the ranges' part. The far cells the fit draws, inside the shadow box and reaching the view, cast
+   * nearest first while their triangles fit; the reach ends at the first that does not (the far range if all do).
    */
-  private show(pools: LevelPools, level: LevelState, shown: boolean): void {
-    const slot = level.slot!;
-    if (pools.mesh.mesh.getVisibleAt(slot.instanceId) !== shown) pools.mesh.mesh.setVisibleAt(slot.instanceId, shown);
-    const cast = shown && level.casts;
-    if (pools.caster && level.casterSlot && pools.caster.mesh.getVisibleAt(level.casterSlot.instanceId) !== cast) {
-      pools.caster.mesh.setVisibleAt(level.casterSlot.instanceId, cast);
+  private castReach(fit: { near: number; far: number }, left: number, shadow: Frustum): number {
+    const cast: { d: number; t: number }[] = [];
+    for (const c of this.chunks) {
+      for (const cell of c.cells ?? []) {
+        const f = cell.far;
+        if (f.triangles > 0 && f.sphere && f.reaches && drawsFar(cell, fit.near, fit.far) && shadow.intersectsSphere(f.sphere)) {
+          cast.push({ d: cell.dMin, t: f.triangles });
+        }
+      }
     }
+    cast.sort((a, b) => a.d - b.d);
+    let used = 0;
+    for (const c of cast) {
+      if (used + c.t > left) return c.d;
+      used += c.t;
+    }
+    return fit.far;
+  }
+
+  /**
+   * Tells a level's mesh whether its slot is drawn (where it or its shadow may reach the view) and the slot's colour
+   * (_colour: both fades), when either changed (each change uploads instance data again).
+   */
+  private show(pool: SlotPool, level: LevelState, shown: boolean): void {
+    const slot = level.slot!;
+    const drawn = shown && level.reaches;
+    if (pool.mesh.getVisibleAt(slot.instanceId) !== drawn) pool.mesh.setVisibleAt(slot.instanceId, drawn);
     level.shown = shown;
     const colour = `${_colour.x} ${_colour.y}`;
     if (level.colour !== colour) {
       level.colour = colour;
-      pools.mesh.mesh.setColorAt(slot.instanceId, _colour);
-      if (pools.caster && level.casterSlot) pools.caster.mesh.setColorAt(level.casterSlot.instanceId, _colour);
+      pool.mesh.setColorAt(slot.instanceId, _colour);
     }
   }
 
-  private fetch(c: ChunkState): void {
+  /**
+   * The cell levels of a chunk to fetch now: those with triangles, in or near a pass's frustum, with neither slot nor
+   * data, within their upload reach (now) or within the distance their slots are kept to; within reach first, then
+   * nearest first. For
+   * a chunk not decoded yet, its cells are guessed from their squares and the chunk's heights (the worker skips the
+   * empty ones).
+   */
+  private wanted(c: ChunkState, N: number, F: number, eye: { x: number; y: number; z: number }, view: Frustum, shadow: Frustum | null): Want[] {
+    const out: Want[] = [];
+    const reachOf = { near: N + NEAR_AHEAD_M, far: F + FAR_AHEAD_M };
+    const ahead = { near: NEAR_AHEAD_M, far: FAR_AHEAD_M };
+    if (c.cells) {
+      for (const cell of c.cells) {
+        for (const which of ['near', 'far'] as const) {
+          const l = cell[which];
+          if (l.triangles === 0 || l.slot || l.data || l.weight <= 0 || this.waits(l, which)) continue;
+          if (cell.dMin >= reachOf[which] + (l.roomed ? 0 : ahead[which])) continue;
+          out.push({ cell: cell.cell, level: which, d: cell.dMin, now: cell.dMin < reachOf[which],
+            bytes: packedLodBytes(l.vertices, l.triangles) });
+        }
+      }
+    } else {
+      for (let k = 0; k < CELLS * CELLS; k++) {
+        const x0 = c.place.x0 + (k % CELLS) * CELL_SIZE;
+        const z0 = c.place.z0 + Math.floor(k / CELLS) * CELL_SIZE;
+        const box: Box = { minX: x0, maxX: x0 + CELL_SIZE, minY: c.box.minY, maxY: c.box.maxY, minZ: z0, maxZ: z0 + CELL_SIZE };
+        const sphere = sphereOf(box);
+        const { dMin } = boxReach(box, eye);
+        if (inside(view, sphere) + inside(shadow, sphere) * inside(view, sphere, CASTER_REACH_M) <= 0) continue;
+        for (const which of ['near', 'far'] as const) {
+          if (dMin < reachOf[which] + ahead[which]) out.push({ cell: k, level: which, d: dMin, now: dMin < reachOf[which], bytes: 0 });
+        }
+      }
+    }
+    return out.sort((a, b) => Number(b.now) - Number(a.now) || a.d - b.d);
+  }
+
+  /**
+   * Fetches a chunk (its cells' sizes) with the data of the levels wanted, as much as fits the room left under DATA_CAP
+   * (at least the first, if any is wanted now: then data held ahead makes room first, farthest first). A decoded chunk
+   * with nothing wanted now waits for room; one not decoded yet is fetched for its sizes alone.
+   */
+  private ask(c: ChunkState, want: Want[], room: { left: number }, N: number, F: number): void {
+    const now = want.some((w) => w.now);
+    if (room.left <= 0 && now) room.left += this.evict(N, F, -room.left);
+    if (room.left <= 0 && !now && c.cells) return;
+    const maxBytes = Math.max(0, room.left);
+    const levels = room.left <= 0 && !now ? [] : want.map((w) => ({ cell: w.cell, level: w.level }));
+    // What it may bring: the levels as the worker packs them (unknown sizes: up to the room), the first at least.
+    let asked = 0;
+    if (levels.length > 0) {
+      if (c.cells) {
+        for (const w of want) {
+          if (asked > 0 && asked + w.bytes > maxBytes) break;
+          asked += w.bytes;
+        }
+      } else asked = maxBytes;
+    }
+    c.asked = asked;
+    room.left -= asked;
     c.loading = true;
     this.loading++;
     this.fetches++;
     c.attempts++;
-    this.loadChunk(c.entry.key, c.place).then((packed) => {
+    this.loadChunk(c.entry.key, c.place, { levels, maxBytes }).then((packed) => {
       c.loading = false;
+      c.asked = 0;
       this.loading--;
       if (!this.chunks.includes(c)) return;   // the meshes were rebuilt meanwhile
+      c.attempts = 0;
       this.receive(c, packed);
     }, (e: unknown) => {
       c.loading = false;
+      c.asked = 0;
       this.loading--;
       if (c.attempts >= ATTEMPTS) {
         c.failed = true;
@@ -708,64 +948,20 @@ export class BuildingView {
     });
   }
 
-  /** Takes a decoded chunk in: new cells, or the data of cells that had dropped it. */
-  private receive(c: ChunkState, packed: PackedChunk): void {
-    if (c.cells) {
-      for (const cell of c.cells) {
-        const p = packed.cells.find((pc) => pc.cell === cell.cell);
-        if (p?.near && cell.near.triangles > 0 && !cell.near.slot && !cell.near.data) cell.near.data = p.near;
-        if (p?.far && cell.far.triangles > 0 && !cell.far.slot && !cell.far.data) cell.far.data = p.far;
-      }
-      return;
+  /** Lets go of data held ahead of its upload reach, farthest first, until `bytes` are freed; returns the bytes freed. */
+  private evict(N: number, F: number, bytes: number): number {
+    const ahead = this.heldBytes(N, F).held.filter((h) => !h.wanted).sort((a, b) => b.d - a.d);
+    let freed = 0;
+    for (const h of ahead) {
+      if (freed >= bytes) break;
+      h.level.data = null;
+      freed += h.bytes;
     }
-    const level = (p: PackedLod | null): LevelState => ({ data: p, triangles: p ? p.index.length / 3 : 0,
-      vertices: p ? p.position.length / 3 : 0, slot: null, casterSlot: null, sphere: p ? sphereOf(p.box) : null, casts: false, weight: 0, fade: 0, waitFor: -1, shown: false, colour: '' });
-    c.cells = packed.cells.map((p) => ({ cell: p.cell, box: p.box, dMin: Infinity, dMax: Infinity, near: level(p.near), far: level(p.far) }));
+    return freed;
   }
 
-  /** Puts a cell's level into its mesh, and into its caster; waits if the meshes are full. */
-  private upload(cell: CellState, which: 'near' | 'far', N: number, F: number): void {
-    const level = cell[which];
-    const data = level.data!;
-    const sphere = sphereOf(data.box);
-    const pools = this.meshes()[which];
-    const g = geometryOf(data, false);
-    let slot = pools.mesh.add(g, sphere);
-    if (!slot && this.makeRoom(which, cell.dMin)) slot = pools.mesh.add(g, sphere);
-    if (!slot) {
-      // The mesh is full of cells that are drawn: this one waits (the far level stands in) until a slot is freed.
-      this.dropped++;
-      level.waitFor = pools.mesh.freed;
-      return;
-    }
-    if (pools.caster) {
-      const casterSlot = pools.caster.add(geometryOf(data, true), sphere);
-      // The caster holds the same cells as its level's mesh, so it has room whenever that mesh had.
-      if (!casterSlot) {
-        pools.mesh.remove(slot);
-        this.dropped++;
-        level.waitFor = pools.mesh.freed;
-        return;
-      }
-      level.casterSlot = casterSlot;
-    }
-    level.slot = slot;
-    level.data = null;
-    // Arriving where it is not drawn yet (ahead of its range), it is in at once; where it is, it fades in.
-    const seen = which === 'near' ? nearOpacity(cell.dMin, N) > 0 : drawsFar(cell, N, F);
-    level.fade = this.still || !seen ? 1 : 0;
-  }
-
-  /** Whether a level waits for room in its mesh: no slot has been freed since it found the mesh full. */
-  private waits(level: LevelState, which: 'near' | 'far'): boolean {
-    return this.pools !== null && level.waitFor === this.pools[which].mesh.freed;
-  }
-
-  /**
-   * Keeps the decoded data held within DATA_CAP: past it, drops first the data no pass needs now (out of every
-   * frustum, or out of upload reach), then any, farthest first. Dropped data is fetched again when needed.
-   */
-  private trimData(N: number, F: number): void {
+  /** The decoded data held: each level's, whether it is within its upload reach and a pass's frustum (wanted), and all. */
+  private heldBytes(N: number, F: number): { held: { level: LevelState; d: number; wanted: boolean; bytes: number }[]; total: number } {
     const held: { level: LevelState; d: number; wanted: boolean; bytes: number }[] = [];
     let total = 0;
     for (const c of this.chunks) {
@@ -778,32 +974,95 @@ export class BuildingView {
         }
       }
     }
-    const cap = DATA_CAP[this.quality];
-    if (total > cap) {
-      held.sort((a, b) => (a.wanted === b.wanted ? b.d - a.d : a.wanted ? 1 : -1));
-      for (const h of held) {
-        if (total <= cap) break;
-        h.level.data = null;
-        total -= h.bytes;
+    return { held, total };
+  }
+
+  /**
+   * Takes a fetched chunk in: its cells (from their sizes) if new, and the data of levels that have neither slot nor data
+   * and still lie within keeping distance (what came for a view since gone is let go).
+   */
+  private receive(c: ChunkState, packed: PackedChunk): void {
+    const eye = this.lastEye ?? new Vector3();
+    if (!c.cells) {
+      const level = (size: LodSize | null): LevelState => ({ data: null, triangles: size?.triangles ?? 0, vertices: size?.vertices ?? 0,
+        slot: null, sphere: size ? sphereOf(size.box) : null, reaches: false, weight: 0, fade: 0, waitFor: -1, roomed: false, shown: false, colour: '' });
+      c.cells = packed.cells.map((p) => ({ cell: p.cell, box: p.box, ...boxReach(p.box, eye), near: level(p.nearSize), far: level(p.farSize) }));
+    }
+    const keep = { near: this.lastRanges.N + 2 * NEAR_AHEAD_M + PREFETCH_M, far: this.lastRanges.F + 2 * FAR_AHEAD_M + PREFETCH_M };
+    for (const p of packed.cells) {
+      const cell = c.cells.find((k) => k.cell === p.cell);
+      if (!cell) continue;
+      for (const which of ['near', 'far'] as const) {
+        const data = p[which];
+        const l = cell[which];
+        if (!data || l.triangles === 0 || l.slot || l.data || boxReach(cell.box, eye).dMin > keep[which]) continue;
+        l.data = data;
+        const key = `${c.entry.key}/${cell.cell}/${which}`;
+        const n = this.taken.get(key) ?? 0;
+        if (n > 0) this.retaken++;
+        this.taken.set(key, n + 1);
       }
     }
+  }
+
+  /** Puts a cell's level into its mesh; waits if the mesh is full. */
+  private upload(cell: CellState, which: 'near' | 'far', N: number, F: number): void {
+    const level = cell[which];
+    const data = level.data!;
+    const sphere = sphereOf(data.box);
+    const pool = this.meshes()[which];
+    const g = geometryOf(data);
+    let slot = pool.add(g, sphere);
+    if (!slot && this.makeRoom(which, cell.dMin, which === 'near' ? N + NEAR_AHEAD_M : F + FAR_AHEAD_M)) slot = pool.add(g, sphere);
+    if (!slot) {
+      // The mesh is full of cells that are drawn: this one waits (the far level stands in) until a slot is freed.
+      this.dropped++;
+      level.waitFor = pool.freed;
+      return;
+    }
+    level.slot = slot;
+    level.data = null;
+    level.roomed = false;
+    // Arriving where it is not drawn yet (ahead of its range), it is in at once; where it is, it fades in.
+    const seen = which === 'near' ? nearOpacity(cell.dMin, N) > 0 : drawsFar(cell, N, F);
+    level.fade = this.still || !seen ? 1 : 0;
+  }
+
+  /** Whether a level waits for room in its mesh: no slot has been freed since it found the mesh full. */
+  private waits(level: LevelState, which: 'near' | 'far'): boolean {
+    return this.pools !== null && level.waitFor === this.pools[which].freed;
+  }
+
+  /**
+   * Keeps the decoded data held within DATA_CAP: past it, lets go of the data held ahead (out of every frustum, or out
+   * of upload reach), farthest first. Data within reach stays: it is uploaded within a few frames.
+   */
+  private trimData(N: number, F: number): void {
+    const cap = DATA_CAP[this.quality];
+    let { total } = this.heldBytes(N, F);
+    if (total > cap) total -= this.evict(N, F, total - cap);
     this.held = total;
     this.worstHeld = Math.max(this.worstHeld, total);
   }
 
   /**
    * Frees the held slots of one level that lie out of every pass's frustum (by more than OUTSIDE_RAMP_M: such a cell
-   * is not uploaded this frame), or that are not drawn (kept ahead of the range) and lie farther than dMin, to make
-   * room in a full mesh for a nearer cell. Returns whether any was freed.
+   * is not uploaded this frame), or that are kept beyond the upload reach (ahead of the range, not drawn) and lie farther
+   * than dMin, to make room in a full mesh for a nearer cell. The latter are fetched again only once within reach (not
+   * ahead of it: that would take the room again). Returns whether any was freed.
    */
-  private makeRoom(which: 'near' | 'far', dMin: number): boolean {
+  private makeRoom(which: 'near' | 'far', dMin: number, reach: number): boolean {
     let freed = false;
     for (const c of this.chunks) {
       for (const cell of c.cells ?? []) {
         const level = cell[which];
-        // Out of every pass's frustum, or not drawn and farther than the cell that needs the room.
-        if (level.slot && (level.weight === 0 || (!level.shown && cell.dMin > dMin))) {
+        if (!level.slot) continue;
+        if (level.weight === 0) {
           this.release(level, this.pools![which]);
+          freed = true;
+        } else if (!level.shown && cell.dMin > dMin && cell.dMin >= reach) {
+          this.release(level, this.pools![which]);
+          level.roomed = true;
           freed = true;
         }
       }
@@ -811,12 +1070,10 @@ export class BuildingView {
     return freed;
   }
 
-  /** Frees a level's slots; it is fetched again if needed later. */
-  private release(level: LevelState, pools: LevelPools): void {
-    if (level.slot) pools.mesh.remove(level.slot);
-    if (level.casterSlot) pools.caster!.remove(level.casterSlot);
+  /** Frees a level's slot; it is fetched again if needed later. */
+  private release(level: LevelState, pool: SlotPool): void {
+    if (level.slot) pool.remove(level.slot);
     level.slot = null;
-    level.casterSlot = null;
     level.fade = 0;
     level.colour = '';
     level.shown = false;
@@ -853,12 +1110,16 @@ export class BuildingView {
     const p = this.pools;
     return {
       near: this.to.near, far: this.to.far, fromNear: this.from.near, fromFar: this.from.far, ease: this.ease,
+      cast: this.to.cast, fromCast: this.from.cast,
       triangles: this.last.triangles, calls: this.lastCalls, shadowTriangles: this.lastShadowTriangles,
+      farShadowTriangles: this.lastFarShadowTriangles,
       chunks, loading: this.loading, failed, fetches: this.fetches,
+      levelsTaken: [...this.taken.values()].reduce((a, b) => a + b, 0), retaken: this.retaken,
+      mostTaken: Math.max(0, ...this.taken.values()),
       nearDrawn: this.drawn.near, farDrawn: this.drawn.far, nearHeld, farHeld, partFaded: this.drawn.partFaded,
-      nearVertices: p?.near.mesh.used ?? 0, nearCap: cap.near.vertices, farVertices: p?.far.mesh.used ?? 0, farCap: cap.far.vertices,
+      nearVertices: p?.near.used ?? 0, nearCap: cap.near.vertices, farVertices: p?.far.used ?? 0, farCap: cap.far.vertices,
       dataBytes: this.held, worstDataBytes: this.worstHeld, dataCap: DATA_CAP[this.quality], capBytes: cap.bytes,
-      dropped: this.dropped, compactions: (p?.near.mesh.compactions ?? 0) + (p?.far.mesh.compactions ?? 0),
+      dropped: this.dropped, compactions: (p?.near.compactions ?? 0) + (p?.far.compactions ?? 0),
       updateMs: this.updateMs, worstUpdateMs: this.worstUpdateMs, pending: this.last.pending, changing: this.last.changing,
     };
   }
@@ -871,6 +1132,6 @@ export class BuildingView {
 
   dispose(): void {
     this.disposeMeshes();
-    for (const m of [this.nearMaterial, this.farMaterial, this.nearCasterMaterial, this.farCasterMaterial, this.casterFront]) m.dispose();
+    for (const m of [this.nearMaterial, this.farMaterial, this.nearCasterMaterial, this.farCasterMaterial]) m.dispose();
   }
 }

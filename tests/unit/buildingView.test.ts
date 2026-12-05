@@ -1,13 +1,15 @@
 import { readFileSync } from 'node:fs';
-import { Frustum, Matrix4, OrthographicCamera, PerspectiveCamera, Vector3 } from 'three';
+import { Box3, Frustum, Matrix4, OrthographicCamera, PerspectiveCamera, Sphere, Vector3 } from 'three';
 import { expect, test, vi } from 'vitest';
 import { buildingAmounts } from '../../src/buildings/buildingMaterial';
 import {
-  ARRIVAL_S, BuildingView, buildingCapacity, chunkLoader, DATA_CAP, EASE_S, MAX_CHUNK_BYTES,
+  ARRIVAL_S, BuildingView, buildingCapacity, chunkLoader, DATA_CAP, EASE_S, MAX_LEVEL_BYTES, RAW_CACHE,
 } from '../../src/buildings/buildingView';
-import { HUT_MAX_M2, KIND_WOOD, packBuildingChunk, type PackedChunk } from '../../src/buildings/chunkGeometry';
+import { decode, type DecodeRequest } from '../../src/buildings/buildingWorker';
+import { HUT_MAX_M2, KIND_WOOD, packBuildingChunk, packedLodBytes, type PackedChunk, type PackWant } from '../../src/buildings/chunkGeometry';
 import { BUILDING_SHARE } from '../../src/buildings/lod';
-import { cameraPosition, FOV_DEG, targetPosition, type CameraState } from '../../src/camera/mapCamera';
+import { placeCamera } from '../../src/app';
+import { FOV_DEG, type CameraState } from '../../src/camera/mapCamera';
 import type { BuildingIndex } from '../../src/data/formats';
 import { parseBuildingChunk } from '../../src/data/load';
 import { QUALITY, type Quality } from '../../src/quality';
@@ -17,21 +19,20 @@ import { hf, meta } from './terrain';
 // releasing and fading. Chunks load from public/data at once (a resolved promise), as the worker would hand them over.
 
 const index = JSON.parse(readFileSync(new URL('../../public/data/buildings/index.json', import.meta.url), 'utf8')) as BuildingIndex;
-const loadChunk = async (key: string, place: Parameters<typeof packBuildingChunk>[1]) => {
+const loadChunk = async (key: string, place: Parameters<typeof packBuildingChunk>[1], want?: PackWant | null) => {
   const b = readFileSync(new URL(`../../public/data/buildings/${key}.bin`, import.meta.url));
-  return packBuildingChunk(parseBuildingChunk(key, b.buffer.slice(b.byteOffset, b.byteOffset + b.length)), place);
+  return packBuildingChunk(parseBuildingChunk(key, b.buffer.slice(b.byteOffset, b.byteOffset + b.length)), place, want);
 };
 const DEG = Math.PI / 180;
 const DT = 1 / 30;
 
+/**
+ * The view as the app places it (placeCamera: its near and far planes move with every step of the camera, as in the
+ * app), and a shadow box around the target as the sky rig fits it.
+ */
 function cameras(s: CameraState, aspect = 412 / 915): { view: PerspectiveCamera; shadow: OrthographicCamera } {
-  const view = new PerspectiveCamera(FOV_DEG, aspect, Math.max(1, s.distance * 0.04), 60_000);
-  const e = cameraPosition(s, hf);
-  const t = targetPosition(s, hf);
-  view.position.set(e.x, e.y, e.z);
-  view.lookAt(t.x, t.y, t.z);
-  view.updateProjectionMatrix();
-  view.updateMatrixWorld();
+  const view = new PerspectiveCamera(FOV_DEG, aspect, 1, 1000);
+  const { target: t } = placeCamera(view, s, hf);
   // A shadow box around the target, light from the south-south-east, as the sky rig fits it.
   const half = Math.max(800, 1.25 * s.distance);
   const shadow = new OrthographicCamera(-half, half, half, -half, 0, 20_000);
@@ -121,35 +122,52 @@ test('the first frame after a rest steps nothing: what arrives then fades in, an
   expect(g.changing).toBe(true);
 });
 
-test('a cell arriving out of view but in range (behind the camera, casting into it) fades in before the loop sleeps', async () => {
-  // Over Partenkirchen facing north-east, where the fit is the quality's full ranges: an arrival does not change it,
-  // so no ease keeps the loop drawing, only the arrival's fade.
+test('a cell level arriving out of view but in range (casting into it) fades in before the loop sleeps', async () => {
+  // Over Partenkirchen from 400 m. The fit is made from the cells' sizes, which come with the chunk's first fetch, so a
+  // level's data arriving late does not change it: no ease keeps the loop drawing, only the arrival's fade.
   const pt = hf.proj.toWorld(47.4975, 11.1075);
   const s: CameraState = { tx: pt.x, tz: pt.z, distance: 400, azimuth: 45 * DEG, tilt: 15 * DEG };
-  const eye = cameraPosition(s, hf);
-  // The chunk just behind the eye arrives last, long after the rest has settled.
-  const target = targetPosition(s, hf);
-  const back = Math.hypot(eye.x - target.x, eye.z - target.z);
-  const behind = { x: eye.x + (150 * (eye.x - target.x)) / back, z: eye.z + (150 * (eye.z - target.z)) / back };
-  const late = `${Math.floor((behind.x + hf.proj.sizeX / 2) / 1280)}_${Math.floor((behind.z + hf.proj.sizeZ / 2) / 1280)}`;
-  let release: () => void = () => {};
-  const gate = new Promise<void>((r) => { release = r; });
-  const view = new BuildingView(meta, 'medium', false, { loadIndex: async () => index, loadChunk: async (k, p) => {
-    if (k === late) await gate;
-    return loadChunk(k, p);
+  const { view: cam, shadow } = cameras(s);
+  // The near range there, and a near cell level drawn there whose buildings are out of the view's frustum but within
+  // reach of it (CASTER_REACH_M, 300 m), inside the shadow box: the nearest such.
+  const still = await makeView('medium', true);
+  await settle(still, cam, shadow, 100);
+  const N = still.stats().near;
+  const frustum = (c: OrthographicCamera | PerspectiveCamera) => new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(c.projectionMatrix, c.matrixWorldInverse));
+  const fv = frustum(cam);
+  const fs = frustum(shadow);
+  const reaches = (sp: Sphere) => fv.planes.every((pl) => pl.distanceToPoint(sp.center) >= -(sp.radius + 300));
+  let late = { key: '', cell: -1, d: Infinity };
+  for (const e of index.chunks) {
+    const place = { tx: e.tx, tz: e.tz, x0: -hf.proj.sizeX / 2 + e.tx * 1280, z0: -hf.proj.sizeZ / 2 + e.tz * 1280 };
+    if (Math.hypot(place.x0 + 640 - cam.position.x, place.z0 + 640 - cam.position.z) > 2500) continue;
+    for (const c of (await loadChunk(e.key, place, { levels: [], maxBytes: 0 })).cells) {
+      const b = c.nearSize?.box;
+      if (!b) continue;
+      const sp = new Box3(new Vector3(b.minX, b.minY, b.minZ), new Vector3(b.maxX, b.maxY, b.maxZ)).getBoundingSphere(new Sphere());
+      const d = new Box3(new Vector3(c.box.minX, c.box.minY, c.box.minZ), new Vector3(c.box.maxX, c.box.maxY, c.box.maxZ)).distanceToPoint(cam.position);
+      if (d < N * 0.5 && !fv.intersectsSphere(sp) && reaches(sp) && fs.intersectsSphere(sp) && d < late.d) late = { key: e.key, cell: c.cell, d };
+    }
+  }
+  expect(late.cell, 'a near cell level out of view, casting into it').toBeGreaterThanOrEqual(0);
+  // That level's data is held back (the rest of each fetch comes) until released.
+  let held = true;
+  const view = new BuildingView(meta, 'medium', false, { loadIndex: async () => index, loadChunk: async (k, p, want) => {
+    const hold = (l: { cell: number; level: string }) => held && k === late.key && l.cell === late.cell && l.level === 'near';
+    return loadChunk(k, p, want ? { ...want, levels: want.levels.filter((l) => !hold(l)) } : want);
   } });
   await settleTicks();
-  const { view: cam, shadow } = cameras(s);
-  // Everything else in and settled (the late chunk keeps the picture pending).
+  // Everything else in and settled (the held level keeps the picture pending).
   let g = view.update(cam, shadow, 0, DT);
   for (let k = 0, quiet = 0; k < 600 && quiet < 10; k++) {
     await settleTicks();
     g = view.update(cam, shadow, 0, DT);
-    quiet = !g.changing && view.stats().loading === 1 ? quiet + 1 : 0;
+    quiet = !g.changing ? quiet + 1 : 0;
   }
   expect(g.changing).toBe(false);
   expect(g.pending).toBe(true);
-  release();
+  const before = view.stats().nearHeld;
+  held = false;
   let sawOutOfView = false;
   let f = view.update(cam, shadow, 0, DT);
   for (let k = 0; k < 300 && (f.pending || f.changing); k++) {
@@ -157,10 +175,11 @@ test('a cell arriving out of view but in range (behind the camera, casting into 
     f = view.update(cam, shadow, 0, DT);
     sawOutOfView ||= view.stats().partFaded > 0;
   }
-  expect(sawOutOfView, 'the late chunk\'s cells faded in').toBe(true);
+  expect(view.stats().nearHeld, 'the held level arrived').toBe(before + 1);
+  expect(sawOutOfView, 'the late level faded in').toBe(true);
   expect(f.pending || f.changing).toBe(false);
   expect(view.stats().partFaded, 'drawn part-faded when the loop sleeps').toBe(0);
-});
+}, 60_000);
 
 test('in still mode nothing fades: the first complete picture is the final one', async () => {
   const view = await makeView('medium', true);
@@ -221,9 +240,9 @@ test('over the whole map and turning round in the towns, the buildings stay with
     expect(most.far).toBeLessThanOrEqual(cap.far.vertices);
     expect(view.stats().dropped, `${q}: cell levels that found their mesh full`).toBe(0);
     const st = view.stats();
-    expect(st.worstDataBytes, `${q}: decoded data held`).toBeLessThanOrEqual(DATA_CAP[q] + 2 * MAX_CHUNK_BYTES);
+    expect(st.worstDataBytes, `${q}: decoded data held`).toBeLessThanOrEqual(DATA_CAP[q] + 2 * MAX_LEVEL_BYTES);
     console.log(`${q}: most near ${most.near}, far ${most.far} vertices; data held at most ${(st.worstDataBytes / 1e6).toFixed(1)} MB; `
-      + `fetches ${st.fetches}; easing frames drew up to ${most.easing.toFixed(2)} × the share`);
+      + `fetches ${st.fetches}, cell levels taken ${st.levelsTaken}, again ${st.retaken}; easing frames drew up to ${most.easing.toFixed(2)} × the share`);
     // High above the map, out of every range: everything is let go.
     await frames({ tx: 0, tz: 0, distance: 30_000, azimuth: 0, tilt: 80 * DEG }, 412 / 915, 40);
     const end = view.stats();
@@ -232,6 +251,50 @@ test('over the whole map and turning round in the towns, the buildings stay with
     view.dispose();
   }
 }, 900_000);
+
+test('flying across Garmisch, a chunk is downloaded at most twice and a cell level taken at most twice (at low quality, and at medium), and the data held stays within its cap', async () => {
+  for (const q of ['low', 'medium'] as const) {
+    for (const distance of [900, 1500]) {
+      // The default loader (decoding on the page, keeping raw bytes within RAW_CACHE), counting downloads.
+      const fetched = new Map<string, number>();
+      let downloaded = 0;
+      const download = (key: string) => {
+        fetched.set(key, (fetched.get(key) ?? 0) + 1);
+        const b = readFileSync(new URL(`../../public/data/buildings/${key}.bin`, import.meta.url));
+        downloaded += b.length;
+        return Promise.resolve({ bytes: b.buffer.slice(b.byteOffset, b.byteOffset + b.length) as ArrayBuffer, path: `buildings/${key}.bin` });
+      };
+      const noWorker = () => { throw new Error('no worker here'); };
+
+      let view: BuildingView | null = null;
+      view = new BuildingView(meta, q, false, { loadIndex: async () => index,
+        loadChunk: chunkLoader(noWorker, download, () => RAW_CACHE[q], (key) => view!.neededIn(key)) });
+      await settleTicks();
+      // From 3 km west of Garmisch to Partenkirchen, 3 km east, facing east: 50 m a frame (1.5 km/s, a fast pan), then settled.
+      const g = hf.proj.toWorld(47.4925, 11.0955);
+      for (let x = -3000; x <= 3000; x += 50) {
+        const { view: cam, shadow } = cameras({ tx: g.x + x, tz: g.z, distance, azimuth: 90 * DEG, tilt: 25 * DEG });
+        await settleTicks();
+        view.update(cam, shadow, 0, DT, distance);
+      }
+      const end = cameras({ tx: g.x + 3000, tz: g.z, distance, azimuth: 90 * DEG, tilt: 25 * DEG });
+      await settle(view, end.view, end.shadow);
+      const s = view.stats();
+      const most = Math.max(...fetched.values());
+      const downloads = [...fetched.values()].reduce((x, y) => x + y, 0);
+      console.log(`${q}, ${distance} m: ${s.fetches} asks; ${downloads} downloads of ${fetched.size} chunks (at most ${most} of one, ${(downloaded / 1e6).toFixed(0)} MB), `
+        + `${s.levelsTaken} cell levels taken, ${s.retaken} of them again (at most ${s.mostTaken} times one); `
+        + `data held at most ${(s.worstDataBytes / 1e6).toFixed(1)} MB`);
+      // A level is taken again only where the ranges shrank and grew back on the way (its slot released between), or
+      // where the mesh, full while the ranges eased, released one kept ahead of the range.
+      expect(most, `${q}, ${distance} m: downloads of one chunk`).toBeLessThanOrEqual(2);
+      expect(s.mostTaken, `${q}, ${distance} m: times one cell level was taken`).toBeLessThanOrEqual(2);
+      expect(s.retaken, `${q}, ${distance} m: cell levels taken again`).toBeLessThanOrEqual(0.1 * s.levelsTaken);
+      expect(s.worstDataBytes).toBeLessThanOrEqual(DATA_CAP[q] + 2 * MAX_LEVEL_BYTES);
+      view.dispose();
+    }
+  }
+}, 300_000);
 
 test('both levels of a building name the same reference point and lowest vertex; bridges are bridges', async () => {
   const { KIND_BRIDGE } = await import('../../src/buildings/chunkGeometry');
@@ -264,7 +327,7 @@ test('both levels of a building name the same reference point and lowest vertex;
   expect(base.size).toBeGreaterThan(2500);
   // 8_8 holds bridges over the Loisach and the Partnach (flags bit 2).
   expect(bridges).toBeGreaterThan(0);
-});
+}, 60_000);
 
 /** Every building of the chunks loaded so far: its reference point (at its lowest vertex) and its seed. */
 function buildingsOf(chunks: PackedChunk[]): { ref: Vector3; seed: number }[] {
@@ -285,10 +348,9 @@ function buildingsOf(chunks: PackedChunk[]): { ref: Vector3; seed: number }[] {
 
 test('turning towards the town, the ranges ease: no frame switches more than a few of the buildings in view, and the settled state is the fit', async () => {
   const loaded: PackedChunk[] = [];
-  const view = new BuildingView(meta, 'medium', false, { loadIndex: async () => index, loadChunk: async (k, p) => {
-    const c = await loadChunk(k, p);
-    loaded.push(c);
-    return c;
+  const view = new BuildingView(meta, 'medium', false, { loadIndex: async () => index, loadChunk: async (k, p, want) => {
+    loaded.push(await loadChunk(k, p));   // every building, to look at
+    return loadChunk(k, p, want);
   } });
   await settleTicks();
   // Over Partenkirchen from 400 m, facing north-east (the fit allows the quality's full ranges, 2000 / 6000 m), turned
@@ -308,6 +370,7 @@ test('turning towards the town, the ranges ease: no frame switches more than a f
   let prev = amounts(a.view);
   let worst = 0;
   let worstEase = 0;
+  let easing = 0;
   const turnFrames = Math.round(1 / DT);
   const heading = (k: number) => (k <= turnFrames ? 45 - 45 * (k / turnFrames) : k <= 2 * turnFrames + 60 && k > turnFrames + 60
     ? 45 * ((k - turnFrames - 60) / turnFrames) : k <= turnFrames + 60 ? 0 : 45);
@@ -315,7 +378,8 @@ test('turning towards the town, the ranges ease: no frame switches more than a f
     const az = heading(k);
     const c = cameras({ ...start, azimuth: az * DEG });
     await settleTicks();
-    const f = view.update(c.view, c.shadow, 0, DT);
+    const f = view.update(c.view, c.shadow, 0, DT, start.distance);
+    if (view.stats().ease < 1) easing++;
     const now = amounts(c.view);
     let seen = 0;
     let switched = 0;
@@ -335,6 +399,8 @@ test('turning towards the town, the ranges ease: no frame switches more than a f
   }
   console.log(`turning: at most ${(100 * worst).toFixed(2)} % of the buildings in view switched in one frame (${(100 * worstEase).toFixed(2)} % while easing)`);
   expect(worst, 'share of the buildings in view switching level in one frame').toBeLessThan(0.02);
+  // The ranges did ease, over EASE_S at a time (with the app's near and far planes, which move every frame).
+  expect(easing * DT, 'seconds of easing').toBeGreaterThanOrEqual(EASE_S - DT);
   // Settled, the ranges are the fit: those a still view settles at, there.
   const end = cameras(start);
   const { f } = await settle(view, end.view, end.shadow);
@@ -386,20 +452,70 @@ test('a building worker that fails: its chunks fail once and are decoded on the 
   warn.mockRestore();
 });
 
-test('every chunk packs within MAX_CHUNK_BYTES; huts are timber, stations and flat-roofed buildings plaster; raised roof faces and eaves are marked', async () => {
+test('the worker keeps the raw bytes the page says to keep: a chunk asked for again is not downloaded again', async () => {
+  // A worker that runs the worker's own decode() on its own cache, answering after a tick.
+  class KeepingWorker {
+    onmessage: ((e: { data: unknown }) => void) | null = null;
+    onmessageerror: unknown = null;
+    onerror: unknown = null;
+    cache = new Map<string, ArrayBuffer>();
+    terminate(): void {}
+    postMessage(req: DecodeRequest): void {
+      setTimeout(() => {
+        try {
+          this.onmessage?.({ data: { id: req.id, packed: decode(this.cache, req) } });
+        } catch (e) {
+          this.onmessage?.({ data: { id: req.id, error: (e as Error).message } });
+        }
+      }, 0);
+    }
+  }
+  const w = new KeepingWorker();
+  const downloads: string[] = [];
+  const bytes = (key: string) => {
+    downloads.push(key);
+    const b = readFileSync(new URL(`../../public/data/buildings/${key}.bin`, import.meta.url));
+    return Promise.resolve({ bytes: b.buffer.slice(b.byteOffset, b.byteOffset + b.length) as ArrayBuffer, path: `buildings/${key}.bin` });
+  };
+  // Room for 8_8 (4.5 MB) and 9_8 (2.8 MB), not for 10_8 (3.3 MB) on top; 10_8 is needed last.
+  const load = chunkLoader(() => w as unknown as Worker, bytes, () => 8_000_000, (key) => (key === '9_8' ? 1 : 0));
+  const placeOf = (key: string) => {
+    const c = index.chunks.find((e) => e.key === key)!;
+    return { tx: c.tx, tz: c.tz, x0: -hf.proj.sizeX / 2 + c.tx * 1280, z0: -hf.proj.sizeZ / 2 + c.tz * 1280 };
+  };
+  const first = await load('8_8', placeOf('8_8'), { levels: [{ cell: 5, level: 'near' }], maxBytes: 0 });
+  expect(first.cells.filter((c) => c.near || c.far).map((c) => c.cell), 'only the level asked for is packed').toEqual([5]);
+  expect(first.cells.length, 'every cell is listed with its sizes').toBeGreaterThan(1);
+  const again = await load('8_8', placeOf('8_8'), { levels: [{ cell: 6, level: 'near' }], maxBytes: 0 });
+  expect(again.cells.find((c) => c.cell === 6)?.near).toBeTruthy();
+  await load('9_8', placeOf('9_8'), { levels: [], maxBytes: 0 });
+  expect(downloads).toEqual(['8_8', '9_8']);
+  expect([...w.cache.keys()].sort()).toEqual(['8_8', '9_8']);
+  // 10_8 does not fit with both: 9_8, needed last, goes (8_8, asked for less recently, stays).
+  await load('10_8', placeOf('10_8'), { levels: [], maxBytes: 0 });
+  expect([...w.cache.keys()].sort()).toEqual(['10_8', '8_8']);
+  await load('8_8', placeOf('8_8'), null);
+  await load('9_8', placeOf('9_8'), null);
+  expect(downloads).toEqual(['8_8', '9_8', '10_8', '9_8']);
+});
+
+test('every cell level packs within MAX_LEVEL_BYTES, as its size says; huts are timber, stations and flat-roofed buildings plaster; raised roof faces and eaves are marked', async () => {
   const placeOf = (c: BuildingIndex['chunks'][number]) => ({ tx: c.tx, tz: c.tz, x0: -hf.proj.sizeX / 2 + c.tx * 1280, z0: -hf.proj.sizeZ / 2 + c.tz * 1280 });
   let largest = 0;
   for (const c of index.chunks) {
     const p = await loadChunk(c.key, placeOf(c));
-    let bytes = 0;
     for (const cell of p.cells) {
-      for (const l of [cell.near, cell.far]) {
-        if (l) bytes += l.position.byteLength + l.normal.byteLength + l.info.byteLength + l.ref.byteLength + l.eave.byteLength + l.index.byteLength;
+      for (const [l, size] of [[cell.near, cell.nearSize], [cell.far, cell.farSize]] as const) {
+        expect(!l, 'a level is packed where it has a size').toBe(!size);
+        if (!l || !size) continue;
+        const bytes = l.position.byteLength + l.normal.byteLength + l.info.byteLength + l.ref.byteLength + l.eave.byteLength + l.index.byteLength;
+        expect(bytes).toBe(packedLodBytes(size.vertices, size.triangles));
+        largest = Math.max(largest, bytes);
       }
     }
-    largest = Math.max(largest, bytes);
   }
-  expect(largest).toBeLessThanOrEqual(MAX_CHUNK_BYTES);
+  console.log(`largest cell level: ${(largest / 1e6).toFixed(2)} MB`);
+  expect(largest).toBeLessThanOrEqual(MAX_LEVEL_BYTES);
   // Kinds by building, at the reference point: [chunk, x, z, kind is timber].
   const kindAt = async (key: string, x: number, z: number) => {
     const c = index.chunks.find((e) => e.key === key)!;

@@ -129,8 +129,9 @@ test.describe('phone density', () => {
 // night (portrait and landscape), Partenkirchen close by day and night, Farchant, the Zugspitze summit station, the
 // Schneefernerhaus, the Hausberg and Kreuzeck valley stations and the Reintalangerhütte, the overview with the towns far
 // away, and the hand-over between the levels from two camera positions 40 m apart. In world metres (x east, z south).
-// Then, in the live loop on a paused clock: a turn towards Partenkirchen as four frames 0.25 s apart, and the first
-// three frames after a 10 s rest, as the view moves on and new cells arrive.
+// Then, in the live loop on a paused clock: a turn towards Partenkirchen as five frames 0.2 s apart, a zoom into it from
+// 3 km to 400 m as five frames 0.3 s apart, and the first three frames after a 10 s rest, as the view moves on and new
+// cells arrive.
 test.describe('buildings', () => {
   test.use({ deviceScaleFactor: 2 });
   const NIGHT = '2026-12-21T21:00:00Z';
@@ -186,15 +187,40 @@ test.describe('buildings', () => {
   test('review screenshot buildings-turn', async ({ page }, info) => {
     test.skip(info.project.name === 'landscape', 'portrait');
     test.setTimeout(300_000);
-    // Partenkirchen from 400 m facing north-east (the full ranges), turned north towards the town at 45° a second.
+    // Partenkirchen from 400 m facing north-east (the full ranges), turned north towards the town at 45° a second:
+    // five frames 0.2 s apart, each with the ranges drawn.
     const v: View = { tx: 2800, tz: -2350, distance: 400, azimuthDeg: 45, tiltDeg: 15 };
     await live(page, v);
-    await page.screenshot({ path: `${dir}/buildings-turn-0-${info.project.name}.png` });
-    for (let k = 1; k <= 30; k++) {
-      await page.evaluate((a) => window.__garmisch.setCamera({ azimuth: a }), (45 - 45 * Math.min(1, k / 30)) * DEG);
-      await page.clock.runFor(1000 / 30);
-      if (k % 8 === 0 || k === 30) {
-        await page.screenshot({ path: `${dir}/buildings-turn-${Math.ceil(k / 8)}-${info.project.name}.png` });
+    for (let k = 0; k <= 24; k++) {
+      if (k > 0) {
+        await page.evaluate((a) => window.__garmisch.setCamera({ azimuth: a }), (45 - 45 * Math.min(1, k / 30)) * DEG);
+        await page.clock.runFor(1000 / 30);
+      }
+      if (k % 6 === 0) {
+        const b = await page.evaluate(() => window.__garmisch.buildingStats());
+        console.log(`TURN ${(k / 30).toFixed(1)} s: heading ${(45 - 45 * Math.min(1, k / 30)).toFixed(0)}°, near ${b.fromNear.toFixed(0)} → `
+          + `${b.near.toFixed(0)} m, far ${b.fromFar.toFixed(0)} → ${b.far.toFixed(0)} m, ease ${b.ease.toFixed(2)}`);
+        await page.screenshot({ path: `${dir}/buildings-turn-${k / 6}-${info.project.name}.png` });
+      }
+    }
+  });
+
+  test('review screenshot buildings-zoom', async ({ page }, info) => {
+    test.skip(info.project.name === 'landscape', 'portrait');
+    test.setTimeout(300_000);
+    // Into Partenkirchen from 3 km to 400 m over 1.2 s: five frames 0.3 s apart, each with the ranges drawn.
+    const v: View = { tx: 2800, tz: -2350, distance: 3000, azimuthDeg: 160, tiltDeg: 30 };
+    await live(page, v);
+    for (let k = 0; k <= 36; k++) {
+      if (k > 0) {
+        await page.evaluate((d) => window.__garmisch.setCamera({ distance: d }), 3000 * (400 / 3000) ** (k / 36));
+        await page.clock.runFor(1000 / 30);
+      }
+      if (k % 9 === 0) {
+        const b = await page.evaluate(() => window.__garmisch.buildingStats());
+        console.log(`ZOOM ${(k / 30).toFixed(1)} s: ${(3000 * (400 / 3000) ** (k / 36)).toFixed(0)} m, near ${b.fromNear.toFixed(0)} → `
+          + `${b.near.toFixed(0)} m, far ${b.fromFar.toFixed(0)} → ${b.far.toFixed(0)} m, ease ${b.ease.toFixed(2)}`);
+        await page.screenshot({ path: `${dir}/buildings-zoom-${k / 9}-${info.project.name}.png` });
       }
     }
   });

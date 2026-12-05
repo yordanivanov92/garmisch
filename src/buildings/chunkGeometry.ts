@@ -46,12 +46,30 @@ export interface PackedLod {
   box: Box;
 }
 
+/** What a cell's level holds, packed or not: its triangles, vertices and extent. */
+export interface LodSize { triangles: number; vertices: number; box: Box }
+
 export interface PackedCell {
   /** Cell number within the chunk: column + CELLS · row. */
   cell: number;
+  /** Each level's data, where it was asked for (PackWant); null otherwise, or where the level is empty. */
   near: PackedLod | null; far: PackedLod | null;
+  /** Each level's size (null where empty), packed or not. */
+  nearSize: LodSize | null; farSize: LodSize | null;
   /** The extent of both levels. */
   box: Box;
+}
+
+/**
+ * Which cell levels to pack, in order, and how many bytes (packedLodBytes) to pack at most: the levels are packed in
+ * order while they fit, and the first is packed even if it alone does not (so a request always brings what it was
+ * made for first).
+ */
+export interface PackWant { levels: { cell: number; level: 'near' | 'far' }[]; maxBytes: number }
+
+/** Bytes a packed level of this size holds (29 per vertex, 12 per triangle). */
+export function packedLodBytes(vertices: number, triangles: number): number {
+  return vertices * 29 + triangles * 12;
 }
 
 export interface PackedChunk { key: string; cells: PackedCell[] }
@@ -252,8 +270,24 @@ function packLod(lod: BuildingLod, buildings: Building[], cell: number, faces: F
   return { position, normal, info, ref, eave, index, box };
 }
 
-/** Splits a decoded chunk into its cells and packs each level of each cell for drawing; cells with no buildings are left out. */
-export function packBuildingChunk(chunk: BuildingChunk, place: ChunkPlace): PackedChunk {
+/** Each cell's size of one level (null where it has no vertices). */
+function lodSizes(lod: BuildingLod, buildings: Building[]): (LodSize | null)[] {
+  const sizes: (LodSize | null)[] = Array.from({ length: CELLS * CELLS }, () => null);
+  for (let v = 0; v < lod.part.length; v++) {
+    const c = buildings[lod.building[v]].cell;
+    const s = (sizes[c] ??= { triangles: 0, vertices: 0, box: emptyBox() });
+    s.vertices++;
+    grow(s.box, lod.position[v * 3], lod.position[v * 3 + 1], lod.position[v * 3 + 2]);
+  }
+  for (let t = 0; t < lod.index.length; t += 3) sizes[buildings[lod.building[lod.index[t]]].cell]!.triangles++;
+  return sizes;
+}
+
+/**
+ * Splits a decoded chunk into its cells and packs the cell levels asked for (want; all of them without), for
+ * drawing; every cell with buildings is listed with its levels' sizes, packed or not.
+ */
+export function packBuildingChunk(chunk: BuildingChunk, place: ChunkPlace, want?: PackWant | null): PackedChunk {
   const boxes = Array.from({ length: chunk.count }, emptyBox);
   for (const lod of [chunk.near, chunk.far]) {
     for (let v = 0; v < lod.building.length; v++) {
@@ -270,15 +304,32 @@ export function packBuildingChunk(chunk: BuildingChunk, place: ChunkPlace): Pack
     const footprint = Number.isFinite(b.minX) ? (b.maxX - b.minX) * (b.maxZ - b.minZ) : 0;
     return { refX, refZ, baseY: b.minY, seedKind: (h & 0xfff) | (buildingKind(chunk.flags[i], h, footprint) << 13), cell: col + CELLS * row };
   });
-  const nearWalls = faceShapes(chunk.near, chunk.count);
-  const farWalls = faceShapes(chunk.far, chunk.count);
+  const sizes = { near: lodSizes(chunk.near, buildings), far: lodSizes(chunk.far, buildings) };
+  const all = Array.from({ length: CELLS * CELLS }, (_, c) => [{ cell: c, level: 'near' as const }, { cell: c, level: 'far' as const }]).flat();
+  const levels = want?.levels ?? all;
+  const maxBytes = want ? want.maxBytes : Infinity;
+  // Face shapes only for the levels packed (they look at every triangle of the chunk's level).
+  const shapes: { near?: FaceShapes; far?: FaceShapes } = {};
+  const packed = new Map<string, PackedLod>();
+  let bytes = 0;
+  for (const { cell, level } of levels) {
+    const size = sizes[level][cell];
+    if (!size || packed.has(`${level}${cell}`)) continue;
+    const b = packedLodBytes(size.vertices, size.triangles);
+    if (packed.size > 0 && bytes + b > maxBytes) break;
+    const lod = level === 'near' ? chunk.near : chunk.far;
+    const p = packLod(lod, buildings, cell, (shapes[level] ??= faceShapes(lod, chunk.count)));
+    if (!p) continue;
+    packed.set(`${level}${cell}`, p);
+    bytes += b;
+  }
   const cells: PackedCell[] = [];
   for (let c = 0; c < CELLS * CELLS; c++) {
-    const near = packLod(chunk.near, buildings, c, nearWalls);
-    const far = packLod(chunk.far, buildings, c, farWalls);
-    if (!near && !far) continue;
-    const box = near && far ? union(near.box, far.box) : (near ?? far)!.box;
-    cells.push({ cell: c, near, far, box });
+    const nearSize = sizes.near[c];
+    const farSize = sizes.far[c];
+    if (!nearSize && !farSize) continue;
+    const box = nearSize && farSize ? union(nearSize.box, farSize.box) : (nearSize ?? farSize)!.box;
+    cells.push({ cell: c, near: packed.get(`near${c}`) ?? null, far: packed.get(`far${c}`) ?? null, nearSize, farSize, box });
   }
   return { key: chunk.key, cells };
 }
