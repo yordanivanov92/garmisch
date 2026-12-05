@@ -121,9 +121,16 @@ const weatherUrl = (dwd: string) => (nowMs: number): string => {
 };
 
 /**
- * What to fetch, how often (`everyMs` by day, `nightEveryMs` from 20:00 to 06:00 Berlin time; Infinity: never), when
- * the data counts as stale and as gone, whether the host needs a native request (no CORS header), and the credit.
- * `url` never throws: for a time that is not valid it gives the address without dates.
+ * The one table of the schedule: what to fetch, how often (`everyMs` by day, `nightEveryMs` from 20:00 to 06:00 Berlin
+ * time; Infinity: never), when the data counts as stale and as gone, whether the host needs a native request (no CORS
+ * header), and the credit. `url` never throws: for a time that is not valid it gives the address without dates.
+ *
+ * Every stale limit is longer than the night interval plus the time the data is already old when it arrives, so a
+ * source fetched on schedule never turns stale: the radar's analysis is about 4 minutes old when fetched (night: 15 +
+ * 4 < 25), the stations' newest observation up to an hour (60 + 60 < 180). The resort pages are read without the
+ * operator's permission and are edited by hand a few times a day: every 15 minutes by day and 30 at night, at most 8
+ * requests an hour to zugspitze.de. Requests an hour by day and at night: api.brightsky.dev 18 and 6, zugspitze.de 8
+ * and 4, opendata.dwd.de 2 and 1, view.eumetsat.int 4 and 0.
  */
 export const SOURCES: Readonly<Record<SourceId, { url: (nowMs: number) => string; everyMs: number; nightEveryMs: number;
   staleMs: number; goneMs: number; needsNative: boolean; credit: string }>> = Object.freeze({
@@ -133,7 +140,7 @@ export const SOURCES: Readonly<Record<SourceId, { url: (nowMs: number) => string
       const t = floorTo(nowMs, RADAR_STEP_MS);
       return `${RADAR_URL}&date=${iso(t - LIVE.radarBeforeMs)}&last_date=${iso(t + LIVE.radarAfterMs)}`;
     },
-    everyMs: 5 * MIN, nightEveryMs: 15 * MIN, staleMs: 20 * MIN, goneMs: 45 * MIN, needsNative: false, credit: WEATHER_CREDIT,
+    everyMs: 5 * MIN, nightEveryMs: 15 * MIN, staleMs: 25 * MIN, goneMs: 45 * MIN, needsNative: false, credit: WEATHER_CREDIT,
   },
   'weather-valley': { url: weatherUrl(VALLEY.dwd), everyMs: 20 * MIN, nightEveryMs: 60 * MIN, staleMs: 3 * HOUR, goneMs: 12 * HOUR,
     needsNative: false, credit: WEATHER_CREDIT },
@@ -143,9 +150,9 @@ export const SOURCES: Readonly<Record<SourceId, { url: (nowMs: number) => string
     needsNative: true, credit: CLOUD_BASE_CREDIT },
   satellite: { url: () => satelliteUrl(), everyMs: 15 * MIN, nightEveryMs: Infinity, staleMs: 45 * MIN, goneMs: 2 * HOUR,
     needsNative: false, credit: SATELLITE_CREDIT },
-  facilities: { url: () => FACILITIES_URL, everyMs: 5 * MIN, nightEveryMs: 60 * MIN, staleMs: 30 * MIN, goneMs: 6 * HOUR,
+  facilities: { url: () => FACILITIES_URL, everyMs: 15 * MIN, nightEveryMs: 30 * MIN, staleMs: 45 * MIN, goneMs: 6 * HOUR,
     needsNative: true, credit: STATUS_CREDIT },
-  parking: { url: () => PARKING_URL, everyMs: 5 * MIN, nightEveryMs: 60 * MIN, staleMs: 30 * MIN, goneMs: 6 * HOUR,
+  parking: { url: () => PARKING_URL, everyMs: 15 * MIN, nightEveryMs: 30 * MIN, staleMs: 45 * MIN, goneMs: 6 * HOUR,
     needsNative: true, credit: STATUS_CREDIT },
 });
 

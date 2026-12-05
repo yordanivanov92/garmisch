@@ -182,7 +182,8 @@ describe('live engine', () => {
     s = await must(s, 'parking', makeResortHtml(PARKING), DAY);
     s = await must(s, 'satellite', { ...SAT_DAY, timeMs: DAY - 10 * MIN }, DAY);
     expect(due(s, DAY + MIN, ALL)).toEqual([]);
-    expect(due(s, DAY + 5 * MIN, ALL)).toEqual(['radar', 'facilities', 'parking']);
+    expect(due(s, DAY + 5 * MIN, ALL)).toEqual(['radar']);
+    expect(due(s, DAY + 15 * MIN, ALL)).toEqual(['radar', 'facilities', 'parking', 'satellite']);
     expect(due(s, DAY + 20 * MIN, { ...ALL, statusEnabled: false })).toEqual(['radar', 'weather-valley', 'weather-summit', 'satellite']);
   });
 
@@ -244,12 +245,12 @@ describe('live engine', () => {
       for (const id of SOURCE_ORDER) if (id !== 'radar') expect(snap.ages[id]).toEqual(without.ages[id]);
     }
     const at = (m: number): LiveSnapshot => snaps[m - 1];
-    expect(at(20).ages.radar.state).toBe('fresh');
-    expect(at(20).radar).not.toBeNull();
-    expect(at(20).notices).toEqual([]);
-    expect(at(21).ages.radar.state).toBe('stale');
-    expect(at(21).radar).not.toBeNull();
-    expect(at(21).notices).toEqual(['Rain radar is 21 minutes old']);
+    expect(at(25).ages.radar.state).toBe('fresh');
+    expect(at(25).radar).not.toBeNull();
+    expect(at(25).notices).toEqual([]);
+    expect(at(26).ages.radar.state).toBe('stale');
+    expect(at(26).radar).not.toBeNull();
+    expect(at(26).notices).toEqual(['Rain radar is 26 minutes old']);
     expect(at(45).radar).not.toBeNull();
     expect(at(46).ages.radar.state).toBe('gone');
     expect(at(46).radar).toBeNull();
@@ -325,14 +326,14 @@ describe('live engine', () => {
     const t = DAY;
     let s = await must(emptyLive(), 'facilities', makeResortHtml(LIFTS), t);
     const good = snapshot(s, t).status;
-    for (let m = 5; m <= 30; m += 5) {
+    for (let m = 5; m <= 45; m += 5) {
       s = reject(s, 'facilities', m % 10 ? 'timeout' : 'HTTP 502', t + m * MIN);
       expect(snapshot(s, t + m * MIN).status, `minute ${m}`).toEqual(good);
       expect(snapshot(s, t + m * MIN).notices).toEqual([]);
     }
-    expect(s.sources.facilities.failures).toBe(6);
+    expect(s.sources.facilities.failures).toBe(9);
     // older than its stale limit: every state unknown, never the last known "open"
-    const old = snapshot(s, t + 31 * MIN);
+    const old = snapshot(s, t + 46 * MIN);
     expect(old.status?.map((it) => it.name)).toEqual(good?.map((it) => it.name));
     expect(old.status?.every((it) => it.state === 'unknown')).toBe(true);
     expect(old.notices).toEqual(['Lift status as of 10:01']);
@@ -372,7 +373,8 @@ describe('live engine', () => {
     expect(snapshot(f, back).ages.facilities.state).toBe('fresh');
     expect(snapshot(f, back).status?.filter((it) => it.state === 'open').length).toBe(4);
     expect(due(f, back + MIN, some)).not.toContain('facilities');
-    expect(due(f, back + 5 * MIN, some)).toContain('facilities');
+    expect(due(f, back + 15 * MIN - 1, some)).not.toContain('facilities');
+    expect(due(f, back + 15 * MIN, some)).toContain('facilities');
   });
 
   /** Every source accepted at `t` (the satellite too). */
@@ -613,14 +615,55 @@ describe('live engine', () => {
     expect(isNight(Date.UTC(2026, 6, 2, 4, 0))).toBe(false);
     for (const [okAt, label] of [[Date.UTC(2026, 11, 5, 19, 10), 'winter'], [Date.UTC(2026, 6, 1, 18, 10), 'summer']] as const) {
       const s = await must(emptyLive(), 'facilities', makeResortHtml(LIFTS), okAt);
-      expect(due(s, okAt + 5 * MIN, ALL), label).not.toContain('facilities');
-      expect(due(s, okAt + 60 * MIN, ALL), label).toContain('facilities');
+      expect(due(s, okAt + 30 * MIN - 1, ALL), label).not.toContain('facilities');
+      expect(due(s, okAt + 30 * MIN, ALL), label).toContain('facilities');
       expect(due(s, okAt, ALL), label).not.toContain('satellite');
     }
-    // by day every 5 minutes
+    // by day every 15 minutes
     const s = await must(emptyLive(), 'facilities', makeResortHtml(LIFTS), Date.UTC(2026, 11, 5, 17, 0));
-    expect(due(s, Date.UTC(2026, 11, 5, 17, 5), ALL)).toContain('facilities');
+    expect(due(s, Date.UTC(2026, 11, 5, 17, 14, 59), ALL)).not.toContain('facilities');
+    expect(due(s, Date.UTC(2026, 11, 5, 17, 15), ALL)).toContain('facilities');
   });
+
+  test('the schedule: with every fetch succeeding, nothing is ever stale, by day or by night; requests per host', async () => {
+    const start = Date.UTC(2026, 11, 4, 23, 0);                   // Saturday 5 December, 00:00 in Germany
+    const hours = (t: number): number[] => Array.from({ length: 40 }, (_, i) => floorHour(t) + (i - 20) * HOUR);
+    const body = (id: SourceId, t: number): unknown => {
+      switch (id) {
+        case 'radar': return radarBody(dryFrames(3), Math.floor((t - 4 * MIN) / STEP) * STEP);
+        case 'weather-valley': case 'weather-summit': return weatherBody(hours(t).map((h) => row(h, { cloud_cover: 50 })), floorHour(t) + HOUR);
+        case 'cloud-base': return CLOUD_BASE;
+        case 'satellite': return { ...SAT_DAY, timeMs: t - 10 * MIN };
+        case 'facilities': return makeResortHtml(LIFTS);
+        case 'parking': return makeResortHtml(PARKING);
+      }
+    };
+    const perHour = new Map<string, Record<string, number>>();
+    let s = emptyLive();
+    for (let t = start; t < start + 24 * HOUR; t += 10_000) {
+      if (t % MIN === 0 && t >= start + 5 * MIN) {
+        const snap = snapshot(s, t);
+        const at = new Date(t + HOUR).toISOString().slice(11, 16);
+        for (const id of ['radar', 'weather-valley', 'weather-summit', 'cloud-base', 'facilities', 'parking'] as const) {
+          expect(snap.ages[id].state, `${id} at ${at}`).toBe('fresh');
+        }
+        expect([...snap.status ?? [], ...snap.parking ?? []].filter((it) => it.state === 'unknown'), at).toEqual([]);
+        expect(snap.notices, at).toEqual([]);
+      }
+      for (const id of due(s, t, ALL)) {
+        const host = new URL(SOURCES[id].url(t)).host;
+        const hour = `${new Date(t + HOUR).getUTCHours()}`;
+        const n = perHour.get(hour) ?? {};
+        n[host] = (n[host] ?? 0) + 1;
+        perHour.set(hour, n);
+        s = started(s, id, t);
+        s = applyAnswer(s, await parseAnswer(id, body(id, t + 2000), t + 2000), t + 2000);
+      }
+    }
+    // requests an hour to each host, in the hour from 11:00 and from 02:00 Germany time (the satellite only by day)
+    expect(perHour.get('11')).toEqual({ 'api.brightsky.dev': 12 + 2 * 3, 'zugspitze.de': 2 * 4, 'opendata.dwd.de': 2, 'view.eumetsat.int': 4 });
+    expect(perHour.get('2')).toEqual({ 'api.brightsky.dev': 4 + 2, 'zugspitze.de': 2 * 2, 'opendata.dwd.de': 1 });
+  }, 60_000);
 
   test('notices: at most three, most important first, none for switched-off parts', async () => {
     const t = DAY;
@@ -628,11 +671,11 @@ describe('live engine', () => {
     s = await withWeather(s, t, { ...WEATHER, valley: WEATHER.valley, summit: WEATHER.summit });
     s = await must(s, 'facilities', makeResortHtml(LIFTS), t);
     s = await must(s, 'parking', makeResortHtml(PARKING), t);
-    // 40 minutes later: radar, lifts and parking stale; the weather's observations (to 01:00 UTC) 8 hours old
+    // 40 minutes later: the radar stale; the weather's observations (to 01:00 UTC) 8 hours old; lifts and parking fresh
     const later = snapshot(s, t + 40 * MIN);
-    expect(later.notices).toEqual(['Rain radar is 40 minutes old', 'Weather report is 8 hours old', 'Lift status as of 10:01']);
-    expect(snapshot(s, t + 40 * MIN, { statusEnabled: false, satelliteEnabled: true }).notices)
-      .toEqual(['Rain radar is 40 minutes old', 'Weather report is 8 hours old']);
+    expect(later.notices).toEqual(['Rain radar is 40 minutes old', 'Weather report is 8 hours old']);
+    expect(snapshot(s, t + 44 * MIN, { statusEnabled: false, satelliteEnabled: true }).notices)
+      .toEqual(['Rain radar is 44 minutes old', 'Weather report is 8 hours old']);
     // a part that is unavailable comes before old ones
     const gone = snapshot(s, t + 50 * MIN);
     expect(gone.notices).toEqual(['Rain radar unavailable', 'Weather report is 8 hours old', 'Lift status as of 10:01']);
@@ -1056,7 +1099,7 @@ describe('live engine', () => {
     expect(busyInputs(snapshot(l, late), { area: 'garmisch-classic', freshSnowCm: 0 }).parkingTotal).toBe(0);
 
     // stale status: unknown, never the old counts; no radar or weather: unknown weather
-    const old = busyInputs(snapshot(s, day + 31 * MIN), { area: 'garmisch-classic', freshSnowCm: NaN });
+    const old = busyInputs(snapshot(s, day + 46 * MIN), { area: 'garmisch-classic', freshSnowCm: NaN });
     expect(old.liftsTotal).toBe(0);
     expect(old.parkingTotal).toBe(0);
     expect(old.pistesTotal).toBeUndefined();
