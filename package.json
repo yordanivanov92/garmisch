@@ -10,6 +10,7 @@
     "test": "vitest run",
     "e2e": "playwright test --trace off",
     "bake:terrain": "tsx tools/bake/terrain.ts",
+    "test:data": "vitest run -c vitest.data.config.ts",
     "android:build": "node tools/android/check-node.mjs && npm run build && npx cap sync android && cd android && ./gradlew assembleDebug"
   },
   "dependencies": {
@@ -20,9 +21,13 @@
   "devDependencies": {
     "@capacitor/cli": "^9.1.0",
     "@playwright/test": "1.63.0",
+    "@types/earcut": "^3.0.0",
     "@types/node": "^26.6.11",
     "@types/pngjs": "^6.0.5",
     "@types/three": "^0.187.0",
+    "earcut": "^3.2.4",
+    "fast-xml-parser": "^5.12.1",
+    "geotiff": "^3.0.5",
     "pngjs": "^7.0.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",

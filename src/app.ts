@@ -6,6 +6,7 @@ import {
 } from 'three';
 import { isMoving } from './camera/flyTo';
 import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, type CameraState } from './camera/mapCamera';
+import { DataError } from './data/load';
 import { ForestView, treesWithin } from './forest/forestView';
 import { buildDensityMap } from './forest/placement';
 import { Heightfield } from './geo/heightfield';
@@ -17,8 +18,7 @@ import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
 import { KEEP_IDLE_MS, MAX_IDLE_MS } from './terrain/geometryCache';
 import { BASE_DEPTH, TerrainView } from './terrain/terrainView';
 
-/** The map data is missing, unreadable or does not match its description. */
-export class DataError extends Error {}
+export { DataError };
 /** The browser cannot create a WebGL 2 context. */
 export class NoWebGL2Error extends Error {}
 
