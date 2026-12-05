@@ -5,7 +5,7 @@
 import { wetBulbAt } from '../snow/point';
 import { rhFromDewPoint } from '../snow/weather';
 import { berlinParts, estimate, type BusyEstimate, type BusyInputs } from './busyness';
-import { LIVE, type LiveSnapshot } from './engine';
+import { LIVE, isValidTime, type LiveSnapshot } from './engine';
 import { lonLatToWorld } from './geo';
 import { precipKind } from './radar';
 import { normaliseName, type Area, type StatusItem } from './resort';
@@ -61,14 +61,14 @@ const isOpen = (s: StatusItem['state']): boolean => s === 'open' || s === 'limit
 
 /**
  * The estimate's inputs for one area at the snapshot's time. Unknown things are passed as unknown (NaN, or total 0),
- * never guessed: lift and piste counts only from a fresh page and only over items whose state is known; car parks
+ * never guessed (all of them at a time that is not valid): lift and piste counts only from a fresh page and only over items whose state is known; car parks
  * only while the area is running (some lift open now, within its hours), because the page reports car parks "belegt"
  * at night as well, where it means "not available" rather than "full"; each car park once (AreaContext.carParkAreas).
  */
 export function busyInputs(snap: LiveSnapshot, ctx: AreaContext): BusyInputs & { pistesOpen?: number; pistesTotal?: number } {
   const { area } = ctx;
   const t = snap.nowMs;
-  const minutes = Number.isFinite(t) ? berlinParts(t).minutes : NaN;
+  const minutes = isValidTime(t) ? berlinParts(t).minutes : NaN;
   const known = (group: StatusItem['group']): StatusItem[] =>
     (snap.status ?? []).filter((it) => it.area === area && it.group === group && it.state !== 'unknown');
   const lifts = known('lifts');

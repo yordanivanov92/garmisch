@@ -27,13 +27,14 @@ const finiteOrNull = (x: number): number | null => (Number.isFinite(x) ? x : nul
 /**
  * The state as JSON text (under 200 KB with every source held): radar frames as base64, rows, items and the hint as
  * they are held. Not kept: the radar series being faded out (a restored state starts with its fade complete), the raw
- * pages (never held), the sky's inputs (rebuilt).
+ * pages (never held), the sky's inputs (rebuilt), requests in flight (a restored state has none).
  */
 export function saveLive(state: LiveState): string {
   const r = state.radar;
   const station = (s: StationRows | null): unknown => s && { ...s, forecastFromMs: finiteOrNull(s.forecastFromMs) };
   return JSON.stringify({
-    version: LIVE_VERSION, revision: state.revision, sources: state.sources,
+    version: LIVE_VERSION, revision: state.revision,
+    sources: Object.fromEntries(SOURCE_ORDER.map((id) => [id, { ...state.sources[id], inFlightSinceMs: null }])),
     radar: r && {
       timesMs: Array.from(r.timesMs), analysisMs: r.analysisMs, maxRate: r.maxRate, motion: Array.from(r.motion),
       frames: r.frames.map(framesToBase64),
@@ -116,10 +117,12 @@ export function restoreLive(text: string): LiveState {
       const s = (o.sources as Record<string, unknown>)[id];
       need(isObj(s));
       const q = s as Record<string, unknown>;
-      need(isNum(q.failures) && q.failures >= 0 && typeof q.lastError === 'string' && typeof q.summary === 'string');
+      need(isNum(q.failures) && q.failures >= 0 && typeof q.lastError === 'string' && typeof q.summary === 'string'
+        && typeof q.refused === 'boolean');
       sources[id] = {
         lastOkMs: numOrNull(q.lastOkMs), lastTryMs: numOrNull(q.lastTryMs), failures: q.failures as number,
-        lastError: q.lastError as string, summary: q.summary as string, dataMs: numOrNull(q.dataMs),
+        lastError: q.lastError as string, summary: q.summary as string, dataMs: numOrNull(q.dataMs), refused: q.refused as boolean,
+        inFlightSinceMs: null,
       };
     }
     let satellite: SatHint | null = null;

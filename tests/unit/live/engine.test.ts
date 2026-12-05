@@ -4,7 +4,8 @@ import { deflateSync } from 'node:zlib';
 import { describe, expect, test } from 'vitest';
 import { busyInputs, busyness, holdLevel, type LevelHold } from '../../../src/live/busy';
 import {
-  LIVE, SOURCES, SOURCE_ORDER, accept, due, emptyLive, isNight, reject, snapshot, type LiveSnapshot, type LiveState, type SourceId,
+  LIVE, SOURCES, SOURCE_ORDER, accept, due, emptyLive, isNight, reject, snapshot, started, type LiveSnapshot, type LiveState,
+  type SourceId,
 } from '../../../src/live/engine';
 import { restoreLive, saveLive } from '../../../src/live/persist';
 import { createSampler, driftAtHeight } from '../../../src/live/sampler';
@@ -275,18 +276,54 @@ describe('live engine', () => {
     }
   });
 
-  test('a refused page keeps the last good status', async () => {
+  test('a refused page makes its items unknown at once, until a page is accepted', async () => {
     const t = DAY;
+    const gc = { area: 'garmisch-classic' as const, freshSnowCm: 0 };
     let s = await must(emptyLive(), 'facilities', makeResortHtml(LIFTS), t);
-    const good = snapshot(s, t).status;
-    expect(good?.filter((it) => it.state === 'open').length).toBe(4);
-    // the layout changed: the counter disagrees with the rows
+    s = await must(s, 'parking', makeResortHtml(PARKING), t);
+    const good = snapshot(s, t);
+    expect(good.status?.filter((it) => it.state === 'open').length).toBe(4);
+    expect(busyInputs(good, gc).liftsTotal).toBe(3);
+    // the layout changed: the counter disagrees with the rows. What the page says now is not known.
     const changed = makeResortHtml([{ ...LIFTS[0], counter: '3 von 3 geöffnet' }, LIFTS[1], LIFTS[2]]);
     s = await accept(s, 'facilities', changed, t + 5 * MIN);
     expect(s.sources.facilities.failures).toBe(1);
     expect(s.sources.facilities.lastError).toMatch(/counter/);
+    const refused = snapshot(s, t + 5 * MIN);
+    expect(refused.status?.map((it) => it.name)).toEqual(good.status?.map((it) => it.name));
+    expect(refused.status?.every((it) => it.state === 'unknown')).toBe(true);
+    expect(refused.notices).toEqual(['Lift status unavailable']);
+    expect(refused.parking).toEqual(good.parking);                 // the other page is not touched
+    expect(busyInputs(refused, gc).liftsTotal).toBe(0);
+    // a network failure after the refusal changes nothing, and neither does a save and restore
+    s = reject(s, 'facilities', 'HTTP 503', t + 10 * MIN);
+    expect(snapshot(s, t + 10 * MIN).status?.every((it) => it.state === 'unknown')).toBe(true);
+    expect(snapshot(restoreLive(saveLive(s)), t + 10 * MIN)).toEqual(snapshot(s, t + 10 * MIN));
+    // a page accepted again is shown at once
+    s = await must(s, 'facilities', makeResortHtml(LIFTS), t + 15 * MIN);
+    expect(snapshot(s, t + 15 * MIN).status).toEqual(good.status);
+    expect(snapshot(s, t + 15 * MIN).notices).toEqual([]);
+    // the parking page alike
+    const p = await accept(s, 'parking', makeResortHtml([{ ...PARKING[0], counter: '5 von 2 frei' }, PARKING[1]]), t + 20 * MIN);
+    expect(p.sources.parking.failures).toBe(1);
+    expect(snapshot(p, t + 20 * MIN).parking?.every((it) => it.state === 'unknown')).toBe(true);
+    expect(snapshot(p, t + 20 * MIN).notices).toEqual(['Parking status unavailable']);
+    // older than its gone limit: nothing; a page that was never understood shows nothing
+    expect(snapshot(p, t + 20 * MIN + 6 * HOUR + 1).parking).toBeNull();
+    const never = await accept(emptyLive(), 'facilities', changed, t);
+    expect(snapshot(never, t).status).toBeNull();
+    expect(snapshot(never, t).notices).toEqual(['Lift status unavailable']);
+  });
+
+  test('a network failure keeps the last accepted status until it is stale', async () => {
+    const t = DAY;
+    let s = await must(emptyLive(), 'facilities', makeResortHtml(LIFTS), t);
+    const good = snapshot(s, t).status;
+    for (let m = 5; m <= 30; m += 5) s = reject(s, 'facilities', m % 10 ? 'timeout' : 'HTTP 502', t + m * MIN);
+    expect(s.sources.facilities.failures).toBe(6);
     expect(snapshot(s, t + 5 * MIN).status).toEqual(good);
     expect(snapshot(s, t + 30 * MIN).status).toEqual(good);
+    expect(snapshot(s, t + 30 * MIN).notices).toEqual([]);
     // older than its stale limit: every state unknown, never the last known "open"
     const old = snapshot(s, t + 31 * MIN);
     expect(old.status?.map((it) => it.name)).toEqual(good?.map((it) => it.name));
@@ -294,10 +331,80 @@ describe('live engine', () => {
     expect(old.notices).toEqual(['Lift status as of 10:01']);
     expect(snapshot(s, t + 6 * HOUR + 1).status).toBeNull();
     expect(snapshot(s, t + 6 * HOUR + 1).notices).toEqual(['Lift status unavailable']);
-    // a page that was never understood shows nothing
-    const never = await accept(emptyLive(), 'facilities', changed, t);
-    expect(snapshot(never, t).status).toBeNull();
-    expect(snapshot(never, t).notices).toEqual(['Lift status unavailable']);
+  });
+
+  test('a clock set back: everything due at once, the data held counts as stale', async () => {
+    const t = DAY;
+    const some = { foreground: true, statusEnabled: true, satelliteEnabled: false };
+    let s = await must(emptyLive(), 'radar', radarBody(dryFrames(), t), t);
+    s = await withFreshWeather(s, t);
+    s = await must(s, 'cloud-base', CLOUD_BASE, t);
+    s = await must(s, 'facilities', makeResortHtml(LIFTS), t);
+    s = await must(s, 'parking', makeResortHtml(PARKING), t);
+    expect(due(s, t + MIN, some)).toEqual([]);
+    const back = t - 2 * HOUR;
+    expect(due(s, back, some)).toEqual(['radar', 'weather-valley', 'weather-summit', 'facilities', 'parking', 'cloud-base']);
+    const snap = snapshot(s, back);
+    for (const id of ['radar', 'weather-valley', 'weather-summit', 'facilities', 'parking', 'cloud-base'] as const) {
+      expect(snap.ages[id].state, id).toBe('stale');
+    }
+    expect(snap.status?.every((it) => it.state === 'unknown')).toBe(true);
+    expect(snap.parking?.every((it) => it.state === 'unknown')).toBe(true);
+    expect(snap.notices.length).toBeGreaterThan(0);
+    expect(numbersOf(snap).some(Number.isNaN)).toBe(false);
+    // a back-off is no reason to wait either
+    let f = reject(s, 'radar', 'HTTP 500', t + 2 * MIN);
+    expect(due(f, t + 2 * MIN + 30_000, some)).not.toContain('radar');
+    expect(due(f, back, some)).toContain('radar');
+    // fetched again at the new time: fresh and on its normal schedule from there
+    f = await must(f, 'facilities', makeResortHtml(LIFTS), back);
+    expect(snapshot(f, back).ages.facilities.state).toBe('fresh');
+    expect(snapshot(f, back).status?.filter((it) => it.state === 'open').length).toBe(4);
+    expect(due(f, back + MIN, some)).not.toContain('facilities');
+    expect(due(f, back + 5 * MIN, some)).toContain('facilities');
+  });
+
+  test('a request in flight is not issued again until it settles or times out', async () => {
+    const t = DAY;
+    let s = started(emptyLive(), 'radar', t);
+    expect(due(s, t, ALL)).not.toContain('radar');
+    expect(due(s, t + LIVE.requestTimeoutMs - 1, ALL)).not.toContain('radar');
+    expect(due(s, t + LIVE.requestTimeoutMs, ALL)).toContain('radar');
+    expect(due(s, t - HOUR, ALL)).toContain('radar');                 // the clock went back: not in flight any more
+    s = reject(started(s, 'facilities', t), 'facilities', 'timeout', t + 30_000);
+    expect(s.sources.facilities.inFlightSinceMs).toBeNull();
+    s = await must(s, 'radar', radarBody(dryFrames(), t), t + 20_000);
+    expect(s.sources.radar.inFlightSinceMs).toBeNull();
+    expect(restoreLive(saveLive(started(s, 'parking', t))).sources.parking.inFlightSinceMs).toBeNull();
+  });
+
+  test('absurd times: nothing throws, nothing is due, inputs unknown', async () => {
+    let s = await withFreshWeather(emptyLive(), DAY);
+    s = await must(s, 'facilities', makeResortHtml(LIFTS), DAY);
+    s = await must(s, 'parking', makeResortHtml(PARKING), DAY);
+    for (const bad of [NaN, Infinity, -Infinity, 1e300, -1e300, 8.64e15 + 1]) {
+      expect(due(s, bad, ALL), String(bad)).toEqual([]);
+      expect(isNight(bad)).toBe(false);
+      for (const id of SOURCE_ORDER) expect(SOURCES[id].url(bad), `${id} ${bad}`).toMatch(/^https:\/\//);
+      const snap = snapshot(s, bad);
+      expect(snap.status).toBeNull();
+      const inputs = busyInputs(snap, { area: 'garmisch-classic', freshSnowCm: 0 });
+      expect(inputs.liftsTotal).toBe(0);
+      expect(inputs.cloud).toBeNaN();
+      expect(inputs.sunnyHoursAhead).toBeNaN();
+      expect(busyness(snap, { area: 'garmisch-classic', freshSnowCm: 0 }).level).toBe(0);
+      expect(await accept(s, 'facilities', makeResortHtml(LIFTS), bad)).toBe(s);
+      expect(reject(s, 'facilities', 'HTTP 500', bad)).toBe(s);
+    }
+  });
+
+  test('a satellite picture without a time counts as stale, not fresh', async () => {
+    const t = SAT_DAY.timeMs + 5 * MIN;
+    const { timeMs: _drop, ...untimed } = SAT_DAY;
+    const s = await accept(emptyLive(), 'satellite', untimed, t);
+    expect(s.sources.satellite.failures).toBe(0);
+    expect(snapshot(s, t).ages.satellite.state).toBe('stale');
+    expect(snapshot(s, t).satellite).toBeNull();
   });
 
   test('night schedule uses Berlin time', async () => {
@@ -408,7 +515,8 @@ describe('live engine', () => {
 
     const empty = saveLive(emptyLive());
     expect(restoreLive(empty)).toEqual(emptyLive());
-    for (const bad of ['', 'null', '{', '[]', '{"version":1}', empty.replace('"version":1', '"version":2'),
+    for (const bad of ['', 'null', '{', '[]', '{"version":1}', empty.replace('"version":2', '"version":1'),
+      empty.replace('"version":2', '"version":3'), text.replace(/"refused":false/g, '"refused":"no"'),
       text.replace('"failures":0', '"failures":"none"'), text.replace(/"frames":\["[A-Za-z0-9+/]{8}/, '"frames":["!!!!!!!!'),
       text.slice(0, text.length / 2)]) {
       expect(restoreLive(bad), bad.slice(0, 40)).toEqual(emptyLive());

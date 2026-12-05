@@ -5,13 +5,15 @@
  * the renderer can draw without jumps.
  *
  * Pure and deterministic: no clock, no network, no randomness. Every function takes `nowMs`; the same inputs give the
- * same outputs. A LiveState is treated as immutable: `accept` and `reject` return a new one.
+ * same outputs. A LiveState is treated as immutable: `started`, `accept` and `reject` return a new one. A time that is
+ * not valid (NaN, infinite, beyond a Date's range) makes nothing due, records nothing and shows nothing; nothing
+ * throws.
  *
  * The module family: engine.ts (sources, state, schedule, accept/reject, snapshot), sampler.ts (the per-frame
  * questions), busy.ts (the busyness estimate's inputs and the shown level), persist.ts (save and restore).
  *
  * Calls and their cost:
- *   - `due`, `accept`, `reject`, `snapshot`, `busyness`: when something arrives, or about once a second. They
+ *   - `due`, `started`, `accept`, `reject`, `snapshot`, `busyness`: when something arrives, or about once a second. They
  *     allocate. Call `snapshot` at least once a second while the map is shown: the radar's cross-fade after a new
  *     series (LIVE.radarFadeMs) advances with the snapshot's `nowMs`.
  *   - A `LiveSampler` (createSampler) for every frame: `precipAt`, `precipFrame`, `cloudsAt`, `driftAtHeight`. They do
@@ -66,7 +68,20 @@ export const LIVE = Object.freeze({
   maxNotices: 3,
   /** A busyness level is shown only after it has lasted this long (ms of `nowMs`); see holdLevel. */
   levelHoldMs: 10 * MIN,
+  /** A request marked `started` and not settled after this long counts as lost: the source may be due again. Longer
+   *  than any timeout the caller sets for one request. */
+  requestTimeoutMs: 60_000,
+  /** Data whose time is further ahead of `nowMs` than this means that the clock moved back (a server's time may run a
+   *  little ahead of the device's): the data then counts as stale. Times the engine took from `nowMs` itself (last
+   *  try, last success) count as moved back when they are ahead at all. */
+  clockAheadMs: 5 * MIN,
 });
+
+/** Largest time a Date can hold (ms). */
+const MAX_TIME_MS = 8.64e15;
+/** A time the engine can work with: finite and within the range of a Date. Anything else gives "not due", unknown
+ *  inputs and parts that are not shown, never an exception. */
+export const isValidTime = (tMs: number): boolean => Number.isFinite(tMs) && Math.abs(tMs) <= MAX_TIME_MS;
 
 
 // ---------------------------------------------------------------------------------------------------- sources
@@ -80,6 +95,7 @@ export const SOURCE_ORDER: readonly SourceId[] = Object.freeze(
 const iso = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 const floorTo = (ms: number, step: number): number => Math.floor(ms / step) * step;
 const weatherUrl = (dwd: string) => (nowMs: number): string => {
+  if (!isValidTime(nowMs)) return brightSkyUrl(dwd, new Date(0), new Date(0)).split('&date=')[0];
   const hour = floorTo(nowMs, HOUR);
   return brightSkyUrl(dwd, new Date(hour - LIVE.weatherBeforeH * HOUR), new Date(hour + LIVE.weatherAfterH * HOUR));
 };
@@ -87,11 +103,13 @@ const weatherUrl = (dwd: string) => (nowMs: number): string => {
 /**
  * What to fetch, how often (`everyMs` by day, `nightEveryMs` from 20:00 to 06:00 Berlin time; Infinity: never), when
  * the data counts as stale and as gone, whether the host needs a native request (no CORS header), and the credit.
+ * `url` never throws: for a time that is not valid it gives the address without dates.
  */
 export const SOURCES: Readonly<Record<SourceId, { url: (nowMs: number) => string; everyMs: number; nightEveryMs: number;
   staleMs: number; goneMs: number; needsNative: boolean; credit: string }>> = Object.freeze({
   radar: {
     url: (nowMs: number) => {
+      if (!isValidTime(nowMs)) return RADAR_URL;
       const t = floorTo(nowMs, RADAR_STEP_MS);
       return `${RADAR_URL}&date=${iso(t - LIVE.radarBeforeMs)}&last_date=${iso(t + LIVE.radarAfterMs)}`;
     },
@@ -114,7 +132,7 @@ export const SOURCES: Readonly<Record<SourceId, { url: (nowMs: number) => string
 // ---------------------------------------------------------------------------------------------------- state
 
 /** Version of LiveState and of saveLive's text; restoreLive refuses any other. */
-export const LIVE_VERSION = 1;
+export const LIVE_VERSION = 2;
 
 export interface SourceStatus {
   /** Last answer that was accepted, last answer or error of any kind (null: none yet). */
@@ -125,6 +143,11 @@ export interface SourceStatus {
   lastError: string; summary: string;
   /** Time of the data held (radar analysis, newest station observation, picture, page fetched), or null. */
   dataMs: number | null;
+  /** The last answer was refused by the parser (a page whose layout changed): what the source says now is not known,
+   *  so a resort page's items are shown as unknown until an answer is accepted. A network failure leaves this as it is. */
+  refused: boolean;
+  /** When the request now in flight was started (`started`), or null. Not saved. */
+  inFlightSinceMs: number | null;
 }
 
 /** One station's rows as held: the time of the first forecast row (Infinity: none), the newest observation. */
@@ -151,7 +174,9 @@ export interface LiveState {
   skyInputs: SkyInputs | null;
 }
 
-const newStatus = (): SourceStatus => ({ lastOkMs: null, lastTryMs: null, failures: 0, lastError: '', summary: '', dataMs: null });
+const newStatus = (): SourceStatus => ({
+  lastOkMs: null, lastTryMs: null, failures: 0, lastError: '', summary: '', dataMs: null, refused: false, inFlightSinceMs: null,
+});
 
 export function emptyLive(): LiveState {
   const sources = {} as Record<SourceId, SourceStatus>;
@@ -165,8 +190,9 @@ export function emptyLive(): LiveState {
 
 // ---------------------------------------------------------------------------------------------------- schedule
 
-/** True from 20:00 to 06:00 in Germany (Europe/Berlin, summer time included). */
+/** True from 20:00 to 06:00 in Germany (Europe/Berlin, summer time included); false for a time that is not valid. */
 export function isNight(nowMs: number): boolean {
+  if (!isValidTime(nowMs)) return false;
   const m = berlinParts(nowMs).minutes;
   return m >= LIVE.nightFromMin || m < LIVE.nightToMin;
 }
@@ -179,11 +205,13 @@ const radarSlot = (tMs: number): number => Math.floor((tMs - LIVE.radarOffsetMs)
  * The sources to fetch now, in SOURCE_ORDER. A source is due when it has never been tried, or when its interval
  * (night or day) has passed since its last success (for the radar: when a new slot 4 minutes past a 5-minute mark
  * has begun), and in either case its back-off after failures has passed since its last try. Nothing is due in the
- * background, the resort pages only with `statusEnabled`, the satellite only with `satelliteEnabled` and never at
- * night. The caller keeps at most one request per source in flight.
+ * background or at a time that is not valid, the resort pages only with `statusEnabled`, the satellite only with
+ * `satelliteEnabled` and never at night. A source whose request is in flight (`started`) is not due until that
+ * request settles or LIVE.requestTimeoutMs has passed. A last try or success later than `nowMs` means that the
+ * clock moved back: the source is due at once.
  */
 export function due(state: LiveState, nowMs: number, opts: { foreground: boolean; statusEnabled: boolean; satelliteEnabled: boolean }): SourceId[] {
-  if (!opts.foreground || !Number.isFinite(nowMs)) return [];
+  if (!opts.foreground || !isValidTime(nowMs)) return [];
   const night = isNight(nowMs);
   const out: SourceId[] = [];
   for (const id of SOURCE_ORDER) {
@@ -193,7 +221,9 @@ export function due(state: LiveState, nowMs: number, opts: { foreground: boolean
     const st = state.sources[id];
     const every = night ? src.nightEveryMs : src.everyMs;
     if (!Number.isFinite(every)) continue;
-    if (st.lastTryMs === null) { out.push(id); continue; }
+    const flying = st.inFlightSinceMs;
+    if (flying !== null && flying <= nowMs && nowMs - flying < LIVE.requestTimeoutMs) continue;
+    if (st.lastTryMs === null || st.lastTryMs > nowMs || (st.lastOkMs !== null && st.lastOkMs > nowMs)) { out.push(id); continue; }
     if (st.failures > 0 && nowMs - st.lastTryMs < backoff(st.failures)) continue;
     if (st.lastOkMs === null) { out.push(id); continue; }
     const intervalPassed = id === 'radar'
@@ -206,10 +236,28 @@ export function due(state: LiveState, nowMs: number, opts: { foreground: boolean
 
 // ---------------------------------------------------------------------------------------------------- accept / reject
 
-/** Records a failed try (network error, HTTP error, an answer the parser refused). The data held is kept. */
+/**
+ * Records that a request for the source was sent at `nowMs`, so that `due` does not name it again while it is in
+ * flight. `accept` and `reject` end it. Optional: without it the caller keeps at most one request per source.
+ */
+export function started(state: LiveState, id: SourceId, nowMs: number): LiveState {
+  if (!isValidTime(nowMs)) return state;
+  return { ...state, revision: state.revision + 1, sources: { ...state.sources, [id]: { ...state.sources[id], inFlightSinceMs: nowMs } } };
+}
+
+/**
+ * Records a failed try: no answer, an HTTP error. The data held is kept (a resort page's items until they are stale).
+ * At a time that is not valid nothing is recorded: the state is returned as it is.
+ */
 export function reject(state: LiveState, id: SourceId, error: string, nowMs: number): LiveState {
+  return isValidTime(nowMs) ? failed(state, id, error, nowMs, state.sources[id].refused) : state;
+}
+
+function failed(state: LiveState, id: SourceId, error: string, nowMs: number, refused: boolean): LiveState {
   const st = state.sources[id];
-  const status: SourceStatus = { ...st, lastTryMs: nowMs, failures: st.failures + 1, lastError: String(error).slice(0, 200) };
+  const status: SourceStatus = {
+    ...st, lastTryMs: nowMs, failures: st.failures + 1, lastError: String(error).slice(0, 200), refused, inFlightSinceMs: null,
+  };
   return { ...state, revision: state.revision + 1, sources: { ...state.sources, [id]: status } };
 }
 
@@ -311,11 +359,16 @@ async function parse(id: SourceId, body: unknown, nowMs: number): Promise<Parsed
       if (typeof body !== 'object' || body === null) return { ok: false, reason: 'not a picture' };
       const b = body as { rgba?: unknown; cols?: unknown; rows?: unknown; timeMs?: unknown };
       const px = satellitePixels(b.rgba);
-      const timeMs = typeof b.timeMs === 'number' && Number.isFinite(b.timeMs) ? b.timeMs : nowMs;
+      const timed = typeof b.timeMs === 'number' && isValidTime(b.timeMs);
+      const timeMs = timed ? (b.timeMs as number) : nowMs;
       if (!px || typeof b.cols !== 'number' || typeof b.rows !== 'number') return { ok: false, reason: 'not a picture' };
       const hint = satelliteHint(px, b.cols, b.rows, timeMs, sunAt(timeMs - HOUR / 2).elevation);
       if (!hint) return { ok: false, reason: 'not a usable cloud mask (night, wrong size or not the mask colours)' };
-      return { ok: true, dataMs: timeMs, summary: `cloud mask of ${iso(timeMs)}`, apply: (st) => ({ ...st, satellite: hint }) };
+      // A picture of unknown time may be hours old: it is kept as stale, and a stale picture is not shown.
+      return {
+        ok: true, dataMs: timed ? timeMs : nowMs - SOURCES.satellite.staleMs - 1,
+        summary: timed ? `cloud mask of ${iso(timeMs)}` : 'cloud mask of unknown time', apply: (st) => ({ ...st, satellite: hint }),
+      };
     }
     case 'facilities': case 'parking': {
       if (typeof body !== 'string') return { ok: false, reason: 'the page is not text' };
@@ -338,19 +391,23 @@ function withSky(next: LiveState, before: LiveState, nowMs: number): LiveState {
 /**
  * Runs the source's parser on an answer: parsed JSON for the radar and the weather, text for the cloud base and the
  * resort pages, `{ rgba, cols, rows, timeMs? }` for the satellite (`rgba` as base64 or bytes, `timeMs` the picture's
- * time when the server named it, else the time of the fetch is assumed). A refusal is a failure (`reject`) and
- * keeps the previous data. Never throws.
+ * time when the server named it; without it the picture counts as stale). A refusal is a failure that keeps the
+ * previous data but marks the source `refused`: a resort page's items are then unknown until a page is accepted.
+ * At a time that is not valid nothing is recorded. Never throws.
  */
 export async function accept(state: LiveState, id: SourceId, body: unknown, nowMs: number): Promise<LiveState> {
+  if (!isValidTime(nowMs)) return state;
   let p: Parsed;
   try {
     p = await parse(id, body, nowMs);
   } catch (e) {
     p = { ok: false, reason: `unreadable answer (${String((e as Error)?.message ?? e).slice(0, 100)})` };
   }
-  if (!p.ok) return reject(state, id, p.reason, nowMs);
+  if (!p.ok) return failed(state, id, p.reason, nowMs, true);
   const next = p.apply(state);
-  const status: SourceStatus = { lastOkMs: nowMs, lastTryMs: nowMs, failures: 0, lastError: '', summary: p.summary, dataMs: p.dataMs };
+  const status: SourceStatus = {
+    lastOkMs: nowMs, lastTryMs: nowMs, failures: 0, lastError: '', summary: p.summary, dataMs: p.dataMs, refused: false, inFlightSinceMs: null,
+  };
   return { ...next, revision: state.revision + 1, sources: { ...next.sources, [id]: status } };
 }
 
@@ -361,9 +418,10 @@ export interface PartAge { ageMs: number; state: 'fresh' | 'stale' | 'gone' | 'n
 export interface LiveSnapshot {
   nowMs: number;
   radar: RadarSeries | null; sky: SkyState | null; satellite: SatHint | null;
-  /** Lifts, pistes and the rest; every state `unknown` once the page is stale. */
+  /** Lifts, pistes and the rest; every state `unknown` once the page is stale, and at once when the last page was
+   *  refused (until one is accepted). */
   status: StatusItem[] | null;
-  /** Car parks as the page lists them (one named under two areas is listed twice); `unknown` once stale. */
+  /** Car parks as the page lists them (one named under two areas is listed twice); `unknown` as `status`. */
   parking: StatusItem[] | null;
   ages: Record<SourceId, PartAge>;
   notices: string[];              // plain sentences for the UI, most important first, at most 3
@@ -379,12 +437,15 @@ export interface LiveSnapshot {
 /** What the user has switched on; parts switched off are neither shown nor mentioned. Default: everything on. */
 export interface ShowOptions { statusEnabled: boolean; satelliteEnabled: boolean }
 
+/** Age of a part. Data timed more than LIVE.clockAheadMs after `nowMs` is stale, its age the time it is ahead by. */
 function partAge(state: LiveState, id: SourceId, nowMs: number): PartAge {
   const src = SOURCES[id];
   const dataMs = state.sources[id].dataMs;
   const held = id === 'radar' ? state.radar : id === 'weather-valley' ? state.valley : id === 'weather-summit' ? state.summit
     : id === 'cloud-base' ? state.cloudBase : id === 'satellite' ? state.satellite : id === 'facilities' ? state.facilities : state.parking;
-  if (held === null || dataMs === null || !Number.isFinite(nowMs)) return { ageMs: Infinity, state: 'never', credit: src.credit };
+  if (held === null || dataMs === null || !isValidTime(nowMs)) return { ageMs: Infinity, state: 'never', credit: src.credit };
+  // Data from the future: the clock moved back. How old it really is cannot be known; it is not fresh.
+  if (dataMs > nowMs + LIVE.clockAheadMs) return { ageMs: dataMs - nowMs, state: 'stale', credit: src.credit };
   const ageMs = Math.max(0, nowMs - dataMs);
   return { ageMs, state: ageMs <= src.staleMs ? 'fresh' : ageMs <= src.goneMs ? 'stale' : 'gone', credit: src.credit };
 }
@@ -419,15 +480,15 @@ export function snapshot(state: LiveState, nowMs: number, show: ShowOptions = { 
   const skyShown = shown(ages['weather-valley']) && shown(ages['weather-summit']) && state.skyInputs !== null;
   const skyInputs = skyShown ? state.skyInputs : null;
   let sky: SkyState | null = null;
-  if (skyInputs && Number.isFinite(nowMs)) sky = skyAt(skyInputs, nowMs);
+  if (skyInputs && isValidTime(nowMs)) sky = skyAt(skyInputs, nowMs);
 
   const satellite = show.satelliteEnabled && ages.satellite.state === 'fresh' && ages.satellite.ageMs <= LIVE.satelliteMaxAgeMs
-    && Number.isFinite(nowMs) && sunAt(nowMs - HOUR / 2).elevation >= SKY.satMinSunRad ? state.satellite : null;
+    && isValidTime(nowMs) && sunAt(nowMs - HOUR / 2).elevation >= SKY.satMinSunRad ? state.satellite : null;
 
   const statusPart = (id: 'facilities' | 'parking'): StatusItem[] | null => {
     const items = state[id];
     if (!show.statusEnabled || !items || !shown(ages[id])) return null;
-    return ages[id].state === 'fresh' ? items : unknownStates(items);
+    return ages[id].state === 'fresh' && !state.sources[id].refused ? items : unknownStates(items);
   };
   const status = statusPart('facilities');
   const parking = statusPart('parking');
@@ -443,7 +504,7 @@ export function snapshot(state: LiveState, nowMs: number, show: ShowOptions = { 
   }
   if (show.statusEnabled) {
     for (const [id, what] of [['facilities', 'Lift status'], ['parking', 'Parking status']] as const) {
-      if (unavailable(state, id, ages[id])) gone.push(`${what} unavailable`);
+      if (unavailable(state, id, ages[id]) || (shown(ages[id]) && state.sources[id].refused)) gone.push(`${what} unavailable`);
       else if (ages[id].state === 'stale') old.push(`${what} as of ${berlinClock(state.sources[id].dataMs as number)}`);
     }
   }
