@@ -6,3 +6,13 @@ test-results
 playwright-report
 android/app/build
 android/.gradle
+# Android: build output, local machine settings and signing keys never go into the repository.
+android/build
+android/app/release
+android/capacitor-cordova-android-plugins/build
+local.properties
+*.keystore
+*.jks
+*.apk
+*.aab
+.idea
