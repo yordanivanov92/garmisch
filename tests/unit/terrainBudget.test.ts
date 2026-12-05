@@ -120,3 +120,27 @@ test('terrain and forest together stay within the whole-frame budget in every pr
     forest.dispose();
   }
 });
+
+test('the paint masks every preset view draws fit their texture layers, both orientations', () => {
+  // The drawn nodes' masks and parent masks (the shadow pass draws no paint), as distinct tiles. Views of the presets
+  // and of the classic area closer up and steeper.
+  const views: { name: string; state: CameraState }[] = presets.map(({ name, state }) => ({ name, state }));
+  for (const distance of [300, 700, 1500, 3000]) {
+    for (const tilt of [12, 30, 60]) {
+      const state = clampState({ ...presetState('classic', hf), distance, tilt: (tilt * Math.PI) / 180 }, hf);
+      views.push({ name: `classic ${distance} m ${tilt}°`, state });
+    }
+  }
+  for (const q of QUALITIES) {
+    for (const { name, state } of views) {
+      for (const aspect of Object.values(ASPECTS)) {
+        const camera = new PerspectiveCamera(FOV_DEG, aspect, 1, 1000);
+        placeCamera(camera, state, hf);
+        const p = planTerrain({ index, meta, quality: q, camera, shadowCamera: null, resident, now: 0, still: true });
+        const masks = new Set<string>();
+        for (const n of p.drawn) for (const r of [n.mask, n.parentMask]) if (r) masks.add(`${r.level}/${r.tx}/${r.tz}`);
+        expect(masks.size, `${q} ${name} ${aspect < 1 ? 'portrait' : 'landscape'}`).toBeLessThanOrEqual(QUALITY[q].maskLayers);
+      }
+    }
+  }
+});

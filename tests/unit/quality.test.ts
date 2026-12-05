@@ -43,5 +43,5 @@ test('terrain fields: grid, ranges of at least 5 finest nodes, layers', () => {
     expect(p.maskLayers).toBeGreaterThan(0);
   }
   expect([QUALITY.low.terrainLayers, QUALITY.medium.terrainLayers, QUALITY.high.terrainLayers]).toEqual([96, 160, 256]);
-  expect([QUALITY.low.maskLayers, QUALITY.medium.maskLayers, QUALITY.high.maskLayers]).toEqual([32, 48, 64]);
+  expect([QUALITY.low.maskLayers, QUALITY.medium.maskLayers, QUALITY.high.maskLayers]).toEqual([64, 96, 128]);
 });

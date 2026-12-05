@@ -6,7 +6,8 @@ import {
 } from 'three';
 import { isMoving } from './camera/flyTo';
 import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, type CameraState } from './camera/mapCamera';
-import { DataError, loadCore, type CoreData } from './data/load';
+import type { MapFeatures } from './data/formats';
+import { DataError, loadCore, loadFeatures, type CoreData } from './data/load';
 import { ForestView, treesWithin } from './forest/forestView';
 import { buildDensityMap } from './forest/placement';
 import { halfResolution } from './forest/tiles';
@@ -18,6 +19,7 @@ import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
 import { createSnowClient, type SnowClient } from './snow/client';
+import { paintInfo } from './terrain/paint';
 import { BASE_DEPTH, TerrainRenderer } from './terrain/terrainRenderer';
 
 export { DataError };
@@ -51,6 +53,21 @@ async function loadCoreData(): Promise<CoreData> {
     return await loadCore();
   } catch (e) {
     throw new DataError(`Map data could not be loaded: ${(e as Error).message}`);
+  }
+}
+
+/**
+ * features.json. The map can be drawn without it: then, or if its paint table cannot be read, a warning says so and the
+ * ground is not painted.
+ */
+async function loadFeaturesOrNull(): Promise<MapFeatures | null> {
+  try {
+    const features = await loadFeatures();
+    paintInfo(features);
+    return features;
+  } catch (e) {
+    console.warn(`The map's features (features.json) could not be loaded, so the ground is not painted: ${(e as Error).message}`);
+    return null;
   }
 }
 
@@ -113,8 +130,8 @@ export class App {
     const canvas = document.createElement('canvas');
     const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance' });
     if (!gl) throw new NoWebGL2Error('WebGL 2 is not available');
-    const core = await loadCoreData();
-    const app = new App(host, canvas, gl, core, opts);
+    const [core, features] = await Promise.all([loadCoreData(), loadFeaturesOrNull()]);
+    const app = new App(host, canvas, gl, core, features, opts);
     // The level-0 terrain tiles are needed before anything can be drawn: no frame runs before they are in, so a frame
     // that fails always has its caller waiting (none asked for while loading, such as the first resize's).
     await app.terrain.ready();
@@ -124,13 +141,13 @@ export class App {
   }
 
   private constructor(host: HTMLElement, canvas: HTMLCanvasElement, gl: WebGL2RenderingContext, core: CoreData,
-    opts: AppOptions) {
+    features: MapFeatures | null, opts: AppOptions) {
     const hf = new Heightfield(core.meta, core.logic);
     this.host = host;
     this.hf = hf;
-    // Features are not loaded yet: the busyness and car-park layers accept every id until they are.
+    // Without features the busyness and car-park layers accept every id.
     // Creating the layers schedules nothing; once a layer is drawn, its set must call this.invalidate() (none is yet).
-    this.overlays = createOverlays(core.meta);
+    this.overlays = createOverlays(core.meta, features);
     this.debug = opts.debug ?? null;
     this.snow = opts.snow ?? createSnowClient('off', null);
     this.level = opts.quality;
@@ -155,7 +172,7 @@ export class App {
     const density = buildDensityMap(hf);
     this.forest = new ForestView(halfResolution(hf), density, this.level, { heightAt: (x, z) => hf.heightAt(x, z) });
     this.terrain = new TerrainRenderer(core, this.level, this.still,
-      { forest: { density, fade: this.forest.fade, share: this.forest.share } });
+      { forest: { density, fade: this.forest.fade, share: this.forest.share }, paint: features });
     this.scene.add(this.terrain.object, this.forest.object);
     if (this.debug === 'cracks') {
       // Wherever the terrain leaves a gap, the clear colour shows: nothing else is drawn behind it.
