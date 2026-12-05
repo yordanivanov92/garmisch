@@ -137,15 +137,20 @@ describe('lift and piste page', () => {
     expect(refused(page(withRow('maintenance')))).toMatch(/state/);
     expect(refused(page(withRow('')))).toMatch(/state/);
     expect(refused(parseFacilities(makeResortHtml(ZUGSPITZE).replace(/<span class="status-list__dot[^>]*><\/span>/, '')))).toMatch(/state/);
-    // two dots that disagree, a note that contradicts the dot, a row without a name
+    // two dots that disagree, a note marker that contradicts the dot or that this parser does not know, a closed dot
+    // beside "geöffnet", a row without a name
     expect(refused(parseFacilities(makeResortHtml(ZUGSPITZE).replace('status-list__dot--closed', 'status-list__dot--closed status-list__dot--open'))))
       .toMatch(/state/);
-    expect(refused(page([{ ...lifts, rows: [...lifts.rows.slice(0, 7), { name: 'Brunntallift', state: 'open', note: 'geschlossen' }] }])))
+    expect(refused(page([{ ...lifts, rows: [...lifts.rows.slice(0, 7), { name: 'Brunntallift', state: 'open', note: 'Wartung', noteMod: 'maintenance' }] }])))
+      .toMatch(/marker/);
+    expect(refused(page([{ ...lifts, rows: [...lifts.rows.slice(0, 7), { name: 'Brunntallift', state: 'closed', noteMod: 'maintenance' }] }])))
+      .toMatch(/marker/);
+    expect(refused(page([{ ...lifts, rows: [...lifts.rows.slice(0, 7), { name: 'Brunntallift', state: 'closed', note: 'geöffnet' }] }])))
       .toMatch(/contradict/);
     expect(refused(parseFacilities(makeResortHtml(ZUGSPITZE).replace('status-list__note--closed', 'status-list__note--limited'))))
       .toMatch(/contradict/);
     expect(refused(page([{ ...lifts, rows: [...lifts.rows.slice(0, 7), { name: '  ', state: 'closed' }] }]))).toMatch(/name/);
-    // an area or a group this parser does not know, a group twice, a page cut off in the middle
+    // an area or a group this parser does not know, a group twice, a page cut off in the middle of a list
     expect(refused(page([{ ...lifts, area: 'eibsee' }]))).toMatch(/group/);
     expect(refused(parseFacilities(makeResortHtml(ZUGSPITZE).replace('zugspitze-slopes', 'zugspitze-toboggans')))).toMatch(/group/);
     expect(refused(page([lifts, lifts]))).toMatch(/twice/);
@@ -170,11 +175,13 @@ describe('lift and piste page', () => {
   });
 
   test('hostile input returns quickly', () => {
-    const two = 2 * 1024 * 1024;
-    const fill = (unit: string): string => unit.repeat(Math.ceil(two / unit.length)).slice(0, two);
+    // each input just under the length cap, so the whole of it is scanned
+    const size = MAX_PAGE_CHARS - 1000;   // room for the prefixes below
+    expect(size).toBeLessThanOrEqual(1_000_000);
+    const fill = (unit: string): string => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
     const group = '<section class="status-group" aria-labelledby="facilities-wank wank-lifts"><span class="label">1 von 1</span>';
     const cases: [string, string][] = [
-      ['200 000 unclosed tags', fill('<div class')],
+      ['100 000 unclosed tags', fill('<div class')],
       ['unclosed quotes', fill('<a b="')],
       ['unclosed comments', fill('<!--')],
       ['endless attributes', `<section class="status-group" ${fill('a=b ')}`],
@@ -189,14 +196,74 @@ describe('lift and piste page', () => {
       const r = parseFacilities(html);
       const ms = performance.now() - t0;
       times.push(`${what} ${ms.toFixed(0)} ms`);
+      expect(html.length, what).toBeLessThanOrEqual(MAX_PAGE_CHARS);
+      expect(html.length, what).toBeGreaterThanOrEqual(MAX_PAGE_CHARS - 1000);
       expect(r.ok, what).toBe(false);
+      if (!r.ok) expect(r.reason, what).not.toMatch(/page too long/);
       expect(ms, what).toBeLessThan(1000);
     }
-    const t0 = performance.now();
-    expect(parseFacilities('x'.repeat(5 * 1024 * 1024)).ok).toBe(false);
-    expect(performance.now() - t0).toBeLessThan(50);
+    // over the cap (2 MB, 5 MB): refused before any scan
+    for (const mb of [2, 5]) {
+      const t0 = performance.now();
+      expect(refused(parseFacilities('<a>'.repeat(mb * 1024 * 1024 / 3)))).toMatch(/too long/);
+      expect(performance.now() - t0).toBeLessThan(50);
+    }
     expect(times).toHaveLength(cases.length);
     if (process.env.RESORT_TIMES) console.log(times.join('\n'));
+  });
+
+  test('a note that says closed is never open', () => {
+    const lifts = ZUGSPITZE[0];
+    const notes = ['vorübergehend geschlossen', 'außer Betrieb', 'AUSSER BETRIEB', 'Außer Betrieb wegen Wind', 'Gesperrt', 'geschlossen',
+      'heute GESCHLOSSEN!'];
+    for (const note of notes) {
+      for (const state of ['open', 'limited']) {
+        const r = ok(parseFacilities(makeResortHtml([{ ...lifts, rows: [...lifts.rows.slice(0, 6), { name: 'Brunntallift', type: 'Schlepplift', state, note },
+          lifts.rows[7]], counter: '7 von 8 geöffnet' }], { entities: true })));
+        expect(r.items[6], `${state} ${note}`).toMatchObject({ name: 'Brunntallift', state: 'unknown', note });
+        expect(r.counters[0]).toEqual({ area: 'zugspitze', group: 'lifts', open: 7, total: 8 });
+      }
+    }
+    // a closing word in the time element (where routes are) counts too; an open note stays open
+    const route = ok(parseFacilities(makeResortHtml([{ ...lifts, rows: [...lifts.rows.slice(0, 7), { name: 'Neu', state: 'open', time: 'Tal – Berg gesperrt' }],
+      counter: '7 von 8 geöffnet' }])));
+    expect(route.items[7]).toMatchObject({ state: 'unknown', hours: '', note: 'Tal – Berg gesperrt' });
+    expect(ok(parseFacilities(makeResortHtml(ZUGSPITZE))).items.filter((i) => i.state === 'unknown')).toEqual([]);
+  });
+
+  test('opening hours are valid or dropped', () => {
+    const lifts = ZUGSPITZE[0];
+    const hoursOf = (time: string): { hours: string; note: string } => {
+      const r = ok(parseFacilities(makeResortHtml([{ ...lifts, rows: [{ name: 'Neu', type: 'X', state: 'open', time }, ...lifts.rows.slice(1)] }])));
+      return { hours: r.items[0].hours, note: r.items[0].note };
+    };
+    expect(hoursOf('08:00 – 24:00 Uhr')).toEqual({ hours: '08:00–24:00', note: '' });
+    expect(hoursOf('0:00-23.59')).toEqual({ hours: '00:00–23:59', note: '' });
+    expect(hoursOf('9:15 bis 15:30 Uhr')).toEqual({ hours: '09:15–15:30', note: '' });
+    // nonsense that looks like hours is neither hours nor a note
+    for (const bad of ['08:30 – 24:30 Uhr', '16:45 – 08:30 Uhr', '09:00 – 09:00 Uhr', '08:00 – 25:00 Uhr', '08:60 – 16:00', '25:00',
+      'ab 09:00 Uhr', '08:30 – 12:00, 13:00 – 16:00 Uhr']) {
+      expect(hoursOf(bad), bad).toEqual({ hours: '', note: '' });
+    }
+    // a route stays a note
+    expect(hoursOf('Tal – Berg')).toEqual({ hours: '', note: 'Tal – Berg' });
+  });
+
+  test('a page cut off between lists is refused', () => {
+    for (const opt of [{}, { wrap: true }] as HtmlOptions[]) {
+      const full = makeResortHtml(FULL, opt);
+      expect(parseFacilities(full).ok).toBe(true);
+      const cuts: number[] = [];
+      for (let i = full.indexOf('</section>'); i >= 0; i = full.indexOf('</section>', i + 1)) cuts.push(i, i + '</section>'.length);
+      for (let i = full.indexOf('<section'); i >= 0; i = full.indexOf('<section', i + 1)) cuts.push(i);
+      cuts.push(full.indexOf('</html>'), full.indexOf('</body>'));
+      expect(cuts.length).toBeGreaterThan(20);
+      for (const at of cuts) expect(parseFacilities(full.slice(0, at)).ok, `cut at ${at}`).toBe(false);
+    }
+    const parking = makeResortHtml([{ area: 'zugspitze', group: 'parking', rows: [{ name: 'P1', state: 'open' }] },
+      { area: 'wank', group: 'parking', rows: [{ name: 'P2', state: 'closed' }] }]);
+    expect(parseParking(parking).ok).toBe(true);
+    expect(refused(parseParking(parking.slice(0, parking.indexOf('<section', parking.indexOf('P1')))))).toMatch(/cut off/);
   });
 
   test('one area missing is accepted', () => {
@@ -253,7 +320,11 @@ describe('names', () => {
     expect(normaliseName('C2 Rimmler-Moos-Lift I')).toBe(normaliseName('Rimmlermoos-Lift I'));
     expect(normaliseName('Weißes Tal (3)')).toBe('weissestal');
     expect(normaliseName('3 Weißes Tal')).toBe('weissestal');
-    expect(normaliseName('H Hausbergbahn')).toBe('hausbergbahn');
+    // a lift code is a letter with digits; a lone first letter is part of the name
+    expect(normaliseName('H2 Hausbergbahn')).toBe('hausbergbahn');
+    expect(normaliseName('H Hausbergbahn')).toBe('hhausbergbahn');
+    expect(normaliseName('X-Press')).toBe('xpress');
+    expect(normaliseName('I Rimmlermoos')).not.toBe(normaliseName('Rimmlermoos'));
     expect(normaliseName('Längenfelder-Abfahrt I')).toBe('laengenfelderi');
     expect(normaliseName('Längenfelder-Abfahrt II')).toBe('laengenfelderii');
     expect(normaliseName('Kreuzwankl-Abfahrten')).toBe('kreuzwankl');

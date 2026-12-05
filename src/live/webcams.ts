@@ -6,6 +6,7 @@
  *   1. The picture is shown unmodified: not cropped, re-coloured or drawn into.
  *   2. The credit (WEBCAM_CREDIT) is shown with it, as a link to the camera's page (webcamPageUrl).
  *   3. A tap on the picture opens the camera's page (webcamPageUrl), not a copy of the picture.
+ * Source: the project's Stage 4A brief, 2026-12-05; not re-checked here against foto-webcam.eu's own terms.
  *
  * Meilerhütte Nord is offline and left out.
  */

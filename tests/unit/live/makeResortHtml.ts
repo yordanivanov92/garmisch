@@ -15,6 +15,8 @@ export interface RowSpec {
   time?: string;
   /** The note's text; defaults to the page's word for the state. */
   note?: string;
+  /** The note's state modifier (`status-list__note--<x>`); defaults to the state when it is not open; '' for none. */
+  noteMod?: string;
 }
 
 export interface GroupSpec {
@@ -92,7 +94,8 @@ export function makeResortHtml(spec: GroupSpec[], opt: HtmlOptions = {}): string
       status = `${open('div', ['status-list__time'])}${open('span', ['visually-hidden'])}hidden, </span>${text(r.time)}</div>`;
     } else {
       const words = parking ? PARKING_NOTE : NOTE;
-      const mod = r.state && r.state !== 'open' && r.state in NOTE ? [`status-list__note--${r.state}`] : [];
+      const modWord = r.noteMod ?? (r.state && r.state !== 'open' && r.state in NOTE ? r.state : '');
+      const mod = modWord ? [`status-list__note--${modWord}`] : [];
       status = `${open('div', ['status-list__note', ...mod])}${text(r.note ?? words[r.state] ?? '')}</div>`;
     }
     const lines = [

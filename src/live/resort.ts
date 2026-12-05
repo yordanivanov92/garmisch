@@ -16,6 +16,11 @@
  * span) or a note (`.status-list__note`, with a state modifier when not open). Parking rows say "verfügbar" or
  * "belegt" and carry no counts of spaces.
  *
+ * Beyond the counters, a page is refused when it does not end in `</html>` after its last list (cut off), and when a
+ * dot or a note carries a state marker this parser does not know. A row whose dot says open or limited while its note
+ * says closed ("geschlossen", "gesperrt", "außer Betrieb", in any wording around them) is kept with state `unknown`.
+ * Text in the time element that holds a clock time but is not a valid range of opening hours is dropped.
+ *
  * The scan is a hand-written, single-pass tokenizer (no regular expression runs over the page as a whole, so nothing
  * can backtrack), on pages up to MAX_PAGE_CHARS long. It never throws.
  *
@@ -25,8 +30,9 @@
 export const FACILITIES_URL = 'https://zugspitze.de/anlagen';
 export const PARKING_URL = 'https://zugspitze.de/parken';
 export const STATUS_CREDIT = 'Lift, piste and parking status: zugspitze.de (Bayerische Zugspitzbahn)';
-/** Longest page scanned, in UTF-16 units. The real pages are about 270 000; anything this long is not one of them. */
-export const MAX_PAGE_CHARS = 2_500_000;
+/** Longest page scanned, in UTF-16 units. The real pages are about 270 000; anything this long is not one of them
+ *  (and the scan of a page this long holds at most a few tens of MB on a phone). */
+export const MAX_PAGE_CHARS = 1_000_000;
 /** Longest name, type, hours or note accepted; the real ones are under 50. A longer one means the page is not understood. */
 const MAX_FIELD_CHARS = 200;
 
@@ -188,7 +194,7 @@ function decodeEntities(s: string): string {
 }
 
 /** Decoded, with invisible characters dropped and runs of white space made one space, trimmed. */
-const clean = (s: string): string => decodeEntities(s).replace(/[­​-‍⁠﻿]/g, '').replace(/\s+/g, ' ').trim();
+const clean = (s: string): string => decodeEntities(s).replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, '').replace(/\s+/g, ' ').trim();
 
 /**
  * The text inside the element opened at toks[at], searching no further than `end`; tags are dropped, and so is the
@@ -222,16 +228,29 @@ function find(toks: Tok[], from: number, end: number, c: string): number {
   return -1;
 }
 
-/** "08:30 – 16:45 Uhr", "8.30-16.45" … as "08:30–16:45"; anything else as null. */
-function hoursOf(s: string): string | null {
-  if (s.length > 40) return null;
-  const m = /^(\d{1,2})[:.](\d{2}) ?(?:–|—|-|bis) ?(\d{1,2})[:.](\d{2})(?: ?Uhr)?$/i.exec(s);
-  if (!m) return null;
-  const [h1, m1, h2, m2] = [m[1], m[2], m[3], m[4]].map(Number);
-  if (h1 > 24 || h2 > 24 || m1 > 59 || m2 > 59) return null;
-  const hm = (h: number, mi: number): string => `${String(h).padStart(2, '0')}:${String(mi).padStart(2, '0')}`;
-  return `${hm(h1, m1)}–${hm(h2, m2)}`;
+/**
+ * The time element's text: valid opening hours ("08:30 – 16:45 Uhr", "8.30-16.45" …) as "08:30–16:45"; text without
+ * any clock time (a route) as `route`; anything else that holds a clock time but is not valid hours (24:30, an end
+ * before the start, two equal times, more than a range) as neither: it is dropped, never shown as text.
+ */
+function timeOf(s: string): { hours: string; route: string } {
+  const m = s.length > 40 ? null : /^(\d{1,2})[:.](\d{2}) ?(?:–|—|-|bis) ?(\d{1,2})[:.](\d{2})(?: ?Uhr)?$/i.exec(s);
+  if (m) {
+    const [h1, m1, h2, m2] = [m[1], m[2], m[3], m[4]].map(Number);
+    const from = h1 * 60 + m1, to = h2 * 60 + m2;
+    if (m1 <= 59 && m2 <= 59 && to <= 24 * 60 && from < to) {
+      const hm = (h: number, mi: number): string => `${String(h).padStart(2, '0')}:${String(mi).padStart(2, '0')}`;
+      return { hours: `${hm(h1, m1)}–${hm(h2, m2)}`, route: '' };
+    }
+  }
+  return /\d[:.]\d\d/.test(s) ? { hours: '', route: '' } : { hours: '', route: s };
 }
+
+/** Words that, in a note, say a lift or piste is not running, compared after `foldNote`. */
+const CLOSING_WORDS = ['geschlossen', 'gesperrt', 'ausser betrieb'];
+
+/** A note's text for comparing words: NFC, lower case, ß as ss. */
+const foldNote = (s: string): string => s.normalize('NFC').toLowerCase().replace(/ß/g, 'ss');
 
 /** A piste's trailing "(3)" or "(5a)" as its number. */
 function splitRef(name: string): { name: string; ref: string } {
@@ -281,25 +300,25 @@ function parseRow(toks: Tok[], from: number, end: number, kind: Kind, where: str
   for (let j = from; j < end; j++) {
     if (toks[j].kind !== 'open') continue;
     for (const c of toks[j].cls) {
-      const s = c.startsWith('status-list__note--') ? c.slice('status-list__note--'.length) as State : null;
-      if (s && STATES.includes(s) && s !== dot) return `${where} "${name}": note (${s}) and dot (${dot}) contradict each other`;
+      if (!c.startsWith('status-list__note--')) continue;
+      const s = c.slice('status-list__note--'.length) as State;
+      if (!STATES.includes(s)) return `${where} "${name}": a note marker this parser does not know (${s.slice(0, 40)})`;
+      if (s !== dot) return `${where} "${name}": note (${s}) and dot (${dot}) contradict each other`;
     }
   }
-  const word = note.toLowerCase();
+  const word = foldNote(note);
   if (kind === 'parking') {
     const state: State = dot === 'open' && word === 'verfügbar' ? 'open' : dot === 'closed' && word === 'belegt' ? 'closed' : 'unknown';
     return { item: { name, type: '', state, hours: '', note, ref: '' }, dot };
   }
-  if ((word === 'geschlossen' && dot !== 'closed') || (word === 'geöffnet' && dot === 'closed')) {
-    return `${where} "${name}": note "${note}" and dot (${dot}) contradict each other`;
-  }
-  let hours = '';
-  if (time) {
-    const h = hoursOf(time);
-    if (h) hours = h;
-    else note = note ? `${time}, ${note}` : time;                     // a route where hours would be
-  }
-  return { item: { name, type, state: dot, hours, note, ref: '' }, dot };
+  if (word === 'geöffnet' && dot === 'closed') return `${where} "${name}": note "${note}" and dot (${dot}) contradict each other`;
+  const { hours, route } = timeOf(time);
+  if (route) note = note ? `${route}, ${note}` : route;               // a route where hours would be
+  // An open or limited dot beside a note that says closed: this row's state is not known (the counter, which counts
+  // dots, is still checked as it stands).
+  const folded = foldNote(note);
+  const state: State = (dot === 'open' || dot === 'limited') && CLOSING_WORDS.some((w) => folded.includes(w)) ? 'unknown' : dot;
+  return { item: { name, type, state, hours, note, ref: '' }, dot };
 }
 
 function parsePage(html: unknown, kind: Kind): ResortResult {
@@ -352,6 +371,10 @@ function parsePage(html: unknown, kind: Kind): ResortResult {
   }
   if (counters.length === 0) return fail(`none of the areas ${AREAS.join(', ')} found on the ${kind} page`);
   if (items.length === 0) return fail('no rows in any group');
+  // A page cut off between two lists would otherwise parse with only the lists before the cut.
+  let complete = false;
+  for (let j = starts[starts.length - 1] + 1; j < toks.length && !complete; j++) complete = toks[j].kind === 'close' && toks[j].name === 'html';
+  if (!complete) return fail('the page ends before its closing </html>: cut off');
   return { ok: true, items, counters };
 }
 
@@ -380,7 +403,8 @@ const DROPPED_WORDS = new Set(['abfahrt', 'abfahrten', 'piste', 'lift', 'sesselb
 /**
  * A name reduced for comparison: lower case; ä, ö, ü, ß as ae, oe, ue, ss; bracketed parts removed; the words
  * "abfahrt", "abfahrten", "piste", "lift", "sesselbahn" and seat counts ("6er") removed ("skiweg" and "bahn" stay);
- * a leading piste number or lift code ("3 ", "C2 ", "H ") removed when more follows; then only letters and digits,
+ * a leading piste number or lift code ("3 ", "5a ", "C2 ": a letter needs digits after it, so "X-Press" keeps its "x")
+ * removed when more follows; then only letters and digits,
  * run together. Roman numerals and trailing numbers stay ("…-Lift I" and "…-Lift II" differ).
  */
 export function normaliseName(s: string): string {
@@ -394,7 +418,7 @@ export function normaliseName(s: string): string {
     else if (depth === 0) kept += c;
   }
   const words = kept.split(/[^\p{L}\p{N}]+/u).filter((w) => w && !DROPPED_WORDS.has(w) && !/^\d+er$/.test(w));
-  if (words.length > 1 && /^(?:\d+[a-z]?|[a-z]\d*)$/.test(words[0])) words.shift();
+  if (words.length > 1 && /^(?:\d+[a-z]?|[a-z]\d+)$/.test(words[0])) words.shift();
   return words.join('');
 }
 
