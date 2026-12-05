@@ -82,6 +82,29 @@ function hooks(page: Page) {
   });
 }
 
+/** The page's requests for the live runtime's chunks (start.ts and what only it needs). */
+function liveChunkRequests(page: Page): string[] {
+  const seen: string[] = [];
+  page.on('request', (r) => {
+    const m = /\/assets\/(start|names|fixture)-[\w-]+\.js$/.exec(new URL(r.url()).pathname);
+    if (m) seen.push(m[1]);
+  });
+  return seen;
+}
+
+test('the live runtime is a chunk of its own: never fetched with live=off, fetched after the first frame otherwise', async ({ page }) => {
+  const off = liveChunkRequests(page);
+  await open(page, { still: '1', live: 'off' });
+  await page.waitForTimeout(1500);
+  expect(off).toEqual([]);
+  expect(await page.evaluate(() => window.__garmisch.live().snapshot())).toBeNull();
+  const fixture = liveChunkRequests(page);
+  await open(page, { still: '1', live: 'fixture' });
+  await page.waitForFunction(() => window.__garmisch.live().snapshot() !== null);
+  expect([...new Set(fixture)].sort()).toEqual(['fixture', 'names', 'start']);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
 test('fixture mode fills the three hooks without any request leaving the page', async ({ page, baseURL }) => {
   const outside = outsideRequests(page, new URL(baseURL!).origin);
   await open(page, { still: '1', live: 'fixture' });

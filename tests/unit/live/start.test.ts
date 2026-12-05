@@ -156,5 +156,5 @@ describe('starting the live client', () => {
     await vi.advanceTimersByTimeAsync(10 * MIN);
     expect(live.snapshot()!.ages).toEqual(ages);
     live.dispose();
-  });
+  }, 30_000); // longer than the wait above (20 s), so a slow machine fails on the wait, not on the test's limit
 });

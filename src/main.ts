@@ -3,8 +3,7 @@ import { App, DataError, NoWebGL2Error } from './app';
 import { attachGestures } from './camera/gestures';
 import { PRESETS, presetState, type PresetName } from './camera/mapCamera';
 import { loadFeatures } from './data/load';
-import { mapNames } from './live/names';
-import { createLive, type LiveMode } from './live/start';
+import { lateLive, type LiveMode } from './live/late';
 import type { Quality } from './quality';
 import { loadSnowClient } from './snow/client';
 import { createTestApi } from './testApi';
@@ -57,7 +56,7 @@ const liveParam = params.get('live');
 const liveMode: LiveMode = liveParam === 'off' || liveParam === 'fixture' ? liveParam : 'on';
 // The live client matches the resort's names to the map's features (the HTTP cache makes this second read free).
 // MERGE: take the app's features once 2B Task 5 has landed
-const liveNames = () => loadFeatures().then(mapNames);
+const liveFeatures = () => loadFeatures();
 // For tests: post=copy or post=target forces how post-processing gets the scene.
 const postParam = params.get('post');
 const postPath = postParam === 'copy' || postParam === 'target' ? postParam : 'auto';
@@ -94,12 +93,13 @@ function startControls(app: App): void {
 async function boot(): Promise<App> {
   try {
     const app = await App.create(document.getElementById('map')!, { quality, still: params.get('still') === '1', time, postPath, debug, shadows, snow,
-      live: (ctx) => createLive(liveMode, ctx, { names: liveNames }) });
+      live: (ctx) => lateLive(liveMode, ctx, { features: liveFeatures }) });
     app.setCamera(presetState(view, app.hf));
     app.onContextChange((lost) => { loading.hidden = !lost; });
     await app.frame();
     loading.hidden = true;
-    // The live data after the first frame: the map never waits for it, and it never fails the start.
+    // The live data after the first frame (its runtime is loaded then): the map never waits for it, and it never fails
+    // the start.
     void app.live.start();
     // From here on a frame that throws stops the loop: say so rather than leave a frozen map.
     app.onFailure(() => showError(MESSAGES.stopped));

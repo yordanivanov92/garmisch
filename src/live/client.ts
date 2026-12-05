@@ -111,8 +111,10 @@ export interface LiveClient {
   setTime(tMs: number | null): void;
   time(): number;
   onTick(cb: () => void): () => void;
-  /** Calls cb after a tick that set a hook to a value other than the one before (the weather, while the time follows
-   *  the clock, every tick: its time moves); returns a function that stops the calls. */
+  /** Calls cb after a tick that set a hook to a value a layer could tell from the one before (sameWeather,
+   *  sameBusyness, sameRecord: a hook whose value has not changed so is not set again). With a fixed time, once; with
+   *  the time following the clock, about once a minute (the weather's validAt) and when the weather moves by more than
+   *  WEATHER_SAME. Returns a function that stops the calls. */
   onHooksChanged(cb: () => void): () => void;
   /** Call on the page's visibilitychange: hiding saves at once and stops every timer; showing asks what is due and
    *  ticks at once, and starts the timer again. (A tick that finds the page hidden stops as hiding does; only this
@@ -356,7 +358,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
   const fill = (settings: LiveSettings, s: LiveSnapshot): void => {
     const o = deps.overlays;
     const w = settings.clouds || settings.precipitation ? weather(settings, s, time()) : null;
-    let any = put('the weather hook', o.weather, last.weather, w, () => false, (v) => { last.weather = v; });
+    let any = put('the weather hook', o.weather, last.weather, w, sameWeather, (v) => { last.weather = v; });
     const b = settings.busyness ? busyHook(s) : null;
     any = put('the busyness hook', o.busyness, last.busyness, b, sameBusyness, (v) => { last.busyness = v; }) || any;
     const c = settings.carParks && settings.status ? carParkHook(s) : null;
@@ -640,6 +642,37 @@ function shownEstimates(holds: Record<Area, BusyHold | null>, cache: WeakMap<Bus
 function changed<V>(prev: V | null | 'never', next: V | null, same: (a: V, b: V) => boolean): boolean {
   if (next === null) return prev !== null;
   return prev === null || prev === 'never' || !same(prev, next);
+}
+
+/**
+ * The least change in the weather hook that a layer could show, so the least that sets it again (compared with the
+ * value it was last set to, so slow changes add up):
+ * - timeMs: validAt, 1 min, as the busyness hook's `at`; the time control shows minutes.
+ * - cover: cloud cover, 0.01: the stations report it in whole percent, so a smaller change is not in the data.
+ * - snow: snow fraction, 0.02: a change of 2 % in the mix of rain and snow is not visible in the drawn precipitation.
+ * - baseM: cloud base, 10 m: under half a percent of the height the clouds span over the map (about 640 to 2960 m).
+ * - rate: precipitation, 0.05 mm/h or 5 % of the rate, whichever is larger: below half the radar's own step (0.01 mm in
+ *   5 min, 0.12 mm/h), so every step the radar can make still shows.
+ */
+export const WEATHER_SAME = Object.freeze({ timeMs: MIN, cover: 0.01, snow: 0.02, baseM: 10, rateMmH: 0.05, rateShare: 0.05 });
+
+function near(a: number | null, b: number | null, tolerance: number): boolean {
+  return a === null || b === null ? a === b : Math.abs(a - b) <= tolerance;
+}
+
+/** Whether two weather states would look the same (WEATHER_SAME): no layer could tell them apart. */
+export function sameWeather(a: WeatherState, b: WeatherState): boolean {
+  if (!(Math.abs(a.validAt.getTime() - b.validAt.getTime()) < WEATHER_SAME.timeMs)) return false;
+  if (a.haze !== b.haze || a.sunScale !== b.sunScale || a.approximate !== b.approximate) return false;
+  if (a.clouds.length !== 0 || b.clouds.length !== 0 || a.cells.length !== b.cells.length) return false;
+  for (let i = 0; i < a.cells.length; i++) {
+    const p = a.cells[i], q = b.cells[i];
+    if (p.eKm !== q.eKm || p.nKm !== q.nKm) return false;
+    const rate = Math.max(WEATHER_SAME.rateMmH, WEATHER_SAME.rateShare * Math.max(p.precipMmH ?? 0, q.precipMmH ?? 0));
+    if (!near(p.precipMmH, q.precipMmH, rate) || !near(p.snowFraction, q.snowFraction, WEATHER_SAME.snow)
+      || !near(p.cloudCover, q.cloudCover, WEATHER_SAME.cover) || !near(p.cloudBaseM, q.cloudBaseM, WEATHER_SAME.baseM)) return false;
+  }
+  return true;
 }
 
 function sameRecord<V>(a: Record<string, V>, b: Record<string, V>): boolean {
