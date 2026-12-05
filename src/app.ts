@@ -10,6 +10,8 @@ import { ForestView, treesWithin } from './forest/forestView';
 import { buildDensityMap } from './forest/placement';
 import { halfResolution } from './forest/tiles';
 import { Heightfield } from './geo/heightfield';
+import type { Overlays } from './overlays/hooks';
+import { createOverlays } from './overlays/overlays';
 import { PostPipeline, type PostPath } from './post/pipeline';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { SkyRig } from './sky/skyRig';
@@ -50,6 +52,8 @@ async function loadCoreData(): Promise<CoreData> {
 
 export class App {
   readonly hf: Heightfield;
+  /** The live-data hooks (weather, busyness, car parks); stored only, nothing is drawn from them yet. */
+  readonly overlays: Overlays;
   readonly scene = new Scene();
   private readonly host: HTMLElement;
   private readonly renderer: WebGLRenderer;
@@ -101,6 +105,8 @@ export class App {
     const hf = new Heightfield(core.meta, core.logic);
     this.host = host;
     this.hf = hf;
+    // Features are not loaded yet: the busyness and car-park layers accept every id until they are.
+    this.overlays = createOverlays(core.meta);
     this.debug = opts.debug ?? null;
     this.level = opts.quality;
     this.still = opts.still;

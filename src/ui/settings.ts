@@ -4,6 +4,7 @@
  */
 
 import type { App } from '../app';
+import { loadAttribution } from '../data/load';
 import type { Quality } from '../quality';
 
 const ZONE = 'Europe/Berlin';
@@ -55,7 +56,12 @@ const LEVELS: { q: Quality; label: string }[] = [
   { q: 'medium', label: 'Medium' },
   { q: 'high', label: 'High' },
 ];
-const ATTRIBUTION = 'Terrain: Mapzen Terrain Tiles on AWS (includes EU-DEM © European Union, Copernicus, and SRTM, NASA/USGS).';
+/** Credit lines shown until attribution.json is in, and in its place when it cannot be loaded: the sources this map uses. */
+const DEFAULT_ATTRIBUTION = [
+  'Terrain and buildings: Bayerische Vermessungsverwaltung – www.geodaten.bayern.de (CC BY 4.0)',
+  'Map data: © OpenStreetMap contributors (ODbL)',
+  'Terrain outside Bavaria: Copernicus DEM © ESA / European Union',
+];
 /** With "Now" on, the clock is read this often (ms); the sun moves on each new minute. */
 const CLOCK_MS = 10_000;
 
@@ -106,7 +112,7 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
     <div class="group">
       ${toggle('diag-toggle', 'Diagnostics')}
     </div>
-    <p class="attribution">${ATTRIBUTION.replace('EU-DEM', '<span class="keep">EU-DEM</span>')}</p>`;
+    <div id="attribution" class="attribution"></div>`;
   document.body.append(scrim, sheet);
 
   const $ = <T extends HTMLElement>(sel: string) => sheet.querySelector<T>(sel)!;
@@ -181,6 +187,20 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
   now.checked = opts.time === null;
   showMinutes(berlinMinutes(opts.time ?? new Date()));
   syncClock();
+
+  // Attribution: the lines of attribution.json, or the built-in ones if it cannot be loaded.
+  const attribution = $('#attribution');
+  const showAttribution = (lines: string[]) => attribution.replaceChildren(...lines.map((text) => {
+    const line = document.createElement('p');
+    line.textContent = text;
+    return line;
+  }));
+  showAttribution(DEFAULT_ATTRIBUTION);
+  loadAttribution().then((a) => {
+    const lines = Array.isArray(a.lines) ? a.lines.map((l) => l?.text) : [];
+    if (lines.length === 0 || lines.some((t) => typeof t !== 'string' || t === '')) throw new Error('attribution.json: no lines');
+    showAttribution(lines as string[]);
+  }).catch((e: unknown) => console.info(`Showing the built-in credit lines: ${(e as Error).message}`));
 
   // Diagnostics.
   diag.checked = opts.diag;

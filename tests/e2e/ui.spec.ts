@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { presetState } from '../../src/camera/mapCamera';
+import type { Attribution, MapFeatures } from '../../src/data/formats';
 import { berlinMinutes } from '../../src/ui/settings';
+import { FIXTURE_DIR } from '../fixtures/serve';
 import { hf } from '../unit/terrain';
 import { activeIntervals, consoleErrors, meanBrightness, open, setHidden, watchTimers } from './helpers';
 
@@ -180,8 +183,6 @@ test('settings sheet opens and closes, and the scrim closes it too', async ({ pa
   await openSettings(page);
   await expect(page.locator('#settings')).toContainText('Quality');
   await expect(page.locator('#settings')).toContainText('Time of day');
-  await expect(page.locator('#settings')).toContainText(
-    'Terrain: Mapzen Terrain Tiles on AWS (includes EU-DEM © European Union, Copernicus, and SRTM, NASA/USGS).');
   await closeSettings(page);
   await openSettings(page);
   await page.mouse.click(8, 8 + 200); // on the scrim, away from the sheet
@@ -206,4 +207,59 @@ test('the clock and the diagnostics pause while the app is hidden, and catch up 
   await openSettings(page);
   await page.locator('#time-slider').fill('600');
   expect(await activeIntervals(page)).toEqual([500]);
+});
+
+test('hooks draw nothing yet', async ({ page }) => {
+  const features = JSON.parse(readFileSync(`${FIXTURE_DIR}/features.json`, 'utf8')) as MapFeatures;
+  const ids = { pistes: features.pistes.map((p) => p.id), lifts: features.lifts.map((l) => l.id), carParks: features.carParks.map((c) => c.id) };
+  await open(page, { still: '1', time: '2026-12-21T12:30:00Z' }, { fixture: true });
+  await frame(page);
+  const triangles = (await stats(page)).triangles;
+  const picture = await page.locator('canvas').screenshot();
+  const stored = await page.evaluate((ids) => {
+    const o = window.__garmisch.overlays;
+    // The worst weather there is, everything full and every car park taken.
+    o.weather.set({
+      validAt: new Date(), haze: 1, sunScale: 0, approximate: true,
+      cells: o.weatherCells().map((c) => ({ ...c, precipMmH: 8, snowFraction: 1, cloudCover: 1, cloudBaseM: 900 })),
+      clouds: [{ x: 0, z: 0, baseY: 900, topY: 3000, radiusM: 2000, density: 1 }],
+    });
+    o.busyness.set({
+      at: new Date(), estimate: false, pistes: Object.fromEntries(ids.pistes.map((id) => [id, 1])),
+      lifts: Object.fromEntries(ids.lifts.map((id) => [id, 1])), queues: Object.fromEntries(ids.lifts.map((id) => [id, 300])),
+    });
+    o.carParks.set(Object.fromEntries(ids.carParks.map((id) => [id, 'occupied' as const])));
+    return { cells: o.weather.get()?.cells.length, lifts: Object.keys(o.busyness.get()?.lifts ?? {}).length,
+      carParks: Object.keys(o.carParks.get() ?? {}).length };
+  }, ids);
+  expect(stored).toEqual({ cells: 36, lifts: ids.lifts.length, carParks: ids.carParks.length });
+  await frame(page);
+  expect((await stats(page)).triangles).toBe(triangles);
+  expect((await page.locator('canvas').screenshot()).equals(picture)).toBe(true);
+});
+
+test('attribution', async ({ page }) => {
+  const attribution = JSON.parse(readFileSync(`${FIXTURE_DIR}/attribution.json`, 'utf8')) as Attribution;
+  await open(page, { still: '1' }, { fixture: true });
+  await openSettings(page);
+  await expect(page.locator('#attribution p')).toHaveText(attribution.lines.map((l) => l.text));
+  await expect(page.locator('#settings')).not.toContainText('Mapzen');
+});
+
+test('attribution: the built-in credit lines when attribution.json cannot be loaded', async ({ page }) => {
+  // What the preview server answers for a file it does not have: the app's page, not JSON.
+  await page.route('**/data/attribution.json', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><html></html>' }));
+  const info: string[] = [];
+  page.on('console', (m) => { if (m.type() === 'info') info.push(m.text()); });
+  await open(page, { still: '1' });
+  // Once the load has failed (said once, as information, not as an error) the built-in lines stay.
+  await expect.poll(() => info.length).toBe(1);
+  await openSettings(page);
+  await expect(page.locator('#attribution p')).toHaveText([
+    'Terrain and buildings: Bayerische Vermessungsverwaltung – www.geodaten.bayern.de (CC BY 4.0)',
+    'Map data: © OpenStreetMap contributors (ODbL)',
+    'Terrain outside Bavaria: Copernicus DEM © ESA / European Union',
+  ]);
+  await expect(page.locator('#settings')).not.toContainText('Mapzen');
+  expect(info).toHaveLength(1);
 });
