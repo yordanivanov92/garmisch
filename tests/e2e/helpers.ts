@@ -111,3 +111,35 @@ export async function meanBrightness(page: Page): Promise<number> {
   for (let o = 0; o < png.data.length; o += 4) sum += (png.data[o] + png.data[o + 1] + png.data[o + 2]) / 3;
   return sum / (png.data.length / 4);
 }
+
+/**
+ * Before the page loads, keeps a list of the delays of the page's running intervals: read it with
+ * activeIntervals(page). Also lets the test hide and show the page with setHidden(page, hidden).
+ */
+export async function watchTimers(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const active = new Map<number, number>();
+    const set = window.setInterval.bind(window);
+    const clear = window.clearInterval.bind(window);
+    window.setInterval = ((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+      const id = set(fn, ms, ...args);
+      active.set(id, ms ?? 0);
+      return id;
+    }) as typeof window.setInterval;
+    window.clearInterval = ((id?: number) => { if (id !== undefined) active.delete(id); clear(id); }) as typeof window.clearInterval;
+    (window as unknown as { intervals: () => number[] }).intervals = () => [...active.values()].sort((a, b) => a - b);
+  });
+}
+
+export function activeIntervals(page: Page): Promise<number[]> {
+  return page.evaluate(() => (window as unknown as { intervals: () => number[] }).intervals());
+}
+
+/** Makes the page report itself hidden or visible, and tells it so. */
+export function setHidden(page: Page, hidden: boolean): Promise<void> {
+  return page.evaluate((h) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (h ? 'hidden' : 'visible') });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+}

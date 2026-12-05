@@ -54,7 +54,8 @@ test('twist rotates', async ({ page }) => {
     x: c.x + 100 * Math.cos(start + t * Math.PI / 2), y: c.y + 100 * Math.sin(start + t * Math.PI / 2) });
   await touch.gesture([finger(0), finger(Math.PI)], 12);
   const after = await cameraAfterFrame(page);
-  expect(Math.abs(Math.abs(angleDiff(before.azimuth, after.azimuth)) - 90 * DEG)).toBeLessThan(8 * DEG);
+  // The fingers turn clockwise on screen and the map turns with them: the view turns anticlockwise.
+  expect(Math.abs(angleDiff(before.azimuth, after.azimuth) - -90 * DEG)).toBeLessThan(8 * DEG);
   expect(after.distance).toBeCloseTo(before.distance, 6);
 });
 
@@ -171,4 +172,20 @@ test('live mode: a quick flick glides on briefly, and a new touch stops a flight
   await page.evaluate(() => window.__garmisch.frame());
   expect(await camera(page)).toEqual(stopped);
   expect(Math.hypot(stopped.tx - goal.tx, stopped.tz - goal.tz)).toBeGreaterThan(100);
+});
+
+test('live mode: lifting a map finger while a preset flight is on its way does not stop it', async ({ page }) => {
+  const c = centre(page);
+  const touch = await touchscreen(page);
+  const t0 = Date.now() / 1000;
+  await touch.send({ 0: c }, t0);
+  for (let k = 1; k <= 3; k++) await touch.send({ 0: { x: c.x, y: c.y + 20 * k } }, t0 + 0.016 * k);
+  await page.locator('#go-farchant').click(); // another finger taps a preset
+  expect(await page.evaluate(() => window.__garmisch.moving())).toBe(true);
+  for (let k = 4; k <= 6; k++) await touch.send({ 0: { x: c.x, y: c.y + 20 * k } }, t0 + 0.016 * k); // a flick
+  await touch.send({}, t0 + 0.016 * 7);
+  await expect.poll(() => page.evaluate(() => window.__garmisch.moving()), { timeout: 60_000 }).toBe(false);
+  const cam = await camera(page);
+  const want = presetState('farchant', hf);
+  for (const k of ['tx', 'tz', 'distance', 'azimuth', 'tilt'] as const) expect(Math.abs(cam[k] - want[k]), k).toBeLessThan(1e-3);
 });

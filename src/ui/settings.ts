@@ -147,12 +147,20 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
     showMinutes(m);
     app.setTime(null); // a new minute: the sun moves on
   };
-  const startClock = () => {
-    showMinutes(berlinMinutes(new Date()));
+  // The clock runs only while "Now" is on, the app is in view and the map has not stopped (after
+  // a failure, moving the sun would only re-run a failing frame). Back in view it catches up at once.
+  let stopped = false;
+  const syncClock = () => {
+    window.clearInterval(clock);
+    clock = 0;
+    if (!now.checked || stopped || document.hidden) return;
+    followClock();
     clock = window.setInterval(followClock, CLOCK_MS);
   };
+  document.addEventListener('visibilitychange', syncClock);
+  app.onFailure(() => { stopped = true; syncClock(); });
   const fixTime = () => {
-    window.clearInterval(clock);
+    syncClock();
     app.setTime(berlinTimeAt(Number(slider.value), day));
   };
   slider.addEventListener('input', () => {
@@ -163,15 +171,16 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
   now.addEventListener('change', () => {
     if (now.checked) {
       app.setTime(null);
-      startClock();
+      showMinutes(berlinMinutes(new Date()));
+      syncClock();
     } else {
       day = new Date();
       fixTime();
     }
   });
   now.checked = opts.time === null;
-  if (opts.time) showMinutes(berlinMinutes(opts.time));
-  else startClock();
+  showMinutes(berlinMinutes(opts.time ?? new Date()));
+  syncClock();
 
   // Diagnostics.
   diag.checked = opts.diag;

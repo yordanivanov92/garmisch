@@ -8,9 +8,13 @@
  * gesture is worked out from the last applied positions on the next frame (or at once when a
  * finger lands or lifts, so every change in the number of fingers starts from where they are
  * and nothing jumps). A pan or pinch that ends while moving glides on briefly (not in still mode).
+ *
+ * A flight started while fingers are on the map (a preset tapped with another finger) wins: the
+ * fingers' movement is ignored while it flies, they carry on from where they are once it has
+ * landed, and lifting them does not glide (which would stop the flight).
  */
 import type { App } from '../app';
-import { animate, stopMotion } from './flyTo';
+import { animate, flightsStarted, isMoving, stopMotion } from './flyTo';
 import { pan, rotate, tiltBy, zoomAt, type CameraState } from './mapCamera';
 
 /** Below this spacing, in pixels, two fingers are too close to measure a zoom or a turn from. */
@@ -57,6 +61,23 @@ export function attachGestures(el: HTMLElement, app: App): () => void {
   let eventTime = 0; // event time of the latest movement
   let samples: Sample[] = [];
   let pinchCentre = { ox: 0, oy: 0 };
+  let flightsSeen = 0; // flights started on the app, as of the last time the fingers were applied
+  let flewDuringGesture = false;
+  const glideOwner = {}; // marks this gesture's glides, so detaching stops them and nothing else
+
+  const reanchor = () => { for (const f of fingers.values()) { f.ax = f.x; f.ay = f.y; } };
+
+  /** True, after dropping the fingers' movement so far, if a flight has started or is flying. */
+  function yieldToFlight(): boolean {
+    const started = flightsStarted(app);
+    if (started === flightsSeen && !isMoving(app)) return false;
+    flightsSeen = started;
+    flewDuringGesture = true;
+    pending = false;
+    samples = [];
+    reanchor();
+    return true;
+  }
 
   const local = (e: { clientX: number; clientY: number }) => {
     const r = el.getBoundingClientRect();
@@ -66,6 +87,7 @@ export function attachGestures(el: HTMLElement, app: App): () => void {
   /** Applies the movement since the last call to the camera. */
   function apply(): void {
     if (raf !== 0) { cancelAnimationFrame(raf); raf = 0; }
+    if (fingers.size > 0 && yieldToFlight()) return;
     if (!pending) return;
     pending = false;
     const w = el.clientWidth;
@@ -97,7 +119,7 @@ export function attachGestures(el: HTMLElement, app: App): () => void {
       }
       s = tiltBy(s, after.my - before.my, h, hf);
     }
-    for (const f of fingers.values()) { f.ax = f.x; f.ay = f.y; }
+    reanchor();
     appliedTime = eventTime;
     samples = samples.filter((x) => x.t1 > eventTime - VELOCITY_WINDOW);
     samples.push(sample);
@@ -138,7 +160,7 @@ export function attachGestures(el: HTMLElement, app: App): () => void {
       if (vz !== 0) s = zoomAt(s, Math.exp(vz * k), ox, oy, h, app.hf);
       app.setCamera(s);
       return elapsed < GLIDE_END;
-    });
+    }, glideOwner);
   }
 
   function onDown(e: PointerEvent): void {
@@ -147,7 +169,11 @@ export function attachGestures(el: HTMLElement, app: App): () => void {
     e.preventDefault();
     stopMotion(app);
     apply();
-    if (fingers.size === 0) samples = [];
+    if (fingers.size === 0) {
+      samples = [];
+      flightsSeen = flightsStarted(app);
+      flewDuringGesture = false;
+    }
     orbit = mouse && e.button === 2;
     const p = local(e);
     fingers.set(e.pointerId, { x: p.x, y: p.y, ax: p.x, ay: p.y });
@@ -177,7 +203,7 @@ export function attachGestures(el: HTMLElement, app: App): () => void {
     fingers.delete(e.pointerId);
     if (fingers.size > 0) return;
     orbit = false;
-    if (cancelled) samples = [];
+    if (cancelled || flewDuringGesture) samples = [];
     else glide(e.timeStamp);
   }
 
@@ -214,5 +240,6 @@ export function attachGestures(el: HTMLElement, app: App): () => void {
     stopFrames();
     if (raf !== 0) cancelAnimationFrame(raf);
     fingers.clear();
+    stopMotion(app, glideOwner);
   };
 }

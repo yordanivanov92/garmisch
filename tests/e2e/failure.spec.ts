@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { consoleErrors, distinctCanvasColours, open } from './helpers';
+import { activeIntervals, consoleErrors, distinctCanvasColours, open, setHidden, watchTimers } from './helpers';
 
 const DATA_ERROR = 'Map data could not be loaded.';
 
@@ -100,14 +100,21 @@ test('a frame that throws after start-up says the map stopped, instead of freezi
       return draw.apply(this, a);
     };
   });
+  await watchTimers(page);
   await page.setViewportSize({ width: 360, height: 480 });
-  await page.goto('/');
+  await page.goto('/?diag=1');
   await page.evaluate(() => window.__garmisch.ready);
   await expect(page.locator('#error')).toBeHidden();
+  expect(await activeIntervals(page)).toEqual([500, 10_000]);
   await page.evaluate(() => { (window as unknown as { failDraws: boolean }).failDraws = true; });
   await expect(page.locator('#error')).toHaveText('The 3D map stopped. Close and reopen the app.');
   await expect(page.locator('#error')).toBeVisible();
   await expect(page.locator('#loading')).toBeHidden();
+  // Nothing keeps ticking once the map has stopped, not even after the app is hidden and shown.
+  expect(await activeIntervals(page)).toEqual([]);
+  await setHidden(page, true);
+  await setHidden(page, false);
+  expect(await activeIntervals(page)).toEqual([]);
   await page.waitForTimeout(1000);
   expect(errors).toEqual(['draw failed']);
 });

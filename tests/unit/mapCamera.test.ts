@@ -345,3 +345,69 @@ test('zoomAt with bad arguments is safe', () => {
     expectValid(r);
   }
 });
+
+/** The terrain seen at (ox, oy) pixels from the view centre, found by marching the ray in 2 m steps; null for sky. */
+function terrainUnder(c: CameraState, ox: number, oy: number, field: Heightfield): Vector3 | null {
+  const ray = new Raycaster();
+  ray.setFromCamera(new Vector2(ox / (VIEW_W / 2), -oy / (VIEW_H / 2)), viewCamera(c, field));
+  const { origin, direction } = ray.ray;
+  const above = (t: number) => {
+    const p = origin.clone().addScaledVector(direction, t);
+    return p.y - field.heightAt(p.x, p.z);
+  };
+  let prev = 0;
+  for (let t = 2; t < 60000; t += 2) {
+    const p = origin.clone().addScaledVector(direction, t);
+    if (!field.contains(p.x, p.z)) return null;
+    if (above(t) <= 0) {
+      let lo = prev, hi = t;
+      for (let k = 0; k < 40; k++) { const mid = (lo + hi) / 2; if (above(mid) > 0) lo = mid; else hi = mid; }
+      return origin.clone().addScaledVector(direction, hi);
+    }
+    prev = t;
+  }
+  return null;
+}
+
+/** Where a world point appears in a view of the real terrain, in pixels from the view centre (y down). */
+function screenOn(c: CameraState, p: Vector3, field: Heightfield): { x: number; y: number } {
+  const n = p.clone().project(viewCamera(c, field));
+  return { x: n.x * VIEW_W / 2, y: -n.y * VIEW_H / 2 };
+}
+
+// Pixels over slopes well above and below the target, near and far, in two mountain views.
+const PINCH_PIXELS: [number, number][] = [[0, -300], [0, 350], [-120, 200], [150, -150], [0, -380], [-180, 0], [100, 300], [160, 420]];
+/**
+ * Most a ground point under the fingers may move on screen during a pinch, in pixels. Achieved:
+ * below 3e-8 px on every pixel and scale here (the target is solved for exactly; a level plane
+ * through the target drifted up to 154 px).
+ */
+const PINCH_DRIFT_PX = 0.01;
+
+test('zoomAt on real terrain: the ground under the fingers stays under them', () => {
+  let offTarget = 0;
+  for (const name of ['classic', 'zugspitze'] as const) {
+    const start = presetState(name, hf);
+    const targetY = targetPosition(start, hf).y;
+    for (const [ox, oy] of PINCH_PIXELS) {
+      const p = terrainUnder(start, ox, oy, hf);
+      if (!p) continue; // sky or off the map
+      if (Math.abs(p.y - targetY) > 300) offTarget++;
+      for (const scale of [1.5, 1 / 1.5, 1.1]) {
+        const r = zoomAt(start, scale, ox, oy, VIEW_H, hf);
+        expect(r.tilt, `${name} (${ox}, ${oy}) x${scale}: tilt untouched`).toBe(start.tilt);
+        const seen = screenOn(r, p, hf);
+        const drift = Math.hypot(seen.x - ox, seen.y - oy);
+        expect(drift, `${name} (${ox}, ${oy}) x${scale}: drift ${drift.toFixed(2)} px`).toBeLessThanOrEqual(PINCH_DRIFT_PX);
+      }
+    }
+  }
+  // The pixels really are on ground far above or below the target, where a level plane is wrong.
+  expect(offTarget).toBeGreaterThanOrEqual(4);
+});
+
+test('zoomAt on a pixel that shows sky over real terrain zooms about the centre', () => {
+  const low = clampState({ ...presetState('zugspitze', hf), tilt: LIMITS.minTilt + rad(2) }, hf);
+  expect(terrainUnder(low, 0, -VIEW_H / 2 + 2, hf)).toBeNull();
+  expect(zoomAt(low, 1.5, 0, -VIEW_H / 2 + 2, VIEW_H, hf)).toEqual(zoom(low, 1.5, hf));
+});

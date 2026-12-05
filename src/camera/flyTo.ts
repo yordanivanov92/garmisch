@@ -66,19 +66,27 @@ export function flightDuration(a: CameraState, b: CameraState): number {
   return FLY_MS * share;
 }
 
-interface Motion { finish(): void }
+interface Motion { finish(): void; owner: unknown }
 const motions = new WeakMap<App, Motion>();
+const flights = new WeakMap<App, number>();
+
+/** How many flights (jumps in still mode included) have been started on the app. */
+export function flightsStarted(app: App): number {
+  return flights.get(app) ?? 0;
+}
 
 /**
  * Runs step before every frame with the seconds since the previous step (0 on the first) until it
  * returns false or the motion is stopped. Stops the app's motion before it. Resolves when it ends.
+ * owner, if given, lets stopMotion stop this motion only for whoever started it.
  */
-export function animate(app: App, step: (dtSeconds: number) => boolean): Promise<void> {
+export function animate(app: App, step: (dtSeconds: number) => boolean, owner?: unknown): Promise<void> {
   stopMotion(app);
   return new Promise((resolve) => {
     let first = true;
     let unsubscribe = () => {};
     const motion: Motion = {
+      owner,
       finish: () => {
         unsubscribe();
         if (motions.get(app) === motion) motions.delete(app);
@@ -94,9 +102,10 @@ export function animate(app: App, step: (dtSeconds: number) => boolean): Promise
   });
 }
 
-/** Stops the app's current motion where it is, if there is one. */
-export function stopMotion(app: App): void {
-  motions.get(app)?.finish();
+/** Stops the app's current motion where it is, if there is one (and, with owner, only if it is that owner's). */
+export function stopMotion(app: App, owner?: unknown): void {
+  const m = motions.get(app);
+  if (m && (owner === undefined || m.owner === owner)) m.finish();
 }
 
 /** True while a flight or a glide is moving the camera. */
@@ -110,6 +119,7 @@ export function isMoving(app: App): boolean {
  * is clamped into the valid range, and so is every step on the way. In still mode it jumps.
  */
 export function flyTo(app: App, to: CameraState, ms?: number): Promise<void> {
+  flights.set(app, flightsStarted(app) + 1);
   const goal = clampState(to, app.hf);
   const from = app.camera;
   const duration = (ms ?? flightDuration(from, goal)) / 1000;

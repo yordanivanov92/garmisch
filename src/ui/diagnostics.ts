@@ -1,6 +1,7 @@
 /**
  * The diagnostics overlay: frame rate over the last second, quality, triangles, draw calls,
- * rendered pixels and the graphics chip. Reads the app's figures twice a second while shown.
+ * rendered pixels and the graphics chip. Reads the app's figures twice a second while shown and
+ * in view, and not at all once the map has stopped.
  */
 import type { App } from '../app';
 
@@ -37,14 +38,21 @@ export function createDiagnostics(app: App, shown: boolean): { show(on: boolean)
     fields.gpu.textContent = s.gpu;
   };
 
+  // Refreshed only while shown, in view and with the map running; back in view, refreshed at once.
   let timer = 0;
-  const show = (on: boolean) => {
-    box.hidden = !on;
+  let wanted = shown;
+  let stopped = false;
+  const sync = () => {
+    box.hidden = !wanted;
     window.clearInterval(timer);
-    if (!on) return;
+    timer = 0;
+    if (!wanted || stopped || document.hidden) return;
     refresh();
     timer = window.setInterval(refresh, REFRESH_MS);
   };
-  show(shown);
+  const show = (on: boolean) => { wanted = on; sync(); };
+  document.addEventListener('visibilitychange', sync);
+  app.onFailure(() => { stopped = true; sync(); });
+  sync();
   return { show };
 }

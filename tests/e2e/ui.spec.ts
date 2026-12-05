@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { presetState } from '../../src/camera/mapCamera';
 import { berlinMinutes } from '../../src/ui/settings';
 import { hf } from '../unit/terrain';
-import { consoleErrors, meanBrightness, open } from './helpers';
+import { activeIntervals, consoleErrors, meanBrightness, open, setHidden, watchTimers } from './helpers';
 
 const TWO_PI = 2 * Math.PI;
 /** Minutes between two times of day, the short way round midnight. */
@@ -186,4 +186,24 @@ test('settings sheet opens and closes, and the scrim closes it too', async ({ pa
   await openSettings(page);
   await page.mouse.click(8, 8 + 200); // on the scrim, away from the sheet
   await expect(page.locator('#settings')).toBeHidden();
+});
+
+test('the clock and the diagnostics pause while the app is hidden, and catch up at once when it is back', async ({ page }) => {
+  await watchTimers(page);
+  await open(page, { still: '1', diag: '1' });
+  // "Now" is on (10 s clock) and diagnostics are shown (refreshed every 500 ms).
+  expect(await activeIntervals(page)).toEqual([500, 10_000]);
+  await setHidden(page, true);
+  expect(await activeIntervals(page)).toEqual([]);
+  const fps = page.locator('#diag [data-k="fps"]');
+  await fps.evaluate((el) => { el.textContent = 'stale'; });
+  await page.waitForTimeout(1200);
+  await expect(fps).toHaveText('stale');
+  await setHidden(page, false);
+  expect(await activeIntervals(page)).toEqual([500, 10_000]);
+  expect(await fps.textContent()).toMatch(/fps/); // refreshed on the spot, not half a second later
+  // With "Now" off there is no clock to run, hidden or not.
+  await openSettings(page);
+  await page.locator('#time-slider').fill('600');
+  expect(await activeIntervals(page)).toEqual([500]);
 });
