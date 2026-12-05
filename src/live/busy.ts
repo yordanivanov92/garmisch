@@ -155,6 +155,13 @@ export function busyness(snap: LiveSnapshot, ctx: AreaContext): BusyEstimate {
 
 const MIN = 60_000;
 const HOLD_MINUTES = LIVE.levelHoldMs / MIN;
+/**
+ * Longest gap between two calls (whole minutes) that is caught up minute by minute. The estimate of a past minute
+ * comes from the state as it is now; a state that has moved on by more than LIVE.clockAheadMs since that minute (a
+ * phone locked on a lift while the fetches went on) would read as a device clock set back, and every part as old. So
+ * a longer gap starts again, as one longer than the hold time does.
+ */
+const CATCH_UP_MINUTES = Math.min(HOLD_MINUTES, LIVE.clockAheadMs / MIN - 1);
 
 /**
  * What to show for an area's busyness: level, label and reasons together, all from `estimate`, the newest estimate of
@@ -181,18 +188,21 @@ const showing = (est: BusyEstimate, minute: number | null): BusyHold => ({
 /**
  * The busyness to show, held so that a load hovering at a threshold does not flicker. Sampled on the whole-minute
  * grid: `estimateAt(m)` is asked for the estimate as of the whole minute m (ms), once for every minute since the last
- * call, so every caller, however often and at whatever second it calls, gets the same level for the same minute.
- * Later calls in a minute return `prev` unchanged. Shown at once: the first value, a change into or out of no level
- * (null), a change to 0 (closed), a change from 0 to a level that does not rest on an old lift page (`liftSource`
- * 'old'), the first value after a gap longer than LIVE.levelHoldMs and the first after the clock moved back. Any other
- * change once the new level has been the estimate at every minute for LIVE.levelHoldMs. `uncertain` and the reasons
- * are those of the estimate whose level is shown. A time that is not valid
- * changes nothing.
+ * call, and later calls in a minute return `prev` unchanged. So for the same data the level does not depend on how
+ * often or at which second it is asked for. Data that arrives between a minute's mark and the call counts for that
+ * minute: callers can then differ by a minute in when a change begins to be held, and so for up to the hold time in
+ * what they show. Call it about once a second.
+ *
+ * Shown at once: the first value, a change into or out of no level (null), a change to 0 (closed), a change from 0 to
+ * a level that does not rest on an old lift page (`liftSource` 'old'), the first value after the clock moved back,
+ * and the first after a gap of more than CATCH_UP_MINUTES (4) minutes. Any other change once the new level has been
+ * the estimate at every minute for LIVE.levelHoldMs. `uncertain` and the reasons are those of the estimate whose
+ * level is shown. A time that is not valid changes nothing.
  */
 export function holdBusyness(prev: BusyHold | null, estimateAt: (minuteMs: number) => BusyEstimate, nowMs: number): BusyHold {
   if (!isValidTime(nowMs)) return prev ?? showing(estimateAt(nowMs), null);
   const m = Math.floor(nowMs / MIN);
-  if (!prev || prev.minute === null || m < prev.minute || m - prev.minute > HOLD_MINUTES) return showing(estimateAt(m * MIN), m);
+  if (!prev || prev.minute === null || m < prev.minute || m - prev.minute > CATCH_UP_MINUTES) return showing(estimateAt(m * MIN), m);
   let h = prev;
   for (let k = prev.minute + 1; k <= m; k++) h = step(h, estimateAt(k * MIN), k);
   return h;
@@ -209,10 +219,16 @@ function step(prev: BusyHold, est: BusyEstimate, m: number): BusyHold {
 
 /**
  * holdBusyness of the area's estimate, each worked out from the snapshot of `state` at the whole minute (as `show`
- * shows the parts), only when a new minute begins. Call it about once a second with the state and the time.
+ * shows the parts), only when a new minute begins. Call it about once a second with the state and the time: the level
+ * then follows the data as holdBusyness says, whatever the second of the call.
  */
 export function shownBusyness(prev: BusyHold | null, state: LiveState, nowMs: number, ctx: AreaContext,
   show?: ShowOptions): BusyHold {
   if (prev && prev.minute !== null && (!isValidTime(nowMs) || Math.floor(nowMs / MIN) === prev.minute)) return prev;
-  return holdBusyness(prev, (minuteMs) => busyness(snapshot(state, minuteMs, show), ctx), nowMs);
+  return holdBusyness(prev, busynessAt(state, ctx, show), nowMs);
+}
+
+/** The area's estimate as of a whole minute (ms), from the snapshot of `state` then, as shownBusyness works it out. */
+export function busynessAt(state: LiveState, ctx: AreaContext, show?: ShowOptions): (minuteMs: number) => BusyEstimate {
+  return (minuteMs) => busyness(snapshot(state, minuteMs, show), ctx);
 }

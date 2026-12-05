@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { describe, expect, test } from 'vitest';
-import { busyInputs, busyness, holdBusyness, shownBusyness, type BusyHold } from '../../../src/live/busy';
+import { busyInputs, busyness, busynessAt, holdBusyness, shownBusyness, type BusyHold } from '../../../src/live/busy';
 import { LEVEL_LABELS, LIFT_STATUS, NO_LEVEL_LABEL, type BusyEstimate, type BusyReason } from '../../../src/live/busyness';
 import {
   LIVE, NOTICES, SOURCES, SOURCE_ORDER, applyAnswer, due, emptyLive, isNight, parseAnswer, reject, snapshot, started, type LiveSnapshot,
@@ -1240,14 +1240,60 @@ describe('live engine', () => {
   test('after a gap longer than the hold time, or a clock jump, the new level shows at once', () => {
     const t = DAY;
     let h = holdBusyness(null, () => est(2), t);
-    h = holdBusyness(h, () => est(3), t + 5 * MIN);
+    h = holdBusyness(h, () => est(3), t + 4 * MIN);
     expect(h.level).toBe(2);
-    expect(holdBusyness(h, () => est(4, 'sunny'), t + 5 * MIN + 16 * HOUR).level).toBe(4);
-    expect(holdBusyness(h, () => est(4), t + 5 * MIN + LIVE.levelHoldMs + MIN).level).toBe(4);
-    expect(holdBusyness(h, () => est(4), t + 5 * MIN + LIVE.levelHoldMs).level).toBe(2);
+    expect(holdBusyness(h, () => est(4, 'sunny'), t + 4 * MIN + 16 * HOUR).level).toBe(4);
+    expect(holdBusyness(h, () => est(4), t + 4 * MIN + LIVE.levelHoldMs + MIN).level).toBe(4);
+    // a gap the state may have moved on in by more than LIVE.clockAheadMs starts again too (see the next test)
+    expect(holdBusyness(h, () => est(4), t + 4 * MIN + LIVE.clockAheadMs).level).toBe(4);
+    expect(holdBusyness(h, () => est(4), t + 4 * MIN + LIVE.clockAheadMs - MIN).level).toBe(2);
     expect(holdBusyness(h, () => est(1), t - 2 * HOUR).level).toBe(1);
     // the same minute asked again changes nothing
-    expect(holdBusyness(h, () => est(4), t + 5 * MIN + 59_000)).toBe(h);
+    expect(holdBusyness(h, () => est(4), t + 4 * MIN + 59_000)).toBe(h);
+  });
+
+  test('a caller back after 7 or 40 minutes, with fetches in between: status known, the level a caller each second shows', async () => {
+    const t = Date.UTC(2026, 11, 5, 10, 0);                // Saturday 5 December, 11:00 in Germany
+    const zug = { area: 'zugspitze' as const, freshSnowCm: 0 };
+    const some = { foreground: true, statusEnabled: true, satelliteEnabled: false };
+    const hours = (q: number): number[] => Array.from({ length: 40 }, (_, i) => floorHour(q) + (i - 20) * HOUR);
+    const body = (id: SourceId, q: number): unknown => id === 'radar' ? radarBody(dryFrames(3), Math.floor((q - 4 * MIN) / STEP) * STEP)
+      : id === 'weather-valley' || id === 'weather-summit' ? weatherBody(hours(q).map((h) => row(h, { cloud_cover: 20 })), floorHour(q) + HOUR)
+        : id === 'cloud-base' ? CLOUD_BASE : id === 'facilities' ? makeResortHtml(LIFTS) : makeResortHtml(PARKING);
+    let s = emptyLive();
+    let often: BusyHold | null = null, back: BusyHold | null = null;
+    const calls = [t + 150_000, t + 150_000 + 7 * MIN, t + 150_000 + 47 * MIN];   // a phone locked on the lift
+    let checked = 0;
+    for (let q = t; q <= t + 60 * MIN; q += 1000) {
+      for (const id of due(s, q, some)) s = applyAnswer(started(s, id, q), await parseAnswer(id, body(id, q), q), q);
+      often = shownBusyness(often, s, q, zug, ALL);
+      if (calls.includes(q)) {
+        // the estimates the hold works out for the minutes since the last call: none reads the engine's own later
+        // stamps as a clock set back (which makes the lift status old)
+        const seen: BusyEstimate[] = [];
+        const at = busynessAt(s, zug, ALL);
+        const asked = holdBusyness(back, (m) => { const e = at(m); seen.push(e); return e; }, q);
+        back = shownBusyness(back, s, q, zug, ALL);
+        expect(asked).toEqual(back);
+        for (const e of seen) expect(e.liftSource, `${(q - t) / 1000} s`).toBe('page');
+        expect(back.level, `${(q - t) / 1000} s`).toBe(often.level);
+        checked++;
+      }
+    }
+    expect(checked).toBe(3);
+    expect(often?.level).toBeGreaterThan(0);
+  }, 30_000);
+
+  test('the estimate is worked out at the minute mark, not at the time of the call', async () => {
+    const t = DAY;                                              // a whole minute
+    const zug = { area: 'zugspitze' as const, freshSnowCm: 0 };
+    const s = await must(await withFreshWeather(emptyLive(), t), 'facilities', makeResortHtml(LIFTS), t);
+    // the page turns stale 45 minutes and 1 ms after it arrived: at the mark it is fresh, at the call it is not
+    const late = t + SOURCES.facilities.staleMs + 30_000;
+    expect(busyness(snapshot(s, late), zug).liftSource).toBe('old');
+    const b = shownBusyness(null, s, late, zug, ALL);
+    expect([b.estimate.liftSource, b.uncertain]).toEqual(['page', false]);
+    expect(b.estimate).toEqual(busyness(snapshot(s, t + SOURCES.facilities.staleMs), zug));
   });
 
   test('level, label and reasons are shown together, from the estimate whose level is shown', async () => {
