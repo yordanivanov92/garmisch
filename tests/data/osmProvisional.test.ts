@@ -1,6 +1,7 @@
 // The provisional OpenStreetMap extract (npm run bake:osm-provisional): whatever Overpass answers the download cache
 // holds, frozen with the probe's own code into tools/bake/sources/osm-provisional/, while the real freeze
-// (all or nothing, tools/bake/sources/osm/) has not completed. Synthetic cache here; the committed folder at the end.
+// (all or nothing, tools/bake/sources/osm/) had not completed. Synthetic cache here; the committed folder at the end.
+// Since the real freeze landed no bake reads the provisional folder: an incomplete real extract is an error.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -66,7 +67,7 @@ test('never writes into the real extract folder', () => {
   expect(() => freezeProvisional({ cacheDir: CACHE, outDir: join(OSM_DIR, '.') })).toThrow(/real extract/);
 });
 
-test('the committed provisional extract matches its manifest, and the bake chooses it while the real one is incomplete', () => {
+test('the committed provisional extract matches its manifest; no bake reads it now that the real one is frozen', () => {
   const m = JSON.parse(readFileSync(join(OSM_PROVISIONAL_DIR, 'manifest.json'), 'utf8')) as ProvisionalManifest;
   expect(m.provisional).toBe(true);
   expect([...Object.keys(m.queries), ...m.missing].sort()).toEqual([...QUERY_NAMES].sort());
@@ -76,12 +77,22 @@ test('the committed provisional extract matches its manifest, and the bake choos
     expect(readExtract(name as OsmQueryName, OSM_PROVISIONAL_DIR).timestamp).toBe(entry.timestamp);
   }
   expect(existsSync(join(OSM_PROVISIONAL_DIR, 'README.md'))).toBe(true);
-  const choice = extractChoice();
-  if (existsSync(join(OSM_DIR, 'manifest.json'))) {
-    expect(choice.kind).toBe('frozen');
-    expect(choice.missing).toEqual([]);
-  } else {
-    expect(choice).toEqual({ kind: 'provisional', dir: OSM_PROVISIONAL_DIR, missing: m.missing,
-      timestamps: Object.fromEntries(Object.entries(m.queries).map(([n, e]) => [n, e.timestamp])) });
-  }
+  const real = JSON.parse(readFileSync(join(OSM_DIR, 'manifest.json'), 'utf8')) as { queries: Record<string, { timestamp: string }> };
+  expect(extractChoice()).toEqual({ kind: 'frozen', dir: OSM_DIR, missing: [],
+    timestamps: Object.fromEntries(QUERY_NAMES.map((n) => [n, real.queries[n].timestamp])) });
+});
+
+test('a bake refuses an incomplete or missing real extract instead of falling back to the provisional one', () => {
+  const real = join(DIR, 'real');
+  mkdirSync(real, { recursive: true });
+  // No manifest at all: the provisional folder next to it is not a way out.
+  expect(() => extractChoice(real)).toThrow(/no frozen OpenStreetMap extract.*npm run bake:probe/);
+  // A manifest that lacks queries.
+  const entry = (n: OsmQueryName) => ({ file: `${n}.json.gz`, query: QUERIES[n], timestamp: '2026-07-24T11:04:51Z', bytes: 1, sha256: '0' });
+  writeFileSync(join(real, 'manifest.json'), JSON.stringify({ server: '', bbox: '', queries: { pistes: entry('pistes') } }));
+  expect(() => extractChoice(real)).toThrow(/incomplete.*missing nordic, aerialways.*npm run bake:probe/);
+  // A complete one is chosen as it is.
+  writeFileSync(join(real, 'manifest.json'), JSON.stringify({ server: '', bbox: '', queries: Object.fromEntries(QUERY_NAMES.map((n) => [n, entry(n)])) }));
+  expect(extractChoice(real)).toEqual({ kind: 'frozen', dir: real, missing: [],
+    timestamps: Object.fromEntries(QUERY_NAMES.map((n) => [n, '2026-07-24T11:04:51Z'])) });
 });

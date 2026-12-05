@@ -284,15 +284,12 @@ describe('terrain heights', () => {
     expect(Math.abs(finest().heightAt(p.x, p.z) - 671)).toBeLessThanOrEqual(8);
   });
 
-  test('Eibsee is flat', (ctx) => {
+  test('Eibsee is flat', () => {
     const report = readJson<{ lakes: 'pending' | { id: string; name: string | null; level: number }[] }>(
       need(join(REPORTS, 'terrain.json')));
-    // The lakes come from the frozen OpenStreetMap water extract. Until it exists the bake leaves the lakes unflattened
-    // and records "lakes": "pending"; once it is frozen, `npm run bake:pyramid` flattens them and this test runs.
-    if (report.lakes === 'pending') {
-      ctx.skip('lakes pending: no frozen OpenStreetMap water extract yet (re-run npm run bake:pyramid after the freeze)');
-      return;
-    }
+    // The lakes come from the frozen OpenStreetMap water extract, which the bake requires; a report still saying
+    // "pending" is a terrain baked before the freeze (re-run npm run bake:pyramid).
+    if (report.lakes === 'pending') throw new Error('terrain.json lakes: pending; re-run npm run bake:pyramid with the frozen extract');
     const entries = report.lakes.filter((l) => l.name === 'Eibsee');
     expect(entries.length).toBe(1);
     const level = entries[0].level;

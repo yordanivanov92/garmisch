@@ -129,7 +129,11 @@
     ],
     "noRoofOrWalls": []
   },
-  "osmBuildingCount": "pending",
+  "osmBuildingCount": {
+    "ways": 18602,
+    "timestamp": "2026-05-31T22:37:44Z",
+    "bakedPerOsmWay": 1.29
+  },
   "polygons": {
     "source": 323725,
     "drawnRoof": 57112,
@@ -139,12 +143,12 @@
     "facingDown": 47,
     "degenerate": 0,
     "duplicates": 1,
-    "wallsRaised": 8547,
-    "wallsOnRaisedGround": 111,
+    "wallsRaised": 8546,
+    "wallsOnRaisedGround": 112,
     "raisedStretched": {
-      "over3m": 53,
+      "over3m": 54,
       "over10m": 7,
-      "buildings": 22,
+      "buildings": 23,
       "finsOver3m": 3,
       "finsOver8m": 0
     },
@@ -169,18 +173,18 @@
       "p10": -0.3,
       "p50": -0.07,
       "p90": 0.12,
-      "p99": 0.59,
+      "p99": 0.6,
       "max": 10.14
     },
     "sourceGroundMin": {
       "n": 23955,
       "min": -64.94,
-      "p01": -3.93,
+      "p01": -3.92,
       "p10": -1.5,
       "p50": -0.41,
       "p90": -0.14,
       "p99": 0.01,
-      "max": 1.48
+      "max": 1.91
     },
     "bottomGap": {
       "n": 23845,
@@ -1132,7 +1136,7 @@
     ]
   },
   "triangles": {
-    "near": 734806,
+    "near": 734805,
     "far": 301208,
     "nearPerBuilding": {
       "n": 23955,
@@ -1201,7 +1205,7 @@
     ]
   },
   "size": {
-    "bytes": 34310969,
+    "bytes": 34310943,
     "chunks": 169,
     "biggest": [
       {
@@ -1776,7 +1780,7 @@
     "buildings/0_9.bin": "9cc8ebf7e6b8d14ba58936a1b21e3b7a6469b68081c6e001e6e142e99ce938b4",
     "buildings/10_0.bin": "f5f5c00714445afc6d8660411d23cf2d2f345cb2a551cd0a1042932e530b9288",
     "buildings/10_1.bin": "b5f4bf2ea812070f9a47adc62e509d639a4e1bfa634fed33ee8f2ab027c90cd7",
-    "buildings/10_10.bin": "72b93e787ff1e4f01866c328642d82b8f21a4bd8ba081096921371356b6c35f9",
+    "buildings/10_10.bin": "750f93225daf6aca009b0d53d03b5512fb4316656df338ffc1f58f04fd30c71d",
     "buildings/10_11.bin": "c27da7e1284b39fe0268ead5cc5aed976beb93e9479b77c1a2f573000be7dfae",
     "buildings/10_12.bin": "bcb01b2f191fcecd67981ec598adaa93e3fc2b468e3f5801194cfc7f54b49b3a",
     "buildings/10_14.bin": "dc0f990b9b4522a6f4da1a66a22d5dfa2a7808da1e5f807f4379a22c83d5f6f5",
@@ -1796,7 +1800,7 @@
     "buildings/11_15.bin": "dce70580dd80971b144464cfe42d43766562ae0f4c71163b1146904a5e597458",
     "buildings/11_2.bin": "3cdf8a28f07982aacdbd4b3b8469c3130f79d4b34be458ff1b18b992f860c11e",
     "buildings/11_3.bin": "001ab11605ff42a0b09bba7860fcaa263b30816eb1ef6d86871f472d9e651831",
-    "buildings/11_4.bin": "fac3f5e26bcf57d1d9b24fd5a253721ed3ecc7f0cb65b7e8ffae4c985a2edf04",
+    "buildings/11_4.bin": "16ff463d9c709e1d65b33961e40c77aca48f5a45b387ab6bfe07e9d77ffe1fe0",
     "buildings/11_5.bin": "1895d149f55fdb12221a0de6b497271f6d63d775d05a1910c32af63c44f15976",
     "buildings/11_6.bin": "299d4905c50d24372a47b80d2652fb5539244855d655670ec3180201fc3883e6",
     "buildings/11_7.bin": "363723ff0cf3c4c7198a36c439a4f5d0346f57f6a19b9448e27fb671fd468a3e",
@@ -1851,7 +1855,7 @@
     "buildings/2_0.bin": "818f89657a6a76ffdabdd33a5ba97bb7871df7726f01548330b6cc9954d95b2f",
     "buildings/2_1.bin": "844b443db25591f11fb87b8a962e56375d67adac1f5044b9e70e7f9d6c55e8ba",
     "buildings/2_10.bin": "c8d41c313d3b7afbb55f2d7347e1708a175a44a0e030ce48e1f199a7c4b0d434",
-    "buildings/2_11.bin": "ad34120a22514a38d576932beb220f5f8c8dfd9586e27779b85b2b9ac90b783e",
+    "buildings/2_11.bin": "551bdb05f22cacb95d8f30cf79ed4ff52b2b1270e4df2c19e60b8954bdaa1d6f",
     "buildings/2_12.bin": "cc09eef7aaaedc07fa0f5dad83f44a32f43ef4ca9c64cb6c267ebc6f877effc4",
     "buildings/2_13.bin": "f0277bfd495bab742c23ec7c81ed2f3ac900deea39e4fb59e666ba17b6221ed4",
     "buildings/2_14.bin": "a4f2e19f3f44580309b39245f64a76b05aa6b6927fbd3afca2eca4b5857a36f0",
@@ -1864,7 +1868,7 @@
     "buildings/3_0.bin": "11cee0752d367d16a9b363070498cabdf6544750ab47e8c643d37ef9f8d8187c",
     "buildings/3_1.bin": "abfea0d57efc044dd2c01d91fac5773df10261cdaac735c4b14367521f218323",
     "buildings/3_10.bin": "9998a265c7440c5764576dcb1118916305c7249d5d64988339550c798da91dfe",
-    "buildings/3_11.bin": "fed428d5fd119bcc3bb6427682fdad9f0bd2cb1bfcb890b07811062db3ec3263",
+    "buildings/3_11.bin": "50c0d44ef00c670196556aea8e774fe1d10dd2ad451c14e877ab2aa0808d17f6",
     "buildings/3_12.bin": "575ad5c4c7f8aeae7deef14fd84b6c3b60ba37eacb542d795a5b73113e63cf96",
     "buildings/3_15.bin": "7938f8776757d501c0f427fdfefd9d9eb9ecb975d620a3b10684700ec933b2c4",
     "buildings/3_5.bin": "09d29a60c139a3612249f85c2a5e29c8cf582edbcf9c78d0094dfb01ee6c43f1",
@@ -1915,11 +1919,11 @@
     "buildings/8_12.bin": "e2a360d200910210421ca45bf385a2eb35a415babdaff77e0a93cadbcc56bb3c",
     "buildings/8_13.bin": "31ef8f31b14aa50bb02c15f02c15104d9c17fdc78a36d848ec7526d8e67a7363",
     "buildings/8_3.bin": "d6db88bebdac5d939dc6fe5869e5ad434c4be6caa7b233d2634df356dc9a6246",
-    "buildings/8_5.bin": "66e305fe37a8f83b05684db94178d70b5da9b8d0fcaf2a6b73cc346e0773cf1a",
-    "buildings/8_6.bin": "308148237c0fca21b5e53f49f821b153ea71fae470d6e7c9eb89aee81d4c1028",
+    "buildings/8_5.bin": "1b85048f2e6f34ca48b05d1176d9e27ea8ad8094d2c79d7455c78d13e08846f6",
+    "buildings/8_6.bin": "47ab7e875e74c217ec37a93a9c39b5434e1875e1256c05b6262b15fdf4e8b480",
     "buildings/8_7.bin": "32b097b443e67284c324fc3abb9e128b51fbe5d1edca7badf6d0ca7576d3b089",
     "buildings/8_8.bin": "9febb792a8c46f9807e3dde2e34e2d3af0488d5addedeb3a9d983d207f75b3f9",
-    "buildings/8_9.bin": "fb773438af47fc9f01f4f6a038c34909e6d39ed5c517fe49d96360069cbb676a",
+    "buildings/8_9.bin": "6fd64d2e2cf366c36ddeed9146fee4ff0c4ebc3c2cbb21787c1b7b2377dc5462",
     "buildings/9_0.bin": "1a8f28dcd156172f58029afd40cf87253794a5fbf72951028f42cc9fece474c1",
     "buildings/9_1.bin": "4099c65439823980e0afbad4a314224115aba3e5bb4ab730363518504354d0b8",
     "buildings/9_10.bin": "a04bbf87fe37ed2007726d622d4b9e95617f083edb865c91cc96d22035f77185",
@@ -1935,6 +1939,6 @@
     "buildings/9_7.bin": "e25b78a875244fac804f435e108a1acd9d9e70c46b39e747b24e7b51df6330a1",
     "buildings/9_8.bin": "ac7351ce2c54bf20874c487dabc993e4bd8e3f21a365729d2f12a09399783cb3",
     "buildings/9_9.bin": "8f0674c18330d6804a4882bc766cfffbf628ff45fb009f6ad5149e5c80bd4b5e",
-    "buildings/index.json": "5e6ced137954ebce61ae8f58dd3b89d1652eb7a5d7b62d14308919e530eaaa15"
+    "buildings/index.json": "1accafee05a979b09c8011002d0c66f1e8e84f2bda657a9e06a4eb1dd916f19c"
   }
 }

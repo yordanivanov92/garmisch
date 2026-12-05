@@ -1,0 +1,934 @@
+{
+  "server": "https://overpass.kumi.systems/api/interpreter",
+  "bbox": "47.353,10.931,47.593,11.217",
+  "queries": {
+    "pistes": {
+      "timestamp": "2026-07-24T11:04:51Z",
+      "counts": {
+        "node": 0,
+        "way": 209,
+        "relation": 11
+      },
+      "topKeys": [
+        [
+          "piste:type",
+          220
+        ],
+        [
+          "piste:difficulty",
+          214
+        ],
+        [
+          "name",
+          133
+        ],
+        [
+          "ref",
+          113
+        ],
+        [
+          "piste:grooming",
+          78
+        ],
+        [
+          "piste:snowmaking",
+          71
+        ],
+        [
+          "piste:name",
+          34
+        ],
+        [
+          "piste:ref",
+          34
+        ],
+        [
+          "area",
+          29
+        ],
+        [
+          "highway",
+          17
+        ],
+        [
+          "type",
+          11
+        ],
+        [
+          "covered",
+          4
+        ],
+        [
+          "width",
+          4
+        ],
+        [
+          "tunnel",
+          1
+        ]
+      ],
+      "values": {
+        "piste:difficulty": [
+          [
+            "easy",
+            103
+          ],
+          [
+            "intermediate",
+            89
+          ],
+          [
+            "advanced",
+            18
+          ],
+          [
+            "extreme",
+            2
+          ],
+          [
+            "freeride",
+            1
+          ],
+          [
+            "novice",
+            1
+          ]
+        ],
+        "piste:grooming": [
+          [
+            "classic",
+            71
+          ],
+          [
+            "backcountry",
+            7
+          ]
+        ],
+        "piste:type": [
+          [
+            "downhill",
+            220
+          ]
+        ],
+        "aerialway": [],
+        "area": [
+          [
+            "yes",
+            29
+          ]
+        ],
+        "snowmaking": [],
+        "piste:snowmaking": [
+          [
+            "yes",
+            45
+          ],
+          [
+            "no",
+            26
+          ]
+        ],
+        "aerialway:occupancy": [],
+        "height": []
+      },
+      "duplicates": 0
+    },
+    "nordic": {
+      "timestamp": "2026-06-01T08:52:28Z",
+      "counts": {
+        "node": 0,
+        "way": 320,
+        "relation": 37
+      },
+      "topKeys": [
+        [
+          "piste:type",
+          357
+        ],
+        [
+          "piste:difficulty",
+          350
+        ],
+        [
+          "piste:grooming",
+          338
+        ],
+        [
+          "name",
+          72
+        ],
+        [
+          "highway",
+          71
+        ],
+        [
+          "type",
+          39
+        ],
+        [
+          "ref",
+          38
+        ],
+        [
+          "area",
+          7
+        ],
+        [
+          "piste:name",
+          5
+        ],
+        [
+          "piste:ref",
+          5
+        ],
+        [
+          "piste:snowmaking",
+          5
+        ],
+        [
+          "tunnel",
+          4
+        ],
+        [
+          "width",
+          2
+        ]
+      ],
+      "values": {
+        "piste:difficulty": [
+          [
+            "easy",
+            257
+          ],
+          [
+            "intermediate",
+            71
+          ],
+          [
+            "advanced",
+            22
+          ]
+        ],
+        "piste:grooming": [
+          [
+            "classic;skating",
+            182
+          ],
+          [
+            "classic+skating",
+            130
+          ],
+          [
+            "classic",
+            20
+          ],
+          [
+            "skating",
+            5
+          ],
+          [
+            "backcountry",
+            1
+          ]
+        ],
+        "piste:type": [
+          [
+            "nordic",
+            357
+          ]
+        ],
+        "aerialway": [],
+        "area": [
+          [
+            "no",
+            6
+          ],
+          [
+            "yes",
+            1
+          ]
+        ],
+        "snowmaking": [],
+        "piste:snowmaking": [
+          [
+            "yes",
+            5
+          ]
+        ],
+        "aerialway:occupancy": [],
+        "height": []
+      },
+      "duplicates": 0
+    },
+    "aerialways": {
+      "timestamp": "2026-06-01T08:52:28Z",
+      "counts": {
+        "node": 0,
+        "way": 88,
+        "relation": 0
+      },
+      "topKeys": [
+        [
+          "aerialway",
+          88
+        ],
+        [
+          "name",
+          74
+        ],
+        [
+          "aerialway:occupancy",
+          32
+        ],
+        [
+          "aerialway:capacity",
+          20
+        ],
+        [
+          "aerialway:duration",
+          19
+        ],
+        [
+          "ref",
+          14
+        ],
+        [
+          "ele",
+          10
+        ],
+        [
+          "access",
+          3
+        ],
+        [
+          "height",
+          2
+        ],
+        [
+          "covered",
+          1
+        ],
+        [
+          "disused",
+          1
+        ],
+        [
+          "tunnel",
+          1
+        ]
+      ],
+      "values": {
+        "piste:difficulty": [],
+        "piste:grooming": [],
+        "piste:type": [],
+        "aerialway": [
+          [
+            "station",
+            27
+          ],
+          [
+            "chair_lift",
+            14
+          ],
+          [
+            "t-bar",
+            13
+          ],
+          [
+            "goods",
+            11
+          ],
+          [
+            "cable_car",
+            9
+          ],
+          [
+            "gondola",
+            6
+          ],
+          [
+            "drag_lift",
+            3
+          ],
+          [
+            "magic_carpet",
+            2
+          ],
+          [
+            "explosive",
+            1
+          ],
+          [
+            "j-bar",
+            1
+          ],
+          [
+            "platter",
+            1
+          ]
+        ],
+        "area": [],
+        "snowmaking": [],
+        "piste:snowmaking": [],
+        "aerialway:occupancy": [
+          [
+            "2",
+            9
+          ],
+          [
+            "6",
+            7
+          ],
+          [
+            "8",
+            4
+          ],
+          [
+            "4",
+            3
+          ],
+          [
+            "3",
+            2
+          ],
+          [
+            "100",
+            1
+          ],
+          [
+            "12",
+            1
+          ],
+          [
+            "121",
+            1
+          ],
+          [
+            "15",
+            1
+          ],
+          [
+            "44",
+            1
+          ],
+          [
+            "5-6",
+            1
+          ],
+          [
+            "80",
+            1
+          ]
+        ],
+        "height": [
+          [
+            "5.5",
+            1
+          ],
+          [
+            "9",
+            1
+          ]
+        ]
+      },
+      "duplicates": 0
+    },
+    "aerialwayNodes": {
+      "timestamp": "2026-07-24T11:04:51Z",
+      "counts": {
+        "node": 312,
+        "way": 0,
+        "relation": 0
+      },
+      "topKeys": [
+        [
+          "aerialway",
+          312
+        ],
+        [
+          "ref",
+          26
+        ],
+        [
+          "name",
+          24
+        ],
+        [
+          "ele",
+          16
+        ],
+        [
+          "disused",
+          1
+        ],
+        [
+          "height",
+          1
+        ]
+      ],
+      "values": {
+        "piste:difficulty": [],
+        "piste:grooming": [],
+        "piste:type": [],
+        "aerialway": [
+          [
+            "pylon",
+            240
+          ],
+          [
+            "station",
+            70
+          ],
+          [
+            "yes",
+            2
+          ]
+        ],
+        "area": [],
+        "snowmaking": [],
+        "piste:snowmaking": [],
+        "aerialway:occupancy": [],
+        "height": [
+          [
+            "127",
+            1
+          ]
+        ]
+      },
+      "duplicates": 0
+    },
+    "railways": {
+      "timestamp": "2026-07-24T11:04:51Z",
+      "counts": {
+        "node": 0,
+        "way": 174,
+        "relation": 0
+      },
+      "topKeys": [
+        [
+          "railway",
+          174
+        ],
+        [
+          "ref",
+          110
+        ],
+        [
+          "name",
+          99
+        ],
+        [
+          "tunnel",
+          11
+        ]
+      ],
+      "values": {
+        "piste:difficulty": [],
+        "piste:grooming": [],
+        "piste:type": [],
+        "aerialway": [],
+        "area": [],
+        "snowmaking": [],
+        "piste:snowmaking": [],
+        "aerialway:occupancy": [],
+        "height": []
+      },
+      "duplicates": 0
+    },
+    "roads": {
+      "timestamp": "2026-05-31T22:37:44Z",
+      "counts": {
+        "node": 0,
+        "way": 685,
+        "relation": 0
+      },
+      "topKeys": [
+        [
+          "highway",
+          685
+        ],
+        [
+          "ref",
+          442
+        ],
+        [
+          "name",
+          365
+        ],
+        [
+          "access",
+          13
+        ],
+        [
+          "tunnel",
+          8
+        ],
+        [
+          "width",
+          1
+        ]
+      ],
+      "values": {
+        "piste:difficulty": [],
+        "piste:grooming": [],
+        "piste:type": [],
+        "aerialway": [],
+        "area": [],
+        "snowmaking": [],
+        "piste:snowmaking": [],
+        "aerialway:occupancy": [],
+        "height": []
+      },
+      "duplicates": 0
+    },
+    "huts": {
+      "timestamp": "2026-06-01T08:52:28Z",
+      "counts": {
+        "node": 217,
+        "way": 138,
+        "relation": 2
+      },
+      "topKeys": [
+        [
+          "name",
+          343
+        ],
+        [
+          "amenity",
+          335
+        ],
+        [
+          "ele",
+          71
+        ],
+        [
+          "tourism",
+          71
+        ],
+        [
+          "capacity",
+          13
+        ],
+        [
+          "access",
+          5
+        ],
+        [
+          "height",
+          2
+        ],
+        [
+          "type",
+          2
+        ]
+      ],
+      "values": {
+        "piste:difficulty": [],
+        "piste:grooming": [],
+        "piste:type": [],
+        "aerialway": [],
+        "area": [],
+        "snowmaking": [],
+        "piste:snowmaking": [],
+        "aerialway:occupancy": [],
+        "height": [
+          [
+            "5",
+            1
+          ],
+          [
+            "6",
+            1
+          ]
+        ]
+      },
+      "duplicates": 17
+    },
+    "forest": {
+      "timestamp": "2026-07-28T02:16:18Z",
+      "counts": {
+        "node": 0,
+        "way": 651,
+        "relation": 63
+      },
+      "topKeys": [
+        [
+          "landuse",
+          504
+        ],
+        [
+          "natural",
+          210
+        ],
+        [
+          "type",
+          63
+        ],
+        [
+          "name",
+          8
+        ],
+        [
+          "ref",
+          8
+        ],
+        [
+          "place",
+          7
+        ]
+      ],
+      "values": {
+        "piste:difficulty": [],
+        "piste:grooming": [],
+        "piste:type": [],
+        "aerialway": [],
+        "area": [],
+        "snowmaking": [],
+        "piste:snowmaking": [],
+        "aerialway:occupancy": [],
+        "height": []
+      },
+      "duplicates": 0
+    },
+    "water": {
+      "timestamp": "2026-07-24T11:04:51Z",
+      "counts": {
+        "node": 0,
+        "way": 203,
+        "relation": 11
+      },
+      "topKeys": [
+        [
+          "natural",
+          214
+        ],
+        [
+          "water",
+          152
+        ],
+        [
+          "name",
+          35
+        ],
+        [
+          "type",
+          11
+        ],
+        [
+          "ele",
+          10
+        ],
+        [
+          "amenity",
+          7
+        ],
+        [
+          "access",
+          1
+        ]
+      ],
+      "values": {
+        "piste:difficulty": [],
+        "piste:grooming": [],
+        "piste:type": [],
+        "aerialway": [],
+        "area": [],
+        "snowmaking": [],
+        "piste:snowmaking": [],
+        "aerialway:occupancy": [],
+        "height": []
+      },
+      "duplicates": 0
+    },
+    "waterways": {
+      "timestamp": "2026-07-28T02:16:18Z",
+      "counts": {
+        "node": 0,
+        "way": 1283,
+        "relation": 0
+      },
+      "topKeys": [
+        [
+          "waterway",
+          1283
+        ],
+        [
+          "name",
+          552
+        ],
+        [
+          "tunnel",
+          291
+        ],
+        [
+          "width",
+          38
+        ]
+      ],
+      "values": {
+        "piste:difficulty": [],
+        "piste:grooming": [],
+        "piste:type": [],
+        "aerialway": [],
+        "area": [],
+        "snowmaking": [],
+        "piste:snowmaking": [],
+        "aerialway:occupancy": [],
+        "height": []
+      },
+      "duplicates": 0
+    },
+    "parking": {
+      "timestamp": "2026-07-28T02:16:18Z",
+      "counts": {
+        "node": 49,
+        "way": 521,
+        "relation": 3
+      },
+      "topKeys": [
+        [
+          "amenity",
+          573
+        ],
+        [
+          "access",
+          457
+        ],
+        [
+          "capacity",
+          182
+        ],
+        [
+          "name",
+          56
+        ],
+        [
+          "ref",
+          19
+        ],
+        [
+          "ele",
+          7
+        ],
+        [
+          "covered",
+          5
+        ],
+        [
+          "type",
+          3
+        ],
+        [
+          "height",
+          1
+        ]
+      ],
+      "values": {
+        "piste:difficulty": [],
+        "piste:grooming": [],
+        "piste:type": [],
+        "aerialway": [],
+        "area": [],
+        "snowmaking": [],
+        "piste:snowmaking": [],
+        "aerialway:occupancy": [],
+        "height": [
+          [
+            "3",
+            1
+          ]
+        ]
+      },
+      "duplicates": 0
+    },
+    "peaks": {
+      "timestamp": "2026-05-31T22:37:44Z",
+      "counts": {
+        "node": 252,
+        "way": 0,
+        "relation": 0
+      },
+      "topKeys": [
+        [
+          "name",
+          252
+        ],
+        [
+          "natural",
+          252
+        ],
+        [
+          "ele",
+          245
+        ]
+      ],
+      "values": {
+        "piste:difficulty": [],
+        "piste:grooming": [],
+        "piste:type": [],
+        "aerialway": [],
+        "area": [],
+        "snowmaking": [],
+        "piste:snowmaking": [],
+        "aerialway:occupancy": [],
+        "height": []
+      },
+      "duplicates": 0
+    },
+    "places": {
+      "timestamp": "2026-07-28T02:16:18Z",
+      "counts": {
+        "node": 40,
+        "way": 0,
+        "relation": 0
+      },
+      "topKeys": [
+        [
+          "name",
+          40
+        ],
+        [
+          "place",
+          40
+        ],
+        [
+          "ele",
+          8
+        ]
+      ],
+      "values": {
+        "piste:difficulty": [],
+        "piste:grooming": [],
+        "piste:type": [],
+        "aerialway": [],
+        "area": [],
+        "snowmaking": [],
+        "piste:snowmaking": [],
+        "aerialway:occupancy": [],
+        "height": []
+      },
+      "duplicates": 0
+    },
+    "buildingCount": {
+      "timestamp": "2026-05-31T22:37:44Z",
+      "counts": {
+        "node": 0,
+        "way": 18602,
+        "relation": 0
+      },
+      "topKeys": [],
+      "values": {
+        "piste:difficulty": [],
+        "piste:grooming": [],
+        "piste:type": [],
+        "aerialway": [],
+        "area": [],
+        "snowmaking": [],
+        "piste:snowmaking": [],
+        "aerialway:occupancy": [],
+        "height": []
+      },
+      "duplicates": 0
+    }
+  }
+}
