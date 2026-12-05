@@ -211,26 +211,38 @@ export async function parseDailyZip(bytes: Uint8Array, station: string): Promise
 }
 
 /**
- * The snow depths of a DWD POI weather report (see poiUrl) for `station` (a key of STATIONS), oldest first: rows dated
- * dd.mm.yy hh:mm (UTC) with a number in the column whose first header line names it total_snow_depth; '---' is
- * skipped. A file without that column gives []. Throws DataError on a data row it cannot read.
+ * The snow depths of a DWD POI weather report (see poiUrl) for `station` (a key of STATIONS), oldest first. The file:
+ * a header line of field names (one of them total_snow_depth), a units line that starts with the station key and
+ * "Unit" and gives that column in cm, a line of German names, then rows dated dd.mm.yy hh:mm (UTC) with as many fields
+ * as the header; '---' (no value) is skipped. A last row with fewer fields (a file cut off in transfer) is dropped.
+ * Throws DataError when the file is of another station or in another layout (no such column, another unit, a row
+ * that is not dated as above, a row cut short before the last), or a depth is not a number ≥ 0.
  */
 export function parsePoiCsv(text: string, station: string): Reading[] {
   const elev = stationElev(station);
+  const where = `POI file of ${station}`;
   const lines = text.split(/\r?\n/);
-  const col = lines[0].split(';').map((s) => s.trim()).indexOf('total_snow_depth');
-  if (col < 0) return [];
+  while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop();
+  const header = (lines[0] ?? '').split(';').map((x) => x.trim());
+  const col = header.indexOf('total_snow_depth');
+  if (col < 0) throw new DataError(`${where}: no column total_snow_depth`);
+  const units = (lines[1] ?? '').split(';').map((x) => x.trim());
+  if (units[0] !== station || units[1] !== 'Unit') throw new DataError(`${where}: the units line is "${units.slice(0, 2).join(';')}"`);
+  if (units[col] !== 'cm') throw new DataError(`${where}: total_snow_depth is in "${units[col] ?? ''}", not cm`);
   const out: Reading[] = [];
-  for (let k = 1; k < lines.length; k++) {
+  for (let k = 3; k < lines.length; k++) {
     const f = lines[k].split(';');
-    const date = /^(\d{2})\.(\d{2})\.(\d{2})$/.exec(f[0]?.trim() ?? '');
-    if (!date) continue;                                   // the unit and the German name lines
-    const time = /^(\d{2}):(\d{2})$/.exec(f[1]?.trim() ?? '');
-    const v = f[col]?.trim();
-    if (!time || v === undefined) throw new DataError(`POI file of ${station}: line ${k + 1} cannot be read`);
+    if (f.length !== header.length) {
+      if (k === lines.length - 1 && f.length < header.length) break;       // cut off in transfer
+      throw new DataError(`${where}: line ${k + 1} has ${f.length} fields, the header ${header.length}`);
+    }
+    const date = /^(\d{2})\.(\d{2})\.(\d{2})$/.exec(f[0].trim());
+    const time = /^(\d{2}):(\d{2})$/.exec(f[1].trim());
+    if (!date || !time) throw new DataError(`${where}: line ${k + 1} is not dated dd.mm.yy hh:mm`);
+    const v = f[col].trim();
     if (v === '---' || v === '') continue;
     const depth = Number(v.replace(',', '.'));
-    if (!Number.isFinite(depth) || depth < 0) throw new DataError(`POI file of ${station}: line ${k + 1} has snow depth "${v}"`);
+    if (!Number.isFinite(depth) || depth < 0) throw new DataError(`${where}: line ${k + 1} has snow depth "${v}"`);
     out.push({ station, elev, at: Date.UTC(2000 + +date[3], +date[2] - 1, +date[1], +time[1], +time[2]), depthCm: depth });
   }
   return out.sort((a, b) => a.at - b.at);
@@ -239,12 +251,17 @@ export function parsePoiCsv(text: string, station: string): Reading[] {
 // ---------------------------------------------------------------------------------------------- store
 
 /**
- * `store` with `add` merged in: one reading per station and hour (a reading of `add` replaces the stored one of the
- * same station and hour), sorted by time and then station, and only the last 400 days before the newest reading kept.
+ * `store` with `add` merged in: one reading per station and hour, the newest of that hour (at the same time, the one of
+ * `add`, then the later in its list), sorted by time and then station, and only the last 400 days before the newest
+ * reading kept.
  */
 export function mergeReadings(store: Reading[], add: Reading[]): Reading[] {
   const byKey = new Map<string, Reading>();
-  for (const r of [...store, ...add]) byKey.set(`${r.station}@${Math.floor(r.at / HOUR)}`, r);
+  for (const r of [...store, ...add]) {
+    const key = `${r.station}@${Math.floor(r.at / HOUR)}`;
+    const had = byKey.get(key);
+    if (!had || r.at >= had.at) byKey.set(key, r);
+  }
   const all = [...byKey.values()];
   const newest = all.reduce((m, r) => Math.max(m, r.at), -Infinity);
   return all

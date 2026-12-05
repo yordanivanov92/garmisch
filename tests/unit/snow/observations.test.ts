@@ -129,7 +129,7 @@ test('poi csv', () => {
   for (let k = 1; k < readings.length; k++) expect(readings[k].at - readings[k - 1].at).toBe(HOUR);   // oldest first, hourly
   expect(readings[0]).toMatchObject({ station: 'Z914_', elev: 2420 });
 
-  // '---' is skipped, a decimal comma is read; a file without the column gives [].
+  // '---' is skipped, a decimal comma is read.
   const lines = rawCsv.split(/\r?\n/);
   const col = lines[0].split(';').indexOf('total_snow_depth');
   const edit = (k: number, v: string) => { const f = lines[k].split(';'); f[col] = v; lines[k] = f.join(';'); };
@@ -138,8 +138,34 @@ test('poi csv', () => {
   const edited = parsePoiCsv(lines.join('\n'), 'Z914_');
   expect(edited.length).toBe(readings.length - 1);
   expect(edited[edited.length - 1].depthCm).toBe(12.5);
-  expect(parsePoiCsv(rawCsv.replace('total_snow_depth', 'something_else'), 'Z914_')).toEqual([]);
   expect(() => parsePoiCsv(rawCsv.replace(/\n(\d\d\.\d\d\.\d\d);[^;]*;/, '\n$1;xx;'), 'Z914_')).toThrow(DataError);
+});
+
+test('poi csv: another station, unit or layout is refused; a row cut off at the end is dropped', () => {
+  const readings = parsePoiCsv(rawCsv, 'Z914_');
+  const lines = rawCsv.split(/\r?\n/).filter((l) => l.trim() !== '');
+  const col = lines[0].split(';').indexOf('total_snow_depth');
+  const withLine = (k: number, edit: (f: string[]) => string[]) =>
+    lines.map((l, i) => (i === k ? edit(l.split(';')).join(';') : l)).join('\n');
+  const refused = [
+    rawCsv.replace('total_snow_depth', 'something_else'),                                       // no such column
+    withLine(1, (f) => { f[0] = 'Z917_'; return f; }),                                         // another station's file
+    withLine(1, (f) => { f[col] = 'mm'; return f; }),                                          // another unit
+    lines.map((l, i) => (i >= 3 ? l.replace(/^(\d\d)\.(\d\d)\.(\d\d);/, '20$3-$2-$1;') : l)).join('\n'),   // another date format
+    withLine(5, (f) => f.slice(0, col + 1)),                                                    // a row cut short, not the last
+    withLine(5, (f) => [...f, 'x']),                                                            // a row with a field too many
+  ];
+  for (const text of refused) expect(() => parsePoiCsv(text, 'Z914_')).toThrow(DataError);
+  expect(() => parsePoiCsv(rawCsv, 'Z917_')).toThrow(DataError);
+  // The last row cut off inside total_snow_depth ("39" read as "3"): dropped, the rows before it read as they are.
+  const last = lines.length - 1;
+  const cut = lines.slice(0, last).join('\n') + '\n' + lines[last].split(';').slice(0, col).join(';') + ';3';
+  const read = parsePoiCsv(cut, 'Z914_');
+  const lastAt = Date.UTC(2000 + +lines[last].slice(6, 8), +lines[last].slice(3, 5) - 1, +lines[last].slice(0, 2), +lines[last].slice(9, 11));
+  expect(read).toEqual(readings.filter((r) => r.at !== lastAt));
+  expect(read.length).toBe(readings.length - (readings.some((r) => r.at === lastAt) ? 1 : 0));
+  // Trailing empty lines are fine.
+  expect(parsePoiCsv(rawCsv + '\n\n', 'Z914_')).toEqual(readings);
 });
 
 test('merge keeps one per station and hour', () => {
@@ -155,4 +181,11 @@ test('merge keeps one per station and hour', () => {
   const kept = mergeReadings(old, [r('01550', '2026-12-01T06:00:00Z', 3)]);
   expect(kept.map((x) => x.depthCm)).toEqual([2, 3]);
   expect(mergeReadings([], [])).toEqual([]);
+  // Within one station-hour the newer reading wins, whatever the order; at the same time, the one added.
+  const early = r('Z914_', '2026-12-04T10:00:00Z', 30);
+  const late = { ...r('Z914_', '2026-12-04T10:00:00Z', 31), at: at('2026-12-04T10:50:00Z') };
+  expect(mergeReadings([late], [early]).map((x) => x.depthCm)).toEqual([31]);
+  expect(mergeReadings([early], [late]).map((x) => x.depthCm)).toEqual([31]);
+  expect(mergeReadings([], [late, early]).map((x) => x.depthCm)).toEqual([31]);
+  expect(mergeReadings([early], [{ ...early, depthCm: 32 }]).map((x) => x.depthCm)).toEqual([32]);
 });

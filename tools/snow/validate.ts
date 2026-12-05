@@ -349,6 +349,11 @@ function main(): void {
   for (const r of rows) console.log(summaryRow(r.station, r.correctedStats));
   console.log(`\nSnowy spell from ${day(SPELL_FROM)}, free-running model (cm):\n` + head);
   for (const r of rows) console.log(summaryRow(r.station, r.freeSpell));
+  // As achieved, without a target: one valley gauge drives every height, and in the one storm the stations' new snow
+  // ranged 71–122 kg/m³ (Task 4 report, fix rounds 1 and 2); no setting brings every station within ±25 %.
+  console.log('Spell-mean bias of the free run (no target): ' + rows
+    .map((r) => `${r.station} ${r.freeSpell.bias >= 0 ? '+' : ''}${Math.round((r.freeSpell.bias / r.freeSpell.meanMeasured) * 100)} %`)
+    .join(', '));
   console.log(`\nSnowy spell from ${day(SPELL_FROM)}, corrected model (cm):\n` + head);
   for (const r of rows) console.log(summaryRow(r.station, r.correctedSpell));
 

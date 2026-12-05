@@ -167,15 +167,28 @@ export const P = Object.freeze({
 
   // -------------------------------------------------------------------- correction by measured snow depths (Task 4)
 
-  /** Oldest (h) a daily reading may be to correct the model. Plan, Task 4. */
+  /**
+   * How far back (h) the engine may go to apply a daily reading that arrives late: a correction uses only readings of
+   * the hour ending at its own time, so a reading is applied by re-running from a saved state at the reading's time,
+   * and only while it is at most this old. Plan, Task 4 (was the readings' greatest age).
+   */
   correctMaxAgeDailyH: 30,
-  /** Oldest (h) an hourly reading may be to correct the model. Plan, Task 4. */
+  /** The same for an hourly reading. Plan, Task 4. */
   correctMaxAgeHourlyH: 3,
-  /** Model SWE (mm) at a station from which it is corrected by a factor (measured / model depth). Plan, Task 4. */
+  /**
+   * Model SWE (mm) at a station from which it is corrected by a factor on the SWE (measured / model depth); below it,
+   * thin snow, by adding or removing SWE. Plan, Task 4.
+   */
   correctFactorMinSwe: 20,
   /** Largest correction factor. Plan, Task 4. */
   correctFactorMax: 4,
-  /** Reading (cm) from which snow the model lacks at a station is added. Plan, Task 4. */
+  /**
+   * Reading (cm) below which no snow is added at a station that has less in the model (the readings' noise). From it
+   * the addition grows linearly from none to all the missing depth at correctAddMinCm, so the correction has no step
+   * in the reading. Task 4, fix round 2.
+   */
+  correctAddFromCm: 2,
+  /** Reading (cm) from which snow the model lacks at a station is added up to the measured depth. Plan, Task 4. */
   correctAddMinCm: 5,
   /** Density (kg/m³) of the snow the correction adds. Plan, Task 4. */
   correctAddRho: 250,
