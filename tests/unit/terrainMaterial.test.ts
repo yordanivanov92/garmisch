@@ -38,3 +38,39 @@ describe('the classification normal', () => {
     expect(up(new Heightfield(meta, samples), 4, 1)).toBeCloseTo(1 / Math.hypot(0.5, 1), 2);
   });
 });
+
+describe('the classification normal on the real map', () => {
+  it('keeps the rock share of the 10 m central difference, to within 1 point of the map', async () => {
+    const { hf: real } = await import('./terrain');
+    const { W, H, mPerPx } = real.meta;
+    const data = buildMapTextures(real).normal.image.data as Uint8Array;
+    const ONSET = 39.5;
+    let central = 0;
+    let classified = 0;
+    let bias = 0;
+    for (let j = 0; j < H; j++) {
+      const jn = Math.max(j - 1, 0);
+      const js = Math.min(j + 1, H - 1);
+      for (let i = 0; i < W; i++) {
+        const iw = Math.max(i - 1, 0);
+        const ie = Math.min(i + 1, W - 1);
+        const dx = (real.cell(ie, j) - real.cell(iw, j)) / ((ie - iw) * mPerPx);
+        const dz = (real.cell(i, js) - real.cell(i, jn)) / ((js - jn) * mPerPx);
+        const reference = Math.atan(Math.hypot(dx, dz)) * 180 / Math.PI;
+        const k = (j * W + i) * 2;
+        const x = data[k] / 255 * 2 - 1;
+        const z = data[k + 1] / 255 * 2 - 1;
+        const slope = Math.acos(Math.min(Math.sqrt(Math.max(1 - x * x - z * z, 0)), 1)) * 180 / Math.PI;
+        if (reference > ONSET) central++;
+        if (slope > ONSET) classified++;
+        bias += slope - reference;
+      }
+    }
+    const n = W * H;
+    // The bound: 1 point of the map, a twentieth of the 19 % over the onset. Only crests may read steeper than the
+    // central difference (19.7 % measured); taking the steeper one-sided slope everywhere gave 24.4 % and spread rock
+    // over moderate and forested slopes, which is what this guards against. Nor may the slope lose rock overall.
+    expect(Math.abs(classified / n - central / n)).toBeLessThanOrEqual(0.01);
+    expect(Math.abs(bias / n)).toBeLessThanOrEqual(0.5);
+  }, 60_000);
+});

@@ -63,6 +63,8 @@ export interface PlanInput {
   now: number; still: boolean;
   /** The previous frame's plan, for fades. */
   previous?: TerrainPlan | null;
+  /** The finest level's range, if not the quality's lodD0. */
+  lodD0?: number;
 }
 
 export interface TerrainPlan {
@@ -104,13 +106,14 @@ function nodeBox(index: TerrainIndex, floorY: number, n: NodeSel, min: number[],
 export function planTerrain(input: PlanInput): TerrainPlan {
   const { index, meta, camera, shadowCamera } = input;
   const preset = QUALITY[input.quality];
+  const lodD0 = input.lodD0 ?? preset.lodD0;
   const floorY = meta.minElev - BASE_DEPTH;
   camera.getWorldPosition(_v);
   const eye = { x: _v.x, y: _v.y, z: _v.z };
   const view = frustumOf(camera);
   const inView = (min: ArrayLike<number>, max: ArrayLike<number>) => boxIn(view, min, max);
   const main = selectNodes({
-    index, meta, eye, inFrustum: inView, lodD0: preset.lodD0, resident: input.resident, capacity: preset.terrainLayers,
+    index, meta, eye, inFrustum: inView, lodD0, resident: input.resident, capacity: preset.terrainLayers,
     now: input.now, still: input.still, maxLevel: preset.terrainLevels - 1,
   }, input.previous?.main);
   const min = [0, 0, 0];
@@ -144,7 +147,7 @@ export function planTerrain(input: PlanInput): TerrainPlan {
     while (maxLevel + 1 < RENDER_LEVELS && NODE0 / 2 ** (maxLevel + 1) / SHADOW_GRID >= SHADOW_TEXELS_PER_CELL * texel) maxLevel++;
     maxLevel = Math.min(maxLevel, preset.terrainLevels - 1);
     shadow = selectNodes({
-      index, meta, eye, inFrustum: casts, lodD0: preset.lodD0, resident: input.resident, capacity: preset.terrainLayers,
+      index, meta, eye, inFrustum: casts, lodD0, resident: input.resident, capacity: preset.terrainLayers,
       now: input.now, still: true, maxLevel,
     });
     casters = shadow.nodes.filter((n) => { nodeBox(index, floorY, n, min, max); return casts(min, max); });
@@ -267,8 +270,12 @@ export function tileNormals(heights: Uint16Array, spacing: number, out: Uint8Arr
 // ---------------------------------------------------------------------------------------------- renderer
 
 export interface TerrainStats {
-  /** Nodes drawn in the view, and per render level. */
+  /** Nodes the selection picked in the view, and per render level. */
   nodes: number; perLevel: number[];
+  /** Of those, the nodes actually drawn: a node whose tiles are not in the arrays is left out. */
+  instances: number;
+  /** Nodes drawn that are still fading in from their parent. */
+  fading: number;
   /** Texture-array layers holding tiles, and how many there are. */
   layersUsed: number; layersCap: number;
   /** Tiles the view relies on this frame, and tiles resident, per data level (0..3). */
@@ -305,6 +312,11 @@ export class TerrainRenderer {
   private mainAttrs: Record<string, InstancedBufferAttribute>;
   private casterAttrs: Record<string, InstancedBufferAttribute>;
   private plan: TerrainPlan | null = null;
+  /**
+   * For tests: scales every level's range (1: the quality's). Changing it changes the level of detail without moving
+   * the camera, so whatever a change does to the picture is the levels' doing.
+   */
+  lodScale = 1;
   private eye = { x: 0, y: 0, z: 0 };
   private now = 0;
   private settled = false;
@@ -378,6 +390,10 @@ export class TerrainRenderer {
    * Selects and lays out the nodes for this frame: both passes, from the camera (and the shadow camera's frustum, if
    * given). now: seconds, on a clock that only moves forward. Returns the triangles of both passes and the nodes drawn.
    */
+  private get lodD0(): number {
+    return QUALITY[this.quality].lodD0 * this.lodScale;
+  }
+
   update(camera: Camera, shadowCamera: OrthographicCamera | null, now: number): { triangles: number; nodes: number } {
     camera.updateMatrixWorld();
     if (shadowCamera) {
@@ -387,7 +403,7 @@ export class TerrainRenderer {
     }
     const plan = planTerrain({
       index: this.index, meta: this.meta, quality: this.quality, camera, shadowCamera,
-      resident: (r) => this.cache.resident(r), now, still: this.still, previous: this.plan,
+      resident: (r) => this.cache.resident(r), now, still: this.still, previous: this.plan, lodD0: this.lodD0,
     });
     this.plan = plan;
     const inUse = plan.shadow ? plan.main.inUse.concat(plan.shadow.inUse) : plan.main.inUse;
@@ -400,7 +416,7 @@ export class TerrainRenderer {
     this.uniforms.uEyeLift.value = plan.main.eyeLift;
     this.uniforms.uNow.value = now;
 
-    const ranges = lodRanges(QUALITY[this.quality].lodD0);
+    const ranges = lodRanges(this.lodD0);
     this.mainAttrs = this.layout(this.mainMesh, this.mainAttrs, plan.drawn, QUALITY[this.quality].terrainGrid, ranges);
     this.casterAttrs = this.layout(this.casterMesh, this.casterAttrs, plan.casters, SHADOW_GRID, ranges);
     this.casterMesh.visible = shadowCamera !== null && plan.casters.length > 0;
@@ -423,7 +439,7 @@ export class TerrainRenderer {
     return new Promise((resolve) => this.waiters.push(resolve));
   }
 
-  /** Switches grid, ranges and layer count; tiles are loaded again. */
+  /** Switches grid, ranges and layer count; the tiles at hand carry over into the new layers (as many as fit). */
   setQuality(q: Quality): void {
     if (q === this.quality) return;
     const before = QUALITY[this.quality];
@@ -437,13 +453,32 @@ export class TerrainRenderer {
       this.uniforms.uGrid.value = after.terrainGrid;
     }
     if (after.terrainLayers !== before.terrainLayers) {
-      this.heights.dispose();
-      this.normals.dispose();
+      // The tiles at hand move into the new arrays, the level-0 ones and those in use first, so the terrain keeps
+      // drawing through the switch instead of vanishing until they load again.
+      const oldCache = this.cache;
+      const oldHeights = this.heights;
+      const oldNormals = this.normals;
+      const inUse = this.plan ? this.plan.main.inUse.concat(this.plan.shadow?.inUse ?? []) : [];
+      const seed: { ref: TileRef; value: Uint16Array }[] = [];
+      for (const ref of this.pinned.concat(inUse, oldCache.residents())) {
+        const value = oldCache.get(ref);
+        if (value) seed.push({ ref, value });
+      }
       this.heights = makeHeightArray(after.terrainLayers);
       this.normals = makeNormalArray(after.terrainLayers);
+      this.cache = this.makeCache(after.terrainLayers, seed);
+      const n = TILE_SAMPLES * TILE_SAMPLES;
+      for (const ref of this.cache.residents()) {
+        const from = oldCache.slotOf(ref);
+        const to = this.cache.slotOf(ref);
+        (this.heights.image.data as Uint16Array).set((oldHeights.image.data as Uint16Array).subarray(from * n, (from + 1) * n), to * n);
+        (this.normals.image.data as Uint8Array).set((oldNormals.image.data as Uint8Array).subarray(from * n * 2, (from + 1) * n * 2), to * n * 2);
+      }
+      oldHeights.dispose();
+      oldNormals.dispose();
+      oldCache.close();
       this.uniforms.uHeights.value = this.heights;
       this.uniforms.uNormals.value = this.normals;
-      this.cache = this.makeCache(after.terrainLayers);
     }
     this.plan = null;
     this.settled = false;
@@ -465,14 +500,15 @@ export class TerrainRenderer {
     const residentPerLevel = [0, 0, 0, 0];
     for (const r of this.cache.residents()) residentPerLevel[r.level]++;
     const s = this.cache.stats();
-    return { nodes: this.plan?.drawn.length ?? 0, perLevel, layersUsed: s.resident, layersCap: s.capacity, inUsePerLevel, residentPerLevel,
+    const fading = (this.plan?.drawn ?? []).filter((n) => n.bornAt !== BORN_SETTLED && this.now - n.bornAt < FADE_SECONDS).length;
+    return { nodes: this.plan?.drawn.length ?? 0, perLevel, instances: this.mainMesh.geometry.instanceCount, fading, layersUsed: s.resident, layersCap: s.capacity, inUsePerLevel, residentPerLevel,
       pending: s.pending, failed: s.failed };
   }
 
   /** Height in metres of the surface drawn at world (x, z) as of the last update (NaN before the first or off the map). */
   heightAt(x: number, z: number): number {
     if (!this.plan) return NaN;
-    return renderedHeightAt(this.plan.main, x, z, this.eye, lodRanges(QUALITY[this.quality].lodD0),
+    return renderedHeightAt(this.plan.main, x, z, this.eye, lodRanges(this.lodD0),
       QUALITY[this.quality].terrainGrid, this.now, (r) => this.cache.get(r));
   }
 
@@ -491,8 +527,8 @@ export class TerrainRenderer {
     this.cache.clear();
   }
 
-  private makeCache(layers: number): TileCache<Uint16Array> {
-    const cache = new TileCache<Uint16Array>(layers, this.load, { pinned: this.pinned, concurrency: CONCURRENCY });
+  private makeCache(layers: number, seed: { ref: TileRef; value: Uint16Array }[] = []): TileCache<Uint16Array> {
+    const cache = new TileCache<Uint16Array>(layers, this.load, { pinned: this.pinned, concurrency: CONCURRENCY, seed });
     // A cache replaced by setQuality may still finish loads: they belong to the old arrays.
     cache.onLoaded((ref, value, slot) => { if (cache === this.cache) this.upload(ref, value, slot); });
     return cache;

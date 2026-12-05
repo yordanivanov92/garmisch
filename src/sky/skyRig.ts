@@ -1,6 +1,7 @@
 /**
  * Lights, sky and haze, all driven by lightingFor: one directional light (sun or moon) with soft
- * shadows fitted around the camera target, one hemisphere light, a gradient sky dome with a glow
+ * shadows fitted around the camera target, a weak bounce light from the sunlit snow opposite the
+ * sun, one hemisphere light, a gradient sky dome with a glow
  * around the sun, exponential haze, and a table the map block stands on that fades into the sky
  * at the horizon.
  */
@@ -18,6 +19,16 @@ const MIN_SHADOW_HALF = 800;
 const MAX_SHADOW_HALF = 17_000;
 /** Softness of the shadow edge, in shadow-map texels. */
 const SHADOW_RADIUS = 3;
+/**
+ * The bounce light: sunlight thrown back by the snow the sun lights, onto faces turned away from
+ * the sun. It comes from opposite the sun's azimuth, BOUNCE_ELEVATION_DEG above the horizon, at
+ * this share of the sun's intensity, tinted by the snow; none at night. Without it a backlit face
+ * gets only the sky light, which barely depends on which way a rib or gully faces, so the faces
+ * every preset looks at into the winter sun read flat.
+ */
+const BOUNCE_SHARE = 0.22;
+const BOUNCE_ELEVATION_DEG = 12;
+const BOUNCE_TINT = new Color(0xe8f0ff);
 /** The table fades into the sky over this many metres out from the block. */
 const TABLE_FADE_M = 9000;
 /** The table's colour next to the block, as a share of the haze colour. */
@@ -116,6 +127,7 @@ export interface SkyView {
 
 export class SkyRig {
   readonly sun = new DirectionalLight();
+  readonly bounce = new DirectionalLight();
   readonly hemi = new HemisphereLight();
   readonly fog = new FogExp2(0xffffff, HAZE_DENSITY);
   readonly dome: Mesh<SphereGeometry, ShaderMaterial>;
@@ -126,7 +138,7 @@ export class SkyRig {
     this.sun.castShadow = true;
     this.sun.shadow.radius = SHADOW_RADIUS;
     this.setShadowMapSize(shadowMapSize);
-    scene.add(this.sun, this.sun.target, this.hemi);
+    scene.add(this.sun, this.sun.target, this.bounce, this.bounce.target, this.hemi);
     scene.fog = this.fog;
 
     const material = new ShaderMaterial({
@@ -222,6 +234,16 @@ export class SkyRig {
     this.sun.updateMatrixWorld();
     this.sun.target.updateMatrixWorld();
     this.sun.shadow.updateMatrices(this.sun);
+
+    const h = Math.hypot(l.lightDir.x, l.lightDir.z) || 1;
+    const be = BOUNCE_ELEVATION_DEG * Math.PI / 180;
+    this.bounce.color.setHex(l.sunColor).multiply(BOUNCE_TINT);
+    this.bounce.intensity = l.isNight ? 0 : BOUNCE_SHARE * l.sunIntensity;
+    this.bounce.target.position.set(target.x, target.y, target.z);
+    this.bounce.position.set(
+      target.x - (l.lightDir.x / h) * Math.cos(be) * 1000, target.y + Math.sin(be) * 1000, target.z - (l.lightDir.z / h) * Math.cos(be) * 1000);
+    this.bounce.updateMatrixWorld();
+    this.bounce.target.updateMatrixWorld();
 
     const u = this.dome.material.uniforms;
     (u.uTop.value as Color).setHex(l.skyTop);

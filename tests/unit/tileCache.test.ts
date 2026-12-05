@@ -177,3 +177,34 @@ test('use() evicts with this frame\'s tiles in use, not the last frame\'s', asyn
   expect(cache.idle()).toBe(true);
   expect([1, 2, 3].map((tx) => cache.resident(ref(3, tx)))).toEqual([false, true, true]);
 });
+
+test('a new cache can start with tiles it is given: pinned ones first, the rest up to its capacity, none loaded again', async () => {
+  const load = vi.fn(async (r: TileRef) => name(r));
+  const seed = [ref(3, 1), ref(0, 0), ref(3, 2), ref(3, 3), ref(3, 4)].map((r) => ({ ref: r, value: `seeded ${name(r)}` }));
+  const cache = new TileCache(3, load, { pinned: [ref(0, 0)], concurrency: 2, seed });
+  // Resident at once, before any load could finish.
+  expect(cache.get(ref(0, 0))).toBe('seeded 0/0_0');
+  expect(cache.residents()).toHaveLength(3);
+  expect(cache.resident(ref(3, 1))).toBe(true);
+  expect(cache.resident(ref(3, 2))).toBe(true);
+  expect(cache.resident(ref(3, 3))).toBe(false);
+  expect(new Set([ref(0, 0), ref(3, 1), ref(3, 2)].map((r) => cache.slotOf(r)))).toEqual(new Set([0, 1, 2]));
+  await cache.whenIdle();
+  expect(load).not.toHaveBeenCalled();
+});
+
+test('a closed cache loads nothing more and drops what it held', async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => { release = r; });
+  const load = vi.fn(async (r: TileRef) => { await gate; return name(r); });
+  const cache = new TileCache(4, load, { pinned: [ref(0, 0)], concurrency: 1 });
+  cache.request([ref(3, 1), ref(3, 2)]);
+  expect(load).toHaveBeenCalledTimes(1);
+  cache.close();
+  release();
+  await settle();
+  cache.request([ref(3, 3)]);
+  await settle();
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(cache.residents()).toEqual([]);
+});

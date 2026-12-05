@@ -107,35 +107,70 @@ function meanDiff(a: PNG, b: PNG): number {
   return sum / count / 255;
 }
 
+/** The largest mean |ΔRGB| of any 16 × 16 pixel block in the lower 60% of two screenshots, 0..1. */
+function blockDiff(a: PNG, b: PNG): number {
+  const B = 16;
+  let worst = 0;
+  for (let by = Math.floor(a.height * 0.4); by + B <= a.height; by += B) {
+    for (let bx = 0; bx + B <= a.width; bx += B) {
+      let sum = 0;
+      for (let y = by; y < by + B; y++) {
+        for (let x = bx; x < bx + B; x++) {
+          const o = (y * a.width + x) * 4;
+          sum += Math.abs(a.data[o] - b.data[o]) + Math.abs(a.data[o + 1] - b.data[o + 1]) + Math.abs(a.data[o + 2] - b.data[o + 2]);
+        }
+      }
+      worst = Math.max(worst, sum / (B * B * 3));
+    }
+  }
+  return worst / 255;
+}
+
 test('no pops on a zoom path', async ({ page }) => {
   test.setTimeout(900_000);
-  await open(page, { still: '1', view: 'classic', time: '2026-12-21T12:00:00Z' });
+  await open(page, { still: '1', view: 'classic', time: '2026-12-21T12:00:00Z', shadows: 'off' });
   const start = await page.evaluate(() => window.__garmisch.getCamera());
-  const at = async (distance: number) => {
-    await page.evaluate((s) => window.__garmisch.setCamera(s), { ...start, distance });
-    await page.evaluate(() => window.__garmisch.settle());
-    return shot(page);
-  };
-  // Consecutive steps 9% apart: no step changes the picture much more than the others.
+  // Consecutive steps 9% apart: no step changes the picture much more than the others. (The zoom itself moves every
+  // edge of the snow, rock and forest mosaic, about 30/255 per step on any terrain, so this only catches a step that
+  // stands out.)
   const diffs: number[] = [];
-  // Each step against a twin 0.5% closer: the zoom alone barely changes the picture there, so a level of detail
-  // switching between the two would stand out. (Between the 9% steps the zoom itself moves every edge of the
-  // snow, rock and forest mosaic: about 30/255 per step, as much with the earlier terrain as with this one.)
-  const twins: number[] = [];
   let last: PNG | null = null;
   for (let k = 0; k < 30; k++) {
-    const distance = 6000 * (400 / 6000) ** (k / 29);
-    const png = await at(distance);
+    await page.evaluate((s) => window.__garmisch.setCamera(s), { ...start, distance: 6000 * (400 / 6000) ** (k / 29) });
+    await page.evaluate(() => window.__garmisch.settle());
+    const png = await shot(page);
     if (last) diffs.push(meanDiff(png, last));
-    twins.push(meanDiff(png, await at(distance * 0.995)));
     last = png;
   }
   const sorted = [...diffs].sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)];
   const max = sorted[sorted.length - 1];
-  const show = (d: number[]) => d.map((v) => (v * 255).toFixed(1)).join(' ');
-  expect(max, `steps ${show(diffs)}`).toBeLessThanOrEqual(2.5 * median);
-  expect(Math.max(...twins), `twins ${show(twins)}`).toBeLessThanOrEqual(12 / 255);
+  expect(max, `steps ${diffs.map((d) => (d * 255).toFixed(1)).join(' ')}`).toBeLessThanOrEqual(2.5 * median);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('no pops as the levels change', async ({ page }) => {
+  test.setTimeout(900_000);
+  // The camera stays put and only the level-of-detail ranges grow, 1% a step, so every change to the picture is the
+  // levels' doing: with the morph, a node splits where its children already look like it and the picture changes a
+  // little everywhere (measured: at most 1.2 to 6.8/255 in any 16-pixel block per step, by distance and orientation);
+  // a level switching without it changes a node's whole patch at once (11.5 to 82.6/255 measured with the morph
+  // forced to 0). Shadows are off: the shadow map's texels would move with the levels too.
+  await open(page, { still: '1', view: 'classic', time: '2026-12-21T12:00:00Z', shadows: 'off' });
+  const start = await page.evaluate(() => window.__garmisch.getCamera());
+  for (const distance of [700, 2000, 5000]) {
+    await page.evaluate((s) => window.__garmisch.setCamera(s), { ...start, distance });
+    const steps: number[] = [];
+    let last: PNG | null = null;
+    for (let k = 0; k <= 50; k++) {
+      await page.evaluate((x) => window.__garmisch.setTerrainLodScale(x), 1 + 0.01 * k);
+      await page.evaluate(() => window.__garmisch.settle());
+      const png = await shot(page);
+      if (last) steps.push(blockDiff(png, last));
+      last = png;
+    }
+    expect(Math.max(...steps), `${distance} m: ${steps.map((d) => (d * 255).toFixed(1)).join(' ')}`).toBeLessThanOrEqual(8 / 255);
+  }
   expect(consoleErrors(page)).toEqual([]);
 });
 
@@ -184,5 +219,33 @@ test('detail where it matters', async ({ page }) => {
     return best;
   }, summit);
   expect(Math.abs(top - 2628)).toBeLessThanOrEqual(3);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('changing quality while live keeps the terrain drawn', async ({ page }) => {
+  test.setTimeout(300_000);
+  // The live loop (no still mode): every frame drawn in between counts.
+  await open(page, { view: 'classic', time: '2026-12-21T12:00:00Z' });
+  const pinned = realIndex.tiles.filter((t) => t[0] === 0).length;
+  for (const q of ['low', 'high', 'medium'] as const) {
+    // Every frame after the switch until the new quality's tiles have loaded (at least 5, at most 60 s): what the
+    // selection picked, what was drawn, and the level-0 tiles at hand.
+    const frames = await page.evaluate(async (quality) => {
+      const out: { nodes: number; instances: number; level0: number; pending: number }[] = [];
+      window.__garmisch.setQuality(quality);
+      const end = performance.now() + 60_000;
+      while (performance.now() < end && (out.length < 5 || out[out.length - 1].pending > 0)) {
+        await new Promise((r) => requestAnimationFrame(r));
+        const s = window.__garmisch.terrainStats();
+        out.push({ nodes: s.nodes, instances: s.instances, level0: s.residentPerLevel[0], pending: s.pending });
+      }
+      return out;
+    }, q);
+    expect(frames.length, q).toBeGreaterThanOrEqual(5);
+    // The floor: every node the selection picks is drawn (it only picks nodes whose tiles, or their parents', are at
+    // hand), there are nodes, and the level-0 tiles that cover the whole map never leave.
+    const bad = frames.filter((f) => f.nodes === 0 || f.instances !== f.nodes || f.level0 !== pinned);
+    expect(bad.slice(0, 3), `${q}: ${bad.length} of ${frames.length} frames`).toEqual([]);
+  }
   expect(consoleErrors(page)).toEqual([]);
 });

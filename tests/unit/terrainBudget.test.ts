@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { PerspectiveCamera, Scene } from 'three';
 import { expect, test, vi } from 'vitest';
 import { placeCamera } from '../../src/app';
-import { clampState, PRESETS, presetState, type CameraState, type PresetName } from '../../src/camera/mapCamera';
+import { clampState, FOV_DEG, PRESETS, presetState, type CameraState, type PresetName } from '../../src/camera/mapCamera';
 import type { TerrainIndex } from '../../src/data/formats';
 import { ForestView, treesWithin } from '../../src/forest/forestView';
 import { buildDensityMap } from '../../src/forest/placement';
@@ -32,7 +32,7 @@ const QUALITIES: Quality[] = ['low', 'medium', 'high'];
 const presets = (Object.keys(PRESETS) as PresetName[]).map((name) => ({ name, state: clampState(presetState(name, hf), hf) }));
 
 function plan(q: Quality, sky: SkyRig, s: CameraState, aspect: number, date: Date): TerrainPlan & { target: { x: number; z: number } } {
-  const camera = new PerspectiveCamera(32, aspect, 1, 1000);
+  const camera = new PerspectiveCamera(FOV_DEG, aspect, 1, 1000);
   const { target, domeRadius } = placeCamera(camera, s, hf);
   const sun = sunPosition(date, GARMISCH.lat, GARMISCH.lon);
   const l = lightingFor(sun.azimuthRad, sun.elevationRad);

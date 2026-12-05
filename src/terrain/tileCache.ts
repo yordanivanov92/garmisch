@@ -30,10 +30,16 @@ export class TileCache<T> {
   private free: number[] = [];
   private clock = 0;
   private generation = 0;
+  private closed = false;
   private readonly listeners: ((ref: TileRef, value: T, slot: number) => void)[] = [];
   private idleWaiters: (() => void)[] = [];
 
-  constructor(capacity: number, load: (ref: TileRef) => Promise<T>, opts: { pinned: TileRef[]; concurrency: number }) {
+  /**
+   * seed: tiles already at hand (from a cache this one replaces), resident from the start without loading: the pinned
+   * among them first, then the others in the order given, as many as fit.
+   */
+  constructor(capacity: number, load: (ref: TileRef) => Promise<T>,
+    opts: { pinned: TileRef[]; concurrency: number; seed?: { ref: TileRef; value: T }[] }) {
     if (opts.pinned.length > capacity) throw new RangeError(`${opts.pinned.length} pinned tiles exceed capacity ${capacity}`);
     this.capacity = capacity;
     this.load = load;
@@ -41,6 +47,13 @@ export class TileCache<T> {
     this.pinned = opts.pinned.slice();
     this.pinnedKeys = new Set(this.pinned.map(keyOf));
     this.resetSlots();
+    const seed = opts.seed ?? [];
+    const ordered = seed.filter((t) => this.pinnedKeys.has(keyOf(t.ref))).concat(seed.filter((t) => !this.pinnedKeys.has(keyOf(t.ref))));
+    for (const { ref, value } of ordered) {
+      const k = keyOf(ref);
+      if (this.entries.has(k) || this.free.length === 0) continue;
+      this.entries.set(k, { ref, value, slot: this.free.pop()!, used: this.clock });
+    }
     this.pump();
   }
 
@@ -141,6 +154,17 @@ export class TileCache<T> {
     this.pump();
   }
 
+  /** Drops every tile and stops for good: loads in flight are ignored and nothing more is asked for. */
+  close(): void {
+    this.closed = true;
+    this.generation++;
+    this.entries.clear();
+    this.loading.clear();
+    this.wish = [];
+    this.wishKeys = new Set();
+    for (const w of this.idleWaiters.splice(0)) w();
+  }
+
   private resetSlots(): void {
     this.free = Array.from({ length: this.capacity }, (_, i) => this.capacity - 1 - i);   // pop() gives the lowest
   }
@@ -175,7 +199,7 @@ export class TileCache<T> {
   }
 
   private pump(): void {
-    while (this.loading.size < this.concurrency) {
+    while (!this.closed && this.loading.size < this.concurrency) {
       const ref = this.next();
       if (!ref) break;
       const slot = this.takeSlot();

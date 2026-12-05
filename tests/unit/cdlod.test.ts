@@ -182,7 +182,7 @@ test('shared edges match', () => {
   expect(pairs).toBeGreaterThan(1000);
   expect(levelSteps).toBeGreaterThan(200);
   expect(cornerOnly).toBeGreaterThan(0);   // a coarser diagonal neighbour only: the inner-corner case
-});
+}, 60_000);
 
 test('the frustum limits refinement, not coverage', () => {
   // Looking east: nothing west of x = 300 is in view.

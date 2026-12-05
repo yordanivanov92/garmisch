@@ -47,6 +47,21 @@ const FOREST_CANOPY_SHADE = 0.15;
 
 /** Least share of the sky light that reaches the deepest gullies. */
 const MIN_OPENNESS = 0.55;
+/**
+ * How far a logic cell must stand above its two neighbours on a line, together, to count as a crest for snow and rock
+ * (see classificationSteepness): a knife ridge with 45° flanks stands 20 m above them, the bumps of rough ground a few
+ * metres. Lower values catch gentler ribs but spread rock over rough slopes: share of the map over the rock onset,
+ * against 19.2 % for the 10 m central difference: 6 m 20.8 %, 10 m 19.6 %, 15 m 18.9 %.
+ */
+const CREST_RISE_M = 10;
+/**
+ * The central difference spans this many logic cells each way (20 m): the slope of the ground over 40 m, as the
+ * earlier terrain read it from its 20 m grid. Over 20 m, the bumps of rough forested slopes cross the rock onset in
+ * patches and show as flat brown puddles among the trees.
+ */
+const SLOPE_SPAN = 2;
+/** Share of the openness darkening kept on steep faces (see the material's colour step). */
+const STEEP_OPENNESS = 0.35;
 
 /** The block's wall colour at the top and at the floor (linear), shaded by the square root of the height above the floor. */
 const WALL_TOP = [0.3, 0.255, 0.22];
@@ -113,7 +128,21 @@ vec3 terrainWallColour() {
   return mix(${vec3(WALL_LOW)}, ${vec3(WALL_TOP)}, t);
 }
 
-vec3 terrainColour(vec3 n) {
+// Rock detail noise at this scale (metres per noise cell). On gentle ground it is addressed by map position; on steep
+// faces by position in the face's own planes (triplanar, weighted by the drawn normal), so that a wall does not show the
+// map's noise stretched down its fall line as streaks.
+float terrainRockDetail(vec3 litN, float scale) {
+  vec3 w = pow(abs(litN), vec3(4.0));
+  w /= w.x + w.y + w.z;
+  float d = w.y * terrainFbm(vTerrainPos.xz / scale);
+  if (w.x > 0.02) d += w.x * terrainFbm(vTerrainPos.zy / scale + 13.7);
+  else d += w.x * 0.5;
+  if (w.z > 0.02) d += w.z * terrainFbm(vTerrainPos.xy / scale + 29.1);
+  else d += w.z * 0.5;
+  return d;
+}
+
+vec3 terrainColour(vec3 n, vec3 litN) {
   float slopeDeg = degrees(acos(clamp(n.y, 0.0, 1.0)));
   vec2 xz = vTerrainPos.xz;
   float h = vTerrainPos.y;
@@ -141,7 +170,7 @@ vec3 terrainColour(vec3 n) {
   float bed = h + dot(xz, dip) + 90.0 * (terrainFbm(xz / 1100.0) - 0.5) + 14.0 * (terrainNoise(xz / 90.0) - 0.5);
   float beds = 0.7 * terrainNoise(vec2(bed / 60.0, 3.1)) + 0.3 * terrainNoise(vec2(bed / 23.0, 8.7));
   float banding = smoothstep(0.3, 0.8, terrainFbm(xz / 700.0 + 41.0));
-  float shade = mix(terrainFbm(xz / 160.0), beds, 0.2 + 0.6 * banding);
+  float shade = mix(terrainRockDetail(litN, 160.0), beds, 0.2 + 0.6 * banding);
   vec3 rockColour = mix(uRockA, uRockB, smoothstep(0.15, 0.85, shade));
 
   return mix(snow, rockColour, rock);
@@ -227,35 +256,80 @@ function localMean(hf: Heightfield, r: number): Float32Array {
 }
 
 /**
+ * The steepness snow and rock are told apart by, per logic cell, as the tangent of the slope: the central difference
+ * over SLOPE_SPAN cells each way, except at a crest. A crest is a cell higher than both its neighbours along x, z or
+ * either diagonal, by more than CREST_RISE_M together (not a bump on rough ground). Across a crest the central
+ * difference reads the ground as flat, or only as steep as the crest falls along its length, and a knife ridge or a
+ * rib down a face would show a line of snow along its top. So the crest, and the cells whose differences reach across
+ * it, take the steepest slope within SLOPE_SPAN cells: their own flanks. Gully floors keep the central difference
+ * (snow lies in gullies), and elsewhere the value is the central difference, unbiased.
+ */
+export function classificationSteepness(hf: Heightfield): Float32Array {
+  const { W, H, mPerPx } = hf.meta;
+  const central = new Float32Array(W * H);
+  for (let j = 0; j < H; j++) {
+    const jn = Math.max(j - SLOPE_SPAN, 0);
+    const js = Math.min(j + SLOPE_SPAN, H - 1);
+    for (let i = 0; i < W; i++) {
+      const iw = Math.max(i - SLOPE_SPAN, 0);
+      const ie = Math.min(i + SLOPE_SPAN, W - 1);
+      const dx = (hf.cell(ie, j) - hf.cell(iw, j)) / ((ie - iw) * mPerPx);
+      const dz = (hf.cell(i, js) - hf.cell(i, jn)) / ((js - jn) * mPerPx);
+      central[j * W + i] = Math.hypot(dx, dz);
+    }
+  }
+  const crest = new Uint8Array(W * H);
+  for (let j = 1; j < H - 1; j++) {
+    for (let i = 1; i < W - 1; i++) {
+      const h = hf.cell(i, j);
+      const over = (p: number, q: number) => h > p && h > q && 2 * h - p - q > CREST_RISE_M;
+      if (over(hf.cell(i - 1, j), hf.cell(i + 1, j)) || over(hf.cell(i, j - 1), hf.cell(i, j + 1))
+        || over(hf.cell(i - 1, j - 1), hf.cell(i + 1, j + 1)) || over(hf.cell(i + 1, j - 1), hf.cell(i - 1, j + 1))) {
+        // The crest and the cells whose differences reach across it.
+        for (let jj = Math.max(j - SLOPE_SPAN + 1, 0); jj <= Math.min(j + SLOPE_SPAN - 1, H - 1); jj++) {
+          for (let ii = Math.max(i - SLOPE_SPAN + 1, 0); ii <= Math.min(i + SLOPE_SPAN - 1, W - 1); ii++) crest[jj * W + ii] = 1;
+        }
+      }
+    }
+  }
+  const out = new Float32Array(central);
+  for (let j = 0; j < H; j++) {
+    for (let i = 0; i < W; i++) {
+      if (!crest[j * W + i]) continue;
+      let m = central[j * W + i];
+      for (let jj = Math.max(j - SLOPE_SPAN, 0); jj <= Math.min(j + SLOPE_SPAN, H - 1); jj++) {
+        for (let ii = Math.max(i - SLOPE_SPAN, 0); ii <= Math.min(i + SLOPE_SPAN, W - 1); ii++) m = Math.max(m, central[jj * W + ii]);
+      }
+      out[j * W + i] = m;
+    }
+  }
+  return out;
+}
+
+/**
  * Whole-map textures on the logic grid, one texel per cell. normal: the steepness of the ground, as the east and south
- * components of a unit normal, mapped from [-1, 1] to [0, 255]; the up component is rebuilt in the shader. Along each
- * axis it takes the steeper of the two one-sided differences, unsigned: a central difference reads a knife ridge's
- * crest (and a gully's floor) as flat, which drew a dotted line of snow along every sharp crest, and signed slopes
- * would cancel there when the texture is filtered. cover: red is how
+ * components of a unit normal, mapped from [-1, 1] to [0, 255]; the up component is rebuilt in the shader. It holds
+ * classificationSteepness as the east component alone (unsigned, so filtering never cancels it), the south one 0.
+ * cover: red is how
  * open the ground is to the sky, 255 for ridges and plains, darker in gullies and narrow valleys (how far the cell lies
  * below the mean of its surroundings ~100 m and ~400 m out; it darkens only the sky light); green and blue are left for
  * land cover.
  */
 export function buildMapTextures(hf: Heightfield): { normal: DataTexture; cover: DataTexture } {
-  const { W, H, mPerPx } = hf.meta;
+  const { W, H } = hf.meta;
   const near = localMean(hf, 8);
   const wide = localMean(hf, 32);
+  const steep = classificationSteepness(hf);
   const normal = new Uint8Array(W * H * 2);
   const cover = new Uint8Array(W * H * 4);
   for (let j = 0; j < H; j++) {
-    const jn = Math.max(j - 1, 0);
-    const js = Math.min(j + 1, H - 1);
     for (let i = 0; i < W; i++) {
-      const iw = Math.max(i - 1, 0);
-      const ie = Math.min(i + 1, W - 1);
       const h = hf.cell(i, j);
-      const dhdx = Math.max(Math.abs(hf.cell(ie, j) - h), Math.abs(h - hf.cell(iw, j))) / mPerPx;
-      const dhdz = Math.max(Math.abs(hf.cell(i, js) - h), Math.abs(h - hf.cell(i, jn))) / mPerPx;
-      const len = Math.hypot(dhdx, 1, dhdz);
       const k = j * W + i;
+      const len = Math.hypot(steep[k], 1);
       const open = 1 - 0.008 * Math.max(near[k] - h, 0) - 0.0015 * Math.max(wide[k] - h, 0);
-      normal[k * 2] = Math.round((-dhdx / len * 0.5 + 0.5) * 255);
-      normal[k * 2 + 1] = Math.round((-dhdz / len * 0.5 + 0.5) * 255);
+      normal[k * 2] = Math.round((-steep[k] / len * 0.5 + 0.5) * 255);
+      normal[k * 2 + 1] = 128;
       cover[k * 4] = Math.round(Math.min(Math.max(open, MIN_OPENNESS), 1) * 255);
       cover[k * 4 + 3] = 255;
     }
@@ -344,8 +418,11 @@ if (vWall > 0.5) {
 } else {
   vec3 slopeN = terrainSlopeNormal();
   terrainCover = forestCover(slopeN);
-  terrainOpen = texture2D(uMapCover, terrainMapUv()).r;
-  diffuseColor.rgb *= forestTint(terrainColour(slopeN), terrainCover);
+  // Openness comes from the 10 m logic grid; on a steep face one of its cells spans tens of metres of height, and its
+  // gully darkening would run down the face as smears. There the drawn normals carry the relief: keep a third of it.
+  float steep = smoothstep(35.0, 60.0, degrees(acos(clamp(terrainN.y, 0.0, 1.0))));
+  terrainOpen = mix(1.0, texture2D(uMapCover, terrainMapUv()).r, 1.0 - ${(1 - STEEP_OPENNESS).toFixed(3)} * steep);
+  diffuseColor.rgb *= forestTint(terrainColour(slopeN, terrainN), terrainCover);
 }`)
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize((viewMatrix * vec4(terrainN, 0.0)).xyz);')
       // Forest shades its floor from the sun (see forestTint). A canopy has no sheen: the sun's glancing reflection would turn its dark green khaki.

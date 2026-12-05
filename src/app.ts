@@ -28,6 +28,8 @@ export interface AppOptions {
   postPath?: PostPath | 'auto';
   /** For tests: 'cracks' draws the terrain alone over a magenta clear colour (no sky, haze, floor, table or post). */
   debug?: 'cracks' | null;
+  /** For tests: false draws no shadows (default true). */
+  shadows?: boolean;
 }
 
 /** Share of the triangle budget kept for everything but terrain and trees (sky dome, base block). */
@@ -108,7 +110,7 @@ export class App {
 
     this.renderer = new WebGLRenderer({ canvas, context: gl, antialias: true });
     this.renderer.info.autoReset = false;
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.enabled = opts.shadows ?? true;
     this.renderer.shadowMap.type = PCFShadowMap;
     this.renderer.toneMapping = NeutralToneMapping;
     this.gpu = gpuName(gl);
@@ -233,7 +235,7 @@ export class App {
   }
 
   /** The terrain as drawn: its statistics, the height it draws at a point, and when it has settled. */
-  get terrainView(): Pick<TerrainRenderer, 'stats' | 'heightAt' | 'whenSettled'> {
+  get terrainView(): Pick<TerrainRenderer, 'stats' | 'heightAt' | 'whenSettled' | 'lodScale'> {
     return this.terrain;
   }
 
