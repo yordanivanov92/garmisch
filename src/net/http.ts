@@ -51,7 +51,8 @@ export interface HttpDeps {
   /**
    * The native route for `nativeHosts`, or null where there is none (then every host goes through fetch). Rejects when
    * there is no answer; resolves with any status. Its body is the answer's text, for 'json' possibly already parsed,
-   * for 'bytes' base64 text; header names may come in any letter case.
+   * for 'bytes' base64 text or the bytes themselves (Uint8Array or ArrayBuffer: the page relay of a worker,
+   * nativeRelay.ts); header names may come in any letter case.
    */
   native: null | ((url: string, as: HttpBody) => Promise<{ status: number; body: unknown; headers: Record<string, string> }>);
   now: () => number;
@@ -59,6 +60,8 @@ export interface HttpDeps {
   /**
    * Host names (as URL.hostname gives them) that take the native route, or 'all'. On the phone pass 'all': the
    * WebView's fetch sends a User-Agent naming the device model, the native route a generic one.
+   * 'all' is for remote hosts only: a relative or same-origin URL would go native too, so the app's own files are
+   * loaded with plain fetch, never through an Http.
    */
   nativeHosts: readonly string[] | 'all';
 }
@@ -219,6 +222,8 @@ function parseJson(text: string): unknown {
 /** The native route's body as asked: bytes from base64; JSON the native side may already have parsed. */
 function nativeBody(body: unknown, as: HttpBody): unknown {
   if (as === 'bytes') {
+    if (body instanceof Uint8Array) return body;
+    if (body instanceof ArrayBuffer) return new Uint8Array(body);
     let binary: string;
     try {
       if (typeof body !== 'string') throw new TypeError('not text');

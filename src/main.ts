@@ -3,6 +3,7 @@ import { App, DataError, NoWebGL2Error } from './app';
 import { attachGestures } from './camera/gestures';
 import { PRESETS, presetState, type PresetName } from './camera/mapCamera';
 import type { Quality } from './quality';
+import { loadSnowClient } from './snow/client';
 import { createTestApi } from './testApi';
 import { createBackStack } from './ui/back';
 import { createDiagnostics } from './ui/diagnostics';
@@ -45,6 +46,9 @@ const stored = storedQuality();
 const quality: Quality = isQuality(qualityParam) ? qualityParam : isQuality(stored) ? stored : 'medium';
 
 const time = startTime();
+// snow=off|baked|live (default live): baked shows the baked state only, with no request leaving the app.
+const snowParam = params.get('snow');
+const snow = loadSnowClient(snowParam === 'off' || snowParam === 'baked' ? snowParam : 'live');
 // For tests: post=copy or post=target forces how post-processing gets the scene.
 const postParam = params.get('post');
 const postPath = postParam === 'copy' || postParam === 'target' ? postParam : 'auto';
@@ -76,7 +80,7 @@ function startControls(app: App): void {
 
 async function boot(): Promise<App> {
   try {
-    const app = await App.create(document.getElementById('map')!, { quality, still: params.get('still') === '1', time, postPath });
+    const app = await App.create(document.getElementById('map')!, { quality, still: params.get('still') === '1', time, postPath, snow });
     app.setCamera(presetState(view, app.hf));
     app.onContextChange((lost) => { loading.hidden = !lost; });
     await app.frame();
