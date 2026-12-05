@@ -5,7 +5,7 @@ import { describe, expect, test } from 'vitest';
 import { busyInputs, busyness, busynessAt, holdBusyness, shownBusyness, type BusyHold } from '../../../src/live/busy';
 import { LEVEL_LABELS, LIFT_STATUS, NO_LEVEL_LABEL, type BusyEstimate, type BusyReason } from '../../../src/live/busyness';
 import {
-  LIVE, NOTICES, SOURCES, SOURCE_ORDER, applyAnswer, due, emptyLive, isNight, parseAnswer, reject, snapshot, started, type LiveSnapshot,
+  LIVE, LIVE_VERSION, NOTICES, SOURCES, SOURCE_ORDER, applyAnswer, due, emptyLive, isNight, parseAnswer, reject, snapshot, started, type LiveSnapshot,
   type LiveState, type ParsedAnswer, type SourceId, type XZ,
 } from '../../../src/live/engine';
 import { restoreLive, saveLive } from '../../../src/live/persist';
@@ -13,8 +13,9 @@ import { createSampler, driftAtHeight } from '../../../src/live/sampler';
 import { lonLatToWorld, radarToLonLat } from '../../../src/live/geo';
 import { RADAR_BOX, type RadarSeries } from '../../../src/live/radar';
 import { STATUS_CREDIT } from '../../../src/live/resort';
-import { CLOUD_BASE_CREDIT, SATELLITE_CREDIT, WEATHER_CREDIT, driftAt, skyAt, type SkyRow } from '../../../src/live/sky';
+import { CLOUD_BASE_CREDIT, SATELLITE_CREDIT, SKY, WEATHER_CREDIT, driftAt, skyAt, type SkyRow } from '../../../src/live/sky';
 import { SUMMIT, VALLEY } from '../../../src/snow/params';
+import { sunAt } from '../../../src/snow/solar';
 import { makeResortHtml, type GroupSpec } from './makeResortHtml';
 
 const MIN = 60_000;
@@ -741,6 +742,131 @@ describe('live engine', () => {
     expect(n.sources.satellite.failures).toBe(1);
   });
 
+  test('no satellite request while the sun is low', async () => {
+    const local = (h: number, m = 0): number => Date.UTC(2026, 11, 5, h - 1, m);       // 5 December, Germany (UTC+1)
+    for (const t of [local(6, 30), local(15, 30)]) expect(due(emptyLive(), t, ALL), new Date(t).toISOString()).not.toContain('satellite');
+    expect(due(emptyLive(), local(12), ALL)).toContain('satellite');
+    expect(due(emptyLive(), local(12), { ...ALL, satelliteEnabled: false })).not.toContain('satellite');
+    // a whole day, every picture answered 2 s later with one 10 minutes old: a request only while the sun is at least
+    // SKY.satMinSunRad high now and was so LIVE.satelliteMaxAgeMs ago (any picture still usable was taken in that
+    // time), so none is refused for a low sun and none is retried
+    let s = emptyLive();
+    const asked: number[] = [];
+    for (let t = local(0); t < local(24); t += 30_000) {
+      if (!due(s, t, ALL).includes('satellite')) continue;
+      asked.push(t);
+      for (const at of [t, t - LIVE.satelliteMaxAgeMs]) expect(sunAt(at - HOUR / 2).elevation, new Date(t).toISOString()).toBeGreaterThanOrEqual(SKY.satMinSunRad);
+      s = applyAnswer(started(s, 'satellite', t), await parseAnswer('satellite', { ...SAT_DAY, timeMs: t - 10 * MIN }, t + 2000), t + 2000);
+      expect(s.sources.satellite.failures, new Date(t).toISOString()).toBe(0);
+    }
+    expect(asked.length).toBeGreaterThan(10);
+    expect(asked.every((t, i) => i === 0 || t - asked[i - 1] >= SOURCES.satellite.everyMs)).toBe(true);
+  });
+
+  test('a forecast-only answer is accepted into an empty state and replaced by observations', async () => {
+    const t = DAY;
+    // forecast rows from the next hour on, none observed (as when a station has stopped reporting)
+    const hours = Array.from({ length: 48 }, (_, i) => floorHour(t) + (i + 1) * HOUR);
+    const forecast = (cover: number): unknown => weatherBody(hours.map((h) => row(h, { cloud_cover: cover })), -Infinity);
+    let s = emptyLive();
+    for (const id of ['weather-valley', 'weather-summit'] as const) s = await accept(s, id, forecast(100), t);
+    for (const id of ['weather-valley', 'weather-summit'] as const) {
+      expect(s.sources[id], id).toMatchObject({ failures: 0, lastError: '', lastOkMs: t, dataMs: t });
+      expect(s.sources[id].summary).toMatch(/forecast only/);
+    }
+    // its sky reads as forecast, even before the first forecast row's time; its age is the answer's
+    const snap = snapshot(s, t + 10 * MIN, ALL);
+    expect(snap.sky).not.toBeNull();
+    expect(snap.sky?.amountSource).toBe('forecast');
+    expect(snap.sky?.valleyCover).toBe(1);
+    expect(createSampler().cloudsAt(snap, t + 10 * MIN).amountSource).toBe('forecast');
+    expect(snap.ages['weather-valley']).toMatchObject({ state: 'fresh', ageMs: 10 * MIN });
+    expect(snap.notices).toEqual([]);
+    expect(snap.credits).toEqual([WEATHER_CREDIT]);
+    expect(snap.diagnostics.radarStationMismatch).toBeNull();
+    expect(snapshot(s, t + 3 * HOUR + MIN, ALL).notices).toEqual(['Weather report is 3 hours old']);
+    expect(snapshot(s, t + 12 * HOUR + 1, ALL).sky).toBeNull();
+    // saved and restored as it is (the saved format holds "no observation")
+    const back = restoreLive(saveLive(s));
+    expect(back.valley).toEqual(s.valley);
+    expect(snapshot(back, t + 20 * MIN, ALL)).toEqual(snapshot(s, t + 20 * MIN, ALL));
+    // a newer forecast-only answer replaces an older one; an older one (a late answer) does not
+    const newer = await accept(s, 'weather-valley', forecast(0), t + 20 * MIN);
+    expect(newer.sources['weather-valley'].dataMs).toBe(t + 20 * MIN);
+    expect(snapshot(newer, t + 20 * MIN + LIVE.fadeMs, ALL).sky?.valleyCover).toBe(0);
+    const late = applyAnswer(newer, await parseAnswer('weather-valley', forecast(50), t + 15 * MIN), t + 21 * MIN);
+    expect(late.valley).toBe(newer.valley);
+    expect(late.sources['weather-valley']).toMatchObject({ lastOkMs: t + 21 * MIN, failures: 0, dataMs: t + 20 * MIN });
+    // observations replace it, and then a forecast-only answer does not replace them (it counts as a success)
+    const observed = await withFreshWeather(newer, t + 30 * MIN);
+    expect(observed.valley?.lastObservedMs).toBe(floorHour(t) + HOUR - HOUR);
+    expect(snapshot(observed, t + 30 * MIN, ALL).sky?.amountSource).toBe('observed');
+    const kept = await accept(observed, 'weather-valley', forecast(100), t + 40 * MIN);
+    expect(kept.valley).toBe(observed.valley);
+    expect(kept.skyInputs).toBe(observed.skyInputs);
+    expect(kept.sources['weather-valley']).toMatchObject({ lastOkMs: t + 40 * MIN, failures: 0, dataMs: observed.valley?.lastObservedMs });
+    // an answer without any row is still refused
+    const none = await accept(emptyLive(), 'weather-valley', weatherBody([], -Infinity), t);
+    expect(none.sources['weather-valley'].failures).toBe(1);
+  });
+
+  test('server time a day off the clock raises the notice and corrects ages', async () => {
+    const t = DAY;                                                       // the servers' time: 10:01 in Germany
+    const open = (s: LiveSnapshot): number => (s.status ?? []).filter((it) => it.state === 'open').length;
+    for (const off of [-24 * HOUR, 24 * HOUR]) {                         // the device clock a day behind, a day ahead
+      const dev = t + off;
+      const how = `device ${off > 0 ? 'ahead' : 'behind'}`;
+      const answers = async (serverMs?: number): Promise<LiveState> => {
+        let s = started(emptyLive(), 'radar', dev);
+        s = applyAnswer(s, await parseAnswer('radar', radarBody(dryFrames(), t - 4 * MIN), dev), dev, serverMs);
+        return applyAnswer(s, await parseAnswer('facilities', makeResortHtml(LIFTS), dev), dev, serverMs);
+      };
+      // without a server time the radar's analysis reads a day old (gone) or a day ahead (stale): wrong either way
+      const blind = snapshot(await answers(), dev + MIN, ALL);
+      expect(blind.ages.radar.state, how).not.toBe('fresh');
+      // with it: the notice, and every age as the servers count it, whatever clock the data's time came from
+      const s = await answers(t);
+      expect(s.serverOffsetMs, how).toBe(-off);
+      const snap = snapshot(s, dev + MIN, ALL);
+      expect(snap.ages.radar, how).toMatchObject({ state: 'fresh', ageMs: 5 * MIN });
+      expect(snap.ages.facilities, how).toMatchObject({ state: 'fresh', ageMs: MIN });
+      expect(snap.radar, how).not.toBeNull();
+      expect(open(snap), how).toBe(4);
+      expect(snap.notices, how).toEqual([NOTICES.clockDiffers]);
+      expect(snap.lastStatus?.ageMs, how).toBe(MIN);
+      // ages go on from there; a part's time is given in the servers' time
+      const later = snapshot(s, dev + 46 * MIN, ALL);
+      expect([later.ages.radar.state, later.ages.facilities.state], how).toEqual(['gone', 'stale']);
+      expect(later.notices, how).toEqual([NOTICES.radarUnavailable, NOTICES.clockDiffers, 'Lift status as of 10:01']);
+      // kept through a save, and through an answer or a failure that brings no server time
+      expect(snapshot(restoreLive(saveLive(s)), dev + MIN, ALL), how).toEqual(snap);
+      const failed = reject(s, 'parking', 'timeout', dev + 2 * MIN);
+      expect(failed.serverOffsetMs, how).toBe(-off);
+      // a failure that brings one (an HTTP error answer has a date) records it too
+      expect(reject(emptyLive(), 'parking', 'HTTP 503', dev, t).serverOffsetMs, how).toBe(-off);
+      // the clock put right: the next server time clears the offset. Put forward, the data's ages stay right; put
+      // back, it is a clock set back as before (the data held is stale until fetched again), said by the one notice
+      const fixed = applyAnswer(s, await parseAnswer('parking', makeResortHtml(PARKING), t + 5 * MIN), t + 5 * MIN, t + 5 * MIN);
+      expect(fixed.serverOffsetMs, how).toBeNull();
+      const right = snapshot(fixed, t + 6 * MIN, ALL);
+      expect(right.ages.parking, how).toMatchObject({ state: 'fresh', ageMs: MIN });
+      if (off < 0) {
+        expect([right.ages.radar.ageMs, right.ages.facilities.ageMs], how).toEqual([10 * MIN, 6 * MIN]);
+        expect(right.notices, how).toEqual([]);
+      } else {
+        expect([right.ages.radar.state, right.ages.facilities.state], how).toEqual(['stale', 'stale']);
+        expect(right.notices, how).toEqual([NOTICES.clockDiffers]);
+      }
+    }
+    // within LIVE.clockAheadMs the device clock is trusted: nothing recorded, no notice
+    const near = applyAnswer(emptyLive(), await parseAnswer('facilities', makeResortHtml(LIFTS), t), t, t + LIVE.clockAheadMs);
+    expect(near.serverOffsetMs).toBeNull();
+    expect(snapshot(near, t, ALL).notices).toEqual([]);
+    // a server time that is not valid is ignored
+    expect(applyAnswer(emptyLive(), await parseAnswer('facilities', makeResortHtml(LIFTS), t), t, NaN).serverOffsetMs).toBeNull();
+    expect(emptyLive().serverOffsetMs).toBeNull();
+  });
+
   test('save and restore', async () => {
     const t = DAY;
     const rand = rng(5);
@@ -785,8 +911,9 @@ describe('live engine', () => {
 
     const empty = saveLive(emptyLive());
     expect(restoreLive(empty)).toEqual(emptyLive());
-    for (const bad of ['', 'null', '{', '[]', '{"version":1}', empty.replace('"version":3', '"version":2'),
-      empty.replace('"version":3', '"version":4'), text.replace(/"rows":\[\["2026/, '"rows":[["x'),
+    expect([LIVE_VERSION, empty.includes('"version":4')]).toEqual([4, true]);
+    for (const bad of ['', 'null', '{', '[]', '{"version":1}', empty.replace('"version":4', '"version":3'),
+      empty.replace('"version":4', '"version":5'), empty.replace(',"serverOffsetMs":null', ''), text.replace(/"rows":\[\["2026/, '"rows":[["x'),
       text.replace(/"rows":\[\[("[^"]*",)/, '"rows":[[$1"cold",'), text.replace(/"rows":\[\[/, '"rows":[[1,'), text.replace(/"refused":false/g, '"refused":"no"'),
       text.replace('"failures":0', '"failures":"none"'), text.replace(/"frames":\["[A-Za-z0-9+/]{8}/, '"frames":["!!!!!!!!'),
       text.slice(0, text.length / 2)]) {
@@ -813,9 +940,9 @@ describe('live engine', () => {
     // one station gone or missing: no sky at all, rather than one built on a station's fallbacks
     const one = await must(emptyLive(), 'weather-valley', weatherBody(rows, t0 + HOUR), t0);
     expect(snapshot(one, t0, ALL).sky).toBeNull();
-    // a response without a single observation is refused
+    // a response without a single observation is taken as a forecast (see the forecast-only test), never as observed
     const none = await accept(emptyLive(), 'weather-valley', weatherBody(rows, -Infinity), t0);
-    expect(none.sources['weather-valley'].lastError).toMatch(/observed/);
+    expect(none.sources['weather-valley'].summary).toMatch(/forecast only/);
   });
 
   test('precipitation: moved and cross-faded between frames, not available past the frames', async () => {
@@ -1200,7 +1327,7 @@ describe('live engine', () => {
     const t = DAY;
     let h = holdBusyness(null, () => est(0, 'lifts closed'), t);
     h = holdBusyness(h, () => est(3, 'sunny', 'old'), t + MIN);
-    expect([h.level, h.uncertain]).toEqual([0, false]);                  // the shown level, with its own flag
+    expect([h.level, h.uncertain]).toEqual([0, true]);                   // the shown level, with the newest flag
     for (let m = 2; m <= 10; m++) {
       h = holdBusyness(h, () => est(3, 'sunny', 'old'), t + m * MIN);
       expect(h.level, `minute ${m}`).toBe(0);

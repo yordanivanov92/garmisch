@@ -199,9 +199,10 @@ export const B = deepFreeze({
 /**
  * Where the lift and piste counts come from. 'page': a fresh status page. 'old': the last page accepted, which is now
  * stale or refused, or whose age the device clock makes unsure. 'off': the user switched the status off. 'none': the
- * status is on but no page is held (never arrived, or no lift of the area known on it).
+ * status is on but no page is held (never arrived, or no lift of the area known on it). 'clock': no counts are used:
+ * it is night and the lifts do not run (busy.ts `busyness`; `estimate` never gives it).
  */
-export type LiftSource = 'page' | 'old' | 'off' | 'none';
+export type LiftSource = 'page' | 'old' | 'off' | 'none' | 'clock';
 
 export interface BusyInputs {
   tMs: number;
@@ -209,7 +210,7 @@ export interface BusyInputs {
   liftsOpen: number; liftsTotal: number;          // from the resort status; total 0 = unknown
   /** Where the counts come from; absent: 'page'. With 'old', how old the page is (ms), and whether it is unavailable
    *  now (refused, or the device clock moved) rather than only old. */
-  liftSource?: LiftSource; liftsAgeMs?: number; liftsUnavailable?: boolean;
+  liftSource?: Exclude<LiftSource, 'clock'>; liftsAgeMs?: number; liftsUnavailable?: boolean;
   /** Pistes open and in total, from the resort status; total 0 or absent = unknown. */
   pistesOpen?: number; pistesTotal?: number;
   parkingFull: number; parkingTotal: number;       // car parks of this area reported occupied
@@ -244,7 +245,8 @@ export interface BusyEstimate {
   /** What the estimate had to do without; present only when something was missing. Any entry means less certain. */
   missing?: Missing[];
   /** The lift counts are not from a fresh page (old, unavailable or switched off), or there is no level: the UI must
-   *  show `uncertainWhy` with the level ("lift status is 50 minutes old", LIFT_STATUS's sentences); '' when certain. */
+   *  show `uncertainWhy` with the level ("lift status is 50 minutes old", LIFT_STATUS's sentences); '' when certain.
+   *  Never set at night ('clock'), when the level comes from the clock alone. */
   uncertain: boolean;
   uncertainWhy: string;
   /** Where the lift counts came from: the hold lets a level on an old page follow "closed" only after its hold time. */

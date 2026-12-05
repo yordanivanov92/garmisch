@@ -18,8 +18,9 @@
  * Call order:
  *   - When something may be due (about once a second, in the foreground): for each id of `due(state, now, opts)`,
  *     `state = started(state, id, now)`, then fetch `SOURCES[id].url(now)`. When the fetch fails:
- *     `state = reject(state, id, error, now)`. When it answers: `p = await parseAnswer(id, body, now)`, then
- *     `state = applyAnswer(state, p, now)` with the state as it is at that moment and the time then.
+ *     `state = reject(state, id, error, now, server)`. When it answers: `p = await parseAnswer(id, body, now)`, then
+ *     `state = applyAnswer(state, p, now, server)` with the state as it is at that moment and the time then. `server`:
+ *     the answer's HTTP `Date` header as ms, when it has one (optional).
  *   - About once a second while the map is shown: `snapshot(state, now, show)`, and `shownBusyness` per area. Always
  *     pass `show`. The cross-fades after a new radar series and after new weather (LIVE.fadeMs) advance with the
  *     snapshot's `nowMs`.
@@ -85,8 +86,9 @@ export const LIVE = Object.freeze({
   /** A time further ahead of `nowMs` than this means that the device clock moved back or differs from the servers'
    *  (a server's time may run a little ahead of the device's): data then counts as stale, and see `settleClock`.
    *  Only the device clock's own stamps are compared, so a set-back while the app is closed or in the background, by
-   *  D, is never seen when the app comes back after D minus this: every age then reads D too short. Detecting it
-   *  needs a server's time (the HTTP `Date` header of an answer, the radar's analysis): Plan 4B must pass one. */
+   *  D, is never seen when the app comes back after D minus this: every age then reads D too short. A server's time
+   *  passed to applyAnswer or reject (the HTTP `Date` header) that differs from the device clock by more than this
+   *  catches it: ages are then counted in the servers' time (LiveState.serverOffsetMs). */
   clockAheadMs: 5 * MIN,
 });
 
@@ -157,8 +159,9 @@ export const SOURCES: Readonly<Record<SourceId, { url: (nowMs: number) => string
 
 // ---------------------------------------------------------------------------------------------------- state
 
-/** Version of LiveState and of saveLive's text; restoreLive refuses any other. */
-export const LIVE_VERSION = 3;
+/** Version of LiveState and of saveLive's text; restoreLive refuses any other. 4: the servers' time
+ *  (`serverOffsetMs`) and stations with forecast rows only (`lastObservedMs` -Infinity, saved as null). */
+export const LIVE_VERSION = 4;
 
 export interface SourceStatus {
   /** Last answer that was accepted, last answer or error of any kind (null: none yet). */
@@ -167,7 +170,8 @@ export interface SourceStatus {
   failures: number;
   /** Why the last try failed ('' after a success), and what the last good answer held. */
   lastError: string; summary: string;
-  /** Time of the data held (radar analysis, newest station observation, picture, page fetched), or null. */
+  /** Time of the data held (radar analysis, newest station observation, picture, page fetched, forecast fetched), or
+   *  null. In the servers' time: a time the device clock gave (an answer's arrival) is moved by `serverOffsetMs`. */
   dataMs: number | null;
   /** The last answer was refused by the parser (a page whose layout changed): what the source says now is not known,
    *  so a resort page's items are shown as unknown until an answer is accepted. A network failure leaves this as it is. */
@@ -179,8 +183,12 @@ export interface SourceStatus {
   clockMoved: boolean;
 }
 
-/** One station's rows as held: the time of the first forecast row (Infinity: none), the newest observation. */
+/** One station's rows as held: the time of the first forecast row (Infinity: none), the newest observation
+ *  (-Infinity: none, the answer held forecast rows only). */
 export interface StationRows { rows: SkyRow[]; forecastFromMs: number; lastObservedMs: number }
+
+/** Whether a station's rows are all forecast (no observation in the answer). */
+const forecastOnly = (s: StationRows): boolean => !Number.isFinite(s.lastObservedMs);
 
 export interface XZ { x: number; z: number }
 
@@ -209,6 +217,10 @@ export interface LiveState {
    *  `startMs`, when that one's fade is complete (at most LIVE.fadeMs after it arrived). Its offsets continue the
    *  drift of `skyInputs` at `startMs`. The rows held are already its rows. Not saved (its offsets are). */
   skyPending: { inputs: SkyInputs; offset: { valley: XZ; summit: XZ }; startMs: number } | null;
+  /** The servers' time minus the device's, as the last server time given to applyAnswer or reject said, when the two
+   *  differ by more than LIVE.clockAheadMs; null when they agree or no server time was given. While it is set, ages
+   *  are counted in the servers' time and the snapshot says that the device clock differs. Saved. */
+  serverOffsetMs: number | null;
 }
 
 /** A sky being faded out: its inputs, its own drift offsets, and its share of what is faded out. */
@@ -226,9 +238,12 @@ export function emptyLive(): LiveState {
     version: LIVE_VERSION, revision: 0, sources, radar: null, radarPrevious: null, radarAcceptedMs: null,
     valley: null, summit: null, cloudBase: null, satellite: null, facilities: null, parking: null,
     driftOffset: { valley: { x: 0, z: 0 }, summit: { x: 0, z: 0 } }, skyInputs: null, skyFading: [], skyAcceptedMs: null,
-    skyPending: null,
+    skyPending: null, serverOffsetMs: null,
   };
 }
+
+/** `nowMs` of the device clock in the servers' time, the time the data's times (`dataMs`) are in. */
+const dataNow = (state: LiveState, nowMs: number): number => nowMs + (state.serverOffsetMs ?? 0);
 
 // ---------------------------------------------------------------------------------------------------- schedule
 
@@ -244,14 +259,22 @@ const backoff = (failures: number): number => LIVE.backoffMs[Math.min(failures, 
 const radarSlot = (tMs: number): number => Math.floor((tMs - LIVE.radarOffsetMs) / RADAR_STEP_MS);
 
 /**
+ * Whether the sun at the map centre is at least SKY.satMinSunRad high now and was so LIVE.satelliteMaxAgeMs ago. Any
+ * picture that is still used was taken in that time, and the elevation within one day's light has no dip between two
+ * times, so no picture asked for then is refused for a low sun (and retried).
+ */
+const sunHighForSatellite = (nowMs: number): boolean =>
+  [nowMs, nowMs - LIVE.satelliteMaxAgeMs].every((t) => sunAt(t - HOUR / 2).elevation >= SKY.satMinSunRad);
+
+/**
  * The sources to fetch now, in SOURCE_ORDER. A source is due when it has never been tried, or when its interval
  * (night or day) has passed since its last success (for the radar: when a new slot 4 minutes past a 5-minute mark
  * has begun), and in either case its back-off after failures has passed since its last try. Nothing is due in the
  * background or at a time that is not valid, the resort pages only with `statusEnabled`, the satellite only with
- * `satelliteEnabled` and never at night. A source whose request is in flight (`started`) is not due until that
- * request settles or LIVE.requestTimeoutMs has passed. A last try more than LIVE.clockAheadMs later than `nowMs`
- * means that the clock moved back: the source is due at once, back-off or not; that try (`reject` sets the last try
- * to now) brings the back-off back. A last success later than `nowMs` counts as an interval passed, after the
+ * `satelliteEnabled`, never at night and only while the sun is high enough (sunHighForSatellite). A source whose
+ * request is in flight (`started`) is not due until that request settles or LIVE.requestTimeoutMs has passed. A last
+ * try more than LIVE.clockAheadMs later than `nowMs` means that the clock moved back: the source is due at once,
+ * back-off or not; that try (`reject` sets the last try to now) brings the back-off back. A last success later than `nowMs` counts as an interval passed, after the
  * back-off.
  */
 export function due(state: LiveState, nowMs: number, opts: { foreground: boolean; statusEnabled: boolean; satelliteEnabled: boolean }): SourceId[] {
@@ -260,7 +283,7 @@ export function due(state: LiveState, nowMs: number, opts: { foreground: boolean
   const out: SourceId[] = [];
   for (const id of SOURCE_ORDER) {
     if ((id === 'facilities' || id === 'parking') && !opts.statusEnabled) continue;
-    if (id === 'satellite' && !opts.satelliteEnabled) continue;
+    if (id === 'satellite' && !(opts.satelliteEnabled && sunHighForSatellite(nowMs))) continue;
     const src = SOURCES[id];
     const st = state.sources[id];
     const every = night ? src.nightEveryMs : src.everyMs;
@@ -292,12 +315,23 @@ export function started(state: LiveState, id: SourceId, nowMs: number): LiveStat
 
 /**
  * Records a failed try: no answer, an HTTP error. The data held is kept (a resort page's items until they are stale).
- * At a time that is not valid nothing is recorded: the state is returned as it is.
+ * `serverMs`, optional: the server's time when the failure came with one (the `Date` header of an HTTP error), taken
+ * as applyAnswer takes it. At a time that is not valid nothing is recorded: the state is returned as it is.
  */
-export function reject(state: LiveState, id: SourceId, error: string, nowMs: number): LiveState {
+export function reject(state: LiveState, id: SourceId, error: string, nowMs: number, serverMs?: number): LiveState {
   if (!isValidTime(nowMs)) return state;
-  state = settleClock(state, nowMs);
+  state = settleClock(withServerTime(state, nowMs, serverMs), nowMs);
   return failed(state, id, error, nowMs, state.sources[id].refused);
+}
+
+/**
+ * The state with the servers' time taken in: a valid `serverMs` that differs from `nowMs` by more than
+ * LIVE.clockAheadMs sets `serverOffsetMs`; one that agrees clears it; none leaves it as it is.
+ */
+function withServerTime(state: LiveState, nowMs: number, serverMs: number | undefined): LiveState {
+  if (serverMs === undefined || !isValidTime(serverMs)) return state;
+  const offset = Math.abs(serverMs - nowMs) > LIVE.clockAheadMs ? serverMs - nowMs : null;
+  return offset === state.serverOffsetMs ? state : { ...state, serverOffsetMs: offset };
 }
 
 /** Whether a time the engine took from the device clock lies ahead of `nowMs`: the clock moved back. */
@@ -315,8 +349,8 @@ function clockMovedBack(state: LiveState, nowMs: number): boolean {
  * back-off applies again from its next failure), fades end, and the data held is marked `clockMoved` and moved to
  * just past its stale limit, where it stays stale, then gone, until an answer is accepted. Saved with the state.
  * It sees only a set-back while the state's newest stamp is still more than LIVE.clockAheadMs ahead: one while the
- * app was closed or in the background is missed once the clock has caught up that far (see LIVE.clockAheadMs; 4B
- * must compare a server's time).
+ * app was closed or in the background is missed once the clock has caught up that far; a server's time catches that
+ * (see LIVE.clockAheadMs).
  */
 function settleClock(state: LiveState, nowMs: number): LiveState {
   if (!clockMovedBack(state, nowMs)) return state;
@@ -327,7 +361,7 @@ function settleClock(state: LiveState, nowMs: number): LiveState {
     const held = st.dataMs !== null;
     sources[id] = {
       ...st, lastTryMs: past(st.lastTryMs), lastOkMs: past(st.lastOkMs), inFlightSinceMs: past(st.inFlightSinceMs),
-      dataMs: held ? Math.min(st.dataMs as number, nowMs - SOURCES[id].staleMs - 1) : null, clockMoved: st.clockMoved || held,
+      dataMs: held ? Math.min(st.dataMs as number, dataNow(state, nowMs) - SOURCES[id].staleMs - 1) : null, clockMoved: st.clockMoved || held,
     };
   }
   const pending = state.skyPending;
@@ -349,7 +383,8 @@ function failed(state: LiveState, id: SourceId, error: string, nowMs: number, re
 const isAnalysisFresh = (s: RadarSeries | null, nowMs: number): boolean =>
   s !== null && nowMs - s.analysisMs <= SOURCES.radar.goneMs;
 
-/** The station's rows from a Bright Sky /weather answer, or the reason it is refused. */
+/** The station's rows from a Bright Sky /weather answer (forecast rows only: `lastObservedMs` -Infinity), or the
+ *  reason it is refused. */
 function stationRows(body: unknown): StationRows | string {
   let parsed: { rows: SkyRow[]; forecastFromMs: number };
   try {
@@ -362,7 +397,7 @@ function stationRows(body: unknown): StationRows | string {
     const t = Date.parse(r.timestamp);
     if (t < parsed.forecastFromMs && t > lastObservedMs) lastObservedMs = t;
   }
-  if (!Number.isFinite(lastObservedMs)) return 'no observed rows in the answer';
+  if (parsed.rows.length === 0) return 'no rows in the answer';
   return { rows: parsed.rows, forecastFromMs: parsed.forecastFromMs, lastObservedMs };
 }
 
@@ -372,7 +407,7 @@ export function buildSkyInputs(valley: StationRows | null, summit: StationRows |
   let observedUntilMs = Infinity, last = -Infinity;
   for (const s of [valley, summit]) {
     if (!s) continue;
-    observedUntilMs = Math.min(observedUntilMs, s.forecastFromMs);
+    observedUntilMs = Math.min(observedUntilMs, forecastOnly(s) ? -Infinity : s.forecastFromMs);
     for (const r of s.rows) last = Math.max(last, Date.parse(r.timestamp));
   }
   observedUntilMs = Math.min(observedUntilMs, last + HOUR);
@@ -400,9 +435,11 @@ type AnswerData =
 /**
  * What parseAnswer made of one answer: the data to hold with its time (`dataMs`) and a summary, or why it was not
  * used (`refused`: the parser refused it, so a resort page's items are unknown until one is accepted; false: the
- * answer could not be judged). Holds no state; applyAnswer records it.
+ * answer could not be judged). `received`: `dataMs` is the time the answer arrived on the device clock (a resort page,
+ * the cloud base, forecast rows only, a picture without a time), not a time the data carries. Holds no state;
+ * applyAnswer records it.
  */
-export type ParsedAnswer = (AnswerData & { ok: true; summary: string; dataMs: number })
+export type ParsedAnswer = (AnswerData & { ok: true; summary: string; dataMs: number; received?: true })
   | { id: SourceId; ok: false; reason: string; refused: boolean };
 
 /**
@@ -436,6 +473,9 @@ async function parse(id: SourceId, body: unknown, nowMs: number): Promise<Parsed
     case 'weather-valley': case 'weather-summit': {
       const rows = stationRows(body);
       if (typeof rows === 'string') return no(rows);
+      // Forecast rows only (the station has stopped reporting): as old as the answer, and taken only into a state
+      // that holds no observations (see isOlder).
+      if (forecastOnly(rows)) return { id, ok: true, dataMs: nowMs, received: true, summary: `${rows.rows.length} rows, forecast only`, rows };
       return { id, ok: true, dataMs: rows.lastObservedMs, summary: `${rows.rows.length} rows, observed until ${iso(rows.lastObservedMs)}`, rows };
     }
     case 'cloud-base': {
@@ -443,7 +483,7 @@ async function parse(id: SourceId, body: unknown, nowMs: number): Promise<Parsed
         return no('not the DWD observation file (no cloud-base column)');
       }
       const readings = parseCloudBaseCsv(body);
-      return { id, ok: true, dataMs: nowMs, summary: `${readings.length} cloud-base readings`, readings };
+      return { id, ok: true, dataMs: nowMs, received: true, summary: `${readings.length} cloud-base readings`, readings };
     }
     case 'satellite': {
       if (typeof body !== 'object' || body === null) return no('not a picture');
@@ -456,7 +496,7 @@ async function parse(id: SourceId, body: unknown, nowMs: number): Promise<Parsed
       if (!hint) return no('not a usable cloud mask (night, wrong size or not the mask colours)');
       // A picture of unknown time may be hours old: it is kept as stale, and a stale picture is not shown.
       return {
-        id, ok: true, dataMs: timed ? timeMs : nowMs - SOURCES.satellite.staleMs - 1,
+        id, ok: true, dataMs: timed ? timeMs : nowMs - SOURCES.satellite.staleMs - 1, ...(timed ? {} : { received: true as const }),
         summary: timed ? `cloud mask of ${iso(timeMs)}` : 'cloud mask of unknown time', hint,
       };
     }
@@ -464,17 +504,26 @@ async function parse(id: SourceId, body: unknown, nowMs: number): Promise<Parsed
       if (typeof body !== 'string') return no('the page is not text');
       const r = id === 'facilities' ? parseFacilities(body) : parseParking(body);
       if (!r.ok) return no(r.reason);
-      return { id, ok: true, dataMs: nowMs, summary: r.counters.map((c) => `${c.area}/${c.group} ${c.open}/${c.total}`).join(', '), items: r.items };
+      return {
+        id, ok: true, dataMs: nowMs, received: true, items: r.items,
+        summary: r.counters.map((c) => `${c.area}/${c.group} ${c.open}/${c.total}`).join(', '),
+      };
     }
   }
 }
 
-/** Whether an accepted answer holds older data than the state holds (a cached or late radar or weather answer). */
-function isOlder(state: LiveState, p: AnswerData): boolean {
+/**
+ * Whether an accepted answer holds older data than the state holds (a cached or late radar or weather answer), `dataMs`
+ * its time in the servers' time. Forecast rows only are older than any observation held (observations always replace
+ * them), and than forecast rows only that arrived later.
+ */
+function isOlder(state: LiveState, p: AnswerData, dataMs: number): boolean {
   if (p.id === 'radar') return state.radar !== null && p.series.analysisMs < state.radar.analysisMs;
   if (p.id === 'weather-valley' || p.id === 'weather-summit') {
     const held = p.id === 'weather-valley' ? state.valley : state.summit;
-    return held !== null && p.rows.lastObservedMs < held.lastObservedMs;
+    if (held === null || !forecastOnly(p.rows)) return held !== null && p.rows.lastObservedMs < held.lastObservedMs;
+    const heldMs = state.sources[p.id].dataMs;
+    return !forecastOnly(held) || (heldMs !== null && dataMs < heldMs);
   }
   return false;
 }
@@ -482,7 +531,7 @@ function isOlder(state: LiveState, p: AnswerData): boolean {
 /** The state with an accepted answer's data held. */
 function hold(st: LiveState, p: AnswerData, nowMs: number): LiveState {
   switch (p.id) {
-    case 'radar': return { ...st, radar: p.series, radarPrevious: isAnalysisFresh(st.radar, nowMs) ? st.radar : null, radarAcceptedMs: nowMs };
+    case 'radar': return { ...st, radar: p.series, radarPrevious: isAnalysisFresh(st.radar, dataNow(st, nowMs)) ? st.radar : null, radarAcceptedMs: nowMs };
     case 'weather-valley': return withSky({ ...st, valley: p.rows }, st, nowMs);
     case 'weather-summit': return withSky({ ...st, summit: p.rows }, st, nowMs);
     case 'cloud-base': return withSky({ ...st, cloudBase: p.readings }, st, nowMs);
@@ -567,22 +616,26 @@ function withSky(next: LiveState, before: LiveState, nowMs: number): LiveState {
  * and `reject` arriving in any order are all kept (apply each to the state the one before returned). A refused
  * answer is a failure that keeps the previous data but marks the source `refused`: a resort page's items are then
  * unknown until a page is accepted. A radar or weather answer with older data than the state holds (a cached or late
- * answer) leaves the data as it is and counts as a success for the schedule. At a time that is not valid nothing is
- * recorded: the state is returned as it is.
+ * answer, or forecast rows only while observations are held) leaves the data as it is and counts as a success for the
+ * schedule. `serverMs`, optional: the server's time of the answer (its HTTP `Date` header); when it differs from
+ * `nowMs` by more than LIVE.clockAheadMs the state records the difference (`serverOffsetMs`), ages are counted in the
+ * servers' time and the snapshot carries NOTICES.clockDiffers; one that agrees clears it. At a time that is not valid
+ * nothing is recorded: the state is returned as it is.
  */
-export function applyAnswer(state: LiveState, parsed: ParsedAnswer, nowMs: number): LiveState {
+export function applyAnswer(state: LiveState, parsed: ParsedAnswer, nowMs: number, serverMs?: number): LiveState {
   if (!isValidTime(nowMs)) return state;
-  state = settleClock(state, nowMs);
+  state = settleClock(withServerTime(state, nowMs, serverMs), nowMs);
   const id = parsed.id;
   if (!parsed.ok) return failed(state, id, parsed.reason, nowMs, parsed.refused || state.sources[id].refused);
   const st = state.sources[id];
-  if (isOlder(state, parsed)) {
+  const dataMs = parsed.received ? parsed.dataMs + (state.serverOffsetMs ?? 0) : parsed.dataMs;
+  if (isOlder(state, parsed, dataMs)) {
     const kept: SourceStatus = { ...st, lastOkMs: nowMs, lastTryMs: nowMs, failures: 0, lastError: '', inFlightSinceMs: null };
     return { ...state, revision: state.revision + 1, sources: { ...state.sources, [id]: kept } };
   }
   const next = hold(state, parsed, nowMs);
   const status: SourceStatus = {
-    lastOkMs: nowMs, lastTryMs: nowMs, failures: 0, lastError: '', summary: parsed.summary, dataMs: parsed.dataMs, refused: false,
+    lastOkMs: nowMs, lastTryMs: nowMs, failures: 0, lastError: '', summary: parsed.summary, dataMs, refused: false,
     inFlightSinceMs: null, clockMoved: false,
   };
   return { ...next, revision: state.revision + 1, sources: { ...next.sources, [id]: status } };
@@ -626,12 +679,14 @@ export interface ShowOptions { statusEnabled: boolean; satelliteEnabled: boolean
 const SHOW_NOTHING: ShowOptions = Object.freeze({ statusEnabled: false, satelliteEnabled: false });
 
 /**
- * Age of a part. Data timed more than LIVE.clockAheadMs after `nowMs`, and all data while the clock is seen to have
- * moved back (`clockBack`, before settleClock has run), is stale, its age the time it is ahead by.
+ * Age of a part at `nowMs` of the device clock, counted in the servers' time (dataNow). Data timed more than
+ * LIVE.clockAheadMs after that, and all data while the clock is seen to have moved back (`clockBack`, before
+ * settleClock has run), is stale, its age the time it is ahead by.
  */
-function partAge(state: LiveState, id: SourceId, nowMs: number, clockBack = false): PartAge {
+function partAge(state: LiveState, id: SourceId, deviceNowMs: number, clockBack = false): PartAge {
   const src = SOURCES[id];
   const dataMs = state.sources[id].dataMs;
+  const nowMs = dataNow(state, deviceNowMs);
   const held = id === 'radar' ? state.radar : id === 'weather-valley' ? state.valley : id === 'weather-summit' ? state.summit
     : id === 'cloud-base' ? state.cloudBase : id === 'satellite' ? state.satellite : id === 'facilities' ? state.facilities : state.parking;
   if (held === null || dataMs === null || !isValidTime(nowMs)) return { ageMs: Infinity, state: 'never', credit: src.credit };
@@ -691,8 +746,10 @@ export function snapshot(state: LiveState, nowMs: number, options: ShowOptions):
   // notices: unavailable parts first, then the clock, then old ones; within each, radar, weather, lifts, parking. A part
   // stale because of the device clock gets the one clock notice, not an age that would be wrong.
   const byClock = (id: SourceId): boolean => shown(ages[id])
-    && (clockBack || state.sources[id].clockMoved || (state.sources[id].dataMs as number) > nowMs + LIVE.clockAheadMs);
-  let clock = false;
+    && (clockBack || state.sources[id].clockMoved || (state.sources[id].dataMs as number) > dataNow(state, nowMs) + LIVE.clockAheadMs);
+  // a server's time that differs from the device clock: the ages are right (counted in the servers' time), but the
+  // user is told
+  let clock = state.serverOffsetMs !== null;
   const gone: string[] = [], old: string[] = [];
   if (unavailable(state, 'radar', ages.radar)) gone.push(NOTICES.radarUnavailable);
   else if (byClock('radar')) clock = true;

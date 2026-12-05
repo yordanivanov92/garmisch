@@ -1,0 +1,94 @@
+import { describe, expect, test } from 'vitest';
+import { busyness, holdBusyness, shownBusyness, type BusyHold } from '../../../src/live/busy';
+import { LEVEL_LABELS, LIFT_STATUS, NO_LEVEL_LABEL, liftStatusAge, type BusyEstimate } from '../../../src/live/busyness';
+import { LIVE, applyAnswer, emptyLive, parseAnswer, snapshot, type LiveState } from '../../../src/live/engine';
+import { makeResortHtml, type GroupSpec } from './makeResortHtml';
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const ALL = { statusEnabled: true, satelliteEnabled: false };
+/** UTC time of a local clock time in Germany on 5 December 2026 (CET, UTC+1). */
+const local = (h: number, m = 0): number => Date.UTC(2026, 11, 5, h - 1, m);
+
+/** A made-up estimate of a level: on a fresh page, or on a page `ageMin` minutes old. */
+function est(level: BusyEstimate['level'], ageMin?: number): BusyEstimate {
+  const old = ageMin !== undefined;
+  return {
+    area: 'garmisch-classic', level, label: level === null ? NO_LEVEL_LABEL : LEVEL_LABELS[level], load: (level ?? 0) / 4, skiers: 0,
+    basis: 'estimate', reasons: level === null ? [] : ['weekday'], uncertain: old, uncertainWhy: old ? liftStatusAge(ageMin * MIN) : '',
+    liftSource: old ? 'old' : 'page',
+  };
+}
+
+const LIFTS: GroupSpec[] = [
+  {
+    area: 'garmisch-classic', group: 'lifts', rows: [
+      { name: 'Kreuzeckbahn', type: 'Kabinenbahn', state: 'open', time: '08:30 – 16:30 Uhr' },
+      { name: 'Hausbergbahn', type: 'Kabinenbahn', state: 'open', time: '08:30 – 16:30 Uhr' },
+    ],
+  },
+  { area: 'zugspitze', group: 'lifts', rows: [{ name: 'Seilbahn Zugspitze', type: 'Pendelbahn', state: 'open', time: '08:30 – 16:45 Uhr' }] },
+  { area: 'wank', group: 'lifts', rows: [{ name: 'Wankbahn', type: 'Einseil-Umlauf-Bahn', state: 'open', time: '08:45 – 17:00 Uhr' }] },
+];
+
+async function withPage(state: LiveState, t: number): Promise<LiveState> {
+  return applyAnswer(state, await parseAnswer('facilities', makeResortHtml(LIFTS), t), t);
+}
+
+describe('the level shown', () => {
+  test('the hold shows the newest uncertainty', () => {
+    const t = local(11);
+    // level 2 on a fresh page; then the page goes stale while level 3 waits out its hold
+    let h: BusyHold = holdBusyness(null, () => est(2), t);
+    expect([h.level, h.uncertain, h.uncertainWhy]).toEqual([2, false, '']);
+    for (let m = 1; m <= 10; m++) {
+      h = holdBusyness(h, () => est(3, 45 + m), t + m * MIN);
+      expect([h.level, h.label, h.uncertain, h.uncertainWhy], `minute ${m}`).toEqual([2, 'moderate', true, `lift status is ${45 + m} minutes old`]);
+      // the level shown keeps the reasons and the estimate it came from; only the flag is the newest
+      expect([h.reasons, h.estimate.level]).toEqual([['weekday'], 2]);
+    }
+    // the hold is not shortened: level 3 shows once it has lasted 10 minutes, with its own flag
+    h = holdBusyness(h, () => est(3, 56), t + 11 * MIN);
+    expect([h.level, h.uncertain, h.uncertainWhy]).toEqual([3, true, 'lift status is 56 minutes old']);
+    // a fresh page again while a different level waits: the flag clears at once, the level still waits
+    h = holdBusyness(h, () => est(2), t + 12 * MIN);
+    expect([h.level, h.uncertain, h.uncertainWhy]).toEqual([3, false, '']);
+    // a minute asked again changes nothing; a gap that starts again shows the newest at once
+    expect(holdBusyness(h, () => est(4, 70), t + 12 * MIN + 30_000)).toBe(h);
+    expect(holdBusyness(h, () => est(4, 70), t + 12 * MIN + LIVE.levelHoldMs + MIN)).toMatchObject({ level: 4, uncertain: true });
+  });
+
+  test('night reads closed from the clock', async () => {
+    const ctx = { area: 'garmisch-classic' as const, freshSnowCm: 0 };
+    const night = local(2);
+    const fresh = await withPage(emptyLive(), night - 5 * MIN);                       // lifts listed open, 5 minutes ago
+    const stale = await withPage(emptyLive(), night - 2 * HOUR);                      // the same, two hours ago
+    const cases: [string, LiveState, typeof ALL][] = [
+      ['a fresh page listing open lifts', fresh, ALL], ['a stale page', stale, ALL], ['no page', emptyLive(), ALL],
+      ['the status switched off', fresh, { statusEnabled: false, satelliteEnabled: false }],
+    ];
+    for (const [what, state, show] of cases) {
+      for (const area of ['garmisch-classic', 'zugspitze', 'wank'] as const) {
+        const e = busyness(snapshot(state, night, show), { ...ctx, area });
+        expect([e.level, e.label, e.uncertain, e.uncertainWhy, e.liftSource], `${what}, ${area}`).toEqual([0, 'closed', false, '', 'clock']);
+        expect([e.load, e.skiers, e.flows], `${what}, ${area}`).toEqual([0, 0, undefined]);
+        expect(shownBusyness(null, state, night, { ...ctx, area }, show).level).toBe(0);
+      }
+    }
+    // the night's bounds: closed from 20:00 to 06:00 local time
+    for (const [t, isNight] of [[local(19, 59), false], [local(20), true], [local(5, 59), true], [local(6), false]] as const) {
+      const e = busyness(snapshot(emptyLive(), t, ALL), ctx);
+      // by day the earlier rule stands: no page, no level
+      expect([e.level, e.label], new Date(t).toISOString()).toEqual(isNight ? [0, 'closed'] : [null, NO_LEVEL_LABEL]);
+    }
+    expect(LIVE.nightFromMin).toBe(20 * 60);
+    expect(LIVE.nightToMin).toBe(6 * 60);
+    // a time that is not valid is not night: an empty estimate, as before
+    expect(busyness(snapshot(fresh, NaN, ALL), ctx).liftSource).not.toBe('clock');
+    // the hold: from "unknown" (the page of 01:55 is too old by the evening) to closed at once at 20:00
+    let h = shownBusyness(null, fresh, local(19, 58), ctx, ALL);
+    expect([h.level, h.uncertainWhy]).toEqual([null, LIFT_STATUS.unavailable]);
+    h = shownBusyness(h, fresh, local(20), ctx, ALL);
+    expect([h.level, h.uncertain, h.uncertainWhy]).toEqual([0, false, '']);
+  });
+});

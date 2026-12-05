@@ -432,14 +432,27 @@ export function normaliseName(s: string): string {
 export interface MapName { id: string; kind: 'lift' | 'piste' | 'parking'; name: string; ref: string; area: Area | '' }
 export interface Match { item: number; id: string | null; how: 'alias' | 'ref' | 'name' | 'none' }
 
-/** Resort spelling -> map spelling, for names that may normalise differently. Completed once the map's names are frozen. */
+/**
+ * Resort spelling -> map spelling, for names that normalise differently: the resort's lift and piste names as its page
+ * gives them, against the map's (OpenStreetMap's, in the provisional bake of the extract of 31 May 2026). Check again
+ * when the map is baked anew. A resort name with no map feature of its own, or with two (a lift mapped in two
+ * sections), has no entry: it stays unmatched rather than colour the wrong feature.
+ */
 const ALIAS_PAIRS: readonly (readonly [string, string])[] = [
-  ['Rimmlermoos-Lift I', 'Rimmler-Moos-Lift I'],
-  ['Rimmlermoos-Lift II', 'Rimmler-Moos-Lift II'],
+  // zugspitze
+  ['Gletscherbahn', 'Zugspitz-Gletscherbahn'],
+  ['Wetterwandeck (6er-Sesselbahn)', 'Wetterwandeckbahn'],
+  ['Skilift Weißes Tal', 'Weisses Tal'],
+  ['Brunntallift', 'Brunntal'],
+  // garmisch-classic
+  ['Kreuzwankl (8er-Sesselbahn)', 'Kreuzwankl Ski Express'],
+  ['Rimmlermoos-Lift I', 'Rimmlermooslift 1'],
+  ['Rimmlermoos-Lift II', 'Rimmlermooslift 2'],
+  ['Zauberteppich Kinderland', 'Kinderland'],
   ['Olympia Oben', 'Olympia Abfahrt oben'],
   ['Olympia Unten', 'Olympia Abfahrt unten'],
   ['Skiroute Standard-Tonihütte', 'Standard-Tonihütten-Abfahrt'],
-  ['Zauberteppich Kinderland', 'Kinderland'],
+  ['Kreuzjoch-Hexenkessel Skiweg', 'Kreuzjoch-Hexenkessel'],
 ];
 
 /** Normalised resort name -> normalised map name. */
