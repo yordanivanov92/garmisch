@@ -18,6 +18,12 @@ export function seasonStart(date: Date): Date {
   return new Date(date.getTime() >= thisYear ? thisYear : Date.UTC(year - 1, 9, 1));
 }
 
+/**
+ * Magnus formula over water, coefficients of WMO No. 8 (2008): e_s(t) = a · exp(b·t / (c + t)) hPa, t in °C. The one set
+ * used for humidity from the dew point (weather.ts) and for the wet-bulb temperature (point.ts).
+ */
+export const MAGNUS = Object.freeze({ a: 6.112, b: 17.62, c: 243.12 });
+
 export const P = Object.freeze({
   /** Longest gap (hours) bridged by linear interpolation; longer gaps are held. Plan, Task 1. */
   fillMaxInterpHours: 6,
@@ -92,12 +98,30 @@ export const P = Object.freeze({
   newSnowRhoMin: 50,
   /** hi in the line above (kg/m³). */
   newSnowRhoMax: 200,
-  /** Density (kg/m³) dry snow settles towards. Plan, Task 3. */
-  settleRho: 350,
-  /** Density (kg/m³) snow settles towards in an hour with melt (air above 0 °C). Plan, Task 3. */
+  // Settling of natural snow (point.ts settledDensity), the form of Anderson (1976) as in SNTHERM (Jordan 1991): the
+  // density grows by ρ·(r_fresh + r_load) per hour in the dry, r_fresh = a·exp(b·t)·exp(−c·max(0, ρ − ρ0)) (fresh
+  // snow losing its structure, fast only while light and warm), r_load = 3600·g·(SWE/2) / (η0·exp(−d·t + e·ρ)) (the
+  // pack's own weight on a viscosity that grows with cold and density). Constants as SNTHERM unless marked "fitted".
+  /** a: fresh-snow settling rate (h⁻¹) at 0 °C below settleFreshRho. Fitted to the stations' dry-day depths (Task 4). */
+  settleFreshPerH: 0.003,
+  /** b: its fall with cold (K⁻¹). Anderson's c4. */
+  settleFreshColdPerK: 0.04,
+  /** ρ0: density (kg/m³) up to which fresh snow settles at the full rate. Anderson. */
+  settleFreshRho: 150,
+  /** c: its fall with density above ρ0 (m³/kg). Anderson. */
+  settleFreshPerRho: 0.046,
+  /** η0: viscosity (N s m⁻²) of snow at 0 °C and 0 kg/m³. Fitted (Task 4); SNTHERM 3.6e6. */
+  settleViscosity: 1e7,
+  /** d: growth of the viscosity with cold (K⁻¹). SNTHERM. */
+  settleViscColdPerK: 0.08,
+  /** e: growth of the viscosity with density (m³/kg). SNTHERM. */
+  settleViscPerRho: 0.021,
+  /** Largest density (kg/m³) dry settling reaches. */
+  settleRhoMax: 450,
+  /** Density (kg/m³) wet snow packs towards in an hour with melt (air above 0 °C). Plan, Task 3. */
   settleRhoMelt: 450,
-  /** Time constant (h) of settling off piste. Plan, Task 3. */
-  settleTauH: 100,
+  /** Time constant (h) of wet snow packing towards settleRhoMelt; never slower than dry settling at 0 °C. Plan, Task 3. */
+  settleWetTauH: 100,
   /** Density (kg/m³) groomed piste snow is packed towards, melting or not. Plan, Task 3. */
   pisteRho: 500,
   /** Time constant (h) of packing on a groomed piste. Plan, Task 3. */
@@ -142,8 +166,76 @@ export const P = Object.freeze({
   snowmakingMaxSwe: 250,
   /** Density (kg/m³) of machine snow. Plan, Task 3. */
   snowmakingRho: 450,
+  /** Snow guns run only while the sun is below this elevation (degrees) at mid-hour, seen from the map centre. Stage 3B, Task 1. */
+  snowmakingMaxSunDeg: -3,
+  /** … and only in hours with less valley precipitation (mm) than this. Stage 3B, Task 1. */
+  snowmakingMaxPrecipMm: 0.1,
   /** Time constant (h) of the decay of `fresh`, the recent snowfall. Plan, Task 3. */
   freshTauH: 48,
+  /**
+   * New-snow depth (mm, at 100 kg/m³) below which the engine shows no new snow: a trace (DWD reports new snow in whole
+   * centimetres), and the tail `fresh` keeps of a snowfall for days (0.7 % after ten). Task 5, fix round 1.
+   */
+  freshTraceFromMm: 2.5,
+  /**
+   * New-snow depth (mm) from which it is shown in full; between freshTraceFromMm and this it fades in (smoothstep), so
+   * new snow neither appears nor vanishes at once and has no hard edge. Task 5, fix round 1.
+   */
+  freshTraceToMm: 7.5,
+  /** Density (kg/m³) new snow is shown at in the engine's SnowFields.freshMm. Task 5. */
+  freshShowRho: 100,
   /** Height step (m) of the per-hour tables (temperature, wet-bulb, sky factor) that cells interpolate in. */
   bandStepM: 10,
+
+  // -------------------------------------------------------------------- correction by measured snow depths (Task 4)
+
+  /**
+   * How far back (h) the engine may go to apply a daily reading that arrives late: a correction uses only readings of
+   * the hour ending at its own time, so a reading is applied by re-running from a saved state at the reading's time,
+   * and only while it is at most this old. DWD publishes the daily reading of 06 UTC on day D about a day later, and the
+   * app may be opened only that evening or the next morning: 36 to 50 h after the reading's time, and later after a
+   * weekend away; 30 h would drop the most valuable readings. The engine keeps saved states reaching this far back.
+   * Task 5, fix round 1 (was 30 h: Plan, Task 4, the readings' greatest age).
+   */
+  correctMaxAgeDailyH: 78,
+  /** The same for an hourly reading. Plan, Task 4. */
+  correctMaxAgeHourlyH: 3,
+  /**
+   * Model SWE (mm) at a station from which the correction by a factor on the SWE (measured / model depth) starts to take
+   * over from the correction in millimetres (thin snow added or removed). Plan, Task 4 (there a hard switch; a linear
+   * hand-over from fix round 3).
+   */
+  correctFactorMinSwe: 20,
+  /** Model SWE (mm) from which the correction is by the factor alone. Task 4, fix round 3. */
+  correctFactorFullSwe: 40,
+  /** Largest correction factor. Plan, Task 4. */
+  correctFactorMax: 4,
+  /** Density (kg/m³) of the snow the correction adds, but for its measured new snow (calibrate.ts newSnowRhoFrom). Plan, Task 4. */
+  correctAddRho: 250,
+  /**
+   * Clear-sky direct light over a day on bare ground, over flat open ground's at its height, from which the ground takes
+   * none of the snow a correction adds beyond the station's measured new snow; from a ratio of 1 down it takes all of
+   * it, smoothly between (calibrate.ts exposureShare). Stage 3B, Task 1, fix round 1.
+   */
+  correctSunnyLimit: 1.12,
+  /** A daily station's previous reading counts for its rise in depth (its measured new snow) up to this age (h). Stage 3B, Task 1, fix round 1. */
+  correctRiseGapDailyH: 30,
+  /** An hourly station's rise is from its lowest reading up to this long (h) before the one applied. Stage 3B, Task 1, fix round 2. */
+  correctRiseGapHourlyH: 3,
+  /**
+   * Height (m) over which the correction fades to none beyond the lowest and the highest station that gives one (the
+   * plan held it there; held, daily corrections multiply at heights no station anchors). Task 4.
+   */
+  correctFadeM: 500,
+  /**
+   * An hourly reading moves the snow only when it differs from its station point's depth by more than
+   * max(deadbandMinCm, deadbandShare × the reading): hourly depths are noisy (Zugspitzplatt read 38 → 33 → 39 cm over
+   * eight dry hours), and correcting each hour by that noise makes the snow above 1800 m jitter. The band is wider than
+   * the noise of the recorded hourly series. Task 5.
+   */
+  deadbandMinCm: 2,
+  /** See deadbandMinCm. Task 5. */
+  deadbandShare: 0.05,
+  /** How many days of readings the store keeps (observations.ts mergeReadings), counted back from its newest. Task 4. */
+  readingsKeepDays: 400,
 });

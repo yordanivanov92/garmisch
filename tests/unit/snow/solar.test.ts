@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { GARMISCH, direction, sunPosition } from '../../../src/sky/sun';
 import { SECTORS, buildSnowGrid, cellAt, flatPoint, type SnowGrid } from '../../../src/snow/grid';
-import { SUMMIT, VALLEY } from '../../../src/snow/params';
+import { P, SUMMIT, VALLEY } from '../../../src/snow/params';
 import { clearSky, cloudFactor, lightOnCell, skyFactor, sunAt, type Sun } from '../../../src/snow/solar';
 import { synthetic } from './synthetic';
 
@@ -194,4 +194,64 @@ test('built horizons shade the right cells at the right time', () => {
   expect(lightOnCell(west, mid, afternoon, 1)).toBeGreaterThan(1.5 * lightOnCell(west, mid, morning, 1));
   const flatRatio = lightOnCell(flatPoint(1500), 0, morning, 1) / lightOnCell(flatPoint(1500), 0, afternoon, 1);
   expect(Math.abs(flatRatio - 1)).toBeLessThan(0.15);
+});
+
+test('the per-hour clear-sky cache gives the light of the direct formula', () => {
+  // The formulas as they were before the cache: pow and sin on every call.
+  const oldDirect = (el: number, h: number): number => {
+    if (!(el > 0)) return 0;
+    const airMass = 1 / Math.sin(Math.max(el, P.airMassMinElevation));
+    const a = P.clearSkyHeightGain * (h / 1000);
+    return P.solarConstant * ((1 - a) * P.clearSkyTransmittance ** (airMass ** P.clearSkyAirMassExp) + a) * Math.sin(el);
+  };
+  const oldLight = (g: SnowGrid, i: number, sun: Sun, k: number): number => {
+    if (!(sun.elevation > 0)) return 0;
+    const kk = k > 0 ? Math.min(k, P.skyFactorMax) : 0;
+    const global = kk * oldDirect(sun.elevation, g.elev[i]) * (1 + P.clearSkyDiffuseShare);
+    const d = Math.min(1, Math.max(P.diffuseShareMin, P.diffuseShareA - P.diffuseShareB * kk));
+    let light = d * global * g.skyView[i];
+    const p = sun.azimuth / ((2 * Math.PI) / SECTORS);
+    const lo = Math.floor(p);
+    const f = p - lo;
+    const k0 = ((lo % SECTORS) + SECTORS) % SECTORS;
+    const k1 = k0 === SECTORS - 1 ? 0 : k0 + 1;
+    const horizon = g.horizon[i * SECTORS + k0] * (1 - f) + g.horizon[i * SECTORS + k1] * f;
+    if (sun.elevation > horizon) {
+      const facing = g.nx[i] * sun.x + g.ny[i] * sun.y + g.nz[i] * sun.z;
+      if (facing > 0) light += (1 - d) * global * Math.min(facing / Math.sin(sun.elevation), P.slopeGainMax);
+    }
+    return light;
+  };
+  const close = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(Math.abs(b), 1e-300);
+  // Cells: open flat, slopes in four directions, one with a horizon.
+  const cells: SnowGrid[] = [];
+  for (const [slope, aspect] of [[0, 0], [30, 180], [30, 0], [45, 90], [20, 270]]) {
+    const g = flatPoint(0);
+    g.nx[0] = Math.sin(slope * DEG) * Math.sin(aspect * DEG);
+    g.ny[0] = Math.cos(slope * DEG);
+    g.nz[0] = -Math.sin(slope * DEG) * Math.cos(aspect * DEG);
+    g.horizon.fill(aspect === 90 ? 15 * DEG : 0);
+    cells.push(g);
+  }
+  let bad = 0;
+  let lit = 0;
+  // Every 7th hour of a year (all elevations and azimuths), heights 0–4000 m, the calls interleaved across hours.
+  for (let hour = 0; hour < 8760; hour += 7) {
+    const sun = sunAt(Date.UTC(2026, 0, 1) + hour * HOUR);
+    const other = sunAt(Date.UTC(2026, 6, 1) + hour * HOUR);
+    for (let h = 0; h <= 4000; h += 250) {
+      if (!close(clearSky(sun.elevation, h).direct, oldDirect(sun.elevation, h))) bad++;
+      if (!close(clearSky(other.elevation, h).direct, oldDirect(other.elevation, h))) bad++;
+      for (const g of cells) {
+        g.elev[0] = h;
+        for (const k of [0.3, 1]) {
+          const v = lightOnCell(g, 0, sun, k);
+          if (v > 0) lit++;
+          if (!close(v, oldLight(g, 0, sun, k))) bad++;
+        }
+      }
+    }
+  }
+  expect(lit).toBeGreaterThan(10_000);
+  expect(bad).toBe(0);
 });

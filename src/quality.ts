@@ -8,7 +8,8 @@ export interface QualityPreset {
   shadowMap: number;
   /**
    * Camera distance in metres at which terrain tiles leave full detail (see lodFor). Tuned so that
-   * terrain, shadow pass included, stays within about 40% of the triangle budget in every preset.
+   * terrain, shadow pass included, stays within about 40% of the triangle budget in every preset
+   * (60% at farchant, which looks low along the open valley).
    */
   lodD0: number;
   /**

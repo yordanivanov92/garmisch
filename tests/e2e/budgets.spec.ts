@@ -27,3 +27,23 @@ for (const q of ['low', 'medium', 'high'] as const) {
     });
   }
 }
+
+// A phone draws at about 2.6 device pixels per CSS pixel (pixel ratio capped by maxPixels). What
+// the app chooses to draw (trees, detail) must follow CSS pixels, so the budgets hold here too.
+test.describe('at a phone\'s pixel density (2.625)', () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  for (const q of ['low', 'medium', 'high'] as const) {
+    for (const v of ['overview', 'classic', 'zugspitze', 'farchant']) {
+      test(`budget ${q} ${v} at device scale 2.625`, async ({ page }, info) => {
+        test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
+        await open(page, { still: '1', quality: q, view: v, time: WORST_TIME });
+        await page.evaluate(() => window.__garmisch.frame());
+        const s = await page.evaluate(() => window.__garmisch.stats());
+        const b = BUDGET[q];
+        expect(s.triangles).toBeLessThanOrEqual(b.triangles);
+        expect(s.calls).toBeLessThanOrEqual(b.calls);
+        expect(s.pixels).toBeLessThanOrEqual(b.maxPixels);
+      });
+    }
+  }
+});

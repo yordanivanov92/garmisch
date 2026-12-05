@@ -77,7 +77,7 @@ test('a quick flick glides on after the finger lifts (live mode)', () => {
   expect(app.state.tz).toBeLessThan(dragOnly.tz - 10);
 });
 
-test('a flight started while a finger is on the map wins; the finger carries on from where it is afterwards', async () => {
+test('a flight started while a finger is on the map wins; that gesture moves nothing until every finger lifts', async () => {
   const app = new FakeApp(false, start);
   const el = new FakeElement();
   attachGestures(el as unknown as HTMLElement, asApp(app));
@@ -92,12 +92,39 @@ test('a flight started while a finger is on the map wins; the finger carries on 
   settle(app);
   await flight;
   expect(app.state).toEqual(clampState(goal, hf)); // nothing fought the flight
-  // The finger, still down, now pans from where it is: no jump by the movement made during the flight.
+  // The finger, still down, keeps moving after the landing: still ignored.
   el.dispatchEvent(touch('pointermove', 1, 200, 430, 2000));
   app.step();
-  expect(app.state).toEqual(pan(clampState(goal, hf), 0, 10, H, hf));
+  expect(app.state).toEqual(clampState(goal, hf));
   el.dispatchEvent(touch('pointerup', 1, 200, 430, 3000));
   expect(isMoving(asApp(app))).toBe(false);
+  expect(app.state).toEqual(clampState(goal, hf));
+  // The next gesture pans as usual.
+  el.dispatchEvent(touch('pointerdown', 1, 200, 300, 4000));
+  el.dispatchEvent(touch('pointermove', 1, 200, 310, 4016));
+  app.step();
+  expect(app.state).toEqual(pan(clampState(goal, hf), 0, 10, H, hf));
+});
+
+test('slow frames: a late move of the gesture, applied after the flight has landed, does not pan off the preset', async () => {
+  const app = new FakeApp(false, start);
+  const el = new FakeElement();
+  attachGestures(el as unknown as HTMLElement, asApp(app));
+  el.dispatchEvent(touch('pointerdown', 1, 200, 300, 0));
+  for (let k = 1; k <= 3; k++) el.dispatchEvent(touch('pointermove', 1, 200, 300 + 20 * k, 16 * k));
+  app.step();
+  const flight = flyTo(asApp(app), goal); // another finger taps a preset
+  app.step(0.05); // the flight starts; the map finger's movement so far is dropped
+  // One long frame, as on a slow device: the 1.2 s flight lands within it.
+  app.step(2);
+  await flight;
+  expect(isMoving(asApp(app))).toBe(false);
+  // The flick's last move is only applied now, after the landing; the finger then lifts.
+  el.dispatchEvent(touch('pointermove', 1, 200, 380, 64));
+  app.step();
+  el.dispatchEvent(touch('pointerup', 1, 200, 380, 80));
+  settle(app);
+  expect(app.state).toEqual(clampState(goal, hf));
 });
 
 test('lifting a map finger during a flight neither cancels the flight nor glides', async () => {

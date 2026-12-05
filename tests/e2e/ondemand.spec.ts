@@ -1,0 +1,157 @@
+import { expect, test, type Page } from '@playwright/test';
+import { PNG } from 'pngjs';
+import { centre, consoleErrors, open, setHidden, touchscreen } from './helpers';
+
+// The live loop draws only when something changed: an idle map on the table must not keep the
+// phone's graphics chip busy. These tests run the live loop (not still mode).
+
+const TIME = '2026-12-21T12:30:00Z';
+
+/** Renders the app made while the page ran n animation frames. */
+function rendersOver(page: Page, n: number): Promise<number> {
+  return page.evaluate(async (frames) => {
+    const before = window.__garmisch.stats().renders;
+    for (let k = 0; k < frames; k++) await new Promise((r) => requestAnimationFrame(r));
+    return window.__garmisch.stats().renders - before;
+  }, n);
+}
+
+/** Waits until the map has stopped drawing by itself: 20 animation frames in a row without a render. */
+async function settle(page: Page): Promise<void> {
+  await expect.poll(() => rendersOver(page, 20), { timeout: 150_000, intervals: [0] }).toBe(0);
+}
+
+const canvasShot = async (page: Page) => PNG.sync.read(await page.locator('canvas').screenshot());
+
+/** Share of pixels that differ at all between two screenshots of the same size. */
+function changed(a: PNG, b: PNG): number {
+  expect([a.width, a.height]).toEqual([b.width, b.height]);
+  let n = 0;
+  for (let o = 0; o < a.data.length; o += 4) {
+    if (a.data[o] !== b.data[o] || a.data[o + 1] !== b.data[o + 1] || a.data[o + 2] !== b.data[o + 2]) n++;
+  }
+  return n / (a.width * a.height);
+}
+
+test('once settled, the map draws nothing until something changes; then it draws', async ({ page }) => {
+  await open(page, { quality: 'low', view: 'classic', time: TIME });
+  await settle(page);
+  expect(await rendersOver(page, 60)).toBe(0);
+  const s = await page.evaluate(() => window.__garmisch.stats());
+  expect(s.loop).toBe('on demand');
+
+  // Each trigger draws at least once, and the map settles again afterwards.
+  const triggers: [string, (p: Page) => Promise<unknown>][] = [
+    ['camera', (p) => p.evaluate(() => window.__garmisch.setCamera({ azimuth: window.__garmisch.getCamera().azimuth + 0.05 }))],
+    ['time of day', (p) => p.evaluate(() => window.__garmisch.setTime('2026-12-21T14:00:00Z'))],
+    ['clock ("Now")', (p) => p.evaluate(() => window.__garmisch.setTime(null))],
+    ['quality', (p) => p.evaluate(() => window.__garmisch.setQuality('medium'))],
+    ['canvas size', (p) => p.setViewportSize({ width: p.viewportSize()!.height, height: p.viewportSize()!.width })],
+    ['back in view', async (p) => { await setHidden(p, true); await setHidden(p, false); }],
+  ];
+  for (const [name, fire] of triggers) {
+    await fire(page);
+    expect(await rendersOver(page, 5), name).toBeGreaterThan(0);
+    await settle(page);
+  }
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('following the clock, the sun moves on by itself each minute', async ({ page }) => {
+  test.setTimeout(240_000);
+  await open(page, { quality: 'low', view: 'classic' }); // no time: "Now"
+  await settle(page);
+  const before = await page.evaluate(() => window.__garmisch.stats().renders);
+  // Within a minute and the clock's 10 s polling, a new minute arrives and is drawn.
+  await expect.poll(() => page.evaluate(() => window.__garmisch.stats().renders), { timeout: 80_000 })
+    .toBeGreaterThan(before);
+});
+
+test('with diagnostics shown the loop runs continuously, and says so; hidden again, it stops', async ({ page }) => {
+  await open(page, { quality: 'low', view: 'overview', time: TIME, diag: '1' });
+  expect(await rendersOver(page, 10)).toBeGreaterThanOrEqual(5);
+  expect((await page.evaluate(() => window.__garmisch.stats())).loop).toBe('continuous');
+  await expect(page.locator('#diag [data-k="loop"]')).toHaveText('every frame while shown');
+  await page.locator('#open-settings').click();
+  await expect(page.locator('#settings')).toBeVisible();
+  await page.locator('#diag-toggle').uncheck();
+  await page.locator('#close-settings').click();
+  await expect(page.locator('#settings')).toBeHidden();
+  await settle(page);
+  expect((await page.evaluate(() => window.__garmisch.stats())).loop).toBe('on demand');
+});
+
+test('the last frame drawn after a flight and the forest fading in is the settled picture', async ({ page }) => {
+  await open(page, { quality: 'medium', view: 'overview', time: TIME });
+  await settle(page);
+  await page.evaluate(() => window.__garmisch.flyTo('classic'));
+  await expect.poll(() => page.evaluate(() => window.__garmisch.moving()), { timeout: 60_000 }).toBe(false);
+  await settle(page);
+  const shown = await canvasShot(page);
+  // A forced render of the same state.
+  await page.evaluate(() => window.__garmisch.frame());
+  expect(changed(shown, await canvasShot(page))).toBe(0);
+  expect((await page.evaluate(() => window.__garmisch.stats())).trees).toBeGreaterThan(0);
+});
+
+test('the last frame drawn after the trees fade back in is the settled picture', async ({ page }) => {
+  await open(page, { quality: 'medium', view: 'classic', time: TIME });
+  await settle(page);
+  const home = await page.evaluate(() => window.__garmisch.getCamera());
+  // Away, out of reach of the trees, and straight back: the trees fade in again over a few frames
+  // with no tile work left to keep the loop going.
+  await page.evaluate((c) => window.__garmisch.setCamera({ tx: c.tx + 6000 }), home);
+  await settle(page);
+  await page.evaluate((c) => window.__garmisch.setCamera(c), home);
+  await settle(page);
+  const shown = await canvasShot(page);
+  await page.evaluate(() => window.__garmisch.frame());
+  expect(changed(shown, await canvasShot(page))).toBe(0);
+  expect((await page.evaluate(() => window.__garmisch.stats())).trees).toBeGreaterThan(0);
+});
+
+test('the last frame drawn after a flick and its glide is the settled picture', async ({ page }) => {
+  await open(page, { quality: 'low', view: 'classic', time: TIME });
+  await settle(page);
+  const before = await page.evaluate(() => window.__garmisch.getCamera());
+  const c = centre(page);
+  const touch = await touchscreen(page);
+  // A quick flick: the map glides on after the finger lifts.
+  await touch.gesture([(t) => ({ x: c.x, y: c.y + 150 * t })], 6, 16);
+  await expect.poll(() => page.evaluate(() => window.__garmisch.moving()), { timeout: 60_000 }).toBe(false);
+  await settle(page);
+  const after = await page.evaluate(() => window.__garmisch.getCamera());
+  expect(after).not.toEqual(before);
+  const shown = await canvasShot(page);
+  await page.evaluate(() => window.__garmisch.frame());
+  expect(changed(shown, await canvasShot(page))).toBe(0);
+});
+
+test('after a pan over the whole map, the map at rest keeps at most the cap of detailed tiles, without drawing', async ({ page }) => {
+  test.setTimeout(300_000);
+  await open(page, { quality: 'medium', view: 'classic', time: TIME });
+  // The map's half extent: setCamera clamps the target into it.
+  const edge = await page.evaluate(() => {
+    window.__garmisch.setCamera({ tx: 1e7, tz: 1e7 });
+    return window.__garmisch.getCamera();
+  });
+  // Low over a grid across the whole map, a frame or two at each point: every tile at full detail.
+  for (let i = 0; i < 8; i++) {
+    for (let j = 0; j < 8; j++) {
+      const tx = -edge.tx + (2 * edge.tx * (i + 0.5)) / 8;
+      const tz = -edge.tz + (2 * edge.tz * (j + 0.5)) / 8;
+      await page.evaluate((s) => window.__garmisch.setCamera(s), { tx, tz, distance: 800, tilt: 1.2 });
+      await rendersOver(page, 2);
+    }
+  }
+  await settle(page);
+  const moving = await page.evaluate(() => window.__garmisch.stats().geometries);
+  // Left alone past the hold, the geometries left behind are released, and nothing is drawn for it.
+  const before = await page.evaluate(() => window.__garmisch.stats().renders);
+  await page.waitForTimeout(6_500);
+  const rest = await page.evaluate(() => window.__garmisch.stats());
+  expect(rest.renders, `drawn while at rest (geometries ${moving} before)`).toBe(before);
+  expect(rest.geometries[0]).toBeLessThanOrEqual(8);
+  expect(rest.geometries[1]).toBeLessThanOrEqual(16);
+  expect(consoleErrors(page)).toEqual([]);
+});

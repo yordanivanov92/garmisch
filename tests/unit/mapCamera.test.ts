@@ -346,7 +346,7 @@ test('zoomAt with bad arguments is safe', () => {
   }
 });
 
-/** The terrain seen at (ox, oy) pixels from the view centre, found by marching the ray in 2 m steps; null for sky. */
+/** The terrain seen at (ox, oy) pixels from the view centre, found by marching the ray in 2 m steps; null for sky or off the map. */
 function terrainUnder(c: CameraState, ox: number, oy: number, field: Heightfield): Vector3 | null {
   const ray = new Raycaster();
   ray.setFromCamera(new Vector2(ox / (VIEW_W / 2), -oy / (VIEW_H / 2)), viewCamera(c, field));
@@ -355,10 +355,29 @@ function terrainUnder(c: CameraState, ox: number, oy: number, field: Heightfield
     const p = origin.clone().addScaledVector(direction, t);
     return p.y - field.heightAt(p.x, p.z);
   };
+  // The camera may stand outside the map: the ray can enter it later. Off the map there is no ground.
   let prev = 0;
-  for (let t = 2; t < 60000; t += 2) {
+  let entered = false;
+  for (let t = 2; t < 80000; t += 2) {
     const p = origin.clone().addScaledVector(direction, t);
-    if (!field.contains(p.x, p.z)) return null;
+    if (!field.contains(p.x, p.z)) {
+      if (entered) return null;
+      prev = t;
+      continue;
+    }
+    if (!entered && above(t) <= 0) {
+      // Entered through the side of the block: the anchor is the edge point, unless the ray is
+      // already below the lowest ground there (then it has missed the map).
+      let lo = prev, hi = t;
+      for (let k = 0; k < 40; k++) {
+        const mid = (lo + hi) / 2;
+        const q = origin.clone().addScaledVector(direction, mid);
+        if (field.contains(q.x, q.z)) hi = mid; else lo = mid;
+      }
+      const edge = origin.clone().addScaledVector(direction, hi);
+      return edge.y < field.meta.minElev ? null : edge;
+    }
+    entered = true;
     if (above(t) <= 0) {
       let lo = prev, hi = t;
       for (let k = 0; k < 40; k++) { const mid = (lo + hi) / 2; if (above(mid) > 0) lo = mid; else hi = mid; }
@@ -410,4 +429,45 @@ test('zoomAt on a pixel that shows sky over real terrain zooms about the centre'
   const low = clampState({ ...presetState('zugspitze', hf), tilt: LIMITS.minTilt + rad(2) }, hf);
   expect(terrainUnder(low, 0, -VIEW_H / 2 + 2, hf)).toBeNull();
   expect(zoomAt(low, 1.5, 0, -VIEW_H / 2 + 2, VIEW_H, hf)).toEqual(zoom(low, 1.5, hf));
+});
+
+// Targets near a map edge, looking in across it from a camera that stands outside the map.
+const OUTSIDE_VIEWS: CameraState[] = [
+  { tx: 0, tz: -hf.proj.sizeZ / 2 + 1000, distance: 5000, azimuth: rad(180), tilt: rad(30) },
+  { tx: 0, tz: -hf.proj.sizeZ / 2 + 2000, distance: 8000, azimuth: rad(180), tilt: rad(25) },
+  { tx: 0, tz: hf.proj.sizeZ / 2 - 1500, distance: 4000, azimuth: 0, tilt: rad(35) },
+];
+const OUTSIDE_PIXELS: [number, number][] = [[0, 200], [0, -200], [100, 300], [-150, 100], [0, 400], [120, -100]];
+
+test('zoomAt with the camera outside the map: the ground under the fingers still stays under them', () => {
+  let hits = 0;
+  for (const v of OUTSIDE_VIEWS) {
+    const start = clampState(v, hf);
+    expect(start).toEqual(v); // a valid view as it is
+    const eye = cameraPosition(start, hf);
+    expect(hf.contains(eye.x, eye.z)).toBe(false);
+    for (const [ox, oy] of OUTSIDE_PIXELS) {
+      const p = terrainUnder(start, ox, oy, hf);
+      if (!p) continue;
+      hits++;
+      for (const scale of [1.5, 1 / 1.5, 1.1]) {
+        const r = zoomAt(start, scale, ox, oy, VIEW_H, hf);
+        expect(r.tilt).toBe(start.tilt);
+        const seen = screenOn(r, p, hf);
+        const drift = Math.hypot(seen.x - ox, seen.y - oy);
+        expect(drift, `view ${OUTSIDE_VIEWS.indexOf(v)} (${ox}, ${oy}) x${scale}: drift ${drift.toFixed(2)} px`).toBeLessThanOrEqual(PINCH_DRIFT_PX);
+      }
+    }
+  }
+  expect(hits).toBeGreaterThanOrEqual(12);
+});
+
+test('zoomAt on a ray that never enters the map zooms about the centre', () => {
+  // Near the north-west corner, looking south from outside the map: far to the right of the view
+  // (west) the line of sight heads off past the corner without ever crossing the map.
+  const s0 = clampState({ tx: -hf.proj.sizeX / 2 + 100, tz: -hf.proj.sizeZ / 2 + 300, distance: 6000, azimuth: rad(180), tilt: rad(30) }, hf);
+  const eye = cameraPosition(s0, hf);
+  expect(hf.contains(eye.x, eye.z)).toBe(false);
+  expect(terrainUnder(s0, 3000, 0, hf)).toBeNull();
+  expect(zoomAt(s0, 1.5, 3000, 0, VIEW_H, hf)).toEqual(zoom(s0, 1.5, hf));
 });

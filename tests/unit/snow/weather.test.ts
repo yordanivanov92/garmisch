@@ -4,13 +4,13 @@ import { DataError } from '../../../src/data/load';
 import { SEASON_START, seasonStart } from '../../../src/snow/params';
 import {
   FILL_CLOUD, FILL_HUMIDITY, FILL_PRECIP, FILL_TEMPERATURE, FILL_WIND, brightSkyUrl, buildForcing, lapse, rhFromDewPoint,
-  trimRows, wetBulb, type BrightSkyRow, type Forcing,
+  trimRows, type BrightSkyRow, type Forcing,
 } from '../../../src/snow/weather';
 
 const HOUR = 3_600_000;
 const FIXTURES = new URL('../../fixtures/snow/', import.meta.url);
 
-interface Recorded { recordedAt: string; url: string; observedUntil: string; rows: BrightSkyRow[] }
+interface Recorded { recordedAt: string; url: string; firstForecastAt: string; rows: BrightSkyRow[] }
 
 function recorded(dwd: string): Recorded {
   const file = JSON.parse(readFileSync(new URL(`weather-${dwd}.json`, FIXTURES), 'utf8')) as Recorded;
@@ -19,8 +19,9 @@ function recorded(dwd: string): Recorded {
 
 const valley = recorded('01550');
 const summit = recorded('05792');
-const observedUntil = new Date(Math.min(Date.parse(valley.observedUntil), Date.parse(summit.observedUntil)));
-const season = buildForcing(valley.rows, summit.rows, observedUntil);
+/** The first forecast row of the two stations; the forcing's observations end an hour before it. */
+const firstForecastAt = new Date(Math.min(Date.parse(valley.firstForecastAt), Date.parse(summit.firstForecastAt)));
+const season = buildForcing(valley.rows, summit.rows, firstForecastAt);
 
 const hourOf = (iso: string) => (Date.parse(iso) - Date.parse(SEASON_START)) / HOUR;
 const rowAt = (rows: BrightSkyRow[], ms: number) => rows.find((r) => Date.parse(r.timestamp) === ms);
@@ -36,10 +37,6 @@ test('humidity helpers', () => {
   expect(rhFromDewPoint(10, 10)).toBeCloseTo(1, 6);
   expect(Math.abs(rhFromDewPoint(20, 10) - 0.525)).toBeLessThan(0.01);
   expect(rhFromDewPoint(0, 0.5)).toBe(1);                 // dew point above the temperature (forecast rounding)
-  expect(Math.abs(wetBulb(20, 0.5) - 13.7)).toBeLessThan(0.3);
-  expect(Math.abs(wetBulb(-5, 1) - -5)).toBeLessThan(0.4);
-  expect(wetBulb(2, 0.4)).toBeLessThan(0);
-  for (const t of [-25, -5, 0, 10, 30]) for (const rh of [0, 0.3, 0.9, 1]) expect(wetBulb(t, rh)).toBeLessThanOrEqual(t);
 });
 
 test('lapse handles inversions and limits', () => {
@@ -68,7 +65,8 @@ test('recorded season builds', () => {
   const f = season;
   expect(f.n).toBeGreaterThanOrEqual(1500);
   expect(f.t0).toBe(Date.parse(SEASON_START));
-  expect(f.observedUntil).toBe(observedUntil.getTime());
+  // The hour before the first forecast row takes that row's precipitation and sunlight: it is not observed.
+  expect(f.observedUntil).toBe(firstForecastAt.getTime() - HOUR);
   expectNoNaN(f);
 
   const observed = (f.observedUntil - f.t0) / HOUR;
@@ -114,7 +112,7 @@ test('gaps are filled and counted', () => {
   const v = valley.rows.filter((r) => !inVGap(Date.parse(r.timestamp)));
   const s = summit.rows.map((r) => (inSGap(Date.parse(r.timestamp)) ? { ...r, temperature: null } : r));
   expect(v.length).toBe(valley.rows.length - 4);
-  const f = buildForcing(v, s, observedUntil);
+  const f = buildForcing(v, s, firstForecastAt);
   expectNoNaN(f);
   expect(f.n).toBe(season.n);
 
@@ -149,10 +147,39 @@ test('gaps are filled and counted', () => {
   }
 });
 
+/** `n` hourly rows from `t0`: cold and dry, with summit wind unless `wind` is false. */
+function rows(t0: number, n: number, wind = true, change: (k: number) => Partial<BrightSkyRow> = () => ({})): BrightSkyRow[] {
+  return Array.from({ length: n }, (_, k) => ({
+    timestamp: new Date(t0 + k * HOUR).toISOString(), temperature: -3, dew_point: null, relative_humidity: 80, precipitation: 0,
+    cloud_cover: 100, solar: 0, sunshine: 0, wind_speed: wind ? 10 : null, ...change(k),
+  }));
+}
+
+test('the hour before the first forecast row is not observed', () => {
+  // Rows to 12:00; the first forecast row (12:00) brings 20 mm in the hour before it.
+  const t0 = Date.parse('2026-12-01T00:00:00Z');
+  const first = Date.parse('2026-12-01T12:00:00Z');
+  const storm = (k: number) => (t0 + k * HOUR === first ? { precipitation: 20 } : {});
+  const f = buildForcing(rows(t0, 24, true, storm), rows(t0, 24), new Date(first));
+  expect(f.observedUntil).toBe(first - HOUR);
+  expect(f.precipV[(first - HOUR - t0) / HOUR]).toBe(20);           // forecast precipitation, in the first unobserved hour
+  for (let k = 0; k < (f.observedUntil - t0) / HOUR; k++) expect(f.precipV[k]).toBe(0);
+});
+
+test('summit wind is optional', () => {
+  const t0 = Date.parse('2026-12-01T00:00:00Z');
+  const f = buildForcing(rows(t0, 24), rows(t0, 24, false), new Date(t0 + 24 * HOUR));
+  expect(Array.from(f.windS).every((v) => Number.isNaN(v))).toBe(true);
+  expect(Array.from(f.filled).every((v) => (v & FILL_WIND) === 0)).toBe(true);
+  // Some hours with wind: filled as before.
+  const g = buildForcing(rows(t0, 24), rows(t0, 24, false, (k) => (k === 5 ? { wind_speed: 36 } : {})), new Date(t0 + 24 * HOUR));
+  expect(Array.from(g.windS).every((v) => v === 10)).toBe(true);
+});
+
 test('a station that stops reporting', () => {
   const stop = Date.parse('2026-12-01T00:00:00Z');
   const s = summit.rows.filter((r) => Date.parse(r.timestamp) < stop);
-  const f = buildForcing(valley.rows, s, observedUntil);
+  const f = buildForcing(valley.rows, s, firstForecastAt);
   expectNoNaN(f);
   expect(f.n).toBe(season.n);
   const a = (stop - f.t0) / HOUR;
@@ -174,7 +201,7 @@ test('forecast rows without humidity', () => {
   for (const [rows, rh, t] of [[valley.rows, f.rhV, f.tV], [summit.rows, f.rhS, f.tS]] as const) {
     for (const r of rows) {
       const ms = Date.parse(r.timestamp);
-      if (ms < f.observedUntil) continue;
+      if (ms < firstForecastAt.getTime()) continue;
       expect(r.relative_humidity).toBeNull();
       const i = (ms - f.t0) / HOUR;
       expect(rh[i]).toBeGreaterThan(0);

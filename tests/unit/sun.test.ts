@@ -69,7 +69,9 @@ test('night is below -2°, with a fixed cool moon from the south-east at 35°', 
     expect(L.isNight).toBe(true);
     const c = Math.cos(rad(35)) / Math.SQRT2;
     expect(L.lightDir.x).toBeCloseTo(c, 9); expect(L.lightDir.y).toBeCloseTo(Math.sin(rad(35)), 9); expect(L.lightDir.z).toBeCloseTo(c, 9);
-    expect(L.sunIntensity).toBeGreaterThanOrEqual(0.6); expect(L.hemiIntensity).toBeGreaterThanOrEqual(0.5);
+    expect(L.hemiIntensity).toBeGreaterThanOrEqual(0.5);
+    // The moon brightens from the hand-over; full moonlight from -6°.
+    if (e <= -6) expect(L.sunIntensity).toBeGreaterThanOrEqual(0.6);
   }
   const moon = lightingFor(Math.PI, rad(-20)).sunColor;
   expect(moon & 0xff).toBeGreaterThan((moon >> 16) & 0xff); // blue dominates red
@@ -119,4 +121,37 @@ test('sun-to-moon hand-over happens at the dimmest direct light', () => {
     if (I < minI) { minI = I; minE = i / 10; }
   }
   expect(minE).toBeCloseTo(-2, 5);
+});
+
+test('the moon is never rose: below -2° the direct light is cool', () => {
+  for (let i = -21; i >= -600; i--) {
+    const c = lightingFor(Math.PI, rad(i / 10)).sunColor;
+    expect(c & 0xff).toBeGreaterThan((c >> 16) & 0xff);
+    expect(c & 0xff).toBeGreaterThan((c >> 8) & 0xff);
+  }
+});
+
+/** Light falling on flat open snow: direct light at its height plus the sky light, as linear luminance. */
+function groundLight(L: LightingParams): number {
+  const lum = (hex: number) => {
+    const lin = (v: number) => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+    return 0.2126 * lin((hex >> 16) & 0xff) + 0.7152 * lin((hex >> 8) & 0xff) + 0.0722 * lin(hex & 0xff);
+  };
+  return L.sunIntensity * lum(L.sunColor) * Math.max(L.lightDir.y, 0) + L.hemiIntensity * lum(L.hemiSky);
+}
+
+test('the scene darkens as the sun sinks: the moonlit night is never brighter than the hand-over', () => {
+  const handOver = groundLight(lightingFor(Math.PI, rad(-2)));
+  let prev = groundLight(lightingFor(Math.PI, rad(10)));
+  for (let i = 99; i >= -100; i--) {
+    const light = groundLight(lightingFor(Math.PI, rad(i / 10)));
+    // Never brighter by more than an invisible 0.5% from one tenth of a degree to the next.
+    expect(light).toBeLessThanOrEqual(prev * 1.005);
+    if (i <= -20) expect(light).toBeLessThanOrEqual(handOver);
+    prev = light;
+  }
+  // The direct light is out at the hand-over, so the moon's direction takes over unseen.
+  expect(lightingFor(Math.PI, rad(-2)).sunIntensity).toBe(0);
+  const jump = groundLight(lightingFor(Math.PI, rad(-2.01))) - handOver;
+  expect(Math.abs(jump)).toBeLessThan(0.002 * handOver);
 });

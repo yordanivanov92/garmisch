@@ -4,10 +4,11 @@
  *
  * Bright Sky's `precipitation` and `solar` are totals of the 60 minutes before a row's timestamp; an hour of the
  * forcing is named by its start, so hour H takes them from the row at H + 1 h. Temperature, humidity, cloud and wind are
- * the values at the row's timestamp.
+ * the values at the row's timestamp. The hour before the first forecast row therefore takes its precipitation and
+ * sunlight from that forecast row: it is the forcing's first hour that is not observed (Forcing.observedUntil).
  */
 import { DataError } from '../data/load';
-import { P, SUMMIT, VALLEY } from './params';
+import { MAGNUS, P, SUMMIT, VALLEY } from './params';
 
 const HOUR = 3_600_000;
 
@@ -32,11 +33,17 @@ export interface Forcing {
   cloudV: Float32Array; cloudS: Float32Array;
   /** Mean global radiation over the hour on a horizontal surface at the summit (W/m²); NaN where not measured. */
   solarS: Float32Array;
-  /** Wind speed at the summit (m/s). */
+  /**
+   * Wind speed at the summit (m/s). Not used by the snow model, so not required: filled like the other fields where some
+   * hours have it, NaN throughout when none has.
+   */
   windS: Float32Array;
   /** FILL_* bits: set where a value was filled. */
   filled: Uint8Array;
-  /** Epoch ms: hours before this are observations, from here on forecast. */
+  /**
+   * Epoch ms, a whole hour: the end of the last hour whose every value is observed. The hour starting here takes its
+   * precipitation and sunlight from the first forecast row (an hour later), so from here on the forcing is forecast.
+   */
   observedUntil: number;
 }
 
@@ -76,25 +83,9 @@ export function trimRows(json: unknown): BrightSkyRow[] {
   });
 }
 
-// Magnus formula over water, coefficients of WMO No. 8 (2008): e_s = 6.112 hPa · exp(17.62 t / (243.12 °C + t)).
-const MAGNUS_B = 17.62;
-const MAGNUS_C = 243.12;
-
-/** Relative humidity (0..1) from air temperature and dew point (°C), Magnus over water; at most 1. */
+/** Relative humidity (0..1) from air temperature and dew point (°C), Magnus over water (params.ts MAGNUS); at most 1. */
 export function rhFromDewPoint(tC: number, tdC: number): number {
-  return Math.min(1, Math.exp((MAGNUS_B * tdC) / (MAGNUS_C + tdC) - (MAGNUS_B * tC) / (MAGNUS_C + tC)));
-}
-
-/**
- * Wet-bulb temperature (°C) from air temperature (°C) and relative humidity (0..1) at sea-level pressure, Stull (2011),
- * J. Appl. Meteor. Climatol. 50, 2267. Humidity is clamped to the formula's range (5–99 %) and the result to at most
- * the air temperature.
- */
-export function wetBulb(tC: number, rh: number): number {
-  const r = Math.min(99, Math.max(5, rh * 100));
-  const tw = tC * Math.atan(0.151977 * Math.sqrt(r + 8.313659)) + Math.atan(tC + r) - Math.atan(r - 1.676331)
-    + 0.00391838 * r ** 1.5 * Math.atan(0.023101 * r) - 4.686035;
-  return Math.min(tC, tw);
+  return Math.min(1, Math.exp((MAGNUS.b * tdC) / (MAGNUS.c + tdC) - (MAGNUS.b * tC) / (MAGNUS.c + tC)));
 }
 
 /**
@@ -158,10 +149,16 @@ function interpolateShort(x: Float64Array, filled: Uint8Array, bit: number): voi
   }
 }
 
-/** Fills every remaining gap with the last value before it (a gap at the start: the first value after it). */
-function hold(x: Float64Array, filled: Uint8Array, bit: number, name: string): void {
+/**
+ * Fills every remaining gap with the last value before it (a gap at the start: the first value after it). With no value
+ * at all: throws DataError naming `name`, or, for an optional field (`name` null), leaves it NaN.
+ */
+function hold(x: Float64Array, filled: Uint8Array, bit: number, name: string | null): void {
   for (const [a, len] of gaps(x)) {
-    if (a === 0 && len === x.length) throw new DataError(`weather: no ${name} value at all`);
+    if (a === 0 && len === x.length) {
+      if (name === null) return;
+      throw new DataError(`weather: no ${name} value at all`);
+    }
     const v = a === 0 ? x[len] : x[a - 1];
     for (let k = 0; k < len; k++) {
       x[a + k] = v;
@@ -218,8 +215,8 @@ function humidity(rows: Map<number, BrightSkyRow>, t0: number, t: Float64Array):
   return out;
 }
 
-/** Fills a series by interpolation over short gaps and holding over long ones. */
-function fill(x: Float64Array, filled: Uint8Array, bit: number, name: string): Float64Array {
+/** Fills a series by interpolation over short gaps and holding over long ones (`name` null: optional, see hold). */
+function fill(x: Float64Array, filled: Uint8Array, bit: number, name: string | null): Float64Array {
   interpolateShort(x, filled, bit);
   hold(x, filled, bit, name);
   return x;
@@ -229,9 +226,11 @@ function fill(x: Float64Array, filled: Uint8Array, bit: number, name: string): F
  * The gap-free hourly forcing from the valley's and the summit's rows, from the first hour either station has to the
  * last. Hours missing at a station are created; missing values are filled (see Forcing.filled): interpolated over
  * gaps of up to P.fillMaxInterpHours, otherwise held (temperature: from the other station); missing precipitation
- * is 0. Summit radiation is not filled (NaN). Summit precipitation and valley radiation are never read.
+ * is 0. Summit radiation is not filled (NaN); summit wind is optional (NaN when no hour has it). Summit precipitation
+ * and valley radiation are never read. `firstForecastAt` is the timestamp of the first row that is forecast rather than
+ * observed (the earlier of the two stations'); the forcing's observations end an hour before it (Forcing.observedUntil).
  */
-export function buildForcing(valley: BrightSkyRow[], summit: BrightSkyRow[], observedUntil: Date): Forcing {
+export function buildForcing(valley: BrightSkyRow[], summit: BrightSkyRow[], firstForecastAt: Date): Forcing {
   const v = byHour(valley);
   const s = byHour(summit);
   const hours = [...v.keys(), ...s.keys()];
@@ -263,8 +262,8 @@ export function buildForcing(valley: BrightSkyRow[], summit: BrightSkyRow[], obs
     cloudV: Float32Array.from(fill(series(v, t0, n, 'cloud_cover', 0.01), filled, FILL_CLOUD, 'valley cloud cover')),
     cloudS: Float32Array.from(fill(series(s, t0, n, 'cloud_cover', 0.01), filled, FILL_CLOUD, 'summit cloud cover')),
     solarS: Float32Array.from(series(s, t0, n, 'solar', 1000, 1)),
-    windS: Float32Array.from(fill(series(s, t0, n, 'wind_speed', 1 / 3.6), filled, FILL_WIND, 'summit wind')),
+    windS: Float32Array.from(fill(series(s, t0, n, 'wind_speed', 1 / 3.6), filled, FILL_WIND, null)),
     filled,
-    observedUntil: observedUntil.getTime(),
+    observedUntil: Math.floor(firstForecastAt.getTime() / HOUR) * HOUR - HOUR,
   };
 }

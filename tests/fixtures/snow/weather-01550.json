@@ -1,7 +1,7 @@
 {
 "recordedAt": "2026-12-05T00:26:16Z",
 "url": "https://api.brightsky.dev/weather?dwd_station_id=01550&date=2026-10-01T00:00:00Z&last_date=2026-12-15T00:00:00Z",
-"observedUntil": "2026-12-05T00:00:00Z",
+"firstForecastAt": "2026-12-05T00:00:00Z",
 "rows": [
 {"timestamp":"2026-10-01T00:00:00+00:00","temperature":11,"dew_point":10.3,"relative_humidity":95,"precipitation":0,"cloud_cover":0,"solar":null,"sunshine":null,"wind_speed":2.2},
 {"timestamp":"2026-10-01T01:00:00+00:00","temperature":10.5,"dew_point":9.7,"relative_humidity":94,"precipitation":0,"cloud_cover":25,"solar":null,"sunshine":null,"wind_speed":1.8},

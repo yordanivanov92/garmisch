@@ -67,16 +67,30 @@ const RELEASE_M = 4000;
  */
 export const TREES_RAMP_S = 0.4;
 
-/** Tree tiers, bottom to top, for a tree 1 m tall: base and tip height, base radius, colour. */
+/**
+ * Trees are drawn wider and taller than the heights they are placed with, so they read as chunky
+ * toy conifers at map scale: TREE_WIDTH times as wide and TREE_HEIGHT times as tall as the tiers
+ * below give for a tree 1 m tall.
+ */
+const TREE_WIDTH = 1.6;
+const TREE_HEIGHT = 1.3;
+/** Tree tiers, bottom to top, for a tree 1 m tall at the base proportions: base and tip height, base radius, colour. */
 const TIERS = [
-  { y0: 0, y1: 0.5, r: 0.2, colour: '#1e4a2c' },
-  { y0: 0.3, y1: 0.76, r: 0.155, colour: '#255a33' },
-  { y0: 0.55, y1: 1, r: 0.105, colour: '#2d6a3a' },
+  { y0: 0, y1: 0.5, r: 0.2, colour: '#1f4a22' },
+  { y0: 0.3, y1: 0.76, r: 0.155, colour: '#265a29' },
+  { y0: 0.55, y1: 1, r: 0.105, colour: '#2e6a2f' },
 ];
+/** Radius of a tree's bottom rim per metre of its placed height. */
+export const TREE_RIM_RADIUS = TIERS[0].r * TREE_WIDTH;
 /** Trees stand this far into the ground below the lowest corner of their bottom rim. */
 const BASE_SINK_M = 0.3;
 /** Along each tier from base (0) to tip (1), snow covers the branches from here up. */
 const SNOW_FROM = 0.36;
+/**
+ * Metres a screen pixel spans at a tree over which the snow on its branches fades out: once a
+ * tree is a few pixels tall, white tips would only speckle the forest.
+ */
+const SNOW_GONE_MPP = [1.5, 3.5] as const;
 
 export interface ForestFrame {
   /** Tile meshes drawn and trees in them (an upper bound: some may be culled or shrunk to nothing). */
@@ -89,6 +103,8 @@ export interface ForestFrame {
    * (none at first, the terrain's tint showing the forest), thinned if the frame's room requires.
    */
   pending: boolean;
+  /** The trees drawn are still fading in or out towards what this place calls for (live frames only). */
+  fading: boolean;
 }
 
 /** Most trees, each drawn in the view and into the shadow map, that fit in a triangle budget of which others are already taken. */
@@ -96,7 +112,10 @@ export function treesWithin(budgetTriangles: number, otherTriangles: number): nu
   return Math.max(0, Math.floor((budgetTriangles - otherTriangles) / (2 * TREE_TRIANGLES)));
 }
 
-/** The tree model as non-indexed flat-shaded triangles: position, face normal, tier colour and snow (0 at a tier's base, 1 at its tip). */
+/**
+ * The tree model, for a tree placed 1 m tall, as non-indexed flat-shaded triangles: position, face
+ * normal, tier colour and snow (0 at a tier's base, 1 at its tip).
+ */
 export function buildTreeGeometry(): BufferGeometry {
   const position: number[] = [];
   const normal: number[] = [];
@@ -105,16 +124,19 @@ export function buildTreeGeometry(): BufferGeometry {
   const c = new Color();
   for (const tier of TIERS) {
     c.set(tier.colour);
-    const h = tier.y1 - tier.y0;
+    const y0 = tier.y0 * TREE_HEIGHT;
+    const y1 = tier.y1 * TREE_HEIGHT;
+    const r = tier.r * TREE_WIDTH;
+    const h = y1 - y0;
     for (let k = 0; k < 6; k++) {
       const a0 = (k * Math.PI) / 3;
       const a1 = ((k + 1) * Math.PI) / 3;
       const am = (a0 + a1) / 2;
       // Seen from outside, tip then rim at a1 then rim at a0 runs anticlockwise.
       // The facet's outward normal: its middle lies r cos 30° from the axis.
-      const n = [Math.cos(am) * h, tier.r * Math.cos(Math.PI / 6), Math.sin(am) * h];
+      const n = [Math.cos(am) * h, r * Math.cos(Math.PI / 6), Math.sin(am) * h];
       const len = Math.hypot(n[0], n[1], n[2]);
-      const pts = [[0, tier.y1, 0, 1], [tier.r * Math.cos(a1), tier.y0, tier.r * Math.sin(a1), 0], [tier.r * Math.cos(a0), tier.y0, tier.r * Math.sin(a0), 0]];
+      const pts = [[0, y1, 0, 1], [r * Math.cos(a1), y0, r * Math.sin(a1), 0], [r * Math.cos(a0), y0, r * Math.sin(a0), 0]];
       for (const p of pts) {
         position.push(p[0], p[1], p[2]);
         normal.push(n[0] / len, n[1] / len, n[2] / len);
@@ -196,8 +218,11 @@ export class ForestView {
         .replace('#include <color_vertex>', 'vColor = vec4(color * instanceColor.g, 1.0);\nvTreeSnow = snow;');
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', '#include <common>\nuniform vec3 uTreeSnow;\nvarying float vTreeSnow;')
-        .replace('#include <color_fragment>',
-          `#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, uTreeSnow, smoothstep(${SNOW_FROM.toFixed(3)}, ${(SNOW_FROM + 0.06).toFixed(3)}, vTreeSnow));`);
+        // Snow on the branches fades out where a pixel spans metres (see SNOW_GONE_MPP).
+        .replace('#include <color_fragment>', `#include <color_fragment>
+float treeSnow = smoothstep(${SNOW_FROM.toFixed(3)}, ${(SNOW_FROM + 0.06).toFixed(3)}, vTreeSnow);
+treeSnow *= 1.0 - smoothstep(${SNOW_GONE_MPP[0].toFixed(2)}, ${SNOW_GONE_MPP[1].toFixed(2)}, length(fwidth(vViewPosition)));
+diffuseColor.rgb = mix(diffuseColor.rgb, uTreeSnow, treeSnow);`);
     };
     this.material.customProgramCacheKey = () => 'garmisch-tree';
 
@@ -320,7 +345,8 @@ export class ForestView {
 
   /** Counts what is drawn. */
   private frame(pending: boolean): ForestFrame {
-    const out: ForestFrame = { meshes: 0, trees: 0, triangles: 0, casters: 0, shadowTriangles: 0, pending };
+    const out: ForestFrame = { meshes: 0, trees: 0, triangles: 0, casters: 0, shadowTriangles: 0, pending,
+      fading: Math.abs(this.threshold.value - this.goal) > 1e-9 };
     for (const f of this.forests.values()) {
       if (f.mesh === null) continue;
       out.meshes++;
@@ -583,7 +609,7 @@ export class ForestView {
       for (let i = 0; i < f.count; i++) {
         const x = f.trees[i * 5];
         const z = f.trees[i * 5 + 2];
-        const rim = TIERS[0].r * f.trees[i * 5 + 3];
+        const rim = TREE_RIM_RADIUS * f.trees[i * 5 + 3];
         const yaw = f.trees[i * 5 + 4];
         let y = surfaceAt(this.hf, tile, lod, x, z).y;
         for (let c = 0; c < 6; c++) {

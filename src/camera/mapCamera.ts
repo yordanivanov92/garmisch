@@ -18,11 +18,19 @@ export const FOV_DEG = 32;
 
 export type PresetName = 'overview' | 'classic' | 'zugspitze' | 'farchant';
 
+/**
+ * Preset views. classic looks south-west from above the Hausberg over the Kreuzeck woods and slopes
+ * up to the Alpspitze, low enough that its ridge stands against the sky; farchant looks south-west
+ * from above Farchant along the valley floor to the mountains behind and the sky over them;
+ * zugspitze looks north-east from over the Zugspitzplatt, across the summit ridge to the Wetterstein
+ * and the sky beyond. It faces into the map, because looking south or west from there shows the map's
+ * edge only a few kilometres away.
+ */
 export const PRESETS: Record<PresetName, { lat: number; lon: number; distance: number; azimuthDeg: number; tiltDeg: number }> = {
   overview:  { lat: 47.470, lon: 11.060, distance: 16000, azimuthDeg: 190, tiltDeg: 35 },
-  classic:   { lat: 47.456, lon: 11.064, distance: 4500,  azimuthDeg: 200, tiltDeg: 28 },
-  zugspitze: { lat: 47.418, lon: 10.985, distance: 5500,  azimuthDeg: 150, tiltDeg: 30 },
-  farchant:  { lat: 47.528, lon: 11.110, distance: 3500,  azimuthDeg: 215, tiltDeg: 32 } };
+  classic:   { lat: 47.440, lon: 11.060, distance: 4000,  azimuthDeg: 212, tiltDeg: 16 },
+  zugspitze: { lat: 47.415, lon: 10.995, distance: 5500,  azimuthDeg: 50,  tiltDeg: 20 },
+  farchant:  { lat: 47.518, lon: 11.100, distance: 5000,  azimuthDeg: 215, tiltDeg: 13.5 } };
 
 const DEG = Math.PI / 180;
 const TWO_PI = 2 * Math.PI;
@@ -224,17 +232,38 @@ const BISECT_STEPS = 24;
 
 /**
  * Distance along the unit ray from e with direction r to where it first meets the terrain, or null
- * if it leaves the map or passes below the lowest ground first. Steps about one cell at a time.
+ * if it never does. The ray is first clipped to the map's footprint (the camera may stand outside
+ * it) and to the heights the terrain spans; within that stretch it steps about one cell at a time,
+ * then bisects.
  */
 function hitDistance(e: { x: number; y: number; z: number }, rx: number, ry: number, rz: number, hf: Heightfield): number | null {
-  const step = hf.meta.mPerPx;
+  const hx = hf.proj.sizeX / 2;
+  const hz = hf.proj.sizeZ / 2;
+  // Where the ray is over the map: the overlap of its spans between the x edges and the z edges.
+  let from = 0;
+  let to = Infinity;
+  for (let axis = 0; axis < 2; axis++) {
+    const o = axis === 0 ? e.x : e.z;
+    const r = axis === 0 ? rx : rz;
+    const h = axis === 0 ? hx : hz;
+    if (r === 0) {
+      if (o < -h || o > h) return null;
+      continue;
+    }
+    const t1 = (-h - o) / r;
+    const t2 = (h - o) / r;
+    from = Math.max(from, Math.min(t1, t2));
+    to = Math.min(to, Math.max(t1, t2));
+  }
+  // Nothing to hit above the highest ground or below the lowest.
+  if (e.y > hf.meta.maxElev) from = Math.max(from, (e.y - hf.meta.maxElev) / -ry);
+  to = Math.min(to, (e.y - hf.meta.minElev) / -ry);
+  if (!(from <= to)) return null;
   const above = (t: number) => e.y + t * ry - hf.heightAt(e.x + t * rx, e.z + t * rz);
-  // Nothing to hit above the highest ground: start where the ray comes down to it.
-  let prev = e.y > hf.meta.maxElev ? (e.y - hf.meta.maxElev) / -ry : 0;
-  if (above(prev) <= 0) return prev;
-  for (let t = prev + step; ; t += step) {
-    const x = e.x + t * rx, z = e.z + t * rz;
-    if (!hf.contains(x, z) || e.y + t * ry < hf.meta.minElev) return null;
+  if (above(from) <= 0) return from; // enters the map below the ground: it meets the side of the block
+  const step = hf.meta.mPerPx;
+  for (let prev = from; prev < to; prev += step) {
+    const t = Math.min(prev + step, to);
     if (above(t) <= 0) {
       let lo = prev, hi = t;
       for (let k = 0; k < BISECT_STEPS; k++) {
@@ -243,6 +272,6 @@ function hitDistance(e: { x: number; y: number; z: number }, rx: number, ry: num
       }
       return (lo + hi) / 2;
     }
-    prev = t;
   }
+  return null;
 }

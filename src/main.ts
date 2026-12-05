@@ -4,6 +4,7 @@ import { attachGestures } from './camera/gestures';
 import { PRESETS, presetState, type PresetName } from './camera/mapCamera';
 import type { Quality } from './quality';
 import { createTestApi } from './testApi';
+import { createBackStack } from './ui/back';
 import { createDiagnostics } from './ui/diagnostics';
 import { createHud } from './ui/hud';
 import { createSettings } from './ui/settings';
@@ -44,6 +45,9 @@ const stored = storedQuality();
 const quality: Quality = isQuality(qualityParam) ? qualityParam : isQuality(stored) ? stored : 'medium';
 
 const time = startTime();
+// For tests: post=copy or post=target forces how post-processing gets the scene.
+const postParam = params.get('post');
+const postPath = postParam === 'copy' || postParam === 'target' ? postParam : 'auto';
 const loading = document.getElementById('loading')!;
 const errorBox = document.getElementById('error')!;
 
@@ -60,11 +64,19 @@ function startControls(app: App): void {
   const diagnostics = createDiagnostics(app, diag);
   const settings = createSettings(app, { time, diag, onDiag: (on) => diagnostics.show(on) });
   createHud(app, { openSettings: () => settings.open() });
+  // Android Back: close the settings sheet if it is open; otherwise leave Back to the system.
+  const back = createBackStack();
+  back.add(() => {
+    if (!settings.isOpen()) return false;
+    settings.close();
+    return true;
+  });
+  window.garmischBack = () => back.handle();
 }
 
 async function boot(): Promise<App> {
   try {
-    const app = await App.create(document.getElementById('map')!, { quality, still: params.get('still') === '1', time });
+    const app = await App.create(document.getElementById('map')!, { quality, still: params.get('still') === '1', time, postPath });
     app.setCamera(presetState(view, app.hf));
     app.onContextChange((lost) => { loading.hidden = !lost; });
     await app.frame();

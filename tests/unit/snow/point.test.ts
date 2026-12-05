@@ -1,7 +1,8 @@
 import { expect, test } from 'vitest';
 import { P } from '../../../src/snow/params';
-import { depthM, pressureHpa, snowShare, stepCell, wetBulbAt, type Cell, type HourAt, type Site } from '../../../src/snow/point';
-import { wetBulb } from '../../../src/snow/weather';
+import {
+  SWE_TRACE_MM, depthM, newSnowDensity, pressureHpa, settledDensity, snowShare, stepCell, wetBulbAt, type Cell, type HourAt, type Site,
+} from '../../../src/snow/point';
 
 const OPEN: Site = { forest: 0, slope: 0, groomed: false };
 const EMPTY: Cell = { swe: 0, rho: P.rhoEmpty, albedo: P.albedoFresh };
@@ -65,7 +66,7 @@ test('wet-bulb at height', () => {
   expect(pressureHpa(0)).toBe(1013.25);
   expect(Math.abs(pressureHpa(2956) - 705)).toBeLessThan(2);
   // Sea level: Stull's fit where it is good; psychrometric tables near 0 °C (0 °C, 60 %: −2.2 °C), where it is not.
-  expect(Math.abs(wetBulbAt(20, 0.5, 0) - wetBulb(20, 0.5))).toBeLessThan(0.2);
+  expect(Math.abs(wetBulbAt(20, 0.5, 0) - 13.8)).toBeLessThan(0.2);   // psychrometric tables, 1013 hPa
   expect(Math.abs(wetBulbAt(0, 0.6, 0) - -2.2)).toBeLessThan(0.15);
   // Saturated air does not cool; the summit in dry air does, more than at sea level.
   expect(wetBulbAt(-1, 1, 2956)).toBeCloseTo(-1, 9);
@@ -147,17 +148,51 @@ test('settling', () => {
   stepCell(EMPTY, hour(-10, 34.5), OPEN, out);                    // about 0.5 m of new snow at −10 °C
   expect(depthM(out)).toBeGreaterThan(0.45);
   expect(depthM(out)).toBeLessThan(0.55);
-  const settled = run(out, hour(-10, 0), 200).cell;
-  expect(settled.rho).toBeGreaterThanOrEqual(280);
-  expect(settled.rho).toBeLessThanOrEqual(350);
+  // A week of cold, dry weather: the fresh snow settles, but stays light (the stations' dry days, 27–30 Nov 2026).
+  const settled = run(out, hour(-10, 0), 168).cell;
+  expect(settled.rho).toBeGreaterThanOrEqual(130);
+  expect(settled.rho).toBeLessThanOrEqual(220);
   expect(settled.swe).toBe(out.swe);
   // Settling never loosens snow: dense snow stays dense in the cold.
-  const dense = run({ swe: 200, rho: 420, albedo: 0.7 }, hour(-10, 0), 100).cell;
-  expect(dense.rho).toBe(420);
+  const dense = run({ swe: 200, rho: 460, albedo: 0.7 }, hour(-10, 0), 100).cell;
+  expect(dense.rho).toBe(460);
   // A melting hour packs towards 450.
   const wet = run({ swe: 200, rho: 360, albedo: 0.7 }, hour(1, 0), 100).cell;
   expect(wet.rho).toBeGreaterThan(400);
   expect(wet.rho).toBeLessThanOrEqual(450);
+});
+
+test('settling rule: fresh, warm, wet and loaded snow settle fast; old, dense, cold snow slowly', () => {
+  const hours = (rho: number, swe: number, t: number, h: number) => {
+    for (let k = 0; k < h; k++) {
+      const next = settledDensity(rho, swe, t);
+      expect(next).toBeGreaterThanOrEqual(rho);                    // never loosens
+      expect(next).toBeLessThanOrEqual(Math.max(rho, P.settleRhoMax));
+      rho = next;
+    }
+    return rho;
+  };
+  // Fresh snow of a 25 mm snowfall at −3 °C (≈ 84 kg/m³): about 100 kg/m³ a day later, as the stations' new-snow
+  // depths gave after the snowfall of 26 November 2026 (71–122 kg/m³); a third denser after three dry days, not doubled.
+  const fresh = newSnowDensity(-3);
+  expect(hours(fresh, 25, -3, 24)).toBeGreaterThan(90);
+  expect(hours(fresh, 25, -3, 24)).toBeLessThan(115);
+  const threeDays = hours(fresh, 25, -3, 72);
+  expect(fresh / threeDays).toBeGreaterThan(0.55);                  // depth kept: stations 0.55–1.0, mean ≈ 0.7
+  expect(fresh / threeDays).toBeLessThan(0.8);
+  // Colder settles slower; denser settles slower; a deeper pack (more weight) settles faster.
+  expect(hours(fresh, 25, -10, 72)).toBeLessThan(hours(fresh, 25, -1, 72));
+  expect(hours(250, 25, -3, 72) - 250).toBeLessThan(hours(fresh, 25, -3, 72) - fresh);
+  expect(hours(150, 300, -5, 168)).toBeGreaterThan(hours(150, 25, -5, 168) + 40);
+  // Wet snow (air above 0 °C) packs at least as fast as towards 450 kg/m³ with P.settleWetTauH, faster than dry at 0 °C.
+  const wet = hours(fresh, 25, 1, 72);
+  expect(wet).toBeGreaterThanOrEqual(fresh + (P.settleRhoMelt - fresh) * (1 - Math.exp(-72 / P.settleWetTauH)) - 1e-9);
+  expect(wet).toBeGreaterThan(hours(fresh, 25, 0, 72) + 50);
+  // Bounded: a heavy pack for a year never passes the largest density; at or above it nothing changes.
+  expect(hours(100, 2000, 0, 24 * 365)).toBeLessThanOrEqual(P.settleRhoMax);
+  expect(settledDensity(P.settleRhoMax, 2000, -1)).toBe(P.settleRhoMax);
+  expect(settledDensity(480, 100, -5)).toBe(480);
+  expect(Number.isFinite(settledDensity(P.newSnowRhoMin, 0, -40))).toBe(true);
 });
 
 test('new snow mixes by mass: depths add', () => {
@@ -169,7 +204,8 @@ test('new snow mixes by mass: depths add', () => {
   // One hour of settling on top of the mix.
   const mixed = 110 / (100 / 400 + 10 / rhoNew);
   expect(out.rho).toBeGreaterThan(mixed);
-  expect(out.rho).toBeLessThan(mixed + (350 - mixed) * 0.011);
+  expect(out.rho).toBeCloseTo(settledDensity(mixed, 110, -20), 9);
+  expect(out.rho).toBeLessThan(mixed * 1.01);
 });
 
 test('forest keeps the sun off and some snow up', () => {
@@ -185,16 +221,16 @@ test('forest keeps the sun off and some snow up', () => {
 
 test('steep ground sheds off piste only', () => {
   const DEG = Math.PI / 180;
-  const deep: Cell = { swe: 700, rho: 350, albedo: 0.85 };       // 2 m, settled: no compaction in the hour
+  const deep: Cell = { swe: 900, rho: P.settleRhoMax, albedo: 0.85 };   // 2 m, fully settled: no compaction in the hour
   const cases: [number, number][] = [[30, 2], [40, 2], [50, 1.575], [60, 0.15], [65, 0.1], [89, 0.1]];
   for (const [slopeDeg, cap] of cases) {
     const out: Cell = { ...EMPTY };
     const r = stepCell(deep, hour(-10, 0), { forest: 0, slope: slopeDeg * DEG, groomed: false }, out);
     expect(depthM(out), `${slopeDeg}°`).toBeCloseTo(Math.min(2, cap), 4);
-    expect(out.swe + r.shed, `${slopeDeg}°`).toBeCloseTo(700, 9);
+    expect(out.swe + r.shed, `${slopeDeg}°`).toBeCloseTo(900, 9);
   }
   const groomed = run(deep, hour(-10, 0), 1, { forest: 0, slope: 65 * DEG, groomed: true }).cell;
-  expect(groomed.swe).toBe(700);
+  expect(groomed.swe).toBe(900);
 });
 
 test('groomed snow: denser, no forest, a little less melt', () => {
@@ -222,4 +258,22 @@ test('the step writes only `out` and keeps the ledger', () => {
   const same = { ...c };
   stepCell(same, hour(0.8, 3, 300), OPEN, same);
   expect(same).toEqual(out);
+});
+
+test('a trace left over is not snow', () => {
+  // 0.045 mm melting 0.04 mm in the hour (+1 °C, dark) would leave 0.005 mm: the cell is bare instead.
+  // On a piste 0.04 mm melts 0.036 mm and would leave 0.004 mm.
+  for (const [swe, s] of [[0.045, OPEN], [0.04, { forest: 0, slope: 0, groomed: true }]] as const) {
+    const out: Cell = { swe: NaN, rho: NaN, albedo: NaN };
+    const r = stepCell({ swe, rho: 300, albedo: 0.7 }, hour(1), s, out);
+    expect(out).toEqual(EMPTY);
+    expect(Math.abs(r.melt - swe)).toBeLessThan(1e-15);
+  }
+  // A trace of snowfall on bare ground in frost: gone the same way.
+  const dust = run(EMPTY, hour(-5, 0.005), 1);
+  expect(dust.cell).toEqual(EMPTY);
+  expect(dust.melt).toBeCloseTo(dust.snowfall, 15);
+  // SWE_TRACE_MM itself stays.
+  const kept = run({ swe: SWE_TRACE_MM, rho: 300, albedo: 0.7 }, hour(-5), 1).cell;
+  expect(kept.swe).toBe(SWE_TRACE_MM);
 });
