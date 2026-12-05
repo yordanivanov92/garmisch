@@ -3,7 +3,7 @@
  * distance calls for, plus a dark base block under the map so its edges read as a clean cut.
  */
 import {
-  BufferAttribute, BufferGeometry, Frustum, Group, Matrix4, Mesh, MeshStandardMaterial, Sphere, Vector3, type Camera,
+  BufferAttribute, BufferGeometry, DoubleSide, Frustum, Group, Matrix4, Mesh, MeshStandardMaterial, Sphere, Vector3, type Camera,
 } from 'three';
 import type { Heightfield } from '../geo/heightfield';
 import { QUALITY, type Quality } from '../quality';
@@ -205,8 +205,9 @@ function buildBase(hf: Heightfield): Mesh<BufferGeometry, MeshStandardMaterial> 
   const positions: number[] = [];
   const normals: number[] = [];
   const colours: number[] = [];
-  const top = [0.2, 0.185, 0.2];
-  const low = [0.05, 0.045, 0.055];
+  // A cut through earth and rock: warm grey-brown under the surface, darker towards the floor.
+  const top = [0.3, 0.255, 0.22];
+  const low = [0.09, 0.075, 0.07];
   const shade = (y: number) => {
     const t = Math.min(Math.max((y - bottom) / (hf.meta.maxElev - bottom), 0), 1) ** 0.5;
     return low.map((c, k) => c + (top[k] - c) * t);
@@ -240,7 +241,10 @@ function buildBase(hf: Heightfield): Mesh<BufferGeometry, MeshStandardMaterial> 
   g.setAttribute('normal', new BufferAttribute(new Float32Array(normals), 3));
   g.setAttribute('color', new BufferAttribute(new Float32Array(colours), 3));
   g.computeBoundingSphere();
-  const mesh = new Mesh(g, new MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 }));
+  // Both sides: from inside the map, looking obliquely along an edge past low ground, the line of
+  // sight meets the back of a wall standing under higher ground further along; it must not see
+  // through it.
+  const mesh = new Mesh(g, new MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, side: DoubleSide }));
   mesh.name = 'base';
   mesh.receiveShadow = true;
   mesh.matrixAutoUpdate = false;

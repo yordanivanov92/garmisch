@@ -60,7 +60,7 @@ const LOW_SUN: Look = { sunColor: 0xff9a5c, sunIntensity: 1.7, hemiSky: 0xe0b8c8
 const DUSK: Look = { sunColor: 0xa4b0ec, sunIntensity: 0, hemiSky: 0x8f8fbf, hemiGround: 0x5a5a7a, hemiIntensity: 1.6,
   skyTop: 0x2c3f78, skyHorizon: 0xc08a98, fogColor: 0x8c86a8 };
 /** Moonlit night: cool blue light, deep-blue sky that is dark but not black. */
-const NIGHT: Look = { sunColor: 0x9fb8ff, sunIntensity: 0.8, hemiSky: 0x5f78b8, hemiGround: 0x3a4670, hemiIntensity: 0.7,
+const NIGHT: Look = { sunColor: 0x9fb8ff, sunIntensity: 0.7, hemiSky: 0x6680c0, hemiGround: 0x46547e, hemiIntensity: 0.9,
   skyTop: 0x0d1a3f, skyHorizon: 0x2a3f72, fogColor: 0x24365f };
 
 /** Looks by sun elevation (degrees), highest first; constant beyond either end, linear in between. */

@@ -9,7 +9,7 @@ import { ForestView, treesWithin } from './forest/forestView';
 import { buildDensityMap } from './forest/placement';
 import { Heightfield } from './geo/heightfield';
 import type { MapMeta } from './geo/projection';
-import { PostPipeline } from './post/pipeline';
+import { PostPipeline, type PostPath } from './post/pipeline';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
@@ -19,6 +19,14 @@ import { BASE_DEPTH, TerrainView } from './terrain/terrainView';
 export class DataError extends Error {}
 /** The browser cannot create a WebGL 2 context. */
 export class NoWebGL2Error extends Error {}
+
+export interface AppOptions {
+  quality: Quality;
+  still: boolean;
+  time: Date | null;
+  /** How post-processing gets the scene (see choosePostPath); 'auto' unless a test forces one. */
+  postPath?: PostPath | 'auto';
+}
 
 /** Share of the triangle budget kept for everything but terrain and trees (sky dome, base block). */
 const OTHER_TRIANGLES_SHARE = 0.03;
@@ -51,6 +59,7 @@ export class App {
   private readonly forest: ForestView;
   /** Post-processing, while the quality has it on; null draws straight to the screen. */
   private post: PostPipeline | null = null;
+  private readonly postPath: PostPath | 'auto';
   /** Still mode: a frame is drawn only when something changed or one is asked for. */
   readonly still: boolean;
   private readonly gpu: string;
@@ -70,7 +79,7 @@ export class App {
    * Creates the app inside host: checks for WebGL 2, loads the map data and builds the scene.
    * Throws NoWebGL2Error or DataError. Nothing is drawn until the first frame.
    */
-  static async create(host: HTMLElement, opts: { quality: Quality; still: boolean; time: Date | null }): Promise<App> {
+  static async create(host: HTMLElement, opts: AppOptions): Promise<App> {
     const canvas = document.createElement('canvas');
     const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance' });
     if (!gl) throw new NoWebGL2Error('WebGL 2 is not available');
@@ -79,12 +88,13 @@ export class App {
   }
 
   private constructor(host: HTMLElement, canvas: HTMLCanvasElement, gl: WebGL2RenderingContext, hf: Heightfield,
-    opts: { quality: Quality; still: boolean; time: Date | null }) {
+    opts: AppOptions) {
     this.host = host;
     this.hf = hf;
     this.level = opts.quality;
     this.still = opts.still;
     this.time = opts.time;
+    this.postPath = opts.postPath ?? 'auto';
     this.state = clampState(presetState('overview', hf), hf);
 
     this.renderer = new WebGLRenderer({ canvas, context: gl, antialias: true });
@@ -94,7 +104,8 @@ export class App {
     this.renderer.toneMapping = NeutralToneMapping;
     this.gpu = gpuName(gl);
 
-    this.sky = new SkyRig(this.scene, QUALITY[this.level].shadowMap);
+    this.sky = new SkyRig(this.scene, QUALITY[this.level].shadowMap,
+      { floorY: hf.meta.minElev - BASE_DEPTH, halfX: hf.proj.sizeX / 2, halfZ: hf.proj.sizeZ / 2 });
     // The forest's density map is a stand-in derived from the terrain until real forest outlines
     // arrive; the forest view places trees from it and the terrain tints the ground from it.
     const density = buildDensityMap(hf);
@@ -166,7 +177,7 @@ export class App {
   private setPost(on: boolean): void {
     if (on === (this.post !== null)) return;
     this.post?.dispose();
-    this.post = on ? new PostPipeline(this.renderer, this.scene, this.view) : null;
+    this.post = on ? new PostPipeline(this.renderer, this.scene, this.view, this.postPath) : null;
     const size = this.renderer.getSize(new Vector2());
     this.post?.setSize(size.x, size.y, this.renderer.getPixelRatio());
   }
@@ -189,11 +200,11 @@ export class App {
   }
 
   /** Whole-frame figures for the last frame, shadow pass and post-processing included. */
-  stats(): { triangles: number; calls: number; pixels: number; fps: number; gpu: string; quality: Quality; post: boolean } {
+  stats(): { triangles: number; calls: number; pixels: number; fps: number; gpu: string; quality: Quality; post: PostPath | null } {
     const { render } = this.renderer.info;
     const c = this.renderer.domElement;
     return { triangles: render.triangles, calls: render.calls, pixels: c.width * c.height, fps: this.frameTimes.length,
-      gpu: this.gpu, quality: this.level, post: this.post !== null };
+      gpu: this.gpu, quality: this.level, post: this.post?.path ?? null };
   }
 
   /**
@@ -290,7 +301,7 @@ export class App {
     if (this.still && trees.pending) return false;
 
     this.renderer.info.reset();
-    if (this.post) this.post.render(this.state.distance, lighting.isNight);
+    if (this.post) this.post.render(this.state.distance, lighting.isNight, this.state.tilt);
     else this.renderer.render(this.scene, this.view);
     return !trees.pending;
   }

@@ -21,12 +21,15 @@ export type PresetName = 'overview' | 'classic' | 'zugspitze' | 'farchant';
 /**
  * Preset views. classic looks south-west from above the Hausberg over the Kreuzeck woods and slopes
  * up to the Alpspitze, low enough that its ridge stands against the sky; farchant looks south-west
- * from above Farchant along the valley floor to the mountains behind and the sky over them.
+ * from above Farchant along the valley floor to the mountains behind and the sky over them;
+ * zugspitze looks north-east from over the Zugspitzplatt, across the summit ridge to the Wetterstein
+ * and the sky beyond. It faces into the map, because looking south or west from there shows the map's
+ * edge only a few kilometres away.
  */
 export const PRESETS: Record<PresetName, { lat: number; lon: number; distance: number; azimuthDeg: number; tiltDeg: number }> = {
   overview:  { lat: 47.470, lon: 11.060, distance: 16000, azimuthDeg: 190, tiltDeg: 35 },
   classic:   { lat: 47.440, lon: 11.060, distance: 4000,  azimuthDeg: 212, tiltDeg: 16 },
-  zugspitze: { lat: 47.418, lon: 10.985, distance: 5500,  azimuthDeg: 150, tiltDeg: 30 },
+  zugspitze: { lat: 47.415, lon: 10.995, distance: 5500,  azimuthDeg: 50,  tiltDeg: 20 },
   farchant:  { lat: 47.518, lon: 11.100, distance: 5000,  azimuthDeg: 215, tiltDeg: 13.5 } };
 
 const DEG = Math.PI / 180;
