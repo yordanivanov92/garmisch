@@ -57,4 +57,93 @@ export const P = Object.freeze({
   skyFactorMax: 1.1,
   /** Lowest sun elevation (rad) at which the summit's measured light is used rather than its cloud cover: 5°. Plan, Task 2. */
   measuredLightMinElevation: (5 * Math.PI) / 180,
+
+  // -------------------------------------------------------------------- the snowpack (Task 3)
+  // † marks the six numbers tuned against the stations' measured snow depths (Task 4), each within its stated range.
+
+  /** † Precipitation gain with height: valley precipitation × (1 + gain·(elev − 719 m) / 1 km). Range 0.2–0.9. */
+  precipGainPerKm: 0.45,
+  /** † Wet-bulb (°C) from which all precipitation is rain; all snow at or below snowAllTw, linear between. Range 1.0–2.0. */
+  rainAllTw: 1.5,
+  /** † Melt per degree above 0 °C (mm h⁻¹ K⁻¹), enhanced temperature index (Pellicciotti et al. 2005). 0.02–0.08. */
+  meltTempFactor: 0.04,
+  /** † Melt per W/m² of absorbed light (mm h⁻¹ W⁻¹ m²), as meltTempFactor. Range 0.004–0.015. */
+  meltRadFactor: 0.0094,
+  /** † Melt on a groomed piste as a share of the same snow's melt off piste (denser, smoother snow). Range 0.7–1. */
+  pisteMeltFactor: 0.9,
+  /** † Machine snow per hour (mm SWE) at a wet-bulb of snowmakingFullTw and below. Range 4–8. */
+  snowmakingMaxMm: 6,
+
+  /** Largest precipitation factor with height (× the valley's). Plan, Task 3. */
+  precipFactorMax: 2.5,
+  /** Wet-bulb (°C) at and below which all precipitation is snow. Plan, Task 3. */
+  snowAllTw: 0,
+  /** Share of the snowfall a full forest canopy holds back (it sublimates there and never reaches the ground). Plan, Task 3. */
+  forestSnowHeld: 0.3,
+  /** Share of the light a full forest canopy keeps off the snow. Plan, Task 3. */
+  forestLightHeld: 0.75,
+  /** New-snow density clamp(a + b·exp(t / c), lo, hi) kg/m³, t the air temperature (°C), Hedstrom & Pomeroy 1998: a. */
+  newSnowRhoA: 67.9,
+  /** b in the line above (kg/m³). */
+  newSnowRhoB: 51.3,
+  /** c in the line above (K). */
+  newSnowRhoC: 2.6,
+  /** lo in the line above (kg/m³). */
+  newSnowRhoMin: 50,
+  /** hi in the line above (kg/m³). */
+  newSnowRhoMax: 200,
+  /** Density (kg/m³) dry snow settles towards. Plan, Task 3. */
+  settleRho: 350,
+  /** Density (kg/m³) snow settles towards in an hour with melt (air above 0 °C). Plan, Task 3. */
+  settleRhoMelt: 450,
+  /** Time constant (h) of settling off piste. Plan, Task 3. */
+  settleTauH: 100,
+  /** Density (kg/m³) groomed piste snow is packed towards, melting or not. Plan, Task 3. */
+  pisteRho: 500,
+  /** Time constant (h) of packing on a groomed piste. Plan, Task 3. */
+  pisteSettleTauH: 24,
+  /** Density (kg/m³) of a cell with no snow: any finite value, as its depth is 0. */
+  rhoEmpty: 100,
+  /** Albedo of fresh snow, and of a cell with no snow. ISBA (Douville et al. 1995). */
+  albedoFresh: 0.85,
+  /** Albedo old melting snow decays towards, and the floor of cold ageing. ISBA. */
+  albedoMin: 0.5,
+  /** Albedo lost per hour with the air below 0 °C: 0.008 a day. ISBA. */
+  albedoColdLossPerH: 0.008 / 24,
+  /** Rate per hour at which the albedo decays towards albedoMin with the air at or above 0 °C: 0.24 a day. ISBA. */
+  albedoWarmRatePerH: 0.24 / 24,
+  /** Snowfall (mm SWE) that renews the albedo fully; less renews it in proportion. ISBA. */
+  albedoRenewMm: 10,
+  /** Albedo of the ground under thin snow. Plan, Task 3. */
+  albedoGround: 0.2,
+  /** Depth (m) under which the albedo that melts the snow blends linearly towards the ground's. Plan, Task 3. */
+  albedoThinM: 0.1,
+  /** Slope (degrees) up to which off-piste snow depth is not capped. Plan, Task 3. */
+  steepFromDeg: 40,
+  /** Slope (degrees) where the depth cap reaches steepCapToM; above it the cap is steepCapAboveM. Plan, Task 3. */
+  steepToDeg: 60,
+  /** Depth cap (m) at steepFromDeg, falling linearly to steepCapToM at steepToDeg. Plan, Task 3. */
+  steepCapFromM: 3.0,
+  /** Depth cap (m) at steepToDeg. Plan, Task 3. */
+  steepCapToM: 0.15,
+  /** Depth cap (m) above steepToDeg: snow does not stay on steep rock. Plan, Task 3. */
+  steepCapAboveM: 0.1,
+  /** First month of snowmaking (1 = January), from its first day … Plan, Task 3. */
+  snowmakingFromMonth: 11,
+  /** … to the last day of this month (February: the 28th, the 29th in a leap year). Plan, Task 3. */
+  snowmakingToMonth: 2,
+  /** Wet-bulb (°C) at and below which the snow guns run, making snowmakingMinMm an hour. Plan, Task 3. */
+  snowmakingTw: -2.5,
+  /** Wet-bulb (°C) at and below which they make snowmakingMaxMm an hour; linear in between. Plan, Task 3. */
+  snowmakingFullTw: -7,
+  /** Machine snow per hour (mm SWE) at snowmakingTw. Plan, Task 3. */
+  snowmakingMinMm: 3,
+  /** Piste SWE (mm) from which no more snow is made. Plan, Task 3. */
+  snowmakingMaxSwe: 250,
+  /** Density (kg/m³) of machine snow. Plan, Task 3. */
+  snowmakingRho: 450,
+  /** Time constant (h) of the decay of `fresh`, the recent snowfall. Plan, Task 3. */
+  freshTauH: 48,
+  /** Height step (m) of the per-hour tables (temperature, wet-bulb, sky factor) that cells interpolate in. */
+  bandStepM: 10,
 });

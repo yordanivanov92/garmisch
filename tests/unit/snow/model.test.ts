@@ -1,0 +1,349 @@
+import { readFileSync } from 'node:fs';
+import { expect, test } from 'vitest';
+import { fetchMaskTile, loadCore, loadFeatures, loadLandcover } from '../../../src/data/load';
+import { SECTORS, buildSnowGrid, pisteShares, type SnowGrid } from '../../../src/snow/grid';
+import { advance, cloneState, newLedger, newState, type SnowState } from '../../../src/snow/model';
+import { P, SEASON_START, VALLEY } from '../../../src/snow/params';
+import { buildForcing, trimRows, type BrightSkyRow, type Forcing } from '../../../src/snow/weather';
+import { FIXTURE_BASE, readFileFetcher } from '../../fixtures/serve';
+
+const HOUR = 3_600_000;
+const DEG = Math.PI / 180;
+const at = (iso: string) => Date.parse(iso);
+
+// ---------------------------------------------------------------------------------------------- synthetic grids
+
+interface CellSpec {
+  elev: number; slopeDeg?: number; aspectDeg?: number; forest?: number; piste?: number; snowmaking?: number;
+  /** Horizon angle (degrees) in the direction azimuthDeg. */
+  horizonDeg?: (azimuthDeg: number) => number;
+}
+
+/**
+ * A w × 1 grid of the given cells. A sloping cell's horizons hold its own plane rising uphill, as built horizons do, and
+ * its sky view is the mean cos² of the horizons, as grid.ts computes it.
+ */
+function grid(cells: CellSpec[]): SnowGrid {
+  const n = cells.length;
+  const f = () => new Float32Array(n);
+  const g: SnowGrid = { w: n, h: 1, cell: 40, originE: 0, originN: 0, elev: f(), nx: f(), ny: f(), nz: f(), slope: f(),
+    forest: f(), piste: f(), snowmaking: f(), skyView: f(), horizon: new Float32Array(n * SECTORS) };
+  cells.forEach((c, i) => {
+    const s = (c.slopeDeg ?? 0) * DEG;
+    const a = (c.aspectDeg ?? 0) * DEG;
+    g.elev[i] = c.elev;
+    g.nx[i] = Math.sin(s) * Math.sin(a);
+    g.ny[i] = Math.cos(s);
+    g.nz[i] = -Math.sin(s) * Math.cos(a);
+    g.slope[i] = s;
+    g.forest[i] = c.forest ?? 0;
+    g.piste[i] = c.piste ?? 0;
+    g.snowmaking[i] = c.snowmaking ?? 0;
+    let sum = 0;
+    for (let k = 0; k < SECTORS; k++) {
+      const az = (k * 360) / SECTORS;
+      const plane = Math.max(0, Math.atan(-Math.tan(s) * Math.cos((az - (c.aspectDeg ?? 0)) * DEG)));
+      g.horizon[i * SECTORS + k] = Math.max(plane, (c.horizonDeg?.(az) ?? 0) * DEG);
+      sum += Math.cos(g.horizon[i * SECTORS + k]) ** 2;
+    }
+    g.skyView[i] = sum / SECTORS;
+  });
+  return g;
+}
+
+/** Copy of cell i of `g` as a 1 × 1 grid. */
+function single(g: SnowGrid, i: number): SnowGrid {
+  const one = (a: Float32Array) => Float32Array.of(a[i]);
+  return { w: 1, h: 1, cell: g.cell, originE: 0, originN: 0, elev: one(g.elev), nx: one(g.nx), ny: one(g.ny), nz: one(g.nz),
+    slope: one(g.slope), forest: one(g.forest), piste: one(g.piste), snowmaking: one(g.snowmaking), skyView: one(g.skyView),
+    horizon: g.horizon.slice(i * SECTORS, (i + 1) * SECTORS) };
+}
+
+interface HourSpec { tV: number; tS: number; rhV: number; rhS: number; precipV: number; cloudV: number; cloudS: number; solarS: number }
+
+/** Synthetic forcing of n hours from t0; `hour` gives each hour's values over the defaults (0 °C, rh 0.8, dry, overcast). */
+function forcing(t0: number, n: number, hour: (k: number, ms: number) => Partial<HourSpec>): Forcing {
+  const f = () => new Float32Array(n);
+  const out: Forcing = { t0, n, tV: f(), tS: f(), rhV: f(), rhS: f(), precipV: f(), cloudV: f(), cloudS: f(), solarS: f(),
+    windS: f(), filled: new Uint8Array(n), observedUntil: t0 + n * HOUR };
+  for (let k = 0; k < n; k++) {
+    const h: HourSpec = { tV: 0, tS: 0, rhV: 0.8, rhS: 0.8, precipV: 0, cloudV: 1, cloudS: 1, solarS: NaN, ...hour(k, t0 + k * HOUR) };
+    for (const key of Object.keys(h) as (keyof HourSpec)[]) out[key][k] = h[key];
+    out.windS[k] = 3;
+  }
+  return out;
+}
+
+/** The same temperature everywhere. */
+const flat = (t: number): Partial<HourSpec> => ({ tV: t, tS: t });
+const clear: Partial<HourSpec> = { cloudV: 0, cloudS: 0 };
+
+// ---------------------------------------------------------------------------------------------- real data
+
+const core = await loadCore(FIXTURE_BASE, readFileFetcher);
+const features = await loadFeatures(FIXTURE_BASE, readFileFetcher);
+const landcover = await loadLandcover(core.meta, FIXTURE_BASE, readFileFetcher);
+const masks = new Map<string, Uint8Array>();
+for (const [level, tx, tz, , , hasMask] of core.terrain.tiles) {
+  if (level === 2 && hasMask) masks.set(`${tx}_${tz}`, await fetchMaskTile(2, tx, tz, FIXTURE_BASE, readFileFetcher));
+}
+// The fixture's pistes have no snowmaking: give it to the first one.
+const withGuns = { ...features, pistes: features.pistes.map((p, k) => (k === 0 ? { ...p, snowmaking: true } : p)) };
+const fixtureGrid = buildSnowGrid({ meta: core.meta, logic: core.logic, landcover,
+  ...pisteShares(core.meta, withGuns, (tx, tz) => masks.get(`${tx}_${tz}`) ?? null) });
+
+function recorded(dwd: string): { observedUntil: string; rows: BrightSkyRow[] } {
+  const file = JSON.parse(readFileSync(new URL(`../../fixtures/snow/weather-${dwd}.json`, import.meta.url), 'utf8'));
+  return { observedUntil: file.observedUntil, rows: trimRows({ weather: file.rows }) };
+}
+const valley = recorded('01550');
+const summit = recorded('05792');
+const season = buildForcing(valley.rows, summit.rows,
+  new Date(Math.min(at(valley.observedUntil), at(summit.observedUntil))));
+const seasonStart = at(SEASON_START);
+
+function expectSameState(a: SnowState, b: SnowState): void {
+  expect(a.hour).toBe(b.hour);
+  for (const key of ['swe', 'rho', 'albedo', 'sweP', 'rhoP', 'albedoP', 'fresh'] as const) expect(a[key], key).toEqual(b[key]);
+}
+
+// ---------------------------------------------------------------------------------------------- tests
+
+test('a new state is empty', () => {
+  const g = grid([{ elev: 1000 }, { elev: 2000, piste: 1 }]);
+  const s = newState(g, seasonStart);
+  expect(s.hour).toBe(seasonStart);
+  for (const key of ['swe', 'rho', 'albedo', 'sweP', 'rhoP', 'albedoP', 'fresh'] as const) expect(s[key].length).toBe(2);
+  expect([...s.swe, ...s.sweP, ...s.fresh]).toEqual([0, 0, 0, 0, 0, 0]);
+  expect(s.rho[0]).toBe(Math.fround(P.rhoEmpty));
+  expect(s.albedoP[1]).toBe(Math.fround(P.albedoFresh));
+  const c = cloneState(s);
+  c.swe[0] = 5;
+  c.hour += HOUR;
+  expect(s.swe[0]).toBe(0);
+  expect(s.hour).toBe(seasonStart);
+});
+
+test('snow line follows the temperature', () => {
+  // 0 °C at 1500 m, 0.65 K per 100 m, nearly saturated air, 20 mm of valley precipitation over four night hours.
+  const lapse = -0.0065;
+  const tV = -lapse * (1500 - VALLEY.elev);
+  const tS = tV + lapse * (2956 - VALLEY.elev);
+  const elevs = Array.from({ length: 17 }, (_, k) => 900 + 100 * k);
+  const g = grid(elevs.map((elev) => ({ elev })));
+  const t0 = at('2026-11-15T00:00:00Z');
+  const f = forcing(t0, 52, (k) => ({ tV, tS, rhV: 0.95, rhS: 0.95, precipV: k < 4 ? 5 : 0 }));
+  const s = newState(g, t0);
+  advance(g, f, s, t0 + 4 * HOUR);
+  const factor = (e: number) => Math.min(P.precipFactorMax, 1 + (P.precipGainPerKm * (e - VALLEY.elev)) / 1000);
+  elevs.forEach((e, i) => {
+    if (e >= 1700) expect(s.swe[i], `${e} m`).toBeCloseTo(20 * factor(e), 3);
+    // The snowfall limit lies about 300 m below the 0 °C level (wet-bulb 1.5 °C in nearly saturated air).
+    if (e <= 1200) expect(s.swe[i], `${e} m`).toBe(0);
+    if (i > 0) expect(s.swe[i], `${e} m`).toBeGreaterThanOrEqual(s.swe[i - 1]);
+  });
+  expect(s.swe[elevs.indexOf(1300)]).toBeGreaterThan(0);
+  // Fresh snow: all of it now, 1/e of it two days later.
+  const top = elevs.length - 1;
+  expect(s.fresh[top]).toBeGreaterThan(0.95 * s.swe[top]);
+  advance(g, f, s, t0 + 52 * HOUR);
+  expect(s.fresh[top] / s.swe[top]).toBeGreaterThan(0.33);
+  expect(s.fresh[top] / s.swe[top]).toBeLessThan(0.39);
+});
+
+test('south slopes melt first', () => {
+  const g = grid([
+    { elev: 1500, slopeDeg: 30, aspectDeg: 180 },
+    { elev: 1500 },
+    { elev: 1500, slopeDeg: 30, aspectDeg: 0 },
+    { elev: 1500, horizonDeg: (az) => (az >= 90 && az <= 270 ? 40 : 0) },
+  ]);
+  const t0 = at('2027-03-01T00:00:00Z');
+  const s = newState(g, t0);
+  s.swe.fill(300);
+  s.rho.fill(300);
+  const f = forcing(t0, 7 * 24, () => ({ ...flat(3), ...clear, rhV: 0.5, rhS: 0.5 }));
+  expect(advance(g, f, s, t0 + 7 * 24 * HOUR).hours).toBe(7 * 24);
+  const [south, level, north, shaded] = s.swe;
+  expect(south).toBeLessThan(level);
+  expect(level).toBeLessThan(north);
+  expect(north).toBeLessThan(shaded);
+  expect(south).toBeGreaterThan(0);
+});
+
+test('steep rock sheds', () => {
+  const g = grid([{ elev: 719, slopeDeg: 65 }, { elev: 719, slopeDeg: 30 }, { elev: 719, slopeDeg: 50 },
+    { elev: 719, slopeDeg: 65, piste: 1 }]);
+  const t0 = at('2026-12-01T00:00:00Z');
+  const f = forcing(t0, 10, () => ({ ...flat(-10), precipV: 20 }));
+  const s = newState(g, t0);
+  const ledger = newLedger(g);
+  advance(g, f, s, t0 + 10 * HOUR, ledger);
+  const depth = (i: number) => s.swe[i] / s.rho[i];
+  expect(depth(1)).toBeGreaterThan(2);
+  expect(s.swe[1]).toBeCloseTo(200, 3);
+  expect(ledger.shed[1]).toBe(0);
+  expect(depth(0)).toBeLessThanOrEqual(0.1 + 1e-6);
+  expect(depth(2)).toBeCloseTo(1.575, 3);
+  expect(ledger.shed[0]).toBeCloseTo(200 - s.swe[0], 3);
+  expect(s.sweP[3]).toBeCloseTo(200, 3);                         // a piste on steep ground keeps its snow
+});
+
+test('pistes keep more snow', () => {
+  const g = grid([{ elev: 1500, piste: 1, snowmaking: 1 }, { elev: 1500, piste: 1 }, { elev: 1500 }]);
+  const t0 = at('2026-11-10T00:00:00Z');
+  const cold = 6 * 24;
+  const n = cold + 7 * 24;
+  const f = forcing(t0, n, (k, ms) => {
+    if (k < 20) return { ...flat(-5), rhV: 0.95, rhS: 0.95, precipV: 5 };         // 100 mm of snow to start
+    if (k < cold) {                                                                   // dry: cold nights, mild days
+      const night = new Date(ms).getUTCHours() < 6 || new Date(ms).getUTCHours() >= 18;
+      return { ...flat(night ? -8 : 1), ...clear, rhV: 0.6, rhS: 0.6 };
+    }
+    return { ...flat(6), ...clear, rhV: 0.6, rhS: 0.6 };                             // a warm week
+  });
+  const s = newState(g, t0);
+  let mostWhileCold = 0;
+  for (let k = 0; k < n; k++) {
+    advance(g, f, s, t0 + (k + 1) * HOUR);
+    if (k < cold) mostWhileCold = Math.max(mostWhileCold, s.sweP[0]);
+    else expect(s.sweP[1], `hour ${k}`).toBeGreaterThanOrEqual(s.swe[1]);
+    if (k === cold + 24) expect(s.sweP[1]).toBeGreaterThan(s.swe[1]);
+  }
+  expect(mostWhileCold).toBeGreaterThanOrEqual(P.snowmakingMaxSwe);
+  expect(mostWhileCold).toBeLessThanOrEqual(P.snowmakingMaxSwe + P.snowmakingMaxMm);
+  expect(s.sweP[0]).toBeGreaterThan(s.swe[0]);
+  expect(s.sweP[0]).toBeGreaterThan(100);
+  // No piste: the piste layer is left alone.
+  expect(s.sweP[2]).toBe(0);
+  expect(s.rhoP[2]).toBe(Math.fround(P.rhoEmpty));
+  expect(s.albedoP[2]).toBe(Math.fround(P.albedoFresh));
+});
+
+test('no snowmaking in October, in March or when it is warm', () => {
+  const g = grid([{ elev: 1500, piste: 1, snowmaking: 1 }]);
+  const run = (iso: string, h: Partial<HourSpec>, hours = 48): SnowState => {
+    const t0 = at(iso);
+    const s = newState(g, t0);
+    advance(g, forcing(t0, hours, () => h), s, t0 + hours * HOUR);
+    return s;
+  };
+  const dryCold = { ...flat(-8), rhV: 0.5, rhS: 0.5 };
+  expect(run('2026-10-20T00:00:00Z', dryCold).sweP[0]).toBe(0);
+  expect(run('2027-03-01T00:00:00Z', dryCold).sweP[0]).toBe(0);
+  expect(run('2026-11-20T00:00:00Z', { ...flat(2), rhV: 0.5, rhS: 0.5 }).sweP[0]).toBe(0);
+  expect(run('2026-10-31T23:00:00Z', dryCold, 1).sweP[0]).toBe(0);
+  // The season's first and last hours, and the rate: 3 mm at a wet-bulb of −2.5 °C, 6 mm from −7 °C.
+  expect(run('2026-11-01T00:00:00Z', { ...flat(-15), rhV: 0.5, rhS: 0.5 }, 1).sweP[0]).toBeCloseTo(P.snowmakingMaxMm, 5);
+  expect(run('2027-02-28T23:00:00Z', { ...flat(-15), rhV: 0.5, rhS: 0.5 }, 1).sweP[0]).toBeCloseTo(P.snowmakingMaxMm, 5);
+  const mild = run('2026-12-01T00:00:00Z', { ...flat(-2.4), rhV: 0.95, rhS: 0.95 }, 1).sweP[0];
+  expect(mild).toBeGreaterThanOrEqual(3);
+  expect(mild).toBeLessThan(3.5);
+  // Machine snow stays on the piste layer.
+  expect(run('2026-12-01T00:00:00Z', dryCold, 5).swe[0]).toBe(0);
+});
+
+test('deterministic and resumable', () => {
+  const T = seasonStart + 1400 * HOUR;
+  const one = newState(fixtureGrid, seasonStart);
+  expect(advance(fixtureGrid, season, one, T).hours).toBe(1400);
+  const two = newState(fixtureGrid, seasonStart);
+  advance(fixtureGrid, season, two, seasonStart + 700 * HOUR);
+  const mid = cloneState(two);
+  advance(fixtureGrid, season, two, T);
+  expectSameState(one, two);
+  // A cell's result does not depend on its neighbours or on where it sits in the grid.
+  const g = fixtureGrid;
+  const picks = [0, g.w * g.h - 1];
+  for (const pred of [(i: number) => g.piste[i] > 0.5, (i: number) => g.snowmaking[i] > 0, (i: number) => g.forest[i] > 0.5,
+    (i: number) => g.slope[i] > 35 * DEG]) {
+    const i = g.elev.findIndex((_, k) => pred(k));
+    if (i >= 0) picks.push(i);
+  }
+  for (const i of picks) {
+    const g1 = single(g, i);
+    const s1 = newState(g1, seasonStart);
+    for (const key of ['swe', 'rho', 'albedo', 'sweP', 'rhoP', 'albedoP', 'fresh'] as const) s1[key][0] = mid[key][i];
+    s1.hour = mid.hour;
+    advance(g1, season, s1, T);
+    for (const key of ['swe', 'rho', 'albedo', 'sweP', 'rhoP', 'albedoP', 'fresh'] as const) {
+      expect(s1[key][0], `cell ${i} ${key}`).toBe(one[key][i]);
+    }
+  }
+});
+
+test('stops at the end of the forcing', () => {
+  const g = grid([{ elev: 1500 }]);
+  const t0 = at('2026-11-15T00:00:00Z');
+  const f = forcing(t0, 10, () => ({ ...flat(-3), precipV: 1 }));
+  f.filled[2] = 1;
+  f.filled[7] = 4;
+  const s = newState(g, t0);
+  expect(advance(g, f, s, t0 + 3.5 * HOUR)).toEqual({ hours: 3, filledHours: 1 });   // whole hours only
+  expect(s.hour).toBe(t0 + 3 * HOUR);
+  expect(advance(g, f, s, t0 + 20 * HOUR)).toEqual({ hours: 7, filledHours: 1 });
+  expect(s.hour).toBe(t0 + 10 * HOUR);
+  expect(advance(g, f, s, t0 + 30 * HOUR)).toEqual({ hours: 0, filledHours: 0 });
+  expect(s.hour).toBe(t0 + 10 * HOUR);
+  expect(s.swe[0]).toBeGreaterThan(9);
+  // A state from before the forcing starts cannot move.
+  const early = newState(g, t0 - HOUR);
+  expect(advance(g, f, early, t0 + 5 * HOUR).hours).toBe(0);
+  expect(early.hour).toBe(t0 - HOUR);
+});
+
+test('the grid and the state must match', () => {
+  const g = grid([{ elev: 1500 }, { elev: 1600 }]);
+  const s = newState(grid([{ elev: 1500 }]), at('2026-11-15T00:00:00Z'));
+  expect(() => advance(g, forcing(s.hour, 2, () => ({})), s, s.hour + HOUR)).toThrow(RangeError);
+});
+
+test('recorded season runs clean and keeps its mass', () => {
+  const g = fixtureGrid;
+  const n = g.w * g.h;
+  const s = newState(g, seasonStart);
+  const ledger = newLedger(g);
+  let worst = 0;
+  let bad = 0;
+  let snowfall = 0;
+  let melt = 0;
+  let machine = 0;
+  for (;;) {
+    const swe = s.swe.slice();
+    const sweP = s.sweP.slice();
+    for (const a of Object.values(ledger) as Float64Array[]) a.fill(0);
+    if (advance(g, season, s, s.hour + HOUR, ledger).hours === 0) break;
+    for (let i = 0; i < n; i++) {
+      const off = s.swe[i] - (swe[i] + ledger.snowfall[i] - ledger.melt[i] - ledger.shed[i]);
+      const on = s.sweP[i] - (sweP[i] + ledger.snowfallP[i] + ledger.machine[i] - ledger.meltP[i]);
+      const err = Math.max(Math.abs(off) / Math.max(1, s.swe[i]), Math.abs(on) / Math.max(1, s.sweP[i]));
+      worst = Math.max(worst, err);
+      if (!(err < 1e-5)) bad++;
+      snowfall += ledger.snowfall[i];
+      melt += ledger.melt[i];
+      machine += ledger.machine[i];
+    }
+  }
+  expect(s.hour).toBe(season.t0 + season.n * HOUR);
+  expect(bad, `worst relative ledger error ${worst}`).toBe(0);
+  expect(snowfall).toBeGreaterThan(0);
+  expect(melt).toBeGreaterThan(0);
+  expect(machine).toBeGreaterThan(0);
+
+  let maxDepth = 0;
+  for (let i = 0; i < n; i++) {
+    for (const v of [s.swe[i], s.rho[i], s.albedo[i], s.sweP[i], s.rhoP[i], s.albedoP[i], s.fresh[i]]) {
+      expect(Number.isFinite(v) && v >= 0, `cell ${i}`).toBe(true);
+    }
+    maxDepth = Math.max(maxDepth, s.swe[i] / s.rho[i], s.sweP[i] / s.rhoP[i]);
+    if (g.piste[i] === 0) expect(s.sweP[i]).toBe(0);
+  }
+  expect(maxDepth).toBeGreaterThan(0);
+  expect(maxDepth).toBeLessThan(6);
+  // The lowest and the highest tenth of the map.
+  const order = [...g.elev.keys()].sort((a, b) => g.elev[a] - g.elev[b]);
+  const mean = (idx: number[]) => idx.reduce((sum, i) => sum + s.swe[i], 0) / idx.length;
+  const tenth = Math.floor(n / 10);
+  expect(mean(order.slice(-tenth))).toBeGreaterThan(mean(order.slice(0, tenth)) + 10);
+});
+
