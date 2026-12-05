@@ -59,9 +59,10 @@ test('terrain stays within its share of the triangle budget in every preset, bot
       for (const aspect of Object.values(ASPECTS)) {
         for (const date of TIMES) {
           const f = frameFor(view, sky, name, aspect, date);
-          // The terrain is drawn. (On the stand-in half-resolution terrain the low-quality overview draws
-          // every tile at the coarsest level: under 10 000 triangles.)
-          expect(f.triangles).toBeGreaterThan(5_000);
+          // The terrain is drawn. (The overview sees the whole map from 26 km: on the stand-in
+          // half-resolution terrain it draws most tiles at the coarsest levels, under 10 000 triangles
+          // at low and medium quality.)
+          expect(f.triangles, `${q} ${name} ${aspect}`).toBeGreaterThan(q !== 'high' && name === 'overview' ? 5_000 : 10_000);
           expect(f.triangles + f.shadowTriangles, `${q} ${name} ${aspect} ${date.toISOString()}`)
             .toBeLessThanOrEqual(TERRAIN_SHARE[name] * QUALITY[q].budget.triangles);
           // Tiles in both passes, the base block and the sky dome: within the whole-frame call budget with room to spare.

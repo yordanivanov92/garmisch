@@ -93,8 +93,8 @@ test('no trees high up, on cliffs, or outside the tile', () => {
 test('summit tile is bare, valley-side tile is wooded', () => {
   // The tile holding the Zugspitze reaches far down from the summit, to forest at the foot of its
   // north face, about 1600 m high and 1.1 to 1.5 km away; so bareness is checked within 1 km of the summit.
-  const summit = drawn.proj.toWorld(47.4211, 10.9853);
-  const nearSummit = placeTrees(drawn, d, tileAt(47.4211, 10.9853), 5000)
+  const summit = drawn.proj.toWorld(47.42122, 10.98632);
+  const nearSummit = placeTrees(drawn, d, tileAt(47.42122, 10.98632), 5000)
     .filter((t) => Math.hypot(t.x - summit.x, t.z - summit.z) < 1000);
   expect(nearSummit.length).toBeLessThan(10);
   expect(placeTrees(drawn, d, tileAt(47.47, 11.08), 5000).length).toBeGreaterThan(1000);

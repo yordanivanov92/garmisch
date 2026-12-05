@@ -1,3 +1,4 @@
+// The single source of the UTM conversion: tools/bake/lib/utm.ts must re-export from this file.
 /**
  * ETRS89 / UTM zone 32N (EPSG:25832): transverse Mercator on the GRS80 ellipsoid, central meridian 9° E,
  * scale 0.9996, false easting 500 000 m, northern hemisphere only.
@@ -5,8 +6,6 @@
  * Krüger's n-series to sixth order (coefficients as in Karney, "Transverse Mercator with an accuracy of a few
  * nanometres", J. Geodesy 85, 2011). Within a few degrees of the central meridian the series error is far below
  * a millimetre; the inverse recovers the geodetic latitude from the conformal one by iteration to full precision.
- *
- * The app's copy of the bake's conversion (tools/bake/lib/utm.ts): the two must give the same values.
  */
 
 const A_AXIS = 6378137;

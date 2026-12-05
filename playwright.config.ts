@@ -1,7 +1,8 @@
 import { defineConfig } from '@playwright/test';
 
-/** Port of the preview server; set PORT to run beside another checkout's tests. */
-const PORT = Number(process.env.PORT ?? 4173);
+/** Port of the preview server; set E2E_PORT to run beside another checkout's tests. Empty or not a port: 4173. */
+const requestedPort = /^\d+$/.test(process.env.E2E_PORT ?? '') ? Number(process.env.E2E_PORT) : 0;
+const PORT = requestedPort > 0 && requestedPort < 65536 ? requestedPort : 4173;
 
 // Headless Chromium renders WebGL in software here: about a second a frame. Tests use ?still=1
 // and render on demand through window.__garmisch.frame().
