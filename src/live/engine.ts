@@ -235,9 +235,10 @@ const radarSlot = (tMs: number): number => Math.floor((tMs - LIVE.radarOffsetMs)
  * has begun), and in either case its back-off after failures has passed since its last try. Nothing is due in the
  * background or at a time that is not valid, the resort pages only with `statusEnabled`, the satellite only with
  * `satelliteEnabled` and never at night. A source whose request is in flight (`started`) is not due until that
- * request settles or LIVE.requestTimeoutMs has passed. A last try later than `nowMs` means that the clock moved back:
- * the source is due at once, back-off or not; that try (`reject` sets the last try to now) brings the back-off back.
- * A last success later than `nowMs` counts as an interval passed, after the back-off.
+ * request settles or LIVE.requestTimeoutMs has passed. A last try more than LIVE.clockAheadMs later than `nowMs`
+ * means that the clock moved back: the source is due at once, back-off or not; that try (`reject` sets the last try
+ * to now) brings the back-off back. A last success later than `nowMs` counts as an interval passed, after the
+ * back-off.
  */
 export function due(state: LiveState, nowMs: number, opts: { foreground: boolean; statusEnabled: boolean; satelliteEnabled: boolean }): SourceId[] {
   if (!opts.foreground || !isValidTime(nowMs)) return [];
@@ -252,7 +253,7 @@ export function due(state: LiveState, nowMs: number, opts: { foreground: boolean
     if (!Number.isFinite(every)) continue;
     const flying = st.inFlightSinceMs;
     if (flying !== null && flying <= nowMs && nowMs - flying < LIVE.requestTimeoutMs) continue;
-    if (st.lastTryMs === null || st.lastTryMs > nowMs) { out.push(id); continue; }
+    if (st.lastTryMs === null || st.lastTryMs > nowMs + LIVE.clockAheadMs) { out.push(id); continue; }
     if (st.failures > 0 && nowMs - st.lastTryMs < backoff(st.failures)) continue;
     if (st.lastOkMs === null || st.lastOkMs > nowMs) { out.push(id); continue; }
     const intervalPassed = id === 'radar'

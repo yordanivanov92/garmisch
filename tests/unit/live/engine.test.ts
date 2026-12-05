@@ -380,8 +380,11 @@ describe('live engine', () => {
     return must(s, 'satellite', { ...SAT_DAY, timeMs: t - 10 * MIN }, t);
   }
 
-  /** Requests per source over `seconds` from `from`, every request failing 2 s after it was sent. */
-  function failingRequests(start: LiveState, from: number, seconds: number, mark: boolean): Record<string, number> {
+  /**
+   * Requests per source over `seconds` from `from`, every request failing 2 s after it was sent. `early`: the failure
+   * is recorded at once, stamped 2 s ahead (a caller's clocks out of step by seconds).
+   */
+  function failingRequests(start: LiveState, from: number, seconds: number, mark: boolean, early = false): Record<string, number> {
     let st = start;
     const n: Record<string, number> = {};
     const answers: [number, SourceId][] = [];
@@ -393,7 +396,8 @@ describe('live engine', () => {
         if (answers.some(([, q]) => q === id)) continue;        // the caller keeps one request per source
         n[id] = (n[id] ?? 0) + 1;
         if (mark) st = started(st, id, now);
-        answers.push([now + 2000, id]);
+        if (early) st = reject(st, id, 'HTTP 503', now + 2000);
+        else answers.push([now + 2000, id]);
       }
     }
     return n;
@@ -403,12 +407,13 @@ describe('live engine', () => {
     const t = DAY + 2 * HOUR;
     const s = await everything(t);
     // the normal back-off: tries at 0, 1, 3 and 8 minutes, so at most 4 in 10 minutes
-    for (const mark of [true, false]) {
-      const back = failingRequests(s, t - 2 * HOUR, 600, mark);
-      expect(Object.keys(back).sort(), `started ${mark}`).toEqual([...SOURCE_ORDER].sort());
-      for (const id of SOURCE_ORDER) expect(back[id], `${id}, started ${mark}`).toBeLessThanOrEqual(4);
-      const normal = failingRequests(s, t + 20 * MIN, 600, mark);
-      for (const id of Object.keys(normal)) expect(normal[id], id).toBeLessThanOrEqual(4);
+    for (const [mark, early] of [[true, false], [false, false], [true, true]]) {
+      const how = `started ${mark}, early ${early}`;
+      const back = failingRequests(s, t - 2 * HOUR, 600, mark, early);
+      expect(Object.keys(back).sort(), how).toEqual([...SOURCE_ORDER].sort());
+      for (const id of SOURCE_ORDER) expect(back[id], `${id}, ${how}`).toBeLessThanOrEqual(4);
+      const normal = failingRequests(s, t + 20 * MIN, 600, mark, early);
+      for (const id of Object.keys(normal)) expect(normal[id], `${id}, ${how}`).toBeLessThanOrEqual(4);
     }
   });
 
