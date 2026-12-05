@@ -5,7 +5,7 @@ import { describe, expect, test } from 'vitest';
 import { busyInputs, busyness, holdBusyness, shownBusyness, type BusyHold } from '../../../src/live/busy';
 import { LEVEL_LABELS, type BusyEstimate, type BusyReason } from '../../../src/live/busyness';
 import {
-  LIVE, SOURCES, SOURCE_ORDER, accept, due, emptyLive, isNight, reject, snapshot, started, type LiveSnapshot, type LiveState,
+  LIVE, NOTICES, SOURCES, SOURCE_ORDER, accept, due, emptyLive, isNight, reject, snapshot, started, type LiveSnapshot, type LiveState,
   type SourceId, type XZ,
 } from '../../../src/live/engine';
 import { restoreLive, saveLive } from '../../../src/live/persist';
@@ -320,11 +320,12 @@ describe('live engine', () => {
     const t = DAY;
     let s = await must(emptyLive(), 'facilities', makeResortHtml(LIFTS), t);
     const good = snapshot(s, t).status;
-    for (let m = 5; m <= 30; m += 5) s = reject(s, 'facilities', m % 10 ? 'timeout' : 'HTTP 502', t + m * MIN);
+    for (let m = 5; m <= 30; m += 5) {
+      s = reject(s, 'facilities', m % 10 ? 'timeout' : 'HTTP 502', t + m * MIN);
+      expect(snapshot(s, t + m * MIN).status, `minute ${m}`).toEqual(good);
+      expect(snapshot(s, t + m * MIN).notices).toEqual([]);
+    }
     expect(s.sources.facilities.failures).toBe(6);
-    expect(snapshot(s, t + 5 * MIN).status).toEqual(good);
-    expect(snapshot(s, t + 30 * MIN).status).toEqual(good);
-    expect(snapshot(s, t + 30 * MIN).notices).toEqual([]);
     // older than its stale limit: every state unknown, never the last known "open"
     const old = snapshot(s, t + 31 * MIN);
     expect(old.status?.map((it) => it.name)).toEqual(good?.map((it) => it.name));
@@ -351,7 +352,7 @@ describe('live engine', () => {
     }
     expect(snap.status?.every((it) => it.state === 'unknown')).toBe(true);
     expect(snap.parking?.every((it) => it.state === 'unknown')).toBe(true);
-    expect(snap.notices.length).toBeGreaterThan(0);
+    expect(snap.notices).toEqual([NOTICES.clockDiffers]);          // one notice, not "Rain radar is 120 minutes old"
     expect(numbersOf(snap).some(Number.isNaN)).toBe(false);
     // a cross-fade begun after the clock's time is not waited for: the newest data is drawn alone
     const r2 = await must(s, 'radar', radarBody(dryFrames(), t + 5 * MIN), t + 5 * MIN);
@@ -361,16 +362,87 @@ describe('live engine', () => {
     expect(snapshot(w2, back).radarPrevious).toBeNull();
     expect(snapshot(w2, back).radarWeight).toBe(1);
     expect(snapshot(w2, back).skyFading).toEqual([]);
-    // a back-off is no reason to wait either
-    let f = reject(s, 'radar', 'HTTP 500', t + 2 * MIN);
-    expect(due(f, t + 2 * MIN + 30_000, some)).not.toContain('radar');
-    expect(due(f, back, some)).toContain('radar');
     // fetched again at the new time: fresh and on its normal schedule from there
-    f = await must(f, 'facilities', makeResortHtml(LIFTS), back);
+    const f = await must(s, 'facilities', makeResortHtml(LIFTS), back);
     expect(snapshot(f, back).ages.facilities.state).toBe('fresh');
     expect(snapshot(f, back).status?.filter((it) => it.state === 'open').length).toBe(4);
     expect(due(f, back + MIN, some)).not.toContain('facilities');
     expect(due(f, back + 5 * MIN, some)).toContain('facilities');
+  });
+
+  /** Every source accepted at `t` (the satellite too). */
+  async function everything(t: number): Promise<LiveState> {
+    let s = await must(emptyLive(), 'radar', radarBody(dryFrames(), t), t);
+    s = await withFreshWeather(s, t);
+    s = await must(s, 'cloud-base', CLOUD_BASE, t);
+    s = await must(s, 'facilities', makeResortHtml(LIFTS), t);
+    s = await must(s, 'parking', makeResortHtml(PARKING), t);
+    return must(s, 'satellite', { ...SAT_DAY, timeMs: t - 10 * MIN }, t);
+  }
+
+  /** Requests per source over `seconds` from `from`, every request failing 2 s after it was sent. */
+  function failingRequests(start: LiveState, from: number, seconds: number, mark: boolean): Record<string, number> {
+    let st = start;
+    const n: Record<string, number> = {};
+    const answers: [number, SourceId][] = [];
+    for (let sec = 0; sec < seconds; sec++) {
+      const now = from + sec * 1000;
+      for (const [at, id] of answers.filter(([at]) => at <= now)) st = reject(st, id, 'HTTP 503', at);
+      answers.splice(0, answers.length, ...answers.filter(([at]) => at > now));
+      for (const id of due(st, now, ALL)) {
+        if (answers.some(([, q]) => q === id)) continue;        // the caller keeps one request per source
+        n[id] = (n[id] ?? 0) + 1;
+        if (mark) st = started(st, id, now);
+        answers.push([now + 2000, id]);
+      }
+    }
+    return n;
+  }
+
+  test('a clock set back with every request failing: no more requests than the back-off allows', async () => {
+    const t = DAY + 2 * HOUR;
+    const s = await everything(t);
+    // the normal back-off: tries at 0, 1, 3 and 8 minutes, so at most 4 in 10 minutes
+    for (const mark of [true, false]) {
+      const back = failingRequests(s, t - 2 * HOUR, 600, mark);
+      expect(Object.keys(back).sort(), `started ${mark}`).toEqual([...SOURCE_ORDER].sort());
+      for (const id of SOURCE_ORDER) expect(back[id], `${id}, started ${mark}`).toBeLessThanOrEqual(4);
+      const normal = failingRequests(s, t + 20 * MIN, 600, mark);
+      for (const id of Object.keys(normal)) expect(normal[id], id).toBeLessThanOrEqual(4);
+    }
+  });
+
+  test('after a clock set back the data held stays stale until a fetch succeeds', async () => {
+    const t = DAY + 2 * HOUR;
+    let s = await everything(t);
+    const back = t - 2 * HOUR;
+    // the sites fail for three hours of the new clock; at no minute is the old status shown as known
+    for (let m = 0; m <= 180; m++) {
+      const now = back + m * MIN;
+      for (const id of due(s, now, ALL)) s = reject(started(s, id, now), id, 'HTTP 503', now);
+      if (m === 60) s = restoreLive(saveLive(s));
+      const snap = snapshot(s, now);
+      expect(snap.ages.facilities.state, `minute ${m}`).not.toBe('fresh');
+      expect(snap.status === null || snap.status.every((it) => it.state === 'unknown'), `minute ${m}`).toBe(true);
+      expect(snap.parking === null || snap.parking.every((it) => it.state === 'unknown'), `minute ${m}`).toBe(true);
+      expect(snap.satellite, `minute ${m}`).toBeNull();
+      if (snap.status) expect(snap.notices, `minute ${m}`).toContain(NOTICES.clockDiffers);
+      expect(snap.notices.some((n) => /minutes old|hours old|as of/.test(n)), `minute ${m}: ${snap.notices}`).toBe(false);
+    }
+    // a fetch that succeeds brings the page back, and once everything has, the clock notice goes
+    const now = back + 181 * MIN;
+    s = await must(s, 'facilities', makeResortHtml(LIFTS), now);
+    expect(snapshot(s, now).status?.filter((it) => it.state === 'open').length).toBe(4);
+    s = await must(s, 'radar', radarBody(dryFrames(), now), now);
+    s = await withFreshWeather(s, now);
+    s = await must(s, 'cloud-base', CLOUD_BASE, now);
+    s = await must(s, 'parking', makeResortHtml(PARKING), now);
+    s = await must(s, 'satellite', { ...SAT_DAY, timeMs: now - 10 * MIN }, now);
+    expect(snapshot(s, now).notices).toEqual([]);
+    // a device clock behind the servers' time: new data from the future is stale, with the same one notice
+    const ahead = await must(s, 'radar', radarBody(dryFrames(), now + HOUR), now + MIN);
+    expect(snapshot(ahead, now + MIN).ages.radar.state).toBe('stale');
+    expect(snapshot(ahead, now + MIN).notices).toEqual([NOTICES.clockDiffers]);
   });
 
   test('a request in flight is not issued again until it settles or times out', async () => {

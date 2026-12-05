@@ -118,11 +118,11 @@ export function restoreLive(text: string): LiveState {
       need(isObj(s));
       const q = s as Record<string, unknown>;
       need(isNum(q.failures) && q.failures >= 0 && typeof q.lastError === 'string' && typeof q.summary === 'string'
-        && typeof q.refused === 'boolean');
+        && typeof q.refused === 'boolean' && typeof q.clockMoved === 'boolean');
       sources[id] = {
         lastOkMs: numOrNull(q.lastOkMs), lastTryMs: numOrNull(q.lastTryMs), failures: q.failures as number,
         lastError: q.lastError as string, summary: q.summary as string, dataMs: numOrNull(q.dataMs), refused: q.refused as boolean,
-        inFlightSinceMs: null,
+        inFlightSinceMs: null, clockMoved: q.clockMoved as boolean,
       };
     }
     let satellite: SatHint | null = null;

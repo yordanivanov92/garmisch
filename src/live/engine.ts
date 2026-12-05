@@ -74,10 +74,19 @@ export const LIVE = Object.freeze({
   /** A request marked `started` and not settled after this long counts as lost: the source may be due again. Longer
    *  than any timeout the caller sets for one request. */
   requestTimeoutMs: 60_000,
-  /** Data whose time is further ahead of `nowMs` than this means that the clock moved back (a server's time may run a
-   *  little ahead of the device's): the data then counts as stale. Times the engine took from `nowMs` itself (last
-   *  try, last success) count as moved back when they are ahead at all. */
+  /** A time further ahead of `nowMs` than this means that the device clock moved back or differs from the servers'
+   *  (a server's time may run a little ahead of the device's): data then counts as stale, and see `settleClock`. */
   clockAheadMs: 5 * MIN,
+});
+
+/** The notices that are fixed sentences (the others name an age or a time). */
+export const NOTICES = Object.freeze({
+  radarUnavailable: 'Rain radar unavailable',
+  weatherUnavailable: 'Weather report unavailable',
+  liftsUnavailable: 'Lift status unavailable',
+  parkingUnavailable: 'Parking status unavailable',
+  /** Some data's time is ahead of the device clock, or the clock moved back: ages are not known. */
+  clockDiffers: "Device clock differs from the data's time",
 });
 
 /** Largest time a Date can hold (ms). */
@@ -151,6 +160,9 @@ export interface SourceStatus {
   refused: boolean;
   /** When the request now in flight was started (`started`), or null. Not saved. */
   inFlightSinceMs: number | null;
+  /** The data held was there when the device clock moved back: how old it is cannot be known, so it counts as stale
+   *  (its `dataMs` is moved to just past the stale limit) until an answer is accepted. */
+  clockMoved: boolean;
 }
 
 /** One station's rows as held: the time of the first forecast row (Infinity: none), the newest observation. */
@@ -186,6 +198,7 @@ export interface FadingSky { inputs: SkyInputs; offset: { valley: XZ; summit: XZ
 
 const newStatus = (): SourceStatus => ({
   lastOkMs: null, lastTryMs: null, failures: 0, lastError: '', summary: '', dataMs: null, refused: false, inFlightSinceMs: null,
+  clockMoved: false,
 });
 
 export function emptyLive(): LiveState {
@@ -217,8 +230,9 @@ const radarSlot = (tMs: number): number => Math.floor((tMs - LIVE.radarOffsetMs)
  * has begun), and in either case its back-off after failures has passed since its last try. Nothing is due in the
  * background or at a time that is not valid, the resort pages only with `statusEnabled`, the satellite only with
  * `satelliteEnabled` and never at night. A source whose request is in flight (`started`) is not due until that
- * request settles or LIVE.requestTimeoutMs has passed. A last try or success later than `nowMs` means that the
- * clock moved back: the source is due at once.
+ * request settles or LIVE.requestTimeoutMs has passed. A last try later than `nowMs` means that the clock moved back:
+ * the source is due at once, back-off or not; that try (`reject` sets the last try to now) brings the back-off back.
+ * A last success later than `nowMs` counts as an interval passed, after the back-off.
  */
 export function due(state: LiveState, nowMs: number, opts: { foreground: boolean; statusEnabled: boolean; satelliteEnabled: boolean }): SourceId[] {
   if (!opts.foreground || !isValidTime(nowMs)) return [];
@@ -233,9 +247,9 @@ export function due(state: LiveState, nowMs: number, opts: { foreground: boolean
     if (!Number.isFinite(every)) continue;
     const flying = st.inFlightSinceMs;
     if (flying !== null && flying <= nowMs && nowMs - flying < LIVE.requestTimeoutMs) continue;
-    if (st.lastTryMs === null || st.lastTryMs > nowMs || (st.lastOkMs !== null && st.lastOkMs > nowMs)) { out.push(id); continue; }
+    if (st.lastTryMs === null || st.lastTryMs > nowMs) { out.push(id); continue; }
     if (st.failures > 0 && nowMs - st.lastTryMs < backoff(st.failures)) continue;
-    if (st.lastOkMs === null) { out.push(id); continue; }
+    if (st.lastOkMs === null || st.lastOkMs > nowMs) { out.push(id); continue; }
     const intervalPassed = id === 'radar'
       ? radarSlot(nowMs) - radarSlot(st.lastOkMs) >= every / RADAR_STEP_MS
       : nowMs - st.lastOkMs >= every;
@@ -252,6 +266,7 @@ export function due(state: LiveState, nowMs: number, opts: { foreground: boolean
  */
 export function started(state: LiveState, id: SourceId, nowMs: number): LiveState {
   if (!isValidTime(nowMs)) return state;
+  state = settleClock(state, nowMs);
   return { ...state, revision: state.revision + 1, sources: { ...state.sources, [id]: { ...state.sources[id], inFlightSinceMs: nowMs } } };
 }
 
@@ -260,7 +275,42 @@ export function started(state: LiveState, id: SourceId, nowMs: number): LiveStat
  * At a time that is not valid nothing is recorded: the state is returned as it is.
  */
 export function reject(state: LiveState, id: SourceId, error: string, nowMs: number): LiveState {
-  return isValidTime(nowMs) ? failed(state, id, error, nowMs, state.sources[id].refused) : state;
+  if (!isValidTime(nowMs)) return state;
+  state = settleClock(state, nowMs);
+  return failed(state, id, error, nowMs, state.sources[id].refused);
+}
+
+/** Whether a time the engine took from the device clock lies ahead of `nowMs`: the clock moved back. */
+function clockMovedBack(state: LiveState, nowMs: number): boolean {
+  const ahead = (t: number | null): boolean => t !== null && t > nowMs + LIVE.clockAheadMs;
+  return SOURCE_ORDER.some((id) => {
+    const st = state.sources[id];
+    return ahead(st.lastTryMs) || ahead(st.lastOkMs) || ahead(st.inFlightSinceMs);
+  }) || ahead(state.radarAcceptedMs) || ahead(state.skyAcceptedMs);
+}
+
+/**
+ * Takes a device clock that moved back (by more than LIVE.clockAheadMs) into the state, the first time `started`,
+ * `accept` or `reject` sees it: times ahead of now are forgotten (every source is then due once at once, and
+ * back-off applies again from its next failure), fades end, and the data held is marked `clockMoved` and moved to
+ * just past its stale limit, where it stays stale, then gone, until an answer is accepted. Saved with the state.
+ */
+function settleClock(state: LiveState, nowMs: number): LiveState {
+  if (!clockMovedBack(state, nowMs)) return state;
+  const past = (t: number | null): number | null => (t !== null && t > nowMs ? null : t);
+  const sources = {} as Record<SourceId, SourceStatus>;
+  for (const id of SOURCE_ORDER) {
+    const st = state.sources[id];
+    const held = st.dataMs !== null;
+    sources[id] = {
+      ...st, lastTryMs: past(st.lastTryMs), lastOkMs: past(st.lastOkMs), inFlightSinceMs: past(st.inFlightSinceMs),
+      dataMs: held ? Math.min(st.dataMs as number, nowMs - SOURCES[id].staleMs - 1) : null, clockMoved: st.clockMoved || held,
+    };
+  }
+  return {
+    ...state, sources, radarPrevious: null, radarAcceptedMs: past(state.radarAcceptedMs),
+    skyFading: [], skyAcceptedMs: past(state.skyAcceptedMs),
+  };
 }
 
 function failed(state: LiveState, id: SourceId, error: string, nowMs: number, refused: boolean): LiveState {
@@ -432,6 +482,7 @@ function withSky(next: LiveState, before: LiveState, nowMs: number): LiveState {
  */
 export async function accept(state: LiveState, id: SourceId, body: unknown, nowMs: number): Promise<LiveState> {
   if (!isValidTime(nowMs)) return state;
+  state = settleClock(state, nowMs);
   let p: Parsed;
   try {
     p = await parse(id, body, nowMs);
@@ -442,6 +493,7 @@ export async function accept(state: LiveState, id: SourceId, body: unknown, nowM
   const next = p.apply(state);
   const status: SourceStatus = {
     lastOkMs: nowMs, lastTryMs: nowMs, failures: 0, lastError: '', summary: p.summary, dataMs: p.dataMs, refused: false, inFlightSinceMs: null,
+    clockMoved: false,
   };
   return { ...next, revision: state.revision + 1, sources: { ...next.sources, [id]: status } };
 }
@@ -475,15 +527,18 @@ export interface LiveSnapshot {
 /** What the user has switched on; parts switched off are neither shown nor mentioned. Default: everything on. */
 export interface ShowOptions { statusEnabled: boolean; satelliteEnabled: boolean }
 
-/** Age of a part. Data timed more than LIVE.clockAheadMs after `nowMs` is stale, its age the time it is ahead by. */
-function partAge(state: LiveState, id: SourceId, nowMs: number): PartAge {
+/**
+ * Age of a part. Data timed more than LIVE.clockAheadMs after `nowMs`, and all data while the clock is seen to have
+ * moved back (`clockBack`, before settleClock has run), is stale, its age the time it is ahead by.
+ */
+function partAge(state: LiveState, id: SourceId, nowMs: number, clockBack = false): PartAge {
   const src = SOURCES[id];
   const dataMs = state.sources[id].dataMs;
   const held = id === 'radar' ? state.radar : id === 'weather-valley' ? state.valley : id === 'weather-summit' ? state.summit
     : id === 'cloud-base' ? state.cloudBase : id === 'satellite' ? state.satellite : id === 'facilities' ? state.facilities : state.parking;
   if (held === null || dataMs === null || !isValidTime(nowMs)) return { ageMs: Infinity, state: 'never', credit: src.credit };
   // Data from the future: the clock moved back. How old it really is cannot be known; it is not fresh.
-  if (dataMs > nowMs + LIVE.clockAheadMs) return { ageMs: dataMs - nowMs, state: 'stale', credit: src.credit };
+  if (clockBack || dataMs > nowMs + LIVE.clockAheadMs) return { ageMs: Math.abs(dataMs - nowMs), state: 'stale', credit: src.credit };
   const ageMs = Math.max(0, nowMs - dataMs);
   return { ageMs, state: ageMs <= src.staleMs ? 'fresh' : ageMs <= src.goneMs ? 'stale' : 'gone', credit: src.credit };
 }
@@ -507,8 +562,9 @@ const unavailable = (state: LiveState, id: SourceId, a: PartAge): boolean =>
  * Never throws.
  */
 export function snapshot(state: LiveState, nowMs: number, show: ShowOptions = { statusEnabled: true, satelliteEnabled: true }): LiveSnapshot {
+  const clockBack = isValidTime(nowMs) && clockMovedBack(state, nowMs);
   const ages = {} as Record<SourceId, PartAge>;
-  for (const id of SOURCE_ORDER) ages[id] = partAge(state, id, nowMs);
+  for (const id of SOURCE_ORDER) ages[id] = partAge(state, id, nowMs, clockBack);
 
   const radar = shown(ages.radar) ? state.radar : null;
   const fade = radar && state.radarPrevious ? fadeWeight(state.radarAcceptedMs, nowMs) : 1;
@@ -532,21 +588,29 @@ export function snapshot(state: LiveState, nowMs: number, show: ShowOptions = { 
   const status = statusPart('facilities');
   const parking = statusPart('parking');
 
-  // notices: unavailable parts first, then old ones; within each, radar, weather, lifts, parking
+  // notices: unavailable parts first, then the clock, then old ones; within each, radar, weather, lifts, parking. A part
+  // stale because of the device clock gets the one clock notice, not an age that would be wrong.
+  const byClock = (id: SourceId): boolean => shown(ages[id])
+    && (clockBack || state.sources[id].clockMoved || (state.sources[id].dataMs as number) > nowMs + LIVE.clockAheadMs);
+  let clock = false;
   const gone: string[] = [], old: string[] = [];
-  if (unavailable(state, 'radar', ages.radar)) gone.push('Rain radar unavailable');
+  if (unavailable(state, 'radar', ages.radar)) gone.push(NOTICES.radarUnavailable);
+  else if (byClock('radar')) clock = true;
   else if (ages.radar.state === 'stale') old.push(`Rain radar is ${Math.floor(ages.radar.ageMs / MIN)} minutes old`);
   const stations: SourceId[] = ['weather-valley', 'weather-summit'];
-  if (stations.some((id) => unavailable(state, id, ages[id]))) gone.push('Weather report unavailable');
+  if (stations.some((id) => unavailable(state, id, ages[id]))) gone.push(NOTICES.weatherUnavailable);
+  else if (stations.some(byClock)) clock = true;
   else if (stations.some((id) => ages[id].state === 'stale')) {
     old.push(`Weather report is ${Math.floor(Math.max(ages['weather-valley'].ageMs, ages['weather-summit'].ageMs) / HOUR)} hours old`);
   }
   if (show.statusEnabled) {
-    for (const [id, what] of [['facilities', 'Lift status'], ['parking', 'Parking status']] as const) {
-      if (unavailable(state, id, ages[id]) || (shown(ages[id]) && state.sources[id].refused)) gone.push(`${what} unavailable`);
+    for (const [id, what, none] of [['facilities', 'Lift status', NOTICES.liftsUnavailable], ['parking', 'Parking status', NOTICES.parkingUnavailable]] as const) {
+      if (unavailable(state, id, ages[id]) || (shown(ages[id]) && state.sources[id].refused)) gone.push(none);
+      else if (byClock(id)) clock = true;
       else if (ages[id].state === 'stale') old.push(`${what} as of ${berlinClock(state.sources[id].dataMs as number)}`);
     }
   }
+  if (clock) gone.push(NOTICES.clockDiffers);
   const notices = [...gone, ...old].slice(0, LIVE.maxNotices);
 
   const credits: string[] = [];
