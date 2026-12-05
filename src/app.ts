@@ -9,6 +9,7 @@ import { ForestView, treesWithin } from './forest/forestView';
 import { buildDensityMap } from './forest/placement';
 import { Heightfield } from './geo/heightfield';
 import type { MapMeta } from './geo/projection';
+import { PostPipeline } from './post/pipeline';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
@@ -48,6 +49,8 @@ export class App {
   private readonly sky: SkyRig;
   private readonly terrain: TerrainView;
   private readonly forest: ForestView;
+  /** Post-processing, while the quality has it on; null draws straight to the screen. */
+  private post: PostPipeline | null = null;
   /** Still mode: a frame is drawn only when something changed or one is asked for. */
   readonly still: boolean;
   private readonly gpu: string;
@@ -98,6 +101,7 @@ export class App {
     this.forest = new ForestView(hf, density, this.level);
     this.terrain = new TerrainView(hf, this.level, { density, fade: this.forest.fade, share: this.forest.share });
     this.scene.add(this.terrain.object, this.forest.object);
+    this.setPost(QUALITY[this.level].post);
 
     host.appendChild(canvas);
     this.resize();
@@ -153,8 +157,18 @@ export class App {
     this.terrain.setQuality(q);
     this.forest.setQuality(q);
     this.sky.setShadowMapSize(QUALITY[q].shadowMap);
+    this.setPost(QUALITY[q].post);
     this.resize();
     this.invalidate();
+  }
+
+  /** Turns post-processing on or off; off releases its textures. */
+  private setPost(on: boolean): void {
+    if (on === (this.post !== null)) return;
+    this.post?.dispose();
+    this.post = on ? new PostPipeline(this.renderer, this.scene, this.view) : null;
+    const size = this.renderer.getSize(new Vector2());
+    this.post?.setSize(size.x, size.y, this.renderer.getPixelRatio());
   }
 
   /** Fixes the time of day for lighting; null follows the clock. */
@@ -174,12 +188,12 @@ export class App {
     });
   }
 
-  /** Whole-frame figures for the last frame, shadow pass included. */
-  stats(): { triangles: number; calls: number; pixels: number; fps: number; gpu: string; quality: Quality } {
+  /** Whole-frame figures for the last frame, shadow pass and post-processing included. */
+  stats(): { triangles: number; calls: number; pixels: number; fps: number; gpu: string; quality: Quality; post: boolean } {
     const { render } = this.renderer.info;
     const c = this.renderer.domElement;
     return { triangles: render.triangles, calls: render.calls, pixels: c.width * c.height, fps: this.frameTimes.length,
-      gpu: this.gpu, quality: this.level };
+      gpu: this.gpu, quality: this.level, post: this.post !== null };
   }
 
   /**
@@ -209,6 +223,7 @@ export class App {
     if (!force && size.x === w && size.y === h && this.renderer.getPixelRatio() === ratio) return;
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(w, h);
+    this.post?.setSize(w, h, ratio);
     this.view.aspect = w / h;
     this.invalidate();
   }
@@ -260,7 +275,8 @@ export class App {
     const { target, domeRadius } = placeCamera(this.view, this.state, hf);
     const date = this.time ?? new Date();
     const sun = sunPosition(date, GARMISCH.lat, GARMISCH.lon);
-    this.sky.update(lightingFor(sun.azimuthRad, sun.elevationRad), direction(sun.azimuthRad, sun.elevationRad), {
+    const lighting = lightingFor(sun.azimuthRad, sun.elevationRad);
+    this.sky.update(lighting, direction(sun.azimuthRad, sun.elevationRad), {
       target, distance: this.state.distance, cameraPosition: this.view.position, domeRadius,
       minY: hf.meta.minElev, maxY: hf.meta.maxElev,
     });
@@ -274,7 +290,8 @@ export class App {
     if (this.still && trees.pending) return false;
 
     this.renderer.info.reset();
-    this.renderer.render(this.scene, this.view);
+    if (this.post) this.post.render(this.state.distance, lighting.isNight);
+    else this.renderer.render(this.scene, this.view);
     return !trees.pending;
   }
 }

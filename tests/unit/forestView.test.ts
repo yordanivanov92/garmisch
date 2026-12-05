@@ -1,7 +1,7 @@
 import { InstancedMesh, Matrix4, Vector3 } from 'three';
 import { expect, test, vi } from 'vitest';
 import { presetState } from '../../src/camera/mapCamera';
-import { buildTreeGeometry, FADE_SHARE, ForestView, TREE_TRIANGLES, TREES_FULL_MPP, TREES_NONE_MPP, TREES_RAMP_S, treesWithin } from '../../src/forest/forestView';
+import { buildTreeGeometry, FADE_SHARE, ForestView, TREE_RIM_RADIUS, TREE_TRIANGLES, TREES_FULL_MPP, TREES_NONE_MPP, TREES_RAMP_S, treesWithin } from '../../src/forest/forestView';
 import { buildDensityMap, placeTrees } from '../../src/forest/placement';
 import { QUALITY } from '../../src/quality';
 import { makeTiles, surfaceAt } from '../../src/terrain/tiles';
@@ -22,8 +22,8 @@ const surfaceReads = vi.mocked(surfaceAt);
 
 const density = buildDensityMap(hf);
 const tiles = makeTiles(hf);
-const classic = presetState('classic', hf);
-const centre = { x: classic.tx, z: classic.tz };
+/** A thickly wooded basin under the Kreuzeck (where the classic preset looked before it was re-framed). */
+const centre = hf.proj.toWorld(47.456, 11.064);
 /** Ground metres per pixel at the target: close enough for every tree to be drawn. */
 const MPP = 2;
 
@@ -68,7 +68,7 @@ test('never more trees than the cap, thinned evenly over the tiles', () => {
     const f = new ForestView(hf, density, q);
     const frame = settle(f, centre, MPP, () => 1);
     expect(frame.trees).toBeLessThanOrEqual(QUALITY[q].treeCap);
-    // The classic view is wooded enough to reach the cap; the cap is kept with some room to spare
+    // The basin is wooded enough to reach the cap; the cap is kept with some room to spare
     // (see CAP_GRID_M), so the forest is thinned to a little under it.
     expect(frame.trees).toBeGreaterThan(QUALITY[q].treeCap * 0.8);
     expect(frame.triangles).toBe(frame.trees * TREE_TRIANGLES);
@@ -137,7 +137,7 @@ test('trees stand on the drawn terrain: sunk just below their lowest rim corner,
         let lowest = Infinity;
         for (let c = 0; c < 6; c++) {
           const a = (c * Math.PI) / 3;
-          const p = new Vector3(0.2 * Math.cos(a), 0, 0.2 * Math.sin(a)).applyMatrix4(m);
+          const p = new Vector3(TREE_RIM_RADIUS * Math.cos(a), 0, TREE_RIM_RADIUS * Math.sin(a)).applyMatrix4(m);
           const ground = surfaceAt(hf, tile, lod, p.x, p.z).y;
           expect(p.y).toBeLessThanOrEqual(ground + 1e-3);
           lowest = Math.min(lowest, ground);

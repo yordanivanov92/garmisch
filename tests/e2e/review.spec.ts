@@ -40,7 +40,7 @@ for (const [name, v] of Object.entries(CLOSE)) {
 }
 
 // The controls at twice the pixel density, as on a phone: the HUD over a sunny valley, over snow
-// and at night; the settings sheet open; diagnostics on.
+// at dusk and at night; the settings sheet open; diagnostics on.
 test.describe('controls', () => {
   test.use({ deviceScaleFactor: 2 });
   const settle = (page: import('@playwright/test').Page) =>
@@ -50,6 +50,9 @@ test.describe('controls', () => {
     'hud': { view: 'classic', time: TIME },
     'hud-snow': { view: 'zugspitze', time: TIME },
     'hud-night': { view: 'classic', time: '2026-12-21T21:00:00Z' },
+    // Dusk either side of the sun-to-moon hand-over at -2 degrees: -1.3 and -2.7 degrees.
+    'hud-dusk': { view: 'classic', time: '2026-12-21T15:30:00Z' },
+    'hud-dusk-moon': { view: 'classic', time: '2026-12-21T15:40:00Z' },
   };
   for (const [name, params] of Object.entries(HUD)) {
     test(`review screenshot ${name}`, async ({ page }, info) => {

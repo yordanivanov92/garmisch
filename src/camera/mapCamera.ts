@@ -18,11 +18,16 @@ export const FOV_DEG = 32;
 
 export type PresetName = 'overview' | 'classic' | 'zugspitze' | 'farchant';
 
+/**
+ * Preset views. classic looks south-west from above the Hausberg over the Kreuzeck woods and slopes
+ * up to the Alpspitze, low enough that its ridge stands against the sky; farchant looks south-west
+ * from above Farchant along the valley floor to the mountains behind and the sky over them.
+ */
 export const PRESETS: Record<PresetName, { lat: number; lon: number; distance: number; azimuthDeg: number; tiltDeg: number }> = {
   overview:  { lat: 47.470, lon: 11.060, distance: 16000, azimuthDeg: 190, tiltDeg: 35 },
-  classic:   { lat: 47.456, lon: 11.064, distance: 4500,  azimuthDeg: 200, tiltDeg: 28 },
+  classic:   { lat: 47.440, lon: 11.060, distance: 4000,  azimuthDeg: 212, tiltDeg: 16 },
   zugspitze: { lat: 47.418, lon: 10.985, distance: 5500,  azimuthDeg: 150, tiltDeg: 30 },
-  farchant:  { lat: 47.528, lon: 11.110, distance: 3500,  azimuthDeg: 215, tiltDeg: 32 } };
+  farchant:  { lat: 47.518, lon: 11.100, distance: 5000,  azimuthDeg: 215, tiltDeg: 13.5 } };
 
 const DEG = Math.PI / 180;
 const TWO_PI = 2 * Math.PI;
