@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { coverageMipChain } from '../../src/forest/trees/mips';
+import { coverageMipChain, dropSpecks, SPECK_SHARE } from '../../src/forest/trees/mips';
 
 /** Share of texels of a w x h channel (stride `stride`, offset `c`) at or above 0.5 coverage, in a frame. */
 function share(data: Uint8Array, w: number, x0: number, y0: number, size: number, stride: number, c: number): number {
@@ -117,5 +117,31 @@ describe('coverage-preserving mips', () => {
         for (const level of [1, 2, 3]) expect(Math.abs(above(ranked[level], frame, 32 >> level, t) - s0)).toBeLessThan(0.07);
       }
     }
+  });
+});
+
+describe('dropSpecks', () => {
+  it('drops the pieces of a frame much smaller than its largest, and their fringe, frame by frame; keeps the rest', () => {
+    // Two 32 px frames: a trunk (4 x 28) with a limb, a floating 2-texel dash above it and its fringe; the second frame
+    // only the dash (its largest piece: kept).
+    const W = 64;
+    const a = new Uint8Array(W * 32 * 4);
+    const set = (x: number, y: number, c: number) => { a[(y * W + x) * 4 + 3] = c; };
+    for (let y = 4; y < 32; y++) for (let x = 14; x < 18; x++) set(x, y, 255);
+    for (let x = 18; x < 28; x++) set(x, 10, 200);
+    set(15, 1, 220); set(16, 1, 220); set(14, 1, 60); set(17, 1, 60); set(15, 0, 40);
+    // A sub-cut texel between the trunk and the limb's end stays (it touches the trunk).
+    set(13, 5, 50);
+    set(40, 1, 220); set(41, 1, 220);
+    const level = { a, b: null, width: W, height: 32 };
+    dropSpecks(level, 32, 0.5);
+    const cov = (x: number, y: number) => a[(y * W + x) * 4 + 3];
+    for (const [x, y] of [[15, 1], [16, 1], [14, 1], [17, 1], [15, 0]]) expect(cov(x, y)).toBe(0);
+    expect(cov(15, 10)).toBe(255);
+    expect(cov(27, 10)).toBe(200);
+    expect(cov(13, 5)).toBe(50);
+    expect(cov(40, 1)).toBe(220);
+    expect(cov(41, 1)).toBe(220);
+    expect(2 / (4 * 28 + 10)).toBeLessThan(SPECK_SHARE);
   });
 });

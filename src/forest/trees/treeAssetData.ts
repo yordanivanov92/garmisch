@@ -6,7 +6,7 @@
  * Any failure rejects with a TreeAssetError naming the asset that failed (its URL) and why.
  */
 import { parseTreeMeshes, type TreeMeshData } from './meshData';
-import { boxMipChain, coverageMipChain, type CoverageLevel } from './mips';
+import { boxMipChain, coverageMipChain, dropSpecks, type CoverageLevel } from './mips';
 import { atlasFrameSizes, ATLAS_SIDE_PX, FRAME_PX } from './textureMemory';
 
 /** One mip level of a texture's data. */
@@ -23,6 +23,8 @@ export interface TreeAssetRequest {
   atlasUrls: [string, string, string][];
   /** Per strip: whether it holds its frames at half size (textureMemory.ts halfStrip). */
   atlasHalf: boolean[];
+  /** Per strip: the coverage its cards cut at, to drop its frames' specks at (mips.ts dropSpecks); null to keep them. */
+  atlasSpeckCut: (number | null)[];
   /** Mip level the atlas is uploaded from (TreePlan.atlasLevel). */
   atlasLevel: number;
   /** Bark textures the plan's meshes use (indices into the mesh data's barks); none, and no needle mask, if no meshes. */
@@ -91,9 +93,11 @@ export async function loadTreeMeshData(url: string, fetchBytes: FetchBytes = def
  * The atlas levels: each variant's strip (from its ATLAS_SIDE_PX square images: a = normal and snow catch, b =
  * coverage, brightness, needle-ness; d = depth at half size) with its own coverage-keeping mip chain, stacked (layout:
  * textureMemory.ts atlasLayout), from atlasLevel down to a spruce's frames of MIN_FRAME_PX; depth from the level below.
- * A half strip takes its chain from one level further down, its 8 x 8 frames laid out 16 x 4.
+ * A half strip takes its chain from one level further down, its 8 x 8 frames laid out 16 x 4. A strip with a speckCut
+ * has its specks dropped at every level.
  */
-export function buildAtlasLevels(strips: { a: Uint8Array; b: Uint8Array; d: Uint8Array; half: boolean }[], atlasLevel: number): TreeAssetData['atlas'] {
+export function buildAtlasLevels(strips: { a: Uint8Array; b: Uint8Array; d: Uint8Array; half: boolean; speckCut?: number | null }[],
+  atlasLevel: number): TreeAssetData['atlas'] {
   const w = ATLAS_SIDE_PX;
   const halfSide = w >> 1;
   const count = atlasFrameSizes(0).length - 1;
@@ -116,7 +120,10 @@ export function buildAtlasLevels(strips: { a: Uint8Array; b: Uint8Array; d: Uint
         depth[p] = s.d[((y >> 1) * halfSide + (x >> 1)) * 4];
       }
     }
-    return coverageMipChain({ a, b, extra: [needle, depth], width: w, height: w }, FRAME_PX, count + (s.half ? 1 : 0), [2]);
+    const chain = coverageMipChain({ a, b, extra: [needle, depth], width: w, height: w }, FRAME_PX, count + (s.half ? 1 : 0), [2]);
+    // Only the levels the atlas is stacked from.
+    if (s.speckCut != null) chain.forEach((l, k) => { if (k >= atlasLevel + (s.half ? 1 : 0)) dropSpecks(l, l.width / 8, s.speckCut!); });
+    return chain;
   });
   // Texture level `level` (of the full-size atlas), `texel` bytes a texel, each texel's bytes from a strip's level.
   const stack = (level: number, texel: number, put: (l: CoverageLevel, i: number, out: Uint8Array, o: number) => void): TextureLevel => {
@@ -176,7 +183,7 @@ export async function loadTreeAssetData(req: TreeAssetRequest, fetchBytes: Fetch
     }
   }
   const atlas = await step(req.atlasUrls.map((u) => u.join(' + ')).join(', '),
-    () => buildAtlasLevels(strips.map((s, i) => ({ ...s, half: req.atlasHalf[i] })), req.atlasLevel));
+    () => buildAtlasLevels(strips.map((s, i) => ({ ...s, half: req.atlasHalf[i], speckCut: req.atlasSpeckCut[i] })), req.atlasLevel));
   return { meshes, needleMask, barks, atlas };
 }
 

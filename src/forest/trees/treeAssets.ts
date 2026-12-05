@@ -14,17 +14,24 @@
  *
  * Per instance, every kind takes instanceMatrix (position of the trunk base, yaw, height; girth as x/z scale),
  * instanceColor (the forest's rank, shade, fade offset; created with shade 1) and treeInstance = (atlas strip of the
- * variant, lo, hi): the dither window it draws in (levels.ts treeLevels works the windows out from the tree's size on
- * screen; treeMaterials.ts says how they cross-fade). How a tree moves between the sets:
+ * variant, lo, hi): the dither window it draws in (levels.ts planTreeLevels and treeLevels work the windows out from
+ * the trees' sizes on screen; treeMaterials.ts says how they cross-fade). How a tree moves between the sets:
  * - The far set holds every tree drawn, whatever its size, and casts its shadow. Its window is the far card's share of
  *   the tree's view: empty while the tree is drawn by anything else, and then it draws nothing in the view.
  * - A tree whose levels give the near card, the pruned mesh or the mesh a window is also an instance of that set,
  *   with that window. A tree crossing a boundary is in both sets for the width of the band, each with its share of
  *   [0, 1), so it cross-fades and never pops; outside the bands it is in one set besides the far one.
  * - So Task 6 keeps one far and one near InstancedMesh for all tiles, plus one per mesh variant, and refills them as
- *   trees cross the bands. Their capacities: the far set every tree drawn (treeCap), the others their caps (the plan's
- *   meshTriangles over the variant's triangles, plan.middle.cap; near cards: those above TREE_NEAR_SHARE of the swap
- *   size, a few hundred to a few thousand).
+ *   trees cross the bands. Their capacities: the far set every tree drawn (treeCap), the others their caps (a full
+ *   mesh: the plan's meshTriangles plus plan.middle.cap x 699, over the variant's triangles; plan.middle.cap;
+ *   plan.nearCap).
+ * Binding on Task 6, which sorts the trees into these sets: it takes every tree's windows from levels.ts
+ * planTreeLevels (each frame, or each time it refills, with the trees in view, the last state and middleMinPx =
+ * treeMiddleMinPx of the camera's pitch), and from nowhere else. That is what keeps the caps (the most near cards, pruned meshes and mesh triangles drawn) and gives their
+ * slots to the trees largest on screen first: the pruned meshes to the largest bare trees, so only the smallest go to
+ * their cards early; the near cards to the largest cards. It pools the pruned mesh's triangles with the full meshes'
+ * (the slots no bare tree holds go to the spruces), and holds its boundaries against counts that hover, so no tree
+ * flickers between two sets.
  *
  * Loading: fetching, decoding and building the mip levels run in a Worker (treeWorker.ts); the main thread only wraps
  * the result in three.js objects. The forest must not wait for it: draw the map, and the forest as it is drawn
@@ -36,8 +43,10 @@
  * drawn with textures half sent; prepare() returns true once trees draw.
  *
  * Failure: the promise rejects with a TreeAssetError whose `asset` names the file that failed (a fetch, decode or
- * parse) and `reason` says why. Nothing is half built. The map must still draw: the forest keeps drawing without
- * these trees, so the far forest tint of the terrain stands in for them, and it may log the error; there is no retry.
+ * parse) and `reason` says why. Nothing is half built. Should the programs then fail to compile, prepare() throws a
+ * TreeAssetError whose `asset` is COMPILE_ASSET; dispose() of the assets then. Either way the map must still draw: the
+ * forest keeps drawing without these trees, so the far forest tint of the terrain stands in for them, and it may log
+ * the error; there is no retry.
  *
  * Draw calls: the far set (every variant, every tile: the atlas holds all variants, treeInstance.x picks one), drawn
  * once in the view and once in the shadow map; the near set, in the view (high and medium); one InstancedMesh per mesh
@@ -63,7 +72,7 @@ import {
 import { atlasLayout, halfStrip, meshVariants, type TreePlan } from './textureMemory';
 import {
   createTreeImpostorDepthMaterial, createTreeImpostorMaterial, createTreeMeshMaterial, createTreeUniforms, FRAME_CONTENT,
-  TREE_CARD_SLIDE, type TreeShaderHook, type TreeUniforms,
+  TREE_ALPHA_CUT, TREE_BARE_COVER_GAIN, TREE_CARD_SLIDE, type TreeShaderHook, type TreeUniforms,
 } from './treeMaterials';
 import { TREE_VARIANTS } from './variants';
 
@@ -111,7 +120,8 @@ export interface TreeAssets {
   /**
    * Gets the trees ready to draw, a step a frame: call it once a frame before rendering until it returns true (see
    * the header). `scene` and `camera` are the ones the trees are drawn with (their lights and fog decide the programs).
-   * Every material stays invisible until it returns true.
+   * Every material stays invisible until it returns true. Throws a TreeAssetError (asset COMPILE_ASSET) once the
+   * programs have failed to compile, on every call from then on; the materials then never draw.
    */
   prepare(renderer: WebGLRenderer, scene: Scene, camera: Camera, budgetMs?: number): boolean;
   /** Whether prepare() has finished: the materials draw. */
@@ -134,7 +144,9 @@ export function treeAssetRequest(plan: TreePlan): TreeAssetRequest {
   return {
     meshesUrl: MESHES_URL,
     atlasUrls: plan.impostors.map((v) => ATLAS_URLS[TREE_VARIANTS[v].name]),
-    atlasHalf: plan.impostors.map(halfStrip),
+    atlasHalf: plan.impostors.map((v) => halfStrip(v, plan.atlasLevel)),
+    // The strips read on the plane (the bare tree's): its cards' coverage is raised by TREE_BARE_COVER_GAIN.
+    atlasSpeckCut: plan.impostors.map((v) => (TREE_VARIANTS[v].kind === 'bare' ? TREE_ALPHA_CUT / TREE_BARE_COVER_GAIN : null)),
     atlasLevel: plan.atlasLevel,
     barks: [...new Set(meshVariants(plan).map((v) => TREE_VARIANTS[v].bark))],
   };
@@ -154,6 +166,9 @@ function loadInWorker(req: TreeAssetRequest): Promise<TreeAssetData> {
     worker.postMessage(req);
   });
 }
+
+/** The `asset` of the TreeAssetError prepare() throws when the trees' programs fail to compile. */
+export const COMPILE_ASSET = 'tree shader programs';
 
 /** Main-thread time upload() spends per call, by default. */
 export const UPLOAD_BUDGET_MS = 4;
@@ -310,7 +325,7 @@ export async function loadTreeAssets(plan: TreePlan, opts: TreeAssetOptions = {}
   const atlas = {
     a: atlasA, b: atlasB, c: atlasC,
     spheres: plan.impostors.map((v) => ({ centreY: data.meshes.variants[v].sphereCentreY, radius: data.meshes.variants[v].sphereRadius })),
-    layout: atlasLayout(plan.impostors),
+    layout: atlasLayout(plan.impostors, plan.atlasLevel),
     walk: plan.impostors.map((v) => TREE_VARIANTS[v].kind === 'spruce'),
   };
   const impostor = {
@@ -355,7 +370,8 @@ export async function loadTreeAssets(plan: TreePlan, opts: TreeAssetOptions = {}
   shadowCaster.frustumCulled = false;
   // Far below anything: outside every view and shadow camera, so it is clipped whole.
   shadowCaster.setMatrixAt(0, new Matrix4().makeTranslation(0, -1e6, 0));
-  let stage: 'upload' | 'compile' | 'compiling' | 'shadow' | 'ready' = 'upload';
+  let stage: 'upload' | 'compile' | 'compiling' | 'shadow' | 'ready' | 'failed' = 'upload';
+  let failure: TreeAssetError | null = null;
 
   return {
     plan,
@@ -386,7 +402,11 @@ export async function loadTreeAssets(plan: TreePlan, opts: TreeAssetOptions = {}
           if (impostor.nearMaterial) dummies.add(instanced(impostor.geometry, impostor.nearMaterial, 1, false));
           for (const s of meshes.values()) dummies.add(instanced(s.geometry, s.material, 1, false));
           stage = 'compiling';
-          void renderer.compileAsync(dummies, camera, scene).then(() => { if (stage === 'compiling') stage = 'shadow'; });
+          renderer.compileAsync(dummies, camera, scene).then(() => { if (stage === 'compiling') stage = 'shadow'; }, (e: unknown) => {
+            if (stage !== 'compiling') return;
+            failure = new TreeAssetError(COMPILE_ASSET, e instanceof Error ? e.message : String(e));
+            stage = 'failed';
+          });
           return false;
         }
         case 'compiling':
@@ -400,6 +420,8 @@ export async function loadTreeAssets(plan: TreePlan, opts: TreeAssetOptions = {}
           return true;
         case 'ready':
           return true;
+        case 'failed':
+          throw failure!;
       }
     },
     dispose() {

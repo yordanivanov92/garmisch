@@ -28,6 +28,16 @@ describe('tree texture memory', () => {
     });
   });
 
+  it("keeps the bare tree's frames at FRAME_PX / 2 when the atlas comes from its half-size level: laid out 8 x 8 there", () => {
+    expect(atlasLayout([0, 3], 1)).toEqual({
+      strips: [{ y: 0, height: 1024, cols: 8, rows: 8 }, { y: 1024, height: 1024, cols: 8, rows: 8 }],
+      height: 2048,
+    });
+    // As much as a spruce's strip there; at level 0 its 16 x 4 strip holds frames of the same size.
+    expect(atlasBytes([3], 1)).toBe(atlasBytes([0], 1));
+    expect(atlasLayout([3], 0).strips[0].cols * (FRAME_PX >> 1)).toBe(ATLAS_SIDE_PX);
+  });
+
   it('counts mesh textures with full mip chains: the needle mask and the bark brightness', () => {
     const chain = (n: number) => { let s = 0; for (let k = n; k >= 1; k >>= 1) s += k * k; return s; };
     expect(meshTextureBytes([0])).toBe(chain(512) + chain(256));
@@ -41,7 +51,7 @@ describe('tree texture memory', () => {
       expect(bytes).toBeLessThanOrEqual(TREE_TEXTURE_CAP_BYTES[q]);
     }
     expect([treeTextureBytes(TREE_PLANS.high), treeTextureBytes(TREE_PLANS.medium), treeTextureBytes(TREE_PLANS.low)])
-      .toEqual([28_892_159, 20_163_583, 3_243_007]);
+      .toEqual([28_892_159, 20_163_583, 4_874_239]);
     expect(TREE_TEXTURE_CAP_BYTES).toEqual({ low: 12e6, medium: 24e6, high: 48e6 });
   });
 
@@ -78,7 +88,8 @@ describe('tree texture memory', () => {
       expect(TREE_VARIANTS[p.middle!.variant].middleOf).toBe(p.impostors.find((v) => TREE_VARIANTS[v].kind === 'bare'));
       expect(meshVariants(p)).toEqual([...p.meshes, p.middle!.variant]);
     }
-    expect([TREE_PLANS.high.middle!.cap, TREE_PLANS.medium.middle!.cap, TREE_PLANS.low.middle!.cap]).toEqual([250, 200, 100]);
+    expect([TREE_PLANS.high.middle!.cap, TREE_PLANS.medium.middle!.cap, TREE_PLANS.low.middle!.cap]).toEqual([250, 200, 150]);
     expect([TREE_PLANS.high.nearCards, TREE_PLANS.medium.nearCards, TREE_PLANS.low.nearCards]).toEqual([true, true, false]);
+    expect([TREE_PLANS.high.nearCap, TREE_PLANS.medium.nearCap, TREE_PLANS.low.nearCap]).toEqual([1000, 600, 0]);
   });
 });

@@ -115,7 +115,7 @@ describe('tree mesh data', () => {
 });
 
 describe('tree asset loading', () => {
-  const req: TreeAssetRequest = { meshesUrl: 'meshes.zl', atlasUrls: [['p-a.png', 'p-b.png', 'p-d.png']], atlasHalf: [false], atlasLevel: 0, barks: [] };
+  const req: TreeAssetRequest = { meshesUrl: 'meshes.zl', atlasUrls: [['p-a.png', 'p-b.png', 'p-d.png']], atlasHalf: [false], atlasSpeckCut: [null], atlasLevel: 0, barks: [] };
   const bytes = readFileSync(new URL('../../src/forest/trees/assets/treeMeshes.zl', import.meta.url));
   const fetchOk = async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
   const image = (side: number) => ({ width: side, height: side, data: new Uint8Array(side * side * 4) });

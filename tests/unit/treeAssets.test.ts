@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { PerspectiveCamera, Scene, type InstancedMesh, type Material, type WebGLRenderer } from 'three';
 import { describe, expect, it } from 'vitest';
-import { ATLAS_SIDE_PX, type TreePlan } from '../../src/forest/trees/textureMemory';
-import { loadTreeAssets, type TreeAssets } from '../../src/forest/trees/treeAssets';
+import { ATLAS_SIDE_PX, treeTextureBytes, type TreePlan } from '../../src/forest/trees/textureMemory';
+import { COMPILE_ASSET, loadTreeAssets, TreeAssetError, type TreeAssets } from '../../src/forest/trees/treeAssets';
 
 const bytes = readFileSync(new URL('../../src/forest/trees/assets/treeMeshes.zl', import.meta.url));
 const fetchBytes = async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
@@ -11,12 +11,13 @@ const decodeImage = async (url: string) => {
   return { width: side, height: side, data: new Uint8Array(side * side * 4) };
 };
 // A small plan with every kind of set: one spruce and the bare tree, a spruce mesh, the pruned mesh, near cards.
-const plan: TreePlan = { impostors: [0, 3], atlasLevel: 1, meshes: [0], meshTriangles: 10_000, middle: { variant: 4, cap: 10 }, nearCards: true };
+const plan: TreePlan = { impostors: [0, 3], atlasLevel: 1, meshes: [0], meshTriangles: 10_000, middle: { variant: 4, cap: 10 }, nearCards: true, nearCap: 10 };
 
 /** A renderer that records what the trees ask of it. */
 function mockRenderer() {
   const log = { init: 0, sub: 0, compiled: [] as InstancedMesh[][] };
   let finish: () => void = () => {};
+  let fail: (e: Error) => void = () => {};
   const gl = { TEXTURE_2D: 1, RGBA: 2, RG: 3, RED: 4, UNSIGNED_BYTE: 5, texSubImage2D: () => { log.sub++; } };
   const renderer = {
     initTexture: () => { log.init++; },
@@ -25,10 +26,10 @@ function mockRenderer() {
     properties: { get: () => ({ __webglTexture: {} }) },
     compileAsync: (group: { children: InstancedMesh[] }) => {
       log.compiled.push([...group.children]);
-      return new Promise<void>((resolve) => { finish = resolve; });
+      return new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
     },
   } as unknown as WebGLRenderer;
-  return { renderer, log, finishCompile: () => finish() };
+  return { renderer, log, finishCompile: () => finish(), failCompile: (e: Error) => fail(e) };
 }
 
 const materialsOf = (t: TreeAssets): Material[] =>
@@ -93,9 +94,33 @@ describe('tree assets', () => {
     trees.dispose();
   }, 120_000);
 
+  it('throws a TreeAssetError from prepare() if the programs fail to compile, and never draws', async () => {
+    const trees = await loadTreeAssets(plan, { fetchBytes, decodeImage, worker: false });
+    const { renderer, log, failCompile } = mockRenderer();
+    const scene = new Scene();
+    const camera = new PerspectiveCamera();
+    while (log.compiled.length === 0) trees.prepare(renderer, scene, camera, 1000);
+    expect(trees.prepare(renderer, scene, camera)).toBe(false);
+    failCompile(new Error('link failed'));
+    await new Promise((r) => setTimeout(r, 0));
+    for (let i = 0; i < 2; i++) {
+      let thrown: unknown = null;
+      try { trees.prepare(renderer, scene, camera); } catch (e) { thrown = e; }
+      expect(thrown).toBeInstanceOf(TreeAssetError);
+      expect((thrown as TreeAssetError).asset).toBe(COMPILE_ASSET);
+      expect((thrown as TreeAssetError).reason).toBe('link failed');
+    }
+    expect(trees.ready).toBe(false);
+    for (const m of materialsOf(trees)) expect(m.visible).toBe(false);
+    // The fallback: dispose of the assets (the forest draws on without them).
+    trees.dispose();
+  }, 120_000);
+
   it('casts every tree\'s shadow from the far set only; the near set and the meshes are view only', async () => {
     const trees = await loadTreeAssets(plan, { fetchBytes, decodeImage, worker: false });
     const far = trees.createImpostors(2);
+    // The bare tree's strip at the half-size level keeps its frames of FRAME_PX / 2 (8 x 8, as high as a spruce's).
+    expect(trees.textureBytes).toBe(treeTextureBytes(plan));
     expect(far.castShadow).toBe(true);
     expect(far.customDepthMaterial).toBe(trees.impostor.depthMaterial);
     for (const m of [trees.createNearImpostors(2), trees.createMeshes(0, 2), trees.createMeshes(4, 2)]) {

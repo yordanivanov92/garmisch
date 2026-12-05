@@ -200,3 +200,66 @@ export function boxMipChain(data: Uint8Array, size: number): { data: Uint8Array;
   }
   return out;
 }
+
+/** A piece smaller than this share of its frame's largest is a speck (see dropSpecks). */
+export const SPECK_SHARE = 0.02;
+const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
+
+/**
+ * Drops the specks of a level cut into square frames of framePx, in place: in each frame, the pieces (texels whose
+ * coverage reaches `cut`, joined across their sides: texels that meet only at a corner part when magnified, their
+ * bilinear blend dipping under the cut between them) smaller than SPECK_SHARE of the frame's largest one, and the texels
+ * below `cut` that touch them and no other piece. A twig's tip whose coverage dips under the cut on its way out becomes
+ * such a piece, which a card shows floating off the limb it came from (the bare tree's, magnified).
+ */
+export function dropSpecks(level: CoverageLevel, framePx: number, cut: number): void {
+  const { a, width: w, height: h } = level;
+  const on = (x: number, y: number) => a[(y * w + x) * 4 + 3] >= cut * 255;
+  const label = new Int32Array(framePx * framePx);
+  for (let fy = 0; fy < h; fy += framePx) {
+    for (let fx = 0; fx < w; fx += framePx) {
+      label.fill(-1);
+      const sizes: number[] = [];
+      const stack: number[] = [];
+      for (let p = 0; p < label.length; p++) {
+        if (label[p] >= 0 || !on(fx + (p % framePx), fy + Math.floor(p / framePx))) continue;
+        const id = sizes.length;
+        sizes.push(0);
+        label[p] = id;
+        stack.push(p);
+        while (stack.length) {
+          const q = stack.pop()!;
+          sizes[id]++;
+          const qx = q % framePx;
+          const qy = Math.floor(q / framePx);
+          for (const [dx, dy] of SIDES) {
+            const x = qx + dx;
+            const y = qy + dy;
+            if (x < 0 || y < 0 || x >= framePx || y >= framePx) continue;
+            const r = y * framePx + x;
+            if (label[r] < 0 && on(fx + x, fy + y)) { label[r] = id; stack.push(r); }
+          }
+        }
+      }
+      const largest = Math.max(0, ...sizes);
+      const speck = sizes.map((s) => s < SPECK_SHARE * largest);
+      if (!speck.some(Boolean)) continue;
+      // Each texel's neighbourhood: whether it touches a speck, and whether it touches a piece kept.
+      for (let p = 0; p < label.length; p++) {
+        const px = p % framePx;
+        const py = Math.floor(p / framePx);
+        let nearSpeck = false;
+        let nearKept = false;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const x = px + dx;
+          const y = py + dy;
+          if (x < 0 || y < 0 || x >= framePx || y >= framePx) continue;
+          const l = label[y * framePx + x];
+          if (l >= 0) { if (speck[l]) nearSpeck = true; else nearKept = true; }
+        }
+        const l = label[p];
+        if ((l >= 0 && speck[l]) || (l < 0 && nearSpeck && !nearKept)) a[((fy + py) * w + fx + px) * 4 + 3] = 0;
+      }
+    }
+  }
+}
