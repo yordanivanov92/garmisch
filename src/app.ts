@@ -11,10 +11,13 @@ import { ForestView, treesWithin } from './forest/forestView';
 import { buildDensityMap } from './forest/placement';
 import { halfResolution } from './forest/tiles';
 import { Heightfield } from './geo/heightfield';
+import type { Overlays } from './overlays/hooks';
+import { createOverlays } from './overlays/overlays';
 import { PostPipeline, type PostPath } from './post/pipeline';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
+import { createSnowClient, type SnowClient } from './snow/client';
 import { BASE_DEPTH, TerrainRenderer } from './terrain/terrainRenderer';
 
 export { DataError };
@@ -31,6 +34,8 @@ export interface AppOptions {
   debug?: 'cracks' | null;
   /** For tests: false draws no shadows (default true). */
   shadows?: boolean;
+  /** The snow layer's client; off when not given. */
+  snow?: SnowClient;
 }
 
 /** Share of the triangle budget kept for everything but terrain and trees (sky dome, base block). */
@@ -51,6 +56,10 @@ async function loadCoreData(): Promise<CoreData> {
 
 export class App {
   readonly hf: Heightfield;
+  /** The live-data hooks (weather, busyness, car parks); stored only, nothing is drawn from them yet. */
+  readonly overlays: Overlays;
+  /** The snow worker's frames and status (src/snow/client.ts). */
+  readonly snow: SnowClient;
   readonly scene = new Scene();
   private readonly host: HTMLElement;
   private readonly renderer: WebGLRenderer;
@@ -119,7 +128,11 @@ export class App {
     const hf = new Heightfield(core.meta, core.logic);
     this.host = host;
     this.hf = hf;
+    // Features are not loaded yet: the busyness and car-park layers accept every id until they are.
+    // Creating the layers schedules nothing; once a layer is drawn, its set must call this.invalidate() (none is yet).
+    this.overlays = createOverlays(core.meta);
     this.debug = opts.debug ?? null;
+    this.snow = opts.snow ?? createSnowClient('off', null);
     this.level = opts.quality;
     this.still = opts.still;
     this.time = opts.time;

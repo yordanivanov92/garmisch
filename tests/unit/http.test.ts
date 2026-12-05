@@ -225,6 +225,19 @@ test('bytes come back as Uint8Array from both routes (the native route answers b
   expect(bad).toMatchObject({ kind: 'status', status: 200 });
 });
 
+test('the native route may hand bytes over as bytes (the worker\'s page relay does)', async () => {
+  const bytes = Uint8Array.from({ length: 50 }, (_, i) => i * 3);
+  const h = harness({
+    nativeReply: (url) => ({ status: 200, body: url.includes('buffer') ? bytes.slice().buffer : bytes.slice(), headers: {} }),
+    nativeHosts: 'all',
+  });
+  for (const url of ['https://n.example/view.zip', 'https://n.example/buffer.zip']) {
+    const r = answer(await h.run(h.http.get<Uint8Array>(url, 'bytes')));
+    expect(r.body).toBeInstanceOf(Uint8Array);
+    expect([...r.body]).toEqual([...bytes]);
+  }
+});
+
 test('json and text from both routes; the native side may answer json already parsed', async () => {
   const h = harness({
     reply: () => new Response('{"weather":[1,2]}', { headers: { 'Content-Type': 'application/json' } }),

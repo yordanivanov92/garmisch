@@ -2,6 +2,7 @@
 import type { App } from './app';
 import { flyTo, isMoving } from './camera/flyTo';
 import { clampState, presetState, type CameraState, type PresetName } from './camera/mapCamera';
+import type { Overlays } from './overlays/hooks';
 import type { Quality } from './quality';
 
 export interface TestApi {
@@ -39,6 +40,10 @@ export interface TestApi {
    * between the camera's near and far planes.
    */
   project(x: number, y: number, z: number): { x: number; y: number; visible: boolean; inFront: boolean };
+  /** The app's overlay hooks (weather, busyness, car parks). */
+  readonly overlays: Overlays;
+  /** The snow layer's client. */
+  snow(): App['snow'];
 }
 
 declare global {
@@ -90,5 +95,7 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     },
     heightAt: (x, z) => need().terrainView.heightAt(x, z),
     project: (x, y, z) => need().project(x, y, z),
+    get overlays() { return need().overlays; },
+    snow: () => need().snow,
   };
 }

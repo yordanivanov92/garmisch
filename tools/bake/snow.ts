@@ -37,9 +37,9 @@ import { FRAME_MAX, decodeValue, encodeFrame, type SnowFrame } from '../../src/s
 import { SNOW_CELL, buildSnowGrid, packSnowGrid, pisteShares, unpackSnowGrid, type SnowGrid } from '../../src/snow/grid';
 import { STATIONS, dailyUrl, parseDailyZip, parsePoiCsv, poiUrl, type Reading } from '../../src/snow/observations';
 import { SUMMIT, VALLEY, seasonStart } from '../../src/snow/params';
-import { fetchWindow } from '../../src/snow/rows';
+import { fetchWindow, firstForecastOf, forecastStart } from '../../src/snow/rows';
 import { brightSkyUrl, buildForcing, trimRows, type BrightSkyRow } from '../../src/snow/weather';
-import { forecastStart, getBytes, getJson } from '../snow/fetch';
+import { getBytes, getJson } from '../snow/fetch';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const DEFAULT_MAP_DIR = resolve(ROOT, 'public/data');
@@ -308,17 +308,8 @@ export async function readSources(dir: string): Promise<Sources> {
   return { builtAt: Date.parse(manifest.frozenAt), rows, readings, provisional };
 }
 
-/**
- * The first forecast hour to build the forcing with (buildForcing's firstForecastAt): the earlier of the two stations';
- * the hour after the last row when neither has forecast rows.
- */
-export function firstForecastOf(rows: StartRows): number {
-  const firsts = [rows.valley.firstForecastAt, rows.summit.firstForecastAt].filter((t): t is number => t !== null);
-  if (firsts.length > 0) return Math.min(...firsts);
-  let last = -Infinity;
-  for (const r of [...rows.valley.rows, ...rows.summit.rows]) last = Math.max(last, floorHour(Date.parse(r.timestamp)));
-  return last + HOUR;
-}
+/** The rule for the forcing's first forecast hour lives with the app's rows (src/snow/rows.ts). */
+export { firstForecastOf };
 
 // ---------------------------------------------------------------------------------------------- the bake
 

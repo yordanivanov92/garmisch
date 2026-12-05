@@ -274,11 +274,33 @@ function encodePart(magic: string, fingerprint: string, head: object, f: Frozen)
 }
 
 /**
- * A part's JSON header and its float data (a view where aligned), after checking magic, format, length, CRC-32 and
- * fingerprint, and that the data holds exactly `floats` values. Throws DataError naming `what`.
+ * The readings a current part holds, the pending ones among them, whatever grid it was saved for: what a state saved
+ * for another grid can still give the engine of a new one. Only the part's header is read (magic, format, length,
+ * CRC-32 and the JSON header); readings of stations not in STATIONS are left out. Throws DataError when it cannot be
+ * read.
  */
-function readPart(bytes: Uint8Array | undefined, magic: string, fingerprint: string, floats: number, what: string):
-  { head: Record<string, unknown>; data: Float32Array; crc: number } {
+export function readingsOf(current: Uint8Array): Reading[] {
+  const fail = (why: string): never => { throw new DataError(`saved snow state, readings: ${why}`); };
+  const { head } = readHead(current, MAGIC_CURRENT, null, 'readings');
+  if (!Array.isArray(head.readings) || !Array.isArray(head.pending)) fail('readings are not lists');
+  const out: Reading[] = [];
+  for (const item of [...(head.readings as unknown[]), ...(head.pending as unknown[])]) {
+    const [station, at, depthCm] = (Array.isArray(item) ? item : []) as unknown[];
+    if (typeof station !== 'string' || !isFiniteNumber(at) || !isFiniteNumber(depthCm) || depthCm < 0) fail(`reading ${JSON.stringify(item)}`);
+    const s = station as string;
+    if (Object.hasOwn(STATIONS, s)) out.push({ station: s, elev: STATIONS[s].elev, at: at as number, depthCm: depthCm as number });
+  }
+  return out;
+}
+
+const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/**
+ * A part's JSON header and where its data starts, after checking magic, format, length, CRC-32 and (unless null) the
+ * fingerprint. Throws DataError naming `what`.
+ */
+function readHead(bytes: Uint8Array | undefined, magic: string, fingerprint: string | null, what: string):
+  { head: Record<string, unknown>; b: Uint8Array; dataAt: number; crc: number } {
   const fail = (why: string): never => { throw new DataError(`saved snow state, ${what}: ${why}`); };
   if (!(bytes instanceof Uint8Array) || bytes.length < PART_HEAD) fail(`${bytes?.length ?? 0} bytes, shorter than its header`);
   const b = bytes as Uint8Array;
@@ -292,11 +314,10 @@ function readPart(bytes: Uint8Array | undefined, magic: string, fingerprint: str
   if (crc32(b.subarray(16)) !== crc) fail('checksum does not match');
   let fp = '';
   for (let k = 0; k < 8; k++) fp += b[16 + k].toString(16).padStart(2, '0');
-  if (fp !== fingerprint) fail(`for another grid (fingerprint ${fp})`);
+  if (fingerprint !== null && fp !== fingerprint) fail(`for another grid (fingerprint ${fp})`);
   const jsonLength = dv.getUint32(24, true);
   if (PART_HEAD + jsonLength > b.length) fail(`header of ${jsonLength} bytes runs past the end`);
   const dataAt = align4(PART_HEAD + jsonLength);
-  if (b.length - dataAt !== 4 * floats) fail(`${b.length - dataAt} bytes of data, expected ${4 * floats}`);
   let head: Record<string, unknown> = {};
   try {
     head = JSON.parse(new TextDecoder().decode(b.subarray(PART_HEAD, PART_HEAD + jsonLength)));
@@ -304,6 +325,19 @@ function readPart(bytes: Uint8Array | undefined, magic: string, fingerprint: str
     fail(`header cannot be read (${(e as Error).message})`);
   }
   if (head === null || typeof head !== 'object') fail('header is not an object');
+  return { head, b, dataAt, crc };
+}
+
+/**
+ * A part's JSON header and its float data (a view where aligned), after checking magic, format, length, CRC-32 and
+ * fingerprint, and that the data holds exactly `floats` values. Throws DataError naming `what`.
+ */
+function readPart(bytes: Uint8Array | undefined, magic: string, fingerprint: string, floats: number, what: string):
+  { head: Record<string, unknown>; data: Float32Array; crc: number } {
+  const { head, b, dataAt, crc } = readHead(bytes, magic, fingerprint, what);
+  if (b.length - dataAt !== 4 * floats) {
+    throw new DataError(`saved snow state, ${what}: ${b.length - dataAt} bytes of data, expected ${4 * floats}`);
+  }
   const data = (b.byteOffset + dataAt) % 4 === 0
     ? new Float32Array(b.buffer, b.byteOffset + dataAt, floats)
     : new Float32Array(b.slice(dataAt).buffer);
