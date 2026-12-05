@@ -27,19 +27,22 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { deflateSync, gzipSync } from 'node:zlib';
 import { PNG } from 'pngjs';
-import type { MapFeatures, MapMeta } from '../../src/data/formats';
+import {
+  MASK_SAMPLES, SDF_ZERO, TILE_CELLS, levelSpacing, maskSnowId, tileSize, type MapFeatures, type MapMeta,
+} from '../../src/data/formats';
 import {
   DataError, fetchMaskTile, loadCore, loadFeatures, loadLandcover, type Fetcher, type SnowStartMeta, type StartRows,
 } from '../../src/data/load';
 import { coverShare } from '../../src/snow/cover';
 import { SnowEngine, type SnowFields, type SnowStatus } from '../../src/snow/engine';
 import { FRAME_MAX, decodeValue, encodeFrame, type SnowFrame } from '../../src/snow/frames';
-import { SNOW_CELL, buildSnowGrid, packSnowGrid, pisteShares, unpackSnowGrid, type SnowGrid } from '../../src/snow/grid';
+import { SNOW_CELL, buildSnowGrid, packSnowGrid, unpackSnowGrid, type SnowGrid } from '../../src/snow/grid';
 import { STATIONS, dailyUrl, parseDailyZip, parsePoiCsv, poiUrl, type Reading } from '../../src/snow/observations';
 import { SUMMIT, VALLEY, seasonStart } from '../../src/snow/params';
 import { fetchWindow, firstForecastOf, forecastStart } from '../../src/snow/rows';
 import { brightSkyUrl, buildForcing, trimRows, type BrightSkyRow } from '../../src/snow/weather';
 import { getBytes, getJson } from '../snow/fetch';
+import { isGroomed } from './features/pistes';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const DEFAULT_MAP_DIR = resolve(ROOT, 'public/data');
@@ -73,18 +76,104 @@ export interface MapInputs {
   meta: MapMeta; logic: Uint16Array;
   /** W·H·2 bytes [forest, builtUp] on the logic grid; all 0 where the map has no land cover. */
   landcover: Uint8Array;
-  /** On the snow grid (pisteShares); all 0 where the map has no features or no paint masks. */
+  /** On the snow grid (groomedShares); all 0 where the map has no features or no paint masks. */
   pisteShare: Float32Array; snowmakingShare: Float32Array;
+  /** Level-2 mask pixels counted (5 m squares): groomed piste, of it with snowmaking, cross-country track, ungroomed piste. */
+  pixels: PaintPixels;
   /** What the map lacks, in plain words (goes into start.json's `provisional`). */
   provisional: string[];
+}
+
+/** Level-2 mask pixels whose centre lies inside snow paint, by what the paint is. */
+export interface PaintPixels { piste: number; snowmaking: number; nordic: number; ungroomed: number }
+
+/**
+ * The groomed share and the snowmaking share of every snow cell, counted over the level-2 mask's core pixels (5 m
+ * squares). A pixel counts where its snow code (maskSnowId) names a paint entry and its centre lies on or inside the
+ * true edge of the snow paint (sdfSnow ≥ SDF_ZERO, d ≥ 0), not the drawn edge (paintThresholdM, which reaches up to
+ * half a metre beyond a 5 m line at level 2 so thin lines do not break up): the model wants the ground that is
+ * groomed. Groomed is
+ * - a piste entry whose segment is groomed (tools/bake/features/pistes.ts isGroomed: not freeride, not
+ *   piste:grooming=backcountry or no) or has snowmaking; its snowmaking share where the segment itself is tagged so
+ *   (snowmaking per OSM way, not the piste's majority flag);
+ * - a cross-country track (kind nordic): track-set, so groomed, and never with snowmaking.
+ * Other paint kinds under a snow code (only in maps of the older one-code layout, such as the test fixture's) count
+ * as nothing. `level2Mask` gives a level-2 mask tile, or null where none exists. Throws DataError for a snow code past
+ * the paint entries, or a piste entry whose reference is not a segment.
+ */
+export function groomedShares(meta: MapMeta, features: MapFeatures, level2Mask: (tx: number, tz: number) => Uint8Array | null):
+  { pisteShare: Float32Array; snowmakingShare: Float32Array; pixels: PaintPixels } {
+  if (meta.W % SNOW_CELL !== 0 || meta.H % SNOW_CELL !== 0) {
+    throw new DataError(`map.json: logic grid ${meta.W} × ${meta.H} is not a multiple of the ${SNOW_CELL}-cell snow grid`);
+  }
+  const w = meta.W / SNOW_CELL;
+  const h = meta.H / SNOW_CELL;
+  const per = (SNOW_CELL * meta.mPerPx) / levelSpacing(2);
+  if (!Number.isInteger(per)) throw new DataError(`map.json: a ${SNOW_CELL * meta.mPerPx} m snow cell is not a whole number of 5 m mask pixels`);
+  // Per paint id: 0 nothing, 1 groomed piste, 2 groomed piste with snowmaking, 3 cross-country track, 4 ungroomed piste.
+  const flag = new Uint8Array(features.paint.length);
+  features.paint.forEach((entry, id) => {
+    if (entry.kind === 'nordic') flag[id] = 3;
+    if (entry.kind !== 'piste') return;
+    const m = entry.ref === null ? null : /^seg:(\d+)$/.exec(entry.ref);
+    const seg = m ? features.segments[Number(m[1])] : undefined;
+    if (!seg) throw new DataError(`features.json: piste paint entry ${id} refers to ${JSON.stringify(entry.ref)}, not a segment`);
+    flag[id] = seg.snowmaking ? 2 : isGroomed(seg.difficulty, seg.grooming) ? 1 : 4;
+  });
+  const cols = Math.ceil((meta.W * meta.mPerPx) / tileSize(2));
+  const rows = Math.ceil((meta.H * meta.mPerPx) / tileSize(2));
+  const pxW = w * per;
+  const pxH = h * per;
+  const groomed = new Uint16Array(w * h);
+  const guns = new Uint16Array(w * h);
+  const pixels: PaintPixels = { piste: 0, snowmaking: 0, nordic: 0, ungroomed: 0 };
+  for (let tz = 0; tz < rows; tz++) {
+    for (let tx = 0; tx < cols; tx++) {
+      const mask = level2Mask(tx, tz);
+      if (mask === null) continue;
+      if (mask.length !== MASK_SAMPLES * MASK_SAMPLES * 4) {
+        throw new DataError(`terrain/2/${tx}_${tz}.mask.zl: ${mask.length} bytes, expected ${MASK_SAMPLES * MASK_SAMPLES * 4}`);
+      }
+      for (let r = 0; r < TILE_CELLS; r++) {
+        const gr = tz * TILE_CELLS + r;
+        if (gr >= pxH) break;
+        const rowBase = Math.floor(gr / per) * w;
+        for (let c = 0; c < TILE_CELLS; c++) {
+          const gc = tx * TILE_CELLS + c;
+          if (gc >= pxW) break;
+          const k = ((r + 1) * MASK_SAMPLES + c + 1) * 4;
+          const id = maskSnowId(mask[k], mask[k + 1]);
+          if (id === 0) continue;
+          if (id >= flag.length) {
+            throw new DataError(`terrain/2/${tx}_${tz}.mask.zl: pixel (${c}, ${r}) has snow id ${id}, past ${flag.length} paint entries`);
+          }
+          const f = flag[id];
+          if (f === 0 || mask[k + 2] < SDF_ZERO) continue;
+          if (f === 4) { pixels.ungroomed++; continue; }
+          const i = rowBase + Math.floor(gc / per);
+          groomed[i]++;
+          if (f === 3) pixels.nordic++;
+          else pixels.piste++;
+          if (f === 2) { guns[i]++; pixels.snowmaking++; }
+        }
+      }
+    }
+  }
+  const pisteShare = new Float32Array(w * h);
+  const snowmakingShare = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    pisteShare[i] = groomed[i] / (per * per);
+    snowmakingShare[i] = guns[i] / (per * per);
+  }
+  return { pisteShare, snowmakingShare, pixels };
 }
 
 /**
  * Every map input of the snow bake, read from a baked map directory in the formats of src/data/formats.ts through the
  * app's own loaders: map.json, terrain/logic.bin and terrain/index.json (required: DataError without them),
- * landcover.zl (forest), features.json (pistes and their snowmaking flag) and the level-2 paint masks
- * (terrain/2/{tx}_{tz}.mask.zl, piste paint). The one place that knows the map's files: what it cannot find, it
- * does without and lists in `provisional`.
+ * landcover.zl (forest), features.json (pistes, their segments' grooming and snowmaking, cross-country tracks) and the
+ * level-2 paint masks (terrain/2/{tx}_{tz}.mask.zl, read as groomedShares says). The one place that knows the map's
+ * files: what it cannot find, it does without and lists in `provisional`.
  */
 export async function readMapInputs(dir: string): Promise<MapInputs> {
   const base = dir.endsWith('/') ? dir : `${dir}/`;
@@ -112,12 +201,13 @@ export async function readMapInputs(dir: string): Promise<MapInputs> {
     if (level === 2 && hasMask) masks.set(`${tx}_${tz}`, await fetchMaskTile(2, tx, tz, base, fileFetcher));
   }
   const n = Math.floor(meta.W / SNOW_CELL) * Math.floor(meta.H / SNOW_CELL);
-  let shares: { pisteShare: Float32Array; snowmakingShare: Float32Array } = { pisteShare: new Float32Array(n), snowmakingShare: new Float32Array(n) };
+  let shares = { pisteShare: new Float32Array(n) as Float32Array, snowmakingShare: new Float32Array(n) as Float32Array,
+    pixels: { piste: 0, snowmaking: 0, nordic: 0, ungroomed: 0 } as PaintPixels };
   if (features) {
     if (features.pistes.length === 0) provisional.push('features.json holds no pistes: the snow grid has no pistes');
     else if (masks.size === 0) provisional.push('the map has no level-2 paint masks: the snow grid has no pistes');
-    else if (!features.pistes.some((p) => p.snowmaking)) provisional.push('no piste in features.json has snowmaking: no snow guns anywhere');
-    shares = pisteShares(meta, features, (tx, tz) => masks.get(`${tx}_${tz}`) ?? null);
+    else if (!features.segments.some((s) => s.snowmaking)) provisional.push('no piste segment in features.json has snowmaking: no snow guns anywhere');
+    shares = groomedShares(meta, features, (tx, tz) => masks.get(`${tx}_${tz}`) ?? null);
   }
   return { meta, logic, landcover, ...shares, provisional };
 }
@@ -158,8 +248,19 @@ async function stationReadings(id: string, bytes: Uint8Array): Promise<Reading[]
   return STATIONS[id].kind === 'daily' ? parseDailyZip(bytes, id) : parsePoiCsv(new TextDecoder('latin1').decode(bytes), id);
 }
 
+/**
+ * Throws unless the tool may clear `dir`: it does not exist, is empty, is named `snow`, or holds `ownFile`, the file
+ * the tool itself writes there. So `--out public/data` or `--sources src` refuses instead of wiping what is there.
+ */
+export function checkClearable(dir: string, ownFile: string): void {
+  if (!existsSync(dir) || basename(dir) === 'snow' || existsSync(join(dir, ownFile))) return;
+  if (readdirSync(dir).length === 0) return;
+  throw new Error(`snow bake: refusing to clear ${dir}: it is not empty, not named "snow" and holds no ${ownFile}`);
+}
+
 /** Writes `files` into `dir` (each through a .part file and a rename), removes other frozen files, then the manifest. */
 function writeSources(dir: string, files: Map<string, Uint8Array | string>, manifest: SourceManifest): void {
+  checkClearable(dir, MANIFEST);
   mkdirSync(dir, { recursive: true });
   for (const [name, content] of files) {
     writeFileSync(join(dir, `${name}.part`), content);
@@ -324,7 +425,9 @@ export interface SnowReport {
   builtAt: string; computedUntil: string; seasonStart: string;
   runSeconds: number;
   grid: { w: number; h: number; cell: number; minElevM: number; maxElevM: number; forestShare: number; pisteCells: number;
-    snowmakingCells: number };
+    snowmakingCells: number;
+    /** Level-2 mask pixels (5 m) inside snow paint, by what it is (MapInputs.pixels). */
+    paintPixels: PaintPixels };
   files: Record<string, number>; totalBytes: number;
   status: Omit<SnowStatus, 'stations' | 'computedUntil' | 'observedUntil' | 'lastReadingAt' | 'correctedAt'> &
     { observedUntil: string; lastReadingAt: string | null; correctedAt: string | null };
@@ -428,7 +531,8 @@ export async function bakeSnow(mapDir: string, sourcesDir: string): Promise<Snow
     builtAt: iso(src.builtAt), computedUntil: iso(status.computedUntil), seasonStart: iso(start),
     runSeconds: Math.round((performance.now() - t0) / 100) / 10,
     grid: { w: grid.w, h: grid.h, cell: grid.cell, minElevM: Math.round(minElev), maxElevM: Math.round(maxElev),
-      forestShare: Math.round((100 * forest) / (grid.w * grid.h)) / 100, pisteCells, snowmakingCells },
+      forestShare: Math.round((100 * forest) / (grid.w * grid.h)) / 100, pisteCells, snowmakingCells,
+      paintPixels: map.pixels },
     files: sizes, totalBytes: Object.values(sizes).reduce((a, b) => a + b, 0),
     status: { observedUntil: iso(status.observedUntil), lastReadingAt: at(status.lastReadingAt), correctedAt: at(status.correctedAt),
       filledHours: status.filledHours, skippedReadings: status.skippedReadings, quietReadings: status.quietReadings,
@@ -441,8 +545,9 @@ export async function bakeSnow(mapDir: string, sourcesDir: string): Promise<Snow
   return { files, meta, grid, frame, report };
 }
 
-/** Replaces `outDir` with the bake's files (written beside it first, then swapped in). */
+/** Replaces `outDir` with the bake's files (written beside it first, then swapped in); see checkClearable. */
 export function writeSnowDir(outDir: string, files: Record<string, Uint8Array>): void {
+  checkClearable(outDir, 'start.json');
   const tmp = `${outDir}.tmp-${process.pid}`;
   rmSync(tmp, { recursive: true, force: true });
   for (const [rel, bytes] of Object.entries(files)) {

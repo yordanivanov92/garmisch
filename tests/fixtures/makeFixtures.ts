@@ -817,7 +817,10 @@ function sourceHash(): string {
   const hash = createHash('sha256');
   const snow = readdirSync(resolve(ROOT, 'src/snow')).filter((f) => f.endsWith('.ts')).sort().map((f) => `src/snow/${f}`);
   const frozen = readdirSync(resolve(ROOT, FIXTURE_SNOW_SOURCES)).sort().map((f) => `${FIXTURE_SNOW_SOURCES}/${f}`);
-  for (const f of ['tests/fixtures/makeFixtures.ts', 'src/data/formats.ts', 'src/data/load.ts', 'tools/bake/snow.ts', ...snow, ...frozen]) {
+  // src/sky/sun.ts: solar.ts takes the sun's position from it. tools/bake/features/pistes.ts: the snow bake's isGroomed.
+  const code = ['tests/fixtures/makeFixtures.ts', 'src/data/formats.ts', 'src/data/load.ts', 'src/sky/sun.ts', 'tools/bake/snow.ts',
+    'tools/bake/features/pistes.ts'];
+  for (const f of [...code, ...snow, ...frozen]) {
     hash.update(f).update(readFileSync(resolve(ROOT, f)));
   }
   return hash.digest('hex');

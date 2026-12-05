@@ -1,0 +1,115 @@
+/**
+ * The snow bake's own rules (tools/bake/snow.ts): which painted pixels make a cell's groomed (piste) share and its
+ * snowmaking share, read from a mask in the two-code layout of src/data/formats.ts; and which directories the tool may
+ * clear.
+ */
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { afterAll, expect, test } from 'vitest';
+import {
+  MASK_SAMPLES, SDF_UNIT, SDF_ZERO, type MapFeatures, type MapMeta, type PaintEntry, type PisteSegment,
+} from '../../src/data/formats';
+import { DataError } from '../../src/data/load';
+import { cutSources, groomedShares, writeSnowDir } from '../../tools/bake/snow';
+import { FIXTURE_SNOW_SOURCES, ROOT } from '../fixtures/makeFixtures';
+
+// ---------------------------------------------------------------------------------------------- groomed shares
+
+/** A 1280 m square map: one level-2 mask tile, a 32 × 32 snow grid, 8 × 8 mask pixels per snow cell. */
+const META: MapMeta = { format: 'garmisch-map-2', W: 128, H: 128, mPerPx: 10, originE: 650000, originN: 5250000, utmZone: 32,
+  minElev: 700, maxElev: 800, source: 'test' };
+
+const segment = (pisteId: string, over: Partial<PisteSegment>): PisteSegment => ({ pisteId, osmId: 'w1', difficulty: 'easy', area: false,
+  widthM: 30, line: [], outline: null, paintId: 0, grooming: null, snowmaking: false, ...over });
+
+/**
+ * Paint ids: 1 a groomed piste segment with snowmaking, 2 a groomed one without, 3 a freeride route (not groomed),
+ * 4 a cross-country track; then cross-country tracks up to id 299, so ids above 255 use b1's low nibble.
+ */
+function features(): MapFeatures {
+  const paint: PaintEntry[] = [{ kind: 'none', ref: null }, { kind: 'piste', ref: 'seg:0' }, { kind: 'piste', ref: 'seg:1' },
+    { kind: 'piste', ref: 'seg:2' }];
+  while (paint.length < 300) paint.push({ kind: 'nordic', ref: `nordic:w${paint.length}` });
+  const pistes = ['a', 'b', 'c'].map((id) => ({ id, name: id, ref: null, difficulty: 'easy' as const, segments: [], lengthM: 0, dropM: 0,
+    topY: 0, bottomY: 0, label: [0, 0, 0] as [number, number, number], groomed: true, snowmaking: false }));
+  return { format: 'garmisch-features-1', osmTimestamp: '', pistes, nordic: [], lifts: [], stations: [], pois: [], peaks: [],
+    places: [], carParks: [], waters: [], paint,
+    segments: [segment('a', { snowmaking: true }), segment('b', {}), segment('c', { difficulty: 'freeride' })] };
+}
+
+/** A mask tile whose core pixel (c, r) holds snow id `id`, infrastructure kind `infra` and signed distance `d` (m) to the snow edge. */
+function mask(set: (c: number, r: number) => { id: number; infra: number; d: number } | null): Uint8Array {
+  const m = new Uint8Array(MASK_SAMPLES * MASK_SAMPLES * 4);
+  for (let r = 0; r < 256; r++) {
+    for (let c = 0; c < 256; c++) {
+      const p = set(c, r);
+      if (!p) continue;
+      const k = ((r + 1) * MASK_SAMPLES + c + 1) * 4;
+      m[k] = p.id & 0xff;
+      m[k + 1] = (p.id >> 8) | (p.infra << 4);
+      m[k + 2] = Math.max(0, Math.min(255, Math.round(p.d / SDF_UNIT) + SDF_ZERO));
+    }
+  }
+  return m;
+}
+
+test('groomed and snowmaking shares come from the snow code, the true edge and the paint kind', () => {
+  // Snow cell (cx, 0) holds mask pixels 8cx … 8cx + 7 of rows 0 … 7.
+  const tile = mask((c, r) => {
+    if (r >= 8) return null;
+    const cx = Math.floor(c / 8);
+    const half = r < 4;                                       // the top half of the cell's pixels
+    switch (cx) {
+      case 0: return { id: 1, infra: 2, d: 3 };              // piste with guns, a road code beside it
+      case 1: return { id: 4, infra: 0, d: half ? 1 : -1 };  // half of the cell inside a cross-country track
+      case 2: return { id: 3, infra: 0, d: 5 };              // freeride: not groomed
+      case 3: return { id: 2, infra: 6, d: 0 };              // groomed piste, its centre on the edge
+      case 4: return { id: 257, infra: 5, d: 2 };            // cross-country track, id above 255
+      case 5: return { id: 1, infra: 0, d: half ? 0.5 : -0.4 }; // guns, but the lower half lies outside the true edge
+      default: return null;
+    }
+  });
+  const { pisteShare, snowmakingShare } = groomedShares(META, features(), (tx, tz) => (tx === 0 && tz === 0 ? tile : null));
+  expect([...pisteShare.subarray(0, 7)]).toEqual([1, 0.5, 0, 1, 1, 0.5, 0]);
+  expect([...snowmakingShare.subarray(0, 7)]).toEqual([1, 0, 0, 0, 0, 0.5, 0]);
+  expect(pisteShare[32]).toBe(0);
+});
+
+test('a snow code that is not a paint entry, or a piste entry without its segment, is a DataError', () => {
+  const tooFar = mask((c, r) => (c === 0 && r === 0 ? { id: 300, infra: 0, d: 1 } : null));
+  expect(() => groomedShares(META, features(), () => tooFar)).toThrow(DataError);
+  const f = features();
+  f.paint[2] = { kind: 'piste', ref: 'seg:9' };
+  expect(() => groomedShares(META, f, () => null)).toThrow(/seg:9/);
+});
+
+// ---------------------------------------------------------------------------------------------- clearing directories
+
+const SCRATCH = resolve(ROOT, `.cache/test-snowbake-${process.pid}`);
+afterAll(() => rmSync(SCRATCH, { recursive: true, force: true }));
+
+test('the tool clears only its own directories', () => {
+  const files = { 'start.json': new TextEncoder().encode('{}\n') };
+  // A map directory: never cleared.
+  const map = join(SCRATCH, 'map');
+  mkdirSync(map, { recursive: true });
+  writeFileSync(join(map, 'map.json'), '{}');
+  expect(() => writeSnowDir(map, files)).toThrow(/refus/);
+  expect(() => cutSources(resolve(ROOT, FIXTURE_SNOW_SOURCES), map, '2026-12-04T00:00:00Z', 1)).toThrow(/refus/);
+  expect(readFileSync(join(map, 'map.json'), 'utf8')).toBe('{}');
+  // Missing, empty, named snow, or holding the tool's own file: cleared and written.
+  for (const dir of [join(SCRATCH, 'new'), join(SCRATCH, 'empty'), join(SCRATCH, 'x', 'snow'), join(SCRATCH, 'own')]) {
+    if (!dir.endsWith('new')) mkdirSync(dir, { recursive: true });
+    if (dir.endsWith('snow')) writeFileSync(join(dir, 'old.bin'), 'old');
+    if (dir.endsWith('own')) writeFileSync(join(dir, 'start.json'), 'old');
+    writeSnowDir(dir, files);
+    expect(readFileSync(join(dir, 'start.json'), 'utf8')).toBe('{}\n');
+    expect(existsSync(join(dir, 'old.bin'))).toBe(false);
+  }
+  // Sources: a directory holding a sources manifest may be replaced.
+  const cut = join(SCRATCH, 'cut');
+  cutSources(resolve(ROOT, FIXTURE_SNOW_SOURCES), cut, '2026-12-04T00:00:00Z', 1);
+  writeFileSync(join(cut, 'stale.csv'), 'x');
+  cutSources(resolve(ROOT, FIXTURE_SNOW_SOURCES), cut, '2026-12-04T00:00:00Z', 1);
+  expect(existsSync(join(cut, 'stale.csv'))).toBe(false);
+});
