@@ -1,0 +1,92 @@
+{
+  "format": "garmisch-snow-sources-1",
+  "frozenAt": "2026-12-05T06:13:27.175Z",
+  "files": [
+    {
+      "name": "weather-01550.json",
+      "url": "https://api.brightsky.dev/weather?dwd_station_id=01550&date=2026-10-01T00:00:00Z&last_date=2026-12-12T06:13:17Z",
+      "fetchedAt": "2026-12-05T06:13:18.536Z",
+      "bytes": 58138,
+      "sha256": "d421905b6d6089cce4456648815cd01026d83de77c606cf3f7fafef2c5442ca0",
+      "trimmed": true
+    },
+    {
+      "name": "weather-05792.json",
+      "url": "https://api.brightsky.dev/weather?dwd_station_id=05792&date=2026-10-01T00:00:00Z&last_date=2026-12-12T06:13:17Z",
+      "fetchedAt": "2026-12-05T06:13:19.626Z",
+      "bytes": 58199,
+      "sha256": "6d8275ed8d514fe585c7c0e48d0b44e0509874f77366a407e502671bf387a5ce",
+      "trimmed": true
+    },
+    {
+      "name": "10963-BEOB.csv",
+      "url": "https://opendata.dwd.de/weather/weather_reports/poi/10963-BEOB.csv",
+      "fetchedAt": "2026-12-05T06:13:20.160Z",
+      "bytes": 7157,
+      "sha256": "b7b44e38bbde3252a28b2504f1b118bb52da96a855ea4f2f5c52d8fd2b4e6233",
+      "trimmed": false
+    },
+    {
+      "name": "tageswerte_RR_01550_akt.zip",
+      "url": "https://opendata.dwd.de/climate_environment/CDC/observations_germany/climate/daily/more_precip/recent/tageswerte_RR_01550_akt.zip",
+      "fetchedAt": "2026-12-05T06:13:21.243Z",
+      "bytes": 14883,
+      "sha256": "e27e00f58a819f14c421cbc808d70dded68070d5224d18d7a931223918dbbc2d",
+      "trimmed": false
+    },
+    {
+      "name": "tageswerte_RR_01734_akt.zip",
+      "url": "https://opendata.dwd.de/climate_environment/CDC/observations_germany/climate/daily/more_precip/recent/tageswerte_RR_01734_akt.zip",
+      "fetchedAt": "2026-12-05T06:13:22.175Z",
+      "bytes": 10515,
+      "sha256": "312c163bc2b2930e66b0b6fa57cdd0fff65a42946688484fbb182c6133c57ac9",
+      "trimmed": false
+    },
+    {
+      "name": "tageswerte_RR_02759_akt.zip",
+      "url": "https://opendata.dwd.de/climate_environment/CDC/observations_germany/climate/daily/more_precip/recent/tageswerte_RR_02759_akt.zip",
+      "fetchedAt": "2026-12-05T06:13:23.194Z",
+      "bytes": 8527,
+      "sha256": "1357d7add7656a85375b7e6691896ab3325eb6c59c1aa9619c29c86a319e6f07",
+      "trimmed": false
+    },
+    {
+      "name": "tageswerte_RR_03307_akt.zip",
+      "url": "https://opendata.dwd.de/climate_environment/CDC/observations_germany/climate/daily/more_precip/recent/tageswerte_RR_03307_akt.zip",
+      "fetchedAt": "2026-12-05T06:13:24.166Z",
+      "bytes": 12742,
+      "sha256": "fbb5172a0ec6daf2398324d21e86614e03bc269069aef549a48e321af1005048",
+      "trimmed": false
+    },
+    {
+      "name": "tageswerte_RR_03677_akt.zip",
+      "url": "https://opendata.dwd.de/climate_environment/CDC/observations_germany/climate/daily/more_precip/recent/tageswerte_RR_03677_akt.zip",
+      "fetchedAt": "2026-12-05T06:13:25.181Z",
+      "bytes": 12669,
+      "sha256": "e87c89f24eb83fdb5e292806a3415074e3d1430fad770ba2d1ad3f98d2697775",
+      "trimmed": false
+    },
+    {
+      "name": "Z917_-BEOB.csv",
+      "url": "https://opendata.dwd.de/weather/weather_reports/poi/Z917_-BEOB.csv",
+      "fetchedAt": "2026-12-05T06:13:26.169Z",
+      "bytes": 7380,
+      "sha256": "889f46c99709555e613d12b4fd78b3b7e514365bba340ae158d031bd9dbba043",
+      "trimmed": false
+    },
+    {
+      "name": "Z914_-BEOB.csv",
+      "url": "https://opendata.dwd.de/weather/weather_reports/poi/Z914_-BEOB.csv",
+      "fetchedAt": "2026-12-05T06:13:27.175Z",
+      "bytes": 7273,
+      "sha256": "6186f95df516297a97df3918478965f24f866e1aa0386af4b7a6f368314e00ee",
+      "trimmed": false
+    }
+  ],
+  "missing": [],
+  "cut": {
+    "from": "2026-11-24T00:00:00.000Z",
+    "forecastHours": 48,
+    "manifestSha256": "642ab0f34ad72bbf247a3a888bb97abd4ff72b8aff9348505fc24e249bbb15ab"
+  }
+}

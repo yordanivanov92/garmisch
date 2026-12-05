@@ -1,11 +1,16 @@
 import { readFile } from 'node:fs/promises';
-import { deflateSync } from 'node:zlib';
+import { deflateSync, gunzipSync, gzipSync, inflateSync } from 'node:zlib';
 import { expect, test } from 'vitest';
 import { CHUNK_SIZE, MASK_SAMPLES, TILE_SAMPLES } from '../../src/data/formats';
 import {
   DataError, fetchBuildingChunk, fetchMaskTile, fetchTerrainTile, fetchTreeChunk, loadAttribution, loadBuildingIndex,
-  loadCore, loadFeatures, loadLandcover, loadTreeIndex, parseBuildingChunk, parseTreeChunk, type Fetcher,
+  loadCore, loadFeatures, loadLandcover, loadSnowStart, loadSnowStartState, loadTreeIndex, parseBuildingChunk, parseTreeChunk,
+  type Fetcher, type SnowStartMeta,
 } from '../../src/data/load';
+import { SnowEngine } from '../../src/snow/engine';
+import { unpackSnowGrid } from '../../src/snow/grid';
+import { gridFingerprint } from '../../src/snow/persist';
+import { memoryStore } from '../../src/snow/store';
 import { FIXTURE } from '../fixtures/makeFixtures';
 import { FIXTURE_BASE, readFileFetcher } from '../fixtures/serve';
 
@@ -165,3 +170,80 @@ test('building and tree chunks parse', async () => {
   expect(treeTotal).toBe(trees.total);
   expect(trees.total).toBeGreaterThan(1000);
 });
+
+// ---------------------------------------------------------------------------------------------- the baked snow start
+
+test('the fixture snow start loads', async () => {
+  const start = await loadSnowStart(FIXTURE_BASE, readFileFetcher);
+  const { meta, frame } = start;
+  expect(meta.version).toBe(1);
+  expect([meta.w, meta.h]).toEqual([FIXTURE.W / 4, FIXTURE.H / 4]);
+  expect(meta.computedUntil % 3_600_000).toBe(0);
+  expect(meta.computedUntil).toBeLessThanOrEqual(meta.builtAt);
+  expect(meta.keep.length).toBeGreaterThan(0);
+  expect(meta.rows.valley).toBeGreaterThan(0);
+  expect(meta.rows.summit).toBeGreaterThan(0);
+  expect([frame.at, frame.w, frame.h, frame.rgba.length]).toEqual([meta.computedUntil, meta.w, meta.h, meta.w * meta.h * 4]);
+  const grid = unpackSnowGrid(start.grid);
+  expect([grid.w, grid.h]).toEqual([meta.w, meta.h]);
+  expect(gridFingerprint(grid)).toBe(meta.fingerprint);
+
+  const { parts, rows } = await loadSnowStartState(FIXTURE_BASE, meta, readFileFetcher);
+  expect(rows.valley.rows.length).toBe(meta.rows.valley);
+  expect(rows.summit.rows.length).toBe(meta.rows.summit);
+  for (const s of [rows.valley, rows.summit]) {
+    expect(s.firstForecastAt).not.toBeNull();
+    expect(s.rows.some((r) => Date.parse(r.timestamp) >= s.firstForecastAt!)).toBe(true);
+  }
+  expect(parts.grid).toEqual({ w: meta.w, h: meta.h, fingerprint: meta.fingerprint });
+  expect(parts.snapshots.map(({ at, id }) => ({ at, id }))).toEqual(meta.keep);
+
+  // As restore() takes it, and as the store takes it, without conversion.
+  const engine = SnowEngine.restore(grid, parts);
+  expect(engine.fieldsNow().at).toBe(meta.computedUntil);
+  const store = memoryStore();
+  await store.writeState(parts);
+  const back = await store.readState();
+  expect(back).not.toBeNull();
+  expect(SnowEngine.restore(grid, back!.parts).save().current).toEqual(engine.save().current);
+});
+
+test('broken snow start files are DataErrors', async () => {
+  const meta = JSON.parse(await fixtureFile('snow/start.json').then(String)) as SnowStartMeta;
+  const gridBytes = inflateSync(await fixtureFile('snow/grid.zl'));
+  const frame = await fixtureFile('snow/start/frame.bin');
+  const json = (m: object) => JSON.stringify(m);
+
+  await rejectsWithDataError(loadSnowStart(FIXTURE_BASE, patched({ 'snow/start.json': null })), 'snow/start.json', /404/);
+  await rejectsWithDataError(loadSnowStart(FIXTURE_BASE, patched({ 'snow/start.json': json({ ...meta, version: 2 }) })),
+    'snow/start.json', /version/);
+  await rejectsWithDataError(loadSnowStart(FIXTURE_BASE, patched({ 'snow/start.json': json({ ...meta, keep: [] }) })),
+    'snow/start.json', /keep/);
+  await rejectsWithDataError(loadSnowStart(FIXTURE_BASE, patched({ 'snow/start.json': json({ ...meta, computedUntil: 'soon' }) })),
+    'snow/start.json', /computedUntil/);
+  await rejectsWithDataError(loadSnowStart(FIXTURE_BASE, patched({ 'snow/start/frame.bin': frame.subarray(4) })),
+    'snow/start/frame.bin', new RegExp(`${meta.w * meta.h * 4} bytes`));
+  const wrongMagic = gridBytes.slice();
+  wrongMagic[0] = 'X'.charCodeAt(0);
+  await rejectsWithDataError(loadSnowStart(FIXTURE_BASE, patched({ 'snow/grid.zl': deflateSync(wrongMagic) })), 'snow/grid.zl', /GSNW/);
+  await rejectsWithDataError(loadSnowStart(FIXTURE_BASE, patched({ 'snow/start.json': json({ ...meta, w: meta.w + 1 }) })),
+    'snow/grid.zl', /start\.json says/);
+
+  const snap = `snow/start/snap-${meta.keep[0].id}.zl`;
+  await rejectsWithDataError(loadSnowStartState(FIXTURE_BASE, meta, patched({ [snap]: null })), snap, /404/);
+  await rejectsWithDataError(loadSnowStartState(FIXTURE_BASE, meta, patched({ 'snow/start/current.zl': deflateSync(new Uint8Array(40)) })),
+    'snow/start/current.zl', /GSNC/);
+  await rejectsWithDataError(loadSnowStartState(FIXTURE_BASE, meta, patched({ 'snow/start/rows.json.gz': new Uint8Array([1, 2, 3]) })),
+    'snow/start/rows.json.gz', /gzip/);
+  const rows = JSON.parse(inflateGzip(await fixtureFile('snow/start/rows.json.gz')));
+  await rejectsWithDataError(loadSnowStartState(FIXTURE_BASE, meta,
+    patched({ 'snow/start/rows.json.gz': gzipSync(json({ ...rows, valley: { ...rows.valley, rows: rows.valley.rows.slice(1) } })) })),
+  'snow/start/rows.json.gz', /valley has \d+ rows/);
+  await rejectsWithDataError(loadSnowStartState(FIXTURE_BASE, meta,
+    patched({ 'snow/start/rows.json.gz': gzipSync(json({ ...rows, summit: { ...rows.summit, firstForecastAt: 'now' } })) })),
+  'snow/start/rows.json.gz', /summit firstForecastAt/);
+});
+
+function inflateGzip(bytes: Uint8Array): string {
+  return new TextDecoder().decode(gunzipSync(bytes));
+}

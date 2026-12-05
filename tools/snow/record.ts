@@ -8,18 +8,15 @@
  * fixtures as they were. To record another source, add one named function to SOURCES that returns the files it wants
  * written.
  */
-import { execFile } from 'node:child_process';
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STATIONS, dailyUrl, parseDailyRows, parsePoiCsv, poiUrl, type DailyRow, type Reading } from '../../src/snow/observations';
 import { SUMMIT, VALLEY, seasonStart } from '../../src/snow/params';
 import { brightSkyUrl, trimRows, type BrightSkyRow } from '../../src/snow/weather';
+import { forecastStart, getBytes, getJson } from './fetch';
 
 const OUT_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/snow');
-const USER_AGENT = 'garmisch-map-bake/1.0';
-const MIN_GAP_MS = 1000;                       // at most one request a second per host
-const BACKOFF_MS = [2000, 4000, 8000, 16000];  // waits before the retries
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const FORECAST_DAYS = 10;
@@ -27,76 +24,12 @@ const FORECAST_DAYS = 10;
 interface OutFile { name: string; content: string | Uint8Array }
 type Source = (now: Date) => Promise<OutFile[]>;
 
-const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 const isoZ = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
-const lastRequest = new Map<string, number>();
-
-/** One GET through curl (which uses the environment's proxy): the HTTP status and the body's bytes. */
-function curlGet(url: string): Promise<{ status: number; body: Buffer }> {
-  const args = ['--silent', '--show-error', '--location', '--compressed', '--max-time', '120',
-    '--user-agent', USER_AGENT, '--write-out', '\n%{http_code}', url];
-  return new Promise((resolve, reject) => {
-    execFile('curl', args, { maxBuffer: 256 << 20, encoding: 'buffer' }, (err, stdout, stderr) => {
-      if (err) return reject(new Error(`curl: ${stderr.toString().trim() || err.message}`));
-      const cut = stdout.lastIndexOf(0x0a);
-      resolve({ status: Number(stdout.subarray(cut + 1).toString()), body: stdout.subarray(0, cut) });
-    });
-  });
-}
-
-/** GETs a file politely (rate limit per host, retries with back-off on network errors, 429 and 5xx): its bytes. */
-async function getBytes(url: string): Promise<Uint8Array> {
-  const host = new URL(url).host;
-  let lastError = '';
-  for (let attempt = 0; attempt <= BACKOFF_MS.length; attempt++) {
-    if (attempt > 0) await sleep(BACKOFF_MS[attempt - 1]);
-    const wait = (lastRequest.get(host) ?? -Infinity) + MIN_GAP_MS - Date.now();
-    if (wait > 0) await sleep(wait);
-    lastRequest.set(host, Date.now());
-    let res: { status: number; body: Buffer };
-    try {
-      res = await curlGet(url);
-    } catch (e) {
-      lastError = (e as Error).message;
-      continue;
-    }
-    if (res.status === 200) return new Uint8Array(res.body);
-    lastError = `HTTP ${res.status}`;
-    if (res.status !== 429 && res.status < 500) break;
-  }
-  throw new Error(`${url}: ${lastError}`);
-}
-
-/** GETs a JSON document politely (as getBytes). */
-async function getJson(url: string): Promise<unknown> {
-  const body = new TextDecoder().decode(await getBytes(url));
-  try {
-    return JSON.parse(body);
-  } catch {
-    throw new Error(`${url}: answer is not valid JSON`);
-  }
-}
-
-/**
- * Start of the first hour of a station whose row comes from a forecast source (MOSMIX); the hour after the last row
- * when there is none. Throws when the response's `sources` do not describe its rows.
- */
+/** Start of the first hour of a station whose row comes from a forecast source; the hour after the last row when there is none. */
 function firstForecastHour(json: unknown, url: string): number {
-  const { weather, sources } = json as { weather: { timestamp: string; source_id?: unknown }[]; sources?: unknown };
-  if (!Array.isArray(sources)) throw new Error(`${url}: "sources" is not an array`);
-  const types = new Map<unknown, unknown>(sources.map((s: { id?: unknown; observation_type?: unknown }) => [s?.id, s?.observation_type]));
-  let first = Infinity;
-  let last = -Infinity;
-  for (const row of weather) {
-    const type = types.get(row.source_id);
-    if (typeof type !== 'string') throw new Error(`${url}: row ${row.timestamp} has unknown source ${JSON.stringify(row.source_id)}`);
-    const hour = Math.floor(Date.parse(row.timestamp) / HOUR) * HOUR;
-    if (type === 'forecast') first = Math.min(first, hour);
-    last = Math.max(last, hour);
-  }
-  if (last === -Infinity) throw new Error(`${url}: no rows`);
-  return first === Infinity ? last + HOUR : first;
+  const { first, last } = forecastStart(json, url);
+  return first ?? last + HOUR;
 }
 
 /** A fixture file: the header fields first, then one row per line (compact, and readable in a diff). */
