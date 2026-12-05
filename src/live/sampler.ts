@@ -5,7 +5,7 @@
  */
 import { SUMMIT, VALLEY } from '../snow/params';
 import type { LiveSnapshot, XZ } from './engine';
-import { RADAR_BOX, frameAt, isForecast, rateAt, worldToCell, type RadarSeries } from './radar';
+import { RADAR_BOX, cellCol, cellRow, frameAt, inBox, inSpan, isForecast, rateInto, type RadarSeries, type RateQuery } from './radar';
 import { SKY, driftAt, skyAt, type CloudLayer, type SkyInputs, type SkyState } from './sky';
 
 const HOUR = 3_600_000;
@@ -131,6 +131,7 @@ const emptyClouds = (): CloudsNow => ({
 /** A sampler for the per-frame questions. Keep one per renderer; its answers are reused objects. */
 export function createSampler(): LiveSampler {
   const sample: PrecipSample = { available: false, rateMmH: 0, forecast: false };
+  const query: RateQuery = { col: 0, row: 0, tMs: 0, rateMmH: 0 };
   let scratch = new Float32Array(RADAR_BOX.rows * RADAR_BOX.cols);
   const clouds = emptyClouds();
   const plan: Plan = {
@@ -143,38 +144,32 @@ export function createSampler(): LiveSampler {
   const vals = { base: new Float64Array(MAX_SLOTS), top: new Float64Array(MAX_SLOTS), cov: new Float64Array(MAX_SLOTS) };
   const taken = new Uint8Array(MAX_SLOTS);
 
-  /** Whether series s has data at (col, row, tMs): inside the box and within its frames. */
-  const covers = (s: RadarSeries, x: number, z: number, tMs: number): boolean => {
-    if (!(tMs >= s.timesMs[0] && tMs <= s.timesMs[s.timesMs.length - 1])) return false;
-    const c = worldToCell(x, z);
-    return c.col >= -0.5 && c.col <= RADAR_BOX.cols - 0.5 && c.row >= -0.5 && c.row <= RADAR_BOX.rows - 0.5;
-  };
-
   return {
     precipAt(snap, x, z, tMs) {
       const s = snap.radar, p = snap.radarPrevious;
-      const hasNew = s !== null && covers(s, x, z, tMs);
-      const hasOld = p !== null && covers(p, x, z, tMs);
+      query.col = cellCol(x, z); query.row = cellRow(x, z); query.tMs = tMs;
+      const onBox = inBox(query.col, query.row);
+      const hasNew = onBox && s !== null && inSpan(s, tMs);
+      const hasOld = onBox && p !== null && inSpan(p, tMs);
       sample.available = hasNew || hasOld;
       if (!sample.available) { sample.rateMmH = 0; sample.forecast = false; return sample; }
       const w = hasNew && hasOld ? snap.radarWeight : hasNew ? 1 : 0;
-      const a = hasNew ? rateAt(s as RadarSeries, x, z, tMs) : 0;
-      const b = hasOld ? rateAt(p as RadarSeries, x, z, tMs) : 0;
-      sample.rateMmH = w * a + (1 - w) * b;
+      let rate = 0;
+      if (hasNew) { rateInto(s as RadarSeries, query); rate += w * query.rateMmH; }
+      if (hasOld) { rateInto(p as RadarSeries, query); rate += (1 - w) * query.rateMmH; }
+      sample.rateMmH = rate;
       sample.forecast = isForecast((hasNew ? s : p) as RadarSeries, tMs);
       return sample;
     },
     precipFrame(snap, tMs, out) {
       const s = snap.radar, p = snap.radarPrevious;
-      const inSpan = (q: RadarSeries | null): q is RadarSeries =>
-        q !== null && tMs >= q.timesMs[0] && tMs <= q.timesMs[q.timesMs.length - 1];
-      const hasNew = inSpan(s), hasOld = inSpan(p);
+      const hasNew = s !== null && inSpan(s, tMs), hasOld = p !== null && inSpan(p, tMs);
       if (!hasNew && !hasOld) { out.fill(0); return false; }
-      if (hasNew) frameAt(s, tMs, out);
+      if (hasNew) frameAt(s as RadarSeries, tMs, out);
       if (!hasOld) return true;
-      if (!hasNew) { frameAt(p, tMs, out); return true; }
+      if (!hasNew) { frameAt(p as RadarSeries, tMs, out); return true; }
       if (scratch.length !== out.length) scratch = new Float32Array(out.length);
-      frameAt(p, tMs, scratch);
+      frameAt(p as RadarSeries, tMs, scratch);
       const w = snap.radarWeight;
       for (let k = 0; k < out.length; k++) out[k] = w * out[k] + (1 - w) * scratch[k];
       return true;

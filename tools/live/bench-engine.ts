@@ -1,12 +1,16 @@
 /**
  * Cost of the live engine's per-frame calls (LiveSampler), on recorded weather and a synthetic wet radar series:
- * time per call over 10 000 calls, and heap growth per call over a long run (steady state, after warm-up).
+ * time per call over 10 000 calls, and allocation over 300 000 calls (steady state, after warm-up), seen as the number
+ * of young-generation collections (scavenges) V8 reports to a PerformanceObserver. A difference of heapUsed cannot
+ * see allocation: short-lived garbage is collected between the two readings. A control that allocates 2 small
+ * objects a call shows what the count looks like when something does allocate.
  *
- *     node --expose-gc --import tsx tools/live/bench-engine.ts
+ *     npx tsx tools/live/bench-engine.ts
  */
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PerformanceObserver, constants } from 'node:perf_hooks';
 import { deflateSync } from 'node:zlib';
 import { accept, emptyLive, snapshot } from '../../src/live/engine';
 import { createSampler } from '../../src/live/sampler';
@@ -41,29 +45,42 @@ async function main(): Promise<void> {
   const sampler = createSampler();
   const out = new Float32Array(N);
   const sink = new Float64Array(1);
+  const keep: unknown[] = [null];
+  // As a renderer calls them: one time per frame (here every 1000 calls), places on a grid. A caller passing a new
+  // fractional number to a call V8 does not inline boxes it itself (16 bytes); that is the caller's allocation, not the
+  // sampler's, and a time held for the frame is boxed once.
+  let frameT = now;
+  const tick = (i: number): void => { if (i % 1000 === 0) frameT = now + ((i / 1000) % 600) * 1000; };
   const calls: [string, (i: number) => void][] = [
-    ['nothing (baseline)', (i) => { sink[0] += i; }],
-    ['precipAt', (i) => { sink[0] += sampler.precipAt(snap, (i % 97) * 150 - 7000, (i % 89) * 150 - 6000, now + (i % 600) * 1000).rateMmH; }],
-    ['cloudsAt', (i) => { sink[0] += sampler.cloudsAt(snap, now + (i % 600) * 1000).driftSummit.x; }],
-    ['precipFrame', (i) => { sampler.precipFrame(snap, now + (i % 600) * 1000, out); sink[0] += out[i % N]; }],
+    ['nothing (baseline)', (i) => { tick(i); sink[0] += i; }],
+    ['control: 2 objects a call', (i) => { tick(i); keep[0] = { a: i, b: { c: i } }; }],
+    ['precipAt', (i) => { tick(i); sink[0] += sampler.precipAt(snap, (i % 97) * 150 - 7000, (i % 89) * 150 - 6000, frameT).rateMmH; }],
+    ['cloudsAt', (i) => { tick(i); sink[0] += sampler.cloudsAt(snap, frameT).driftSummit.x; }],
+    ['precipFrame', (i) => { tick(i); sampler.precipFrame(snap, frameT, out); sink[0] += out[i % N]; }],
   ];
-  const gc = (globalThis as { gc?: () => void }).gc;
+  let scavenges = 0;
+  const obs = new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) {
+      if ((e as { detail?: { kind?: number } }).detail?.kind === constants.NODE_PERFORMANCE_GC_MINOR) scavenges++;
+    }
+  });
+  obs.observe({ entryTypes: ['gc'] });
+  const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 50));
   for (const [name, call] of calls) {
     for (let i = 0; i < 50_000; i++) call(i);                    // warm-up
     const a = performance.now();
     for (let i = 0; i < 10_000; i++) call(i);
     const ms = performance.now() - a;
-    let perCall = NaN;
-    if (gc) {
-      const n = name === 'precipFrame' ? 200_000 : 2_000_000;
-      gc();
-      const h0 = process.memoryUsage().heapUsed;
-      for (let i = 0; i < n; i++) call(i);
-      perCall = (process.memoryUsage().heapUsed - h0) / n;
-    }
-    console.log(`${name}: 10 000 calls in ${ms.toFixed(2)} ms (${((ms * 1000) / 10_000).toFixed(2)} µs a call), heap growth ${perCall.toFixed(3)} bytes a call`);
+    const n = 300_000;
+    await settle();
+    scavenges = 0;
+    for (let i = 0; i < n; i++) call(i);
+    await settle();
+    const seen = scavenges;
+    console.log(`${name}: 10 000 calls in ${ms.toFixed(2)} ms (${((ms * 1000) / 10_000).toFixed(2)} µs a call); ${n} calls, ${seen} scavenges`);
   }
-  if (!gc) console.log('(run with node --expose-gc for the heap figures)');
+  obs.disconnect();
+  if (sink[0] === 0.5) console.log(keep);
 }
 
 void main();

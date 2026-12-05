@@ -88,8 +88,22 @@ export const WORLD_TO_CELL_MAX_ERROR_M = AFFINE.maxErr;
 
 /** World metres to box-local fractional cell coordinates (integers are cell centres; row 0 is the north row). */
 export function worldToCell(x: number, z: number): { col: number; row: number } {
-  const dx = x - AFFINE.mx, dz = z - AFFINE.mz;
-  return { col: AFFINE.mc + AFFINE.cx * dx + AFFINE.cz * dz, row: AFFINE.mr + AFFINE.rx * dx + AFFINE.rz * dz };
+  return { col: cellCol(x, z), row: cellRow(x, z) };
+}
+
+/** worldToCell's column alone, without allocating (per-frame use). */
+export function cellCol(x: number, z: number): number {
+  return AFFINE.mc + AFFINE.cx * (x - AFFINE.mx) + AFFINE.cz * (z - AFFINE.mz);
+}
+
+/** worldToCell's row alone, without allocating (per-frame use). */
+export function cellRow(x: number, z: number): number {
+  return AFFINE.mr + AFFINE.rx * (x - AFFINE.mx) + AFFINE.rz * (z - AFFINE.mz);
+}
+
+/** Whether box-local (col, row) lies on the box: within half a cell of a cell centre. */
+export function inBox(col: number, row: number): boolean {
+  return col >= -0.5 && col <= COLS - 0.5 && row >= -0.5 && row <= ROWS - 0.5;
 }
 
 // ---------------------------------------------------------------- decoding
@@ -213,13 +227,22 @@ const MIN_COMPARED = 0.75;
 const MIN_MATCH = 0.4;
 /**
  * Least gain of the best shift's score over the zero shift's. Widespread rain overlaps itself well even unmoved, so its
- * true shift gains little (raw best/zero 1.05–1.28 for 1.5–5 cells per 5 min in tests; the brief's ratio rule of
- * 1.3 × zero left it cross-fading). Stationary rain with independent noise per frame has its best at zero shift away
- * from the box's edges; a noisy shower cut by a corner of the box gains up to 0.028 at a false shift of one cell
- * (32 cases in tests), so the bar is 0.04, still well below the 0.09–0.1 that widespread rain moving 1–1.5 cells gains. Specks
- * are already stopped by MIN_MATCH.
+ * true shift gains little: 0.02–0.04 for smooth rain of modest contrast moving 1.5–3 cells per 5 min (tests), far less
+ * than the brief's ratio rule of 1.3 × zero. Noise alone gains less than this away from the box's edges; a noisy shower
+ * cut by a corner of the box gains up to about 0.03 at a false shift of one cell, which CONFIRM_CELLS rejects instead
+ * (scoring the zero shift over the same compared cells as the candidate does not remove that gain: 0.028–0.037 for
+ * the variants tried, against 0.029 without). Specks are already stopped by MIN_MATCH.
  */
-const MIN_GAIN = 0.04;
+const MIN_GAIN = 0.015;
+/**
+ * A pair's motion counts only when the pair before or after it moves the same way, to within this many cells per
+ * 5 minutes. Noise makes a false shift in one pair; the next pair shares a frame with it, and that frame's noise then
+ * favours the opposite shift, so false shifts are not repeated, while real motion is. With MIN_GAIN alone a noisy
+ * corner shower moved in 25 of 240 series; with this rule in none, and smooth widespread rain is still found moving
+ * in 163 of 216 series (168 without the rule, 83 with the earlier bar of 0.04). A series of one pair has nothing to
+ * confirm against and is taken as measured.
+ */
+const CONFIRM_CELLS = 1;
 
 /** Σ min(F₀(p), F₁(p + d)) over the cells where both exist. */
 function overlap(f0: Uint16Array, f1: Uint16Array, dc: number, dr: number): number {
@@ -306,16 +329,29 @@ function pairShift(f0: Uint16Array, f1: Uint16Array): [number, number] | null {
 
 const median3 = (a: number, b: number, c: number): number => Math.max(Math.min(a, b), Math.min(Math.max(a, b), c));
 
-/** Motion per frame pair in cells per 5 minutes: overlap search, carried over unreliable pairs, 3-pair median. */
+/**
+ * Motion per frame pair in cells per 5 minutes: overlap search, confirmed by a neighbouring pair (CONFIRM_CELLS),
+ * carried over unreliable and unconfirmed pairs, 3-pair median.
+ */
 function estimateMotion(frames: Uint16Array[], timesMs: Float64Array): Float32Array {
   const pairs = frames.length - 1;
+  const shift = new Float64Array(2 * pairs);
+  const found = new Uint8Array(pairs);
+  for (let i = 0; i < pairs; i++) {
+    const s = pairShift(frames[i], frames[i + 1]);
+    if (!s) continue;
+    const per5 = STEP_MS / (timesMs[i + 1] - timesMs[i]);
+    shift[2 * i] = s[0] * per5; shift[2 * i + 1] = s[1] * per5;
+    found[i] = 1;
+  }
+  const moving = (i: number): boolean => found[i] === 1 && (shift[2 * i] !== 0 || shift[2 * i + 1] !== 0);
+  const agrees = (i: number, j: number): boolean =>
+    j >= 0 && j < pairs && moving(j) && Math.hypot(shift[2 * i] - shift[2 * j], shift[2 * i + 1] - shift[2 * j + 1]) < CONFIRM_CELLS;
   const raw = new Float64Array(2 * pairs);
   let pc = 0, pr = 0;
   for (let i = 0; i < pairs; i++) {
-    const shift = pairShift(frames[i], frames[i + 1]);
-    if (shift) {
-      const per5 = STEP_MS / (timesMs[i + 1] - timesMs[i]);
-      pc = shift[0] * per5; pr = shift[1] * per5;
+    if (found[i] && (!moving(i) || pairs === 1 || agrees(i, i - 1) || agrees(i, i + 1))) {
+      pc = shift[2 * i]; pr = shift[2 * i + 1];
     }
     raw[2 * i] = pc; raw[2 * i + 1] = pr;
   }
@@ -329,22 +365,9 @@ function estimateMotion(frames: Uint16Array[], timesMs: Float64Array): Float32Ar
 
 // ---------------------------------------------------------------- sampling
 
-/** Bilinear value of a frame at box-local (col, row); cells beyond the box count as dry. */
-function sample(f: Uint16Array, col: number, row: number): number {
-  const c0 = Math.floor(col), r0 = Math.floor(row);
-  const fc = col - c0, fr = row - r0;
-  let v = 0;
-  for (let j = 0; j < 2; j++) {
-    const r = r0 + j;
-    if (r < 0 || r >= ROWS) continue;
-    const wr = j ? fr : 1 - fr;
-    for (let i = 0; i < 2; i++) {
-      const c = c0 + i;
-      if (c < 0 || c >= COLS) continue;
-      v += wr * (i ? fc : 1 - fc) * f[r * COLS + c];
-    }
-  }
-  return v;
+/** Value of cell (c, r) of a frame; cells beyond the box count as dry. */
+function cellValue(f: Uint16Array, c: number, r: number): number {
+  return c >= 0 && c < COLS && r >= 0 && r < ROWS ? f[r * COLS + c] : 0;
 }
 
 /** Index of the frame pair whose span holds tMs (the last pair at the last frame time), or −1 outside the series. */
@@ -360,29 +383,58 @@ function pairAt(s: RadarSeries, tMs: number): number {
   return lo;
 }
 
-function fraction(s: RadarSeries, i: number, tMs: number): number {
-  return (tMs - s.timesMs[i]) / (s.timesMs[i + 1] - s.timesMs[i]);
+/** Whether tMs lies within the series' frames (first to last frame time). */
+export function inSpan(s: RadarSeries, tMs: number): boolean {
+  return tMs >= s.timesMs[0] && tMs <= s.timesMs[s.timesMs.length - 1];
 }
 
-/**
- * Raw value (0.01 mm per 5 min) at box-local (col, row) in pair i at fraction a:
- * (1 − a)·F₀(p − a·d) + a·F₁(p + (1 − a)·d), d the pair's motion over its own duration.
+/*
+ * Between frames i and i + 1, at fraction a of the pair, the raw value at box-local p is
+ * (1 − a)·F₀(p − a·d) + a·F₁(p + (1 − a)·d), d the pair's motion over its own duration, each frame read bilinearly
+ * with cells beyond the box counting as dry. These run every frame, and V8 boxes (allocates) a fractional number
+ * passed to or returned from a call it does not inline: the per-frame forms take their numbers in a reused object
+ * (rateInto) or write into an array (frameAt), and call no helper with a fractional argument
+ * (tools/live/bench-engine.ts counts the collections).
  */
-function valueBetween(s: RadarSeries, i: number, a: number, col: number, row: number): number {
-  const span = (s.timesMs[i + 1] - s.timesMs[i]) / STEP_MS;
+
+/** A query for rateInto: the box-local place and time in, the rate (mm/h) out. Reuse one; never allocate per call. */
+export interface RateQuery { col: number; row: number; tMs: number; rateMmH: number }
+
+/** rateAt for q's box-local (col, row) at q.tMs into q.rateMmH: 0 off the box and outside the series' time span. */
+export function rateInto(s: RadarSeries, q: RateQuery): void {
+  q.rateMmH = 0;
+  const col = q.col, row = q.row, tMs = q.tMs;
+  if (!inBox(col, row)) return;
+  const i = pairAt(s, tMs);
+  if (i < 0) return;
+  const t = s.timesMs;
+  const a = (tMs - t[i]) / (t[i + 1] - t[i]);
+  const span = (t[i + 1] - t[i]) / STEP_MS;
   const dc = s.motion[2 * i] * span, dr = s.motion[2 * i + 1] * span;
-  const v0 = a < 1 ? sample(s.frames[i], col - a * dc, row - a * dr) : 0;
-  const v1 = a > 0 ? sample(s.frames[i + 1], col + (1 - a) * dc, row + (1 - a) * dr) : 0;
-  return (1 - a) * v0 + a * v1;
+  // The two bilinear reads are written out: a helper taking fractional arguments is not always inlined.
+  let v = 0;
+  if (a < 1) {
+    const f = s.frames[i], x = col - a * dc, y = row - a * dr;
+    const c0 = Math.floor(x), r0 = Math.floor(y), fc = x - c0, fr = y - r0;
+    v += (1 - a) * ((1 - fr) * ((1 - fc) * cellValue(f, c0, r0) + fc * cellValue(f, c0 + 1, r0))
+      + fr * ((1 - fc) * cellValue(f, c0, r0 + 1) + fc * cellValue(f, c0 + 1, r0 + 1)));
+  }
+  if (a > 0) {
+    const f = s.frames[i + 1], x = col + (1 - a) * dc, y = row + (1 - a) * dr;
+    const c0 = Math.floor(x), r0 = Math.floor(y), fc = x - c0, fr = y - r0;
+    v += a * ((1 - fr) * ((1 - fc) * cellValue(f, c0, r0) + fc * cellValue(f, c0 + 1, r0))
+      + fr * ((1 - fc) * cellValue(f, c0, r0 + 1) + fc * cellValue(f, c0 + 1, r0 + 1)));
+  }
+  q.rateMmH = v * MM_PER_H;
 }
+
+const QUERY: RateQuery = { col: 0, row: 0, tMs: 0, rateMmH: 0 };
 
 /** Precipitation rate (mm/h) at world (x, z) at tMs; 0 outside the radar box and outside the series' time span. */
 export function rateAt(s: RadarSeries, x: number, z: number, tMs: number): number {
-  const { col, row } = worldToCell(x, z);
-  if (!(col >= -0.5 && col <= COLS - 0.5 && row >= -0.5 && row <= ROWS - 0.5)) return 0;
-  const i = pairAt(s, tMs);
-  if (i < 0) return 0;
-  return valueBetween(s, i, fraction(s, i, tMs), col, row) * MM_PER_H;
+  QUERY.col = cellCol(x, z); QUERY.row = cellRow(x, z); QUERY.tMs = tMs;
+  rateInto(s, QUERY);
+  return QUERY.rateMmH;
 }
 
 /** Rates (mm/h) at every box cell centre at tMs into `out` (rows*cols, north row first); zeros outside the span. */
@@ -392,9 +444,34 @@ export function frameAt(s: RadarSeries, tMs: number, out: Float32Array): void {
     out.fill(0);
     return;
   }
-  const a = fraction(s, i, tMs);
+  const t = s.timesMs;
+  const a = (tMs - t[i]) / (t[i + 1] - t[i]);
+  const span = (t[i + 1] - t[i]) / STEP_MS;
+  const dc = s.motion[2 * i] * span, dr = s.motion[2 * i + 1] * span;
+  // Every cell is displaced by the same amount, so the cell offsets and bilinear weights are the same for all cells.
+  const f0 = s.frames[i], f1 = s.frames[i + 1];
+  const use0 = a < 1, use1 = a > 0;
+  const x0 = -a * dc, y0 = -a * dr, x1 = (1 - a) * dc, y1 = (1 - a) * dr;
+  const oc0 = Math.floor(x0), or0 = Math.floor(y0), oc1 = Math.floor(x1), or1 = Math.floor(y1);
+  const fc0 = x0 - oc0, fr0 = y0 - or0, fc1 = x1 - oc1, fr1 = y1 - or1;
+  const k0 = (1 - a) * MM_PER_H, k1 = a * MM_PER_H;
+  const w00 = k0 * (1 - fr0) * (1 - fc0), w01 = k0 * (1 - fr0) * fc0, w10 = k0 * fr0 * (1 - fc0), w11 = k0 * fr0 * fc0;
+  const u00 = k1 * (1 - fr1) * (1 - fc1), u01 = k1 * (1 - fr1) * fc1, u10 = k1 * fr1 * (1 - fc1), u11 = k1 * fr1 * fc1;
   for (let r = 0; r < ROWS; r++) {
-    for (let c = 0; c < COLS; c++) out[r * COLS + c] = valueBetween(s, i, a, c, r) * MM_PER_H;
+    for (let c = 0; c < COLS; c++) {
+      let v = 0;
+      if (use0) {
+        const cc = c + oc0, rr = r + or0;
+        v += w00 * cellValue(f0, cc, rr) + w01 * cellValue(f0, cc + 1, rr)
+          + w10 * cellValue(f0, cc, rr + 1) + w11 * cellValue(f0, cc + 1, rr + 1);
+      }
+      if (use1) {
+        const cc = c + oc1, rr = r + or1;
+        v += u00 * cellValue(f1, cc, rr) + u01 * cellValue(f1, cc + 1, rr)
+          + u10 * cellValue(f1, cc, rr + 1) + u11 * cellValue(f1, cc + 1, rr + 1);
+      }
+      out[r * COLS + c] = v;
+    }
   }
 }
 

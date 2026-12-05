@@ -295,14 +295,62 @@ describe('radar', () => {
 
   test('a noisy stationary shower on a corner of the box does not move', async () => {
     // A shower centred on a corner, its intensity wobbling by ±40 % per cell and frame. Cut by two edges, its best
-    // shift away from zero gains a little by chance (up to 0.028 in these seeds) and must stay below MIN_GAIN.
+    // shift away from zero gains a little by chance (up to 0.03, more than MIN_GAIN), but never the same way in two
+    // pairs running, so no motion is confirmed.
     const corners = [[0, 0], [COLS - 1, 0], [0, ROWS - 1], [COLS - 1, ROWS - 1]];
     for (const [k, [c, r]] of corners.entries()) {
-      for (let seed = 1; seed <= 8; seed++) {
+      for (let seed = 1; seed <= 20; seed++) {
         const rand = rng(100 * k + seed);
         const frames = Array.from({ length: 8 }, () => blob(c, r, 250, 5).map((x) => Math.round(x * (0.6 + 0.8 * rand()))));
         const s = await decodeOk(response(frames));
         expect(Array.from(s.motion), `corner (${c}, ${r}) seed ${seed}`).toEqual(Array(14).fill(0));
+      }
+    }
+  });
+
+  /**
+   * Widespread rain of modest contrast: a wet base of 1.8 mm/h everywhere with smooth cells (sigma about 4 cells) on
+   * top, every cell wobbling by up to ±`noise` per frame. Unmoved, such a field overlaps itself almost as well as
+   * moved, so the true shift gains only a little over the zero shift.
+   */
+  function modestFrames(seed: number, vc: number, vr: number, noise: number): Uint16Array[] {
+    const r = rng(seed);
+    const bumps = Array.from({ length: 100 }, () => ({
+      x: -40 + 114 * r(), y: -40 + 120 * r(), a: 25 * (0.5 + r()), s: 4 * (0.7 + 0.6 * r()),
+    }));
+    const field = (x: number, y: number): number => {
+      let v = 15;
+      for (const b of bumps) v += b.a * Math.exp(-((x - b.x) ** 2 + (y - b.y) ** 2) / (2 * b.s * b.s));
+      return v;
+    };
+    const wobble = rng(seed + 99);
+    return Array.from({ length: 6 }, (_, k) => {
+      const f = new Uint16Array(N);
+      for (let row = 0; row < ROWS; row++) {
+        for (let c = 0; c < COLS; c++) {
+          f[row * COLS + c] = Math.max(0, Math.round(field(c - vc * k, row - vr * k) * (1 + noise * (2 * wobble() - 1))));
+        }
+      }
+      return f;
+    });
+  }
+
+  test('widespread rain of modest contrast moving 2 cells per 5 minutes is found moving', async () => {
+    for (const seed of [3, 7, 11, 19]) {
+      const s = await decodeOk(response(modestFrames(seed, 2, 0.8, 0.05)));
+      for (let i = 0; i < 5; i++) {
+        const [dc, dr] = motionOf(s, i);
+        expect(Math.abs(dc - 2), `seed ${seed} pair ${i}: ${dc}`).toBeLessThan(0.5);
+        expect(Math.abs(dr - 0.8), `seed ${seed} pair ${i}: ${dr}`).toBeLessThan(0.5);
+      }
+    }
+  });
+
+  test('the same field standing still does not move at all', async () => {
+    for (const seed of [3, 7, 11, 19]) {
+      for (const noise of [0, 0.05, 0.1]) {
+        const s = await decodeOk(response(modestFrames(seed, 0, 0, noise)));
+        expect(Array.from(s.motion), `seed ${seed} noise ${noise}`).toEqual(Array(10).fill(0));
       }
     }
   });
