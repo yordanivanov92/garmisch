@@ -920,21 +920,21 @@ describe('live engine', () => {
     const shown: number[] = [];
     // a load hovering at a threshold: the estimate's level flips between 2 and 3 every 3 minutes for an hour
     for (let m = 0; m <= 60; m++) {
-      h = holdBusyness(h, est(Math.floor(m / 3) % 2 ? 3 : 2), t + m * MIN);
+      h = holdBusyness(h, () => est(Math.floor(m / 3) % 2 ? 3 : 2), t + m * MIN);
       shown.push(h.level);
     }
     expect(new Set(shown)).toEqual(new Set([2]));
     // a level that lasts 10 minutes is taken then, not before
     for (let m = 61; m <= 75; m++) {
-      h = holdBusyness(h, est(3), t + m * MIN);
+      h = holdBusyness(h, () => est(3), t + m * MIN);
       expect(h.level, `minute ${m}`).toBe(m - 61 >= 10 ? 3 : 2);
     }
     // closed applies at once, and so does the first level after it
-    h = holdBusyness(h, est(0), t + 76 * MIN);
+    h = holdBusyness(h, () => est(0), t + 76 * MIN);
     expect(h.level).toBe(0);
-    h = holdBusyness(h, est(4), t + 77 * MIN);
+    h = holdBusyness(h, () => est(4), t + 77 * MIN);
     expect(h.level).toBe(4);
-    expect(holdBusyness(null, est(1), t).level).toBe(1);
+    expect(holdBusyness(null, () => est(1), t).level).toBe(1);
   });
 
   test('the held level does not depend on how often it is asked for', () => {
@@ -946,44 +946,54 @@ describe('live engine', () => {
       if ((s >= 5 * 60 + 20 && s < 5 * 60 + 38) || (s >= 20 * 60 - 9 && s < 20 * 60 + 9)) return est(2, 'lunch time');
       return est(3, 'weekend');
     };
-    const run = (stepMs: number): number[] => {
+    /** The level shown after a caller's last call in each minute it called in, calling at `times`. */
+    const run = (times: number[]): Map<number, number> => {
       let h: BusyHold | null = null;
-      const perMinute: number[] = [];
-      for (let q = -MIN; q < 30 * MIN; q += stepMs) {
-        h = holdBusyness(h, at(t + q), t + q);
-        if ((q + stepMs) % MIN === 0) perMinute.push(h.level);   // the level shown at the end of each minute
+      const perMinute = new Map<number, number>();
+      for (const now of times) {
+        h = holdBusyness(h, at, now);
+        perMinute.set(Math.floor((now - t) / MIN), h.level);
       }
       return perMinute;
     };
-    const often = run(20), rarely = run(MIN);
-    expect(often).toEqual(rarely);
-    expect(rarely.length).toBe(31);
-    // 3 is shown from minute 10 (index 0 is minute −1); minute 20's sample is in the second dip, a 2 for one minute
-    expect(rarely.indexOf(3)).toBe(11);
-    expect(rarely.slice(11).every((l) => l === 3)).toBe(true);
+    const every = (stepMs: number, phaseMs = 0): number[] =>
+      Array.from({ length: Math.floor((31 * MIN - phaseMs) / stepMs) }, (_, k) => t - MIN + phaseMs + k * stepMs);
+    const often = run(every(20));
+    expect(often.size).toBe(31);
+    const callers: [string, number[]][] = [
+      ['once a minute at second 0', every(MIN)], ['once a minute at second 30', every(MIN, 30_000)],
+      ['every 47 s', every(47_000, 13_000)], ['every 4 minutes', every(4 * MIN, 7_000)],
+      ['irregular', every(MIN).map((q, k) => q + ((k * 7919) % 59) * 1000)],
+    ];
+    for (const [name, times] of callers) {
+      const got = run(times);
+      for (const [minute, level] of got) expect(level, `${name}, minute ${minute}`).toBe(often.get(minute));
+    }
+    // 3 is shown from minute 10; minute 20's mark is in the second dip, a 2 for one minute, not shown
+    for (const [minute, level] of often) expect(level, `minute ${minute}`).toBe(minute >= 10 ? 3 : 2);
   });
 
   test('after a gap longer than the hold time, or a clock jump, the new level shows at once', () => {
     const t = DAY;
-    let h = holdBusyness(null, est(2), t);
-    h = holdBusyness(h, est(3), t + 5 * MIN);
+    let h = holdBusyness(null, () => est(2), t);
+    h = holdBusyness(h, () => est(3), t + 5 * MIN);
     expect(h.level).toBe(2);
-    expect(holdBusyness(h, est(4, 'sunny'), t + 5 * MIN + 16 * HOUR).level).toBe(4);
-    expect(holdBusyness(h, est(4), t + 5 * MIN + LIVE.levelHoldMs + MIN).level).toBe(4);
-    expect(holdBusyness(h, est(4), t + 5 * MIN + LIVE.levelHoldMs).level).toBe(2);
-    expect(holdBusyness(h, est(1), t - 2 * HOUR).level).toBe(1);
+    expect(holdBusyness(h, () => est(4, 'sunny'), t + 5 * MIN + 16 * HOUR).level).toBe(4);
+    expect(holdBusyness(h, () => est(4), t + 5 * MIN + LIVE.levelHoldMs + MIN).level).toBe(4);
+    expect(holdBusyness(h, () => est(4), t + 5 * MIN + LIVE.levelHoldMs).level).toBe(2);
+    expect(holdBusyness(h, () => est(1), t - 2 * HOUR).level).toBe(1);
     // the same minute asked again changes nothing
-    expect(holdBusyness(h, est(4), t + 5 * MIN + 59_000)).toBe(h);
+    expect(holdBusyness(h, () => est(4), t + 5 * MIN + 59_000)).toBe(h);
   });
 
   test('level, label and reasons are shown together, from the estimate whose level is shown', async () => {
     const t = DAY;
-    let h = holdBusyness(null, est(2, 'weekday'), t);
-    h = holdBusyness(h, est(3, 'sunny'), t + MIN);             // pending, not shown
+    let h = holdBusyness(null, () => est(2, 'weekday'), t);
+    h = holdBusyness(h, () => est(3, 'sunny'), t + MIN);             // pending, not shown
     expect([h.level, h.label, h.reasons]).toEqual([2, 'moderate', ['weekday']]);
-    h = holdBusyness(h, est(2, 'lunch time'), t + 2 * MIN);    // the shown level, with newer reasons
+    h = holdBusyness(h, () => est(2, 'lunch time'), t + 2 * MIN);    // the shown level, with newer reasons
     expect([h.level, h.label, h.reasons]).toEqual([2, 'moderate', ['lunch time']]);
-    for (let m = 3; m <= 13; m++) h = holdBusyness(h, est(3, 'fresh snow'), t + m * MIN);
+    for (let m = 3; m <= 13; m++) h = holdBusyness(h, () => est(3, 'fresh snow'), t + m * MIN);
     expect([h.level, h.label, h.reasons]).toEqual([3, 'busy', ['fresh snow']]);
     expect(h.estimate.level).toBe(h.level);
     expect(LEVEL_LABELS).toEqual(['closed', 'quiet', 'moderate', 'busy', 'very busy']);
@@ -991,11 +1001,15 @@ describe('live engine', () => {
     let s = await withFreshWeather(emptyLive(), t);
     s = await must(s, 'facilities', makeResortHtml(LIFTS), t);
     const ctx = { area: 'garmisch-classic' as const, freshSnowCm: 0 };
-    const b = shownBusyness(null, snapshot(s, t), ctx);
-    expect(b.level).toBe(busyness(snapshot(s, t), ctx).level);
+    const b = shownBusyness(null, s, t + 25_000, ctx);
+    const mark = Math.floor((t + 25_000) / MIN) * MIN;                 // worked out as of the whole minute
+    expect(b.estimate).toEqual(busyness(snapshot(s, mark), ctx));
     expect(b.label).toBe(LEVEL_LABELS[b.level]);
     expect(b.reasons).toEqual(b.estimate.reasons);
-    expect(shownBusyness(b, snapshot(s, t + 30_000), ctx)).toBe(b);
-    expect(shownBusyness(b, snapshot(s, NaN), ctx)).toBe(b);
+    expect(shownBusyness(b, s, t + 50_000, ctx)).toBe(b);
+    expect(shownBusyness(b, s, NaN, ctx)).toBe(b);
+    // switched off, the status is not used
+    const off = shownBusyness(null, s, t, ctx, { statusEnabled: false, satelliteEnabled: false });
+    expect(off.estimate).toEqual(busyness(snapshot(s, Math.floor(t / MIN) * MIN, { statusEnabled: false, satelliteEnabled: false }), ctx));
   });
 });

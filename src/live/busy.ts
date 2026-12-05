@@ -5,7 +5,7 @@
 import { wetBulbAt } from '../snow/point';
 import { rhFromDewPoint } from '../snow/weather';
 import { LEVEL_LABELS, berlinParts, estimate, type BusyEstimate, type BusyInputs } from './busyness';
-import { LIVE, isValidTime, type LiveSnapshot } from './engine';
+import { LIVE, isValidTime, snapshot, type LiveSnapshot, type LiveState, type ShowOptions } from './engine';
 import { lonLatToWorld } from './geo';
 import { precipKind } from './radar';
 import { normaliseName, type Area, type StatusItem } from './resort';
@@ -167,17 +167,25 @@ const showing = (est: BusyEstimate, minute: number | null): BusyHold => ({
 });
 
 /**
- * The busyness to show, held so that a load hovering at a threshold does not flicker. Sampled on a whole-minute grid:
- * the first call in a minute decides that minute and later calls in it return `prev` unchanged, so the result does
- * not depend on how often it is asked for. The first value, a change to or from 0 (closed), the first value after a
- * gap longer than LIVE.levelHoldMs and the first after the clock moved back are shown at once; any other change once
- * the new level has been sampled at every minute for LIVE.levelHoldMs. A time that is not valid changes nothing.
+ * The busyness to show, held so that a load hovering at a threshold does not flicker. Sampled on the whole-minute
+ * grid: `estimateAt(m)` is asked for the estimate as of the whole minute m (ms), once for every minute since the last
+ * call, so every caller, however often and at whatever second it calls, gets the same level for the same minute.
+ * Later calls in a minute return `prev` unchanged. The first value, a change to or from 0 (closed), the first value
+ * after a gap longer than LIVE.levelHoldMs and the first after the clock moved back are shown at once; any other
+ * change once the new level has been the estimate at every minute for LIVE.levelHoldMs. A time that is not valid
+ * changes nothing.
  */
-export function holdBusyness(prev: BusyHold | null, est: BusyEstimate, nowMs: number): BusyHold {
-  if (!isValidTime(nowMs)) return prev ?? showing(est, null);
+export function holdBusyness(prev: BusyHold | null, estimateAt: (minuteMs: number) => BusyEstimate, nowMs: number): BusyHold {
+  if (!isValidTime(nowMs)) return prev ?? showing(estimateAt(nowMs), null);
   const m = Math.floor(nowMs / MIN);
-  if (!prev || prev.minute === null || m < prev.minute || m - prev.minute > HOLD_MINUTES) return showing(est, m);
-  if (m === prev.minute) return prev;
+  if (!prev || prev.minute === null || m < prev.minute || m - prev.minute > HOLD_MINUTES) return showing(estimateAt(m * MIN), m);
+  let h = prev;
+  for (let k = prev.minute + 1; k <= m; k++) h = step(h, estimateAt(k * MIN), k);
+  return h;
+}
+
+/** One minute of holdBusyness. */
+function step(prev: BusyHold, est: BusyEstimate, m: number): BusyHold {
   if (est.level === prev.level || est.level === 0 || prev.level === 0) return showing(est, m);
   if (est.level !== prev.pendingLevel) return { ...prev, minute: m, pendingLevel: est.level, pendingSinceMinute: m };
   if (m - prev.pendingSinceMinute >= HOLD_MINUTES) return showing(est, m);
@@ -185,9 +193,11 @@ export function holdBusyness(prev: BusyHold | null, est: BusyEstimate, nowMs: nu
 }
 
 /**
- * holdBusyness of the area's estimate at the snapshot's time, the estimate worked out only when a new minute begins.
+ * holdBusyness of the area's estimate, each worked out from the snapshot of `state` at the whole minute (as `show`
+ * shows the parts), only when a new minute begins. Call it about once a second with the state and the time.
  */
-export function shownBusyness(prev: BusyHold | null, snap: LiveSnapshot, ctx: AreaContext): BusyHold {
-  if (prev && prev.minute !== null && (!isValidTime(snap.nowMs) || Math.floor(snap.nowMs / MIN) === prev.minute)) return prev;
-  return holdBusyness(prev, busyness(snap, ctx), snap.nowMs);
+export function shownBusyness(prev: BusyHold | null, state: LiveState, nowMs: number, ctx: AreaContext,
+  show?: ShowOptions): BusyHold {
+  if (prev && prev.minute !== null && (!isValidTime(nowMs) || Math.floor(nowMs / MIN) === prev.minute)) return prev;
+  return holdBusyness(prev, (minuteMs) => busyness(snapshot(state, minuteMs, show), ctx), nowMs);
 }
