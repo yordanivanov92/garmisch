@@ -21,8 +21,8 @@ const VALLEY_TOP_M = 900;
 const VALLEY_FLAT_DEG = 5;
 const VALLEY_SHARE = 0.06;
 
-/** Heightfield samples per density cell along each axis: 4 samples, about 52 m. */
-const DENSITY_STEP = 4;
+/** Density cells are about this many metres across: the map is cut into ceil(size / DENSITY_CELL_M) cells per axis. */
+const DENSITY_CELL_M = 52;
 /**
  * Trees are placed on a jittered grid of this spacing in metres: at most one tree per grid cell,
  * kept with the probability the density map gives there.
@@ -92,16 +92,21 @@ function densityRule(hf: Heightfield, x: number, z: number): number {
   return alpine * steep * valley * patches;
 }
 
-/** Builds the stand-in density map: one cell per DENSITY_STEP x DENSITY_STEP heightfield samples, valued at its centre. */
+/**
+ * Builds the stand-in density map: ceil(size / DENSITY_CELL_M) cells along each axis, spread evenly
+ * over the map (so a little under DENSITY_CELL_M across), each valued at its centre.
+ */
 export function buildDensityMap(hf: Heightfield): DensityMap {
-  const width = hf.meta.W / DENSITY_STEP;
-  const height = hf.meta.H / DENSITY_STEP;
-  const cell = DENSITY_STEP * hf.meta.mPerPx;
+  const { sizeX, sizeZ } = hf.proj;
+  const width = Math.ceil(sizeX / DENSITY_CELL_M);
+  const height = Math.ceil(sizeZ / DENSITY_CELL_M);
+  const cellX = sizeX / width;
+  const cellZ = sizeZ / height;
   const data = new Uint8Array(width * height);
   for (let cj = 0; cj < height; cj++) {
-    const z = (cj + 0.5) * cell - hf.proj.sizeZ / 2;
+    const z = (cj + 0.5) * cellZ - sizeZ / 2;
     for (let ci = 0; ci < width; ci++) {
-      const x = (ci + 0.5) * cell - hf.proj.sizeX / 2;
+      const x = (ci + 0.5) * cellX - sizeX / 2;
       data[cj * width + ci] = Math.round(255 * densityRule(hf, x, z));
     }
   }

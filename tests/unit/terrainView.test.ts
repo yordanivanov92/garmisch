@@ -1,5 +1,5 @@
 import { BufferGeometry, Mesh, PerspectiveCamera, Scene, Vector3 } from 'three';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { placeCamera } from '../../src/app';
 import { ForestView, TREE_TRIANGLES, treesWithin } from '../../src/forest/forestView';
 import { buildDensityMap } from '../../src/forest/placement';
@@ -9,7 +9,10 @@ import { SkyRig } from '../../src/sky/skyRig';
 import { GARMISCH, lightingFor, sunPosition } from '../../src/sky/sun';
 import { MAX_SHADOW_LOD, TerrainView, tileTriangles } from '../../src/terrain/terrainView';
 import { buildTileGeometry, lodFor, makeTiles, MAX_LOD } from '../../src/terrain/tiles';
-import { hf } from './terrain';
+import { drawn, hf } from './terrain';
+
+// Tiles of the map as drawn are 5 km across: placing their forest takes seconds on a busy machine.
+vi.setConfig({ testTimeout: 30_000 });
 
 const ASPECTS = { portrait: 412 / 915, landscape: 915 / 412 };
 /** Canvas heights in pixels of the end-to-end test viewports, by aspect. */
@@ -34,9 +37,9 @@ function frameFor(view: TerrainView, sky: SkyRig, name: PresetName, aspect: numb
 }
 
 test('tileTriangles counts the triangles of the built geometry', () => {
-  const tile = makeTiles(hf)[9];
+  const tile = makeTiles(drawn)[9];
   for (let lod = 0; lod <= MAX_LOD; lod++) {
-    expect(buildTileGeometry(hf, tile, lod).index!.count / 3).toBe(tileTriangles(lod));
+    expect(buildTileGeometry(drawn, tile, lod).index!.count / 3).toBe(tileTriangles(lod));
   }
 });
 
@@ -50,13 +53,15 @@ const TERRAIN_SHARE: Record<PresetName, number> = { overview: 0.4, classic: 0.4,
 
 test('terrain stays within its share of the triangle budget in every preset, both orientations, all day and night', () => {
   for (const q of ['low', 'medium', 'high'] as Quality[]) {
-    const view = new TerrainView(hf, q);
+    const view = new TerrainView(drawn, q);
     const sky = new SkyRig(new Scene(), QUALITY[q].shadowMap);
     for (const name of Object.keys(PRESETS) as PresetName[]) {
       for (const aspect of Object.values(ASPECTS)) {
         for (const date of TIMES) {
           const f = frameFor(view, sky, name, aspect, date);
-          expect(f.triangles).toBeGreaterThan(10_000);
+          // The terrain is drawn. (On the stand-in half-resolution terrain the low-quality overview draws
+          // every tile at the coarsest level: under 10 000 triangles.)
+          expect(f.triangles).toBeGreaterThan(5_000);
           expect(f.triangles + f.shadowTriangles, `${q} ${name} ${aspect} ${date.toISOString()}`)
             .toBeLessThanOrEqual(TERRAIN_SHARE[name] * QUALITY[q].budget.triangles);
           // Tiles in both passes, the base block and the sky dome: within the whole-frame call budget with room to spare.
@@ -70,8 +75,8 @@ test('terrain stays within its share of the triangle budget in every preset, bot
 
 test('terrain and forest together stay within the whole-frame budget in every preset, both orientations, all day and night', () => {
   for (const q of ['low', 'medium', 'high'] as Quality[]) {
-    const view = new TerrainView(hf, q);
-    const forest = new ForestView(hf, density, q);
+    const view = new TerrainView(drawn, q);
+    const forest = new ForestView(drawn, density, q);
     const sky = new SkyRig(new Scene(), QUALITY[q].shadowMap);
     for (const name of Object.keys(PRESETS) as PresetName[]) {
       for (const aspect of Object.values(ASPECTS)) {
@@ -102,7 +107,7 @@ test('the forest alone, wherever the camera is, takes at most half the triangle 
   for (const q of ['low', 'medium', 'high'] as Quality[]) {
     // Every tree drawn twice, once into the shadow map.
     expect(QUALITY[q].treeCap * TREE_TRIANGLES * 2).toBeLessThanOrEqual(0.5 * QUALITY[q].budget.triangles);
-    const forest = new ForestView(hf, density, q);
+    const forest = new ForestView(drawn, density, q);
     let most = 0;
     for (let x = -hf.proj.sizeX / 2; x <= hf.proj.sizeX / 2; x += 800) {
       for (let z = -hf.proj.sizeZ / 2; z <= hf.proj.sizeZ / 2; z += 800) {
@@ -117,27 +122,27 @@ test('the forest alone, wherever the camera is, takes at most half the triangle 
     expect(most).toBeLessThanOrEqual(0.3 * QUALITY[q].budget.calls);
     forest.dispose();
   }
-}, 60_000);
+}, 180_000);
 
 test('only tiles in view or casting a shadow are drawn, at the level of detail their distance calls for', () => {
-  const view = new TerrainView(hf, 'medium');
+  const view = new TerrainView(drawn, 'medium');
   const sky = new SkyRig(new Scene(), QUALITY.medium.shadowMap);
   const f = frameFor(view, sky, 'zugspitze', ASPECTS.portrait, new Date('2026-12-21T12:30:00Z'));
   const tiles = view.object.children.filter((c): c is Mesh => c.name.startsWith('tile-'));
-  expect(tiles).toHaveLength(42);
-  const drawn = tiles.filter((m) => m.visible);
-  expect(drawn.length).toBeGreaterThan(0);
-  expect(drawn.length).toBeLessThan(42);
-  expect(f.tiles).toBeLessThanOrEqual(drawn.length);
+  expect(tiles).toHaveLength(20);
+  const shown = tiles.filter((m) => m.visible);
+  expect(shown.length).toBeGreaterThan(0);
+  expect(shown.length).toBeLessThan(20);
+  expect(f.tiles).toBeLessThanOrEqual(shown.length);
   // Vertex count of a tile at each lod: the (n + 1)^2 grid and four skirt edges of n + 1.
   const lodOf = (g: BufferGeometry) => {
     const count = g.getAttribute('position').count;
     return [0, 1, 2, 3, 4].find((lod) => { const side = (256 >> lod) + 1; return side * side + 4 * side === count; });
   };
-  const lods = drawn.map((m) => lodOf(m.geometry));
+  const lods = shown.map((m) => lodOf(m.geometry));
   expect(new Set(lods).size).toBeGreaterThan(1);
-  const tileList = makeTiles(hf);
-  drawn.forEach((m, k) => {
+  const tileList = makeTiles(drawn);
+  shown.forEach((m, k) => {
     const t = tileList.find((tile) => m.name === `tile-${tile.ix}-${tile.iz}`)!;
     const centre = new Vector3(t.cx, (t.minY + t.maxY) / 2, t.cz);
     expect(lods[k]).toBe(lodFor(f.camera.position.distanceTo(centre), QUALITY.medium.lodD0));
@@ -151,7 +156,7 @@ test('only tiles in view or casting a shadow are drawn, at the level of detail t
 });
 
 test('changing quality releases built geometry', () => {
-  const view = new TerrainView(hf, 'high');
+  const view = new TerrainView(drawn, 'high');
   const sky = new SkyRig(new Scene(), QUALITY.high.shadowMap);
   frameFor(view, sky, 'classic', ASPECTS.landscape, new Date('2026-12-21T12:30:00Z'));
   const tiles = view.object.children.filter((c): c is Mesh => c.name.startsWith('tile-'));
@@ -164,7 +169,7 @@ test('changing quality releases built geometry', () => {
 });
 
 test('base block walls and floor face outwards', () => {
-  const view = new TerrainView(hf, 'low');
+  const view = new TerrainView(drawn, 'low');
   const base = view.object.getObjectByName('base') as Mesh;
   const pos = base.geometry.getAttribute('position');
   const nrm = base.geometry.getAttribute('normal');
@@ -187,7 +192,7 @@ test('base block walls and floor face outwards', () => {
 });
 
 test('tile geometry marks how far each vertex hangs below the surface', () => {
-  const view = new TerrainView(hf, 'medium');
+  const view = new TerrainView(drawn, 'medium');
   const sky = new SkyRig(new Scene(), QUALITY.medium.shadowMap);
   frameFor(view, sky, 'classic', ASPECTS.portrait, new Date('2026-12-21T12:30:00Z'));
   const mesh = view.object.children.find((c): c is Mesh => c.name.startsWith('tile-') && c.visible)!;

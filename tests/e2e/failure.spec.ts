@@ -3,15 +3,24 @@ import { activeIntervals, consoleErrors, distinctCanvasColours, open, setHidden,
 
 const DATA_ERROR = 'Map data could not be loaded.';
 
-test('missing data shows a message', async ({ page }) => {
-  await page.route('**/data/height.bin', (r) => r.abort());
+for (const file of ['map.json', 'terrain/logic.bin']) {
+  test(`missing ${file} shows a message`, async ({ page }) => {
+    await page.route(`**/data/${file}`, (r) => r.abort());
+    await page.goto('/?still=1');
+    await expect(page.locator('#error')).toHaveText(DATA_ERROR);
+    await expect(page.locator('#loading')).toBeHidden();
+  });
+}
+
+test('truncated logic grid shows a message', async ({ page }) => {
+  await page.route('**/data/terrain/logic.bin', (r) => r.fulfill({ status: 200, contentType: 'application/octet-stream', body: Buffer.alloc(100) }));
   await page.goto('/?still=1');
   await expect(page.locator('#error')).toHaveText(DATA_ERROR);
   await expect(page.locator('#loading')).toBeHidden();
 });
 
-test('truncated data shows a message', async ({ page }) => {
-  await page.route('**/data/height.bin', (r) => r.fulfill({ status: 200, contentType: 'application/octet-stream', body: Buffer.alloc(100) }));
+test('a map.json of another format shows a message', async ({ page }) => {
+  await page.route('**/data/map.json', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ W: 1536, H: 1792 }) }));
   await page.goto('/?still=1');
   await expect(page.locator('#error')).toHaveText(DATA_ERROR);
   await expect(page.locator('#loading')).toBeHidden();

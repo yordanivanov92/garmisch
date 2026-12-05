@@ -5,16 +5,15 @@ import {
   NeutralToneMapping, PCFShadowMap, PerspectiveCamera, Scene, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, type CameraState } from './camera/mapCamera';
-import { DataError } from './data/load';
+import { DataError, loadCore } from './data/load';
 import { ForestView, treesWithin } from './forest/forestView';
 import { buildDensityMap } from './forest/placement';
 import { Heightfield } from './geo/heightfield';
-import type { MapMeta } from './geo/projection';
 import { PostPipeline } from './post/pipeline';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
-import { BASE_DEPTH, TerrainView } from './terrain/terrainView';
+import { BASE_DEPTH, halfResolution, TerrainView } from './terrain/terrainView';
 
 export { DataError };
 /** The browser cannot create a WebGL 2 context. */
@@ -27,14 +26,11 @@ const OTHER_TRIANGLES_SHARE = 0.03;
 const NEAR_PER_DISTANCE = 0.04;
 const NEAR_PER_CLEARANCE = 0.25;
 
+/** Loads map.json and the logic grid (terrain/logic.bin) into the heightfield; any failure is a DataError. */
 async function loadHeightfield(): Promise<Heightfield> {
   try {
-    const [metaRes, heightRes] = await Promise.all([fetch('data/meta.json'), fetch('data/height.bin')]);
-    if (!metaRes.ok || !heightRes.ok) throw new Error(`HTTP ${metaRes.status} / ${heightRes.status}`);
-    const meta = (await metaRes.json()) as MapMeta;
-    const bytes = await heightRes.arrayBuffer();
-    if (bytes.byteLength % 2 !== 0) throw new Error(`height.bin has an odd length of ${bytes.byteLength} bytes`);
-    return new Heightfield(meta, new Uint16Array(bytes));
+    const { meta, logic } = await loadCore();
+    return new Heightfield(meta, logic);
   } catch (e) {
     throw new DataError(`Map data could not be loaded: ${(e as Error).message}`);
   }
@@ -98,8 +94,11 @@ export class App {
     // The forest's density map is a stand-in derived from the terrain until real forest outlines
     // arrive; the forest view places trees from it and the terrain tints the ground from it.
     const density = buildDensityMap(hf);
-    this.forest = new ForestView(hf, density, this.level);
-    this.terrain = new TerrainView(hf, this.level, { density, fade: this.forest.fade, share: this.forest.share });
+    // Until the tile pyramid renderer arrives, the terrain is drawn from a half-resolution copy of
+    // the logic grid; the trees stand on that copy, tile for tile, as drawn.
+    const drawn = halfResolution(hf);
+    this.forest = new ForestView(drawn, density, this.level);
+    this.terrain = new TerrainView(drawn, this.level, { density, fade: this.forest.fade, share: this.forest.share });
     this.scene.add(this.terrain.object, this.forest.object);
     this.setPost(QUALITY[this.level].post);
 

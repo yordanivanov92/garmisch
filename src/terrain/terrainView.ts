@@ -5,7 +5,7 @@
 import {
   BufferAttribute, BufferGeometry, Frustum, Group, Matrix4, Mesh, MeshStandardMaterial, Sphere, Vector3, type Camera,
 } from 'three';
-import type { Heightfield } from '../geo/heightfield';
+import { Heightfield } from '../geo/heightfield';
 import { QUALITY, type Quality } from '../quality';
 import { buildTileGeometry, lodFor, makeTiles, MAX_LOD, sampleX, sampleZ, TILE_CELLS, type Tile } from './tiles';
 import { createTerrainDepthMaterial, createTerrainMaterial, type ForestTint } from './terrainMaterial';
@@ -39,6 +39,27 @@ const LID_DROP = 10;
 const LID_INSET = 2;
 /** Base walls follow the terrain edge every this many samples. */
 const BASE_STEP = 2;
+
+/**
+ * A copy of the heightfield at half the resolution: each sample is the mean of a 2 x 2 block, so it
+ * covers the same map with W / 2 x H / 2 samples twice as far apart. A stopgap: this view draws the
+ * 10 m logic grid through it (1024 x 1280 samples at 20 m, 20 tiles), keeping the draw calls within
+ * budget, until the tile pyramid renderer replaces this view.
+ */
+export function halfResolution(hf: Heightfield): Heightfield {
+  const { W, H, mPerPx } = hf.meta;
+  if (W % 2 !== 0 || H % 2 !== 0) throw new Error(`Heightfield ${W}x${H} cannot be halved`);
+  const w = W / 2;
+  const h = H / 2;
+  const data = new Uint16Array(w * h);
+  for (let j = 0; j < h; j++) {
+    for (let i = 0; i < w; i++) {
+      const metres = hf.cell(2 * i, 2 * j) + hf.cell(2 * i + 1, 2 * j) + hf.cell(2 * i, 2 * j + 1) + hf.cell(2 * i + 1, 2 * j + 1);
+      data[j * w + i] = Math.round(metres * 2.5); // the mean in decimetres: metres / 4 * 10
+    }
+  }
+  return new Heightfield({ ...hf.meta, W: w, H: h, mPerPx: 2 * mPerPx }, data);
+}
 
 export interface TerrainFrame {
   /** Tiles drawn in the camera view and the triangles they hold. */

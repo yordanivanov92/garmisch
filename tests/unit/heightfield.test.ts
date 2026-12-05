@@ -1,12 +1,12 @@
 import { expect, test } from 'vitest';
 import { Heightfield } from '../../src/geo/heightfield';
-import type { MapMeta } from '../../src/geo/projection';
+import type { MapMeta } from '../../src/data/formats';
 
 // Synthetic 5x5 field, 10 m per pixel, height = 10 m per column: a 45° ramp rising to the east.
 const W = 5;
 const H = 5;
-const meta: MapMeta = { W, H, lonW: 11.0, lonE: 11.001, latN: 47.5, latS: 47.499,
-  mPerPx: 10, minElev: 0, maxElev: 40, source: 'synthetic' };
+const meta: MapMeta = { format: 'garmisch-map-2', W, H, mPerPx: 10, originE: 656240, originN: 5259800, utmZone: 32,
+  minElev: 0, maxElev: 40, source: 'synthetic' };
 
 function ramp(): Uint16Array {
   const data = new Uint16Array(W * H);

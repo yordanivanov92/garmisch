@@ -1,17 +1,20 @@
 import { expect, test } from 'vitest';
 import { buildTileGeometry, lodFor, makeTiles, MAX_LOD, sampleX, sampleZ, surfaceAt, TILE_CELLS, type Tile } from '../../src/terrain/tiles';
-import { hf, meta } from './terrain';
+// The tiles of the terrain as drawn: the half-resolution copy of the logic grid.
+import { drawn as hf } from './terrain';
+
+const meta = hf.meta;
 
 const tiles = makeTiles(hf);
 const tileAt = (ix: number, iz: number): Tile => tiles.find((t) => t.ix === ix && t.iz === iz)!;
-const last = tileAt(5, 6);
+const last = tileAt(3, 4);
 
 /** Grid vertex (c, r) of a tile geometry at the given lod: column c runs east, row r runs south. */
 const gridIndex = (n: number, c: number, r: number) => r * (n + 1) + c;
 
-test('42 tiles cover the map exactly once', () => {
+test('20 tiles cover the map exactly once', () => {
   const t = makeTiles(hf);
-  expect(t.length).toBe(42);
+  expect(t.length).toBe(20);
   const hits = new Uint8Array(meta.W * meta.H);
   let outside = 0;
   for (const tile of t) {
@@ -219,7 +222,7 @@ test('surfaceAt follows the triangles of the tile geometry at each level of deta
 });
 
 test('surfaceAt matches the full-resolution heightfield at lod 0 sample centres', () => {
-  const tile = tiles[20];
+  const tile = tiles[13];
   for (const [di, dj] of [[0, 0], [17, 200], [255, 3], [128, 128]]) {
     const x = sampleX(hf, tile.i0 + di);
     const z = sampleZ(hf, tile.j0 + dj);

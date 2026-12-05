@@ -19,15 +19,18 @@ export const FOV_DEG = 32;
 export type PresetName = 'overview' | 'classic' | 'zugspitze' | 'farchant';
 
 /**
- * Preset views. classic looks south-west from above the Hausberg over the Kreuzeck woods and slopes
- * up to the Alpspitze, low enough that its ridge stands against the sky; farchant looks south-west
- * from above Farchant along the valley floor to the mountains behind and the sky over them.
+ * Preset views, none of which shows the edge of the map in either orientation. overview looks south
+ * from above the Loisach valley over Garmisch to the Wetterstein; classic looks south-south-west from
+ * above the Hausberg over the Kreuzeck woods and the open slopes below the Osterfelderkopf (its
+ * target) up to the Alpspitze face; zugspitze looks north-east from high south-west of the Zugspitzplatt, over the
+ * Platt to the summit (its target) and the valleys beyond; farchant looks south-west from above
+ * Farchant along the valley floor to Garmisch and the Wetterstein behind it, with the sky over them.
  */
 export const PRESETS: Record<PresetName, { lat: number; lon: number; distance: number; azimuthDeg: number; tiltDeg: number }> = {
-  overview:  { lat: 47.470, lon: 11.060, distance: 16000, azimuthDeg: 190, tiltDeg: 35 },
-  classic:   { lat: 47.440, lon: 11.060, distance: 4000,  azimuthDeg: 212, tiltDeg: 16 },
-  zugspitze: { lat: 47.418, lon: 10.985, distance: 5500,  azimuthDeg: 150, tiltDeg: 30 },
-  farchant:  { lat: 47.518, lon: 11.100, distance: 5000,  azimuthDeg: 215, tiltDeg: 13.5 } };
+  overview:  { lat: 47.470,   lon: 11.060,   distance: 11000, azimuthDeg: 178, tiltDeg: 48 },
+  classic:   { lat: 47.440,   lon: 11.060,   distance: 3800,  azimuthDeg: 200, tiltDeg: 22 },
+  zugspitze: { lat: 47.42122, lon: 10.98632, distance: 5000,  azimuthDeg: 32,  tiltDeg: 32 },
+  farchant:  { lat: 47.518,   lon: 11.100,   distance: 5000,  azimuthDeg: 208, tiltDeg: 13.5 } };
 
 const DEG = Math.PI / 180;
 const TWO_PI = 2 * Math.PI;

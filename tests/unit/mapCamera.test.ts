@@ -5,7 +5,7 @@ import {
   type CameraState,
 } from '../../src/camera/mapCamera';
 import { Heightfield } from '../../src/geo/heightfield';
-import type { MapMeta } from '../../src/geo/projection';
+import type { MapMeta } from '../../src/data/formats';
 import { hf } from './terrain';
 
 const rad = (d: number) => d * Math.PI / 180;
@@ -219,8 +219,8 @@ test('finite fields out of range are clamped to the limits and the map', () => {
 // A 64 x 64 field, 10 m per pixel: flat at 0 m with a 6000 m wall from column 33 eastwards.
 // Even at maximum tilt a close camera east of a target at the wall's foot is inside the wall,
 // so clamping has to raise the distance.
-const wallMeta: MapMeta = { W: 64, H: 64, lonW: 11.0, lonE: 11.01, latN: 47.5, latS: 47.49,
-  mPerPx: 10, minElev: 0, maxElev: 6000, source: 'synthetic' };
+const wallMeta: MapMeta = { format: 'garmisch-map-2', W: 64, H: 64, mPerPx: 10, originE: 656240, originN: 5259800, utmZone: 32,
+  minElev: 0, maxElev: 6000, source: 'synthetic' };
 const wallData = new Uint16Array(64 * 64);
 for (let j = 0; j < 64; j++) for (let i = 33; i < 64; i++) wallData[j * 64 + i] = 60000;
 const wall = new Heightfield(wallMeta, wallData);
@@ -264,8 +264,8 @@ test('clampState is idempotent', () => {
 // --- zoomAt: zoom about a point on the screen ---
 
 // A flat field at 0 m, 256 x 256 samples at 50 m: the ground is exactly the plane y = 0.
-const flatMeta: MapMeta = { W: 256, H: 256, lonW: 10.9, lonE: 11.07, latN: 47.55, latS: 47.435,
-  mPerPx: 50, minElev: 0, maxElev: 0, source: 'synthetic' };
+const flatMeta: MapMeta = { format: 'garmisch-map-2', W: 256, H: 256, mPerPx: 50, originE: 656240, originN: 5259800, utmZone: 32,
+  minElev: 0, maxElev: 0, source: 'synthetic' };
 const flat = new Heightfield(flatMeta, new Uint16Array(256 * 256));
 
 const VIEW_W = 412;
