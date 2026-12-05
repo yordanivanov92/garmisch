@@ -64,14 +64,13 @@ export function recordedDaily(station: string): DailyRow[] {
 export function recordedSeason(): RecordedSeason {
   const weather = (dwd: string) => {
     const file = JSON.parse(readFileSync(new URL(`weather-${dwd}.json`, FIXTURES), 'utf8'));
-    return { observedUntil: Date.parse(file.observedUntil), rows: trimRows({ weather: file.rows }) };
+    return { firstForecastAt: Date.parse(file.firstForecastAt), rows: trimRows({ weather: file.rows }) };
   };
   const valley = weather('01550');
   const summit = weather('05792');
-  const observedUntil = Math.min(valley.observedUntil, summit.observedUntil);
-  const forcing = buildForcing(valley.rows, summit.rows, new Date(observedUntil));
+  const forcing = buildForcing(valley.rows, summit.rows, new Date(Math.min(valley.firstForecastAt, summit.firstForecastAt)));
   const readings = Object.keys(STATIONS).flatMap(recordedReadings).sort((a, b) => a.at - b.at);
-  return { forcing, start: Date.parse(SEASON_START), observedUntil, readings };
+  return { forcing, start: Date.parse(SEASON_START), observedUntil: forcing.observedUntil, readings };
 }
 
 /** Depth (cm) of the single cell of a station point. */

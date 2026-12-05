@@ -8,13 +8,14 @@
  *   3. settling (settledDensity): fast for fresh, light, warm or wet snow, slow for old, dense, cold snow; groomed
  *      snow is packed towards P.pisteRho;
  *   4. albedo ageing (slow in the cold, towards the old-snow albedo in the warm);
- *   5. melt from the air temperature and the light the snow absorbs (none with the air at or below 0 °C);
+ *   5. melt from the air temperature and the light the snow absorbs (none with the air at or below 0 °C), on a piste
+ *      at most Site.maxMelt;
  *   6. off piste, steep ground sheds what is above its depth cap; a trace under SWE_TRACE_MM left over is removed.
  * Snowmaking and the recent-snowfall bookkeeping follow in the grid runner (model.ts). New snow is settled, aged and
  * melted in the hour it falls, so a warm, bright hour can melt it at once; settling before melt means the melt sees the
  * depth the snow has at the end of the hour's compaction, which is what decides the thin-snow albedo.
  */
-import { P } from './params';
+import { MAGNUS, P } from './params';
 
 /** The snowpack of a cell: SWE (mm), density (kg/m³), albedo (0..1). With swe = 0: P.rhoEmpty and P.albedoFresh. */
 export interface Cell { swe: number; rho: number; albedo: number }
@@ -26,10 +27,18 @@ export interface Cell { swe: number; rho: number; albedo: number }
  * and settleColdLoad(t).
  */
 export interface HourAt { t: number; tw: number; precip: number; light: number; rhoNew?: number; coldFresh?: number; coldLoad?: number }
-/** Where the cell is: forest share (0..1), slope (radians), and whether it is a groomed piste. */
-export interface Site { forest: number; slope: number; groomed: boolean }
-/** What crossed the cell's boundary in the hour (mm SWE): swe after = swe before + snowfall − melt − shed. */
-export interface Flux { snowfall: number; melt: number; shed: number }
+/**
+ * Where the cell is: forest share (0..1), slope (radians), and whether it is a groomed piste. `maxMelt`, if given, caps
+ * the hour's melt (mm SWE): the grid runner gives the piste layer its cell's natural layer's meltRate, so a piste never
+ * melts faster than the snow beside it (a piste through forest is shaded by the trees of its aisle).
+ */
+export interface Site { forest: number; slope: number; groomed: boolean; maxMelt?: number }
+/**
+ * What crossed the cell's boundary in the hour (mm SWE): swe after = swe before + snowfall − melt − shed. `meltRate`:
+ * the melt the hour's warmth and light would give this snow surface, before it is limited by the snow there is (0 with
+ * no snow or the air at or below 0 °C).
+ */
+export interface Flux { snowfall: number; melt: number; shed: number; meltRate: number }
 
 /** Snow depth (m); 0 when swe = 0. */
 export const depthM = (c: Cell): number => c.swe / c.rho;
@@ -127,9 +136,7 @@ export function addSnow(c: Cell, mm: number, rho: number): void {
 // Psychrometric constant per unit pressure, cp / (ε·Lv) (K⁻¹), and the sea-level pressure of the ICAO standard atmosphere.
 const GAMMA = 1005 / (0.622 * 2.501e6);
 const P0_HPA = 1013.25;
-// Magnus formula over water, as weather.ts (WMO No. 8, 2008): e_s = 6.112 hPa · exp(17.62 t / (243.12 °C + t)).
-const MAGNUS_B = 17.62;
-const MAGNUS_C = 243.12;
+const { a: MAGNUS_A, b: MAGNUS_B, c: MAGNUS_C } = MAGNUS;
 
 /** Air pressure (hPa) at height `elev` (m) in the ICAO standard atmosphere. */
 export function pressureHpa(elev: number): number {
@@ -139,17 +146,17 @@ export function pressureHpa(elev: number): number {
 /**
  * Wet-bulb temperature (°C) of air at t (°C) and relative humidity rh (0..1) at height `elev` (m), from the
  * psychrometric equation e_s(Tw) + γ·p·(Tw − t) = rh·e_s(t) at the standard-atmosphere pressure p of that height
- * (Magnus over water, γ = cp / (ε·Lv)), solved by Newton's method from Tw = t (it converges from above, without
- * overshoot, as the left side is increasing and convex). Stull's sea-level fit (weather.ts wetBulb) is off by up to
- * 0.7 K near 0 °C, where rain turns to snow, and knows no pressure; at the summit (≈ 700 hPa) in dry air the true
- * wet-bulb is 1–1.5 K lower than at sea level. Saturated air: Tw = t.
+ * (Magnus over water, params.ts MAGNUS; γ = cp / (ε·Lv)), solved by Newton's method from Tw = t (it converges from
+ * above, without overshoot, as the left side is increasing and convex). The one wet-bulb of the snow code: Stull's
+ * sea-level fit is off by up to 0.7 K near 0 °C, where rain turns to snow, and knows no pressure; at the summit
+ * (≈ 700 hPa) in dry air the true wet-bulb is 1–1.5 K lower than at sea level. Saturated air: Tw = t.
  */
 export function wetBulbAt(t: number, rh: number, elev: number): number {
   const gp = GAMMA * pressureHpa(elev);
-  const e = Math.min(1, Math.max(0, rh)) * 6.112 * Math.exp((MAGNUS_B * t) / (MAGNUS_C + t));
+  const e = Math.min(1, Math.max(0, rh)) * MAGNUS_A * Math.exp((MAGNUS_B * t) / (MAGNUS_C + t));
   let tw = t;
   for (let k = 0; k < 20; k++) {
-    const es = 6.112 * Math.exp((MAGNUS_B * tw) / (MAGNUS_C + tw));
+    const es = MAGNUS_A * Math.exp((MAGNUS_B * tw) / (MAGNUS_C + tw));
     const step = (es + gp * (tw - t) - e) / ((es * MAGNUS_B * MAGNUS_C) / (MAGNUS_C + tw) ** 2 + gp);
     tw -= step;
     if (!(step > 1e-9)) break;
@@ -158,7 +165,7 @@ export function wetBulbAt(t: number, rh: number, elev: number): number {
 }
 
 /** The flux of the last stepCell call; reused, so read it before the next call. */
-const flux: Flux = { snowfall: 0, melt: 0, shed: 0 };
+const flux: Flux = { snowfall: 0, melt: 0, shed: 0, meltRate: 0 };
 
 /**
  * One hour of the snowpack of cell `c` in weather `w` at site `s` (see the order of operations above). Writes the new
@@ -183,6 +190,7 @@ export function stepCell(c: Cell, w: HourAt, s: Site, out: Cell): Flux {
   let rho = out.rho;
   let albedo = out.albedo;
   let melt = 0;
+  let meltRate = 0;
   let shed = 0;
   if (swe > 0) {
     // 3. Settling. Snow does not loosen: a density above the target stays.
@@ -202,6 +210,8 @@ export function stepCell(c: Cell, w: HourAt, s: Site, out: Cell): Flux {
       const light = s.groomed ? w.light : w.light * (1 - P.forestLightHeld * s.forest);
       melt = P.meltTempFactor * t + P.meltRadFactor * (1 - a) * light;
       if (s.groomed) melt *= P.pisteMeltFactor;
+      if (s.maxMelt !== undefined && melt > s.maxMelt) melt = s.maxMelt;
+      meltRate = melt;
       if (melt >= swe) {
         melt = swe;
         swe = 0;
@@ -238,5 +248,6 @@ export function stepCell(c: Cell, w: HourAt, s: Site, out: Cell): Flux {
   flux.snowfall = snowfall;
   flux.melt = melt;
   flux.shed = shed;
+  flux.meltRate = meltRate;
   return flux;
 }

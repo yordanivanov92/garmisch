@@ -119,11 +119,11 @@ const brightSkyWeather: Source = async (now) => {
     } catch (e) {
       throw new Error(`${url}: ${(e as Error).message}`);
     }
-    const observedUntil = firstForecastHour(json, url);
-    console.log(`${station.dwd}: ${rows.length} rows, observed until ${isoZ(observedUntil)}`);
+    const firstForecastAt = firstForecastHour(json, url);
+    console.log(`${station.dwd}: ${rows.length} rows, first forecast row ${isoZ(firstForecastAt)}`);
     files.push({
       name: `weather-${station.dwd}.json`,
-      content: fixtureJson({ recordedAt: isoZ(now.getTime()), url, observedUntil: isoZ(observedUntil) }, rows),
+      content: fixtureJson({ recordedAt: isoZ(now.getTime()), url, firstForecastAt: isoZ(firstForecastAt) }, rows),
     });
   }
   return files;

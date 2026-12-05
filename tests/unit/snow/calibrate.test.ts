@@ -359,8 +359,7 @@ test('the corrected map stays sane', () => {
       if (addMm > 0) expect(s.swe[i] - s.swe[i + 1]).toBeCloseTo(P.forestSnowHeld * addMm, 3);
       expect(s.sweP[i + 3]).toBeCloseTo(Math.max(0, 120 + scaled - 60 + addMm), 3);
       expect(depth(i + 2)).toBeLessThanOrEqual(steepCapM(65 * DEG) * (1 + 1e-6));
-      expect(s.sweP[i + 3]).toBeGreaterThanOrEqual(s.swe[i + 3] - 1e-3);
-      expect(s.sweP[i + 3] / s.rhoP[i + 3]).toBeGreaterThanOrEqual(depth(i + 3) * 0.999);
+      expect(s.sweP[i + 3]).toBeGreaterThanOrEqual(s.swe[i + 3]);                      // pistes: by water content
       // No step in height: 5 m higher, the depth changes by little.
       if (i + 4 < elevs.length) {
         expect(Math.abs(depth(i + 4) - depth(i))).toBeLessThan(0.01);
@@ -429,8 +428,8 @@ test('machine-made and groomed piste snow is not scaled by a station', () => {
   applyCorrection(g, s2, up);
   expect(s2.swe[0]).toBeCloseTo(150, 6);
   expect(s2.sweP[0]).toBeCloseTo(250, 6);
-  // A loss never leaves the piste shallower than the natural snow beside it: a light piste in a forest cell, thin snow
-  // removed (the forest's natural snow loses only its share).
+  // A loss never leaves the piste with less water than the natural snow beside it: a light piste in a forest cell, thin
+  // snow removed (the forest's natural snow loses only its share).
   const thin = correctionFor([reading('01550', 0)], model({ '01550': [15, 0.15] }), T) as Correction;
   const gf = row([719]);
   gf.piste[0] = 1;
@@ -438,8 +437,15 @@ test('machine-made and groomed piste snow is not scaled by a station', () => {
   const sf = stateWith(gf, 15, 100, 16, 100);
   applyCorrection(gf, sf, thin);
   expect(sf.swe[0]).toBeCloseTo(15 - 15 * (1 - P.forestSnowHeld), 6);
-  expect(sf.sweP[0] / sf.rhoP[0]).toBeGreaterThanOrEqual(sf.swe[0] / sf.rho[0] - 1e-9);
-  expect(sf.sweP[0]).toBeLessThanOrEqual(16);
+  expect(sf.sweP[0]).toBe(sf.swe[0]);
+  expect(sf.rhoP[0]).toBe(100);                                                       // its own density
+  // The same where a factor above 1 comes with a removal: the forest's natural snow ends with more than the piste's
+  // absolute change would leave.
+  const mixed: Correction = { at: T, points: [{ elev: 719, factor: 1.1, addMm: -12, station: '01550' }] };
+  const sm = stateWith(gf, 100, 250, 100, 450);
+  applyCorrection(gf, sm, mixed);
+  expect(sm.swe[0]).toBeCloseTo(110 - 12 * (1 - P.forestSnowHeld), 4);
+  expect(sm.sweP[0]).toBe(sm.swe[0]);
   expectSane(sf);
   // A removal takes from the piste no more than the natural snow beside it has: bare natural ground, nothing; 5 mm, 5 mm.
   const removal = correctionFor([reading('01550', 0)], model({ '01550': [19.99, 0.25] }), T) as Correction;

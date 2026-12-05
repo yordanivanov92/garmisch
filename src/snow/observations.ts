@@ -11,6 +11,7 @@
  */
 import { DataError } from '../data/load';
 import { crc32 } from './checksum';
+import { P } from './params';
 
 /** One measured snow depth: station key (as STATIONS), its height (m), time (epoch ms, UTC) and depth (cm). */
 export interface Reading { station: string; elev: number; at: number; depthCm: number }
@@ -35,8 +36,6 @@ export const STATIONS: Readonly<Record<string, { name: string; elev: number; kin
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-/** How many days of readings the store keeps, counted back from its newest reading. */
-const KEEP_DAYS = 400;
 
 /** The daily precipitation-station file of DWD station `dwd` ("recent": about the last 500 days). */
 export function dailyUrl(dwd: string): string {
@@ -249,6 +248,6 @@ export function mergeReadings(store: Reading[], add: Reading[]): Reading[] {
   const all = [...byKey.values()];
   const newest = all.reduce((m, r) => Math.max(m, r.at), -Infinity);
   return all
-    .filter((r) => r.at > newest - KEEP_DAYS * DAY)
+    .filter((r) => r.at > newest - P.readingsKeepDays * DAY)
     .sort((a, b) => a.at - b.at || (a.station < b.station ? -1 : a.station > b.station ? 1 : 0));
 }

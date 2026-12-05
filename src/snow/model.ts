@@ -1,7 +1,8 @@
 /**
  * The grid runner: the snowpack of every cell of a SnowGrid, hour by hour, in typed arrays. Every cell carries a natural
  * snowpack (off piste: forest, steep ground) and, where the grid holds piste, a second, groomed one (no forest, no slope
- * cap, denser, a little less melt) that snow guns add to. Each cell's hour depends only on that cell and the hour's
+ * cap, denser, a little less melt, and never more melt in an hour than the natural snowpack of its cell) that snow guns
+ * add to. Each cell's hour depends only on that cell and the hour's
  * weather, so the order of cells does not matter.
  *
  * Within an hour, per cell: the stepCell sequence (point.ts) for the natural snowpack, then for the piste snowpack, then
@@ -223,8 +224,9 @@ function stepHour(g: SnowGrid, f: Forcing, k: number, h: number, s: SnowState, t
     AT.coldLoad = clTab[b] + (clTab[b + 1] - clTab[b]) * fr;
     AT.light = t > 0 && sunUp ? lightOnCell(g, i, sun, skyTab[b] + (skyTab[b + 1] - skyTab[b]) * fr) : 0;
 
-    // The natural snowpack.
+    // The natural snowpack. Its melt rate caps the piste layer's: a piste never melts faster than the snow beside it.
     let snowfall = 0;
+    let naturalMelt = Infinity;
     if (swe0 > 0 || snowing) {
       CELL.swe = swe0;
       CELL.rho = rho[i];
@@ -233,6 +235,7 @@ function stepHour(g: SnowGrid, f: Forcing, k: number, h: number, s: SnowState, t
       OPEN.slope = slope[i];
       const r = stepCell(CELL, AT, OPEN, CELL);
       snowfall = r.snowfall;
+      naturalMelt = r.meltRate;
       if (ledger) {
         ledger.snowfall[i] += r.snowfall;
         ledger.melt[i] += r.melt;
@@ -249,6 +252,7 @@ function stepHour(g: SnowGrid, f: Forcing, k: number, h: number, s: SnowState, t
       CELL.swe = sweP0;
       CELL.rho = rhoP[i];
       CELL.albedo = albedoP[i];
+      GROOMED.maxMelt = naturalMelt;
       const r = stepCell(CELL, AT, GROOMED, CELL);
       if (ledger) {
         ledger.snowfallP[i] += r.snowfall;

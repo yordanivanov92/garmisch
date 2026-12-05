@@ -3,7 +3,6 @@ import { P } from '../../../src/snow/params';
 import {
   SWE_TRACE_MM, depthM, newSnowDensity, pressureHpa, settledDensity, snowShare, stepCell, wetBulbAt, type Cell, type HourAt, type Site,
 } from '../../../src/snow/point';
-import { wetBulb } from '../../../src/snow/weather';
 
 const OPEN: Site = { forest: 0, slope: 0, groomed: false };
 const EMPTY: Cell = { swe: 0, rho: P.rhoEmpty, albedo: P.albedoFresh };
@@ -67,7 +66,7 @@ test('wet-bulb at height', () => {
   expect(pressureHpa(0)).toBe(1013.25);
   expect(Math.abs(pressureHpa(2956) - 705)).toBeLessThan(2);
   // Sea level: Stull's fit where it is good; psychrometric tables near 0 °C (0 °C, 60 %: −2.2 °C), where it is not.
-  expect(Math.abs(wetBulbAt(20, 0.5, 0) - wetBulb(20, 0.5))).toBeLessThan(0.2);
+  expect(Math.abs(wetBulbAt(20, 0.5, 0) - 13.8)).toBeLessThan(0.2);   // psychrometric tables, 1013 hPa
   expect(Math.abs(wetBulbAt(0, 0.6, 0) - -2.2)).toBeLessThan(0.15);
   // Saturated air does not cool; the summit in dry air does, more than at sea level.
   expect(wetBulbAt(-1, 1, 2956)).toBeCloseTo(-1, 9);

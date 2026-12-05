@@ -93,14 +93,14 @@ const withGuns = { ...features, pistes: features.pistes.map((p, k) => (k === 0 ?
 const fixtureGrid = buildSnowGrid({ meta: core.meta, logic: core.logic, landcover,
   ...pisteShares(core.meta, withGuns, (tx, tz) => masks.get(`${tx}_${tz}`) ?? null) });
 
-function recorded(dwd: string): { observedUntil: string; rows: BrightSkyRow[] } {
+function recorded(dwd: string): { firstForecastAt: string; rows: BrightSkyRow[] } {
   const file = JSON.parse(readFileSync(new URL(`../../fixtures/snow/weather-${dwd}.json`, import.meta.url), 'utf8'));
-  return { observedUntil: file.observedUntil, rows: trimRows({ weather: file.rows }) };
+  return { firstForecastAt: file.firstForecastAt, rows: trimRows({ weather: file.rows }) };
 }
 const valley = recorded('01550');
 const summit = recorded('05792');
 const season = buildForcing(valley.rows, summit.rows,
-  new Date(Math.min(at(valley.observedUntil), at(summit.observedUntil))));
+  new Date(Math.min(at(valley.firstForecastAt), at(summit.firstForecastAt))));
 const seasonStart = at(SEASON_START);
 
 function expectSameState(a: SnowState, b: SnowState): void {
@@ -221,6 +221,36 @@ test('pistes keep more snow', () => {
   expect(s.albedoP[2]).toBe(Math.fround(P.albedoFresh));
 });
 
+test('a piste through forest stays white at least as long as the forest floor beside it', () => {
+  // Spring sun on pistes without snow guns: the open piste would take more light than the shaded forest floor, but its
+  // hourly melt is capped at the natural layer's.
+  const shares = [0, 0.3, 0.6];
+  const g = grid(shares.map(forest => ({ elev: 1500, piste: 1, forest })));
+  const t0 = at('2027-03-20T00:00:00Z');
+  const n = 40 * 24;
+  const f = forcing(t0, n, (k, ms) => {
+    if (k < 20) return { ...flat(-5), rhV: 0.95, rhS: 0.95, precipV: 5 };         // 100 mm of snow to start
+    const h = new Date(ms).getUTCHours();
+    return { ...flat(h >= 7 && h < 17 ? 6 : -1), ...clear, rhV: 0.6, rhS: 0.6 };      // sunny days, light night frost
+  });
+  const s = newState(g, t0);
+  const outN = shares.map(() => Infinity);
+  const outP = shares.map(() => Infinity);
+  for (let k = 0; k < n; k++) {
+    advance(g, f, s, t0 + (k + 1) * HOUR);
+    shares.forEach((_, i) => {
+      expect(s.sweP[i], `forest ${shares[i]}, hour ${k}`).toBeGreaterThanOrEqual(s.swe[i]);
+      if (k >= 20 && s.swe[i] === 0 && outN[i] === Infinity) outN[i] = k;
+      if (k >= 20 && s.sweP[i] === 0 && outP[i] === Infinity) outP[i] = k;
+    });
+  }
+  shares.forEach((_, i) => {
+    expect(outN[i], `forest ${shares[i]}: the natural layer melts out`).toBeLessThan(n);
+    expect(Math.floor(outP[i] / 24), `forest ${shares[i]}`).toBeGreaterThanOrEqual(Math.floor(outN[i] / 24));
+    expect(outP[i], `forest ${shares[i]}`).toBeGreaterThanOrEqual(outN[i]);
+  });
+});
+
 test('no snowmaking in October, in March or when it is warm', () => {
   const g = grid([{ elev: 1500, piste: 1, snowmaking: 1 }]);
   const run = (iso: string, h: Partial<HourSpec>, hours = 48): SnowState => {
@@ -333,7 +363,8 @@ test('recorded season runs clean and keeps its mass', () => {
   let melt = 0;
   let machine = 0;
   let traces = 0;
-  let precipV = 0;                                       // the valley's precipitation over the hours run
+  let pisteBelow = 0;                                    // piste cell-hours with less water on the piste than beside it
+  let precipV = 0;                                      // the valley's precipitation over the hours run
   const season1 = { snowfall: new Float64Array(n), snowfallP: new Float64Array(n), machine: new Float64Array(n) };
   for (;;) {
     const swe = s.swe.slice();
@@ -355,9 +386,11 @@ test('recorded season runs clean and keeps its mass', () => {
       season1.snowfallP[i] += ledger.snowfallP[i];
       season1.machine[i] += ledger.machine[i];
       if ((s.swe[i] > 0 && s.swe[i] < SWE_TRACE_MM) || (s.sweP[i] > 0 && s.sweP[i] < SWE_TRACE_MM)) traces++;
+      if (g.piste[i] > 0 && s.sweP[i] < s.swe[i]) pisteBelow++;
     }
   }
   expect(traces).toBe(0);
+  expect(pisteBelow).toBe(0);
   // No snow from nothing: per cell, the season's snowfall is at most the precipitation that reached its height, and
   // machine snow falls only where there are snow guns.
   let fromNothing = 0;

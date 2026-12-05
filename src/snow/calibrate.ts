@@ -166,8 +166,10 @@ function changeCell(mm: number): void {
  *   nothing is emptied.
  * - The piste snowpack (groomed, with any machine snow) is not what a station measures, so it is not scaled: it gets
  *   the same absolute change of SWE as open natural snow of this cell, SWE·(factor − 1) + the addition, but never a
- *   loss larger than the natural snow it has, floored at none. Where that change is a loss and would leave the piste shallower than the natural snow beside it, the piste
- *   keeps that depth (at its own density; never more than it had).
+ *   loss larger than the natural snow it has, floored at none. Where that would leave the piste with less water (SWE)
+ *   than the natural snow beside it (a removal in a forest cell takes less from the natural snow), the piste gets the
+ *   natural snow's SWE, keeping its own density and albedo (the natural snow's where it had none): pistes are compared
+ *   with the snow beside them by water content, and never have less.
  * `fresh` is left alone: the correction is not snowfall. Throws RangeError when the state does not fit the grid, and
  * DataError when a point is not finite, a factor is negative, or the points are not sorted by height, one per metre.
  */
@@ -202,7 +204,9 @@ export function applyCorrection(g: SnowGrid, s: SnowState, c: Correction): void 
     swe[i] = CELL.swe;
     rho[i] = CELL.rho;
     albedo[i] = CELL.albedo;
-    const natDepth = CELL.swe > 0 ? CELL.swe / CELL.rho : 0;
+    const natSwe = CELL.swe;
+    const natRho = CELL.rho;
+    const natAlbedo = CELL.albedo;
 
     if (g.piste[i] > 0) {
       const change = Math.max(-swe0, swe0 * (factor - 1) + addMm);
@@ -213,10 +217,10 @@ export function applyCorrection(g: SnowGrid, s: SnowState, c: Correction): void 
       CELL.rho = rhoBefore;
       CELL.albedo = albedoBefore;
       changeCell(change);
-      if (change < 0 && before > 0 && (CELL.swe > 0 ? CELL.swe / CELL.rho : 0) < natDepth) {
-        CELL.rho = rhoBefore;
-        CELL.albedo = albedoBefore;
-        CELL.swe = Math.min(before, natDepth * rhoBefore);
+      if (CELL.swe < natSwe) {
+        CELL.swe = natSwe;
+        CELL.rho = before > 0 ? rhoBefore : natRho;
+        CELL.albedo = before > 0 ? albedoBefore : natAlbedo;
       }
       sweP[i] = CELL.swe;
       rhoP[i] = CELL.rho;

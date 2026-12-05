@@ -6,7 +6,8 @@
  *
  * Corrections. Every hour H with a reading of a correcting station in the hour ending at H, the engine advances to H and
  * takes each station's newest reading of that hour. A daily reading is always applied; an hourly one only when it
- * differs from its station point's depth by more than HOURLY_DEADBAND, otherwise it is quiet: counted, never applied.
+ * differs from its station point's depth by more than its deadband (P.deadbandMinCm, or P.deadbandShare of the depth if
+ * more), otherwise it is quiet: counted, never applied.
  * Hourly depths are noisy, and correcting by that noise makes the snow jitter. When a station moves the snow in an hour
  * with quiet stations, each quiet station anchors its height at the model's own depth (factor 1, nothing added or
  * removed), so the correction between the stations is interpolated towards no change there, not towards the noise.
@@ -23,6 +24,11 @@
  *   hourly reading for an hour in which nothing was applied is only counted, without any re-run. (In an hour that was
  *   applied, it adds an anchor, and the hour is re-run.)
  * Every state is the engine before its hour's correction. A re-run gives the same as having had every reading on time.
+ *
+ * The forcing. The engine computes only observed hours (Forcing.observedUntil), and keys the season on the forcing's
+ * observed end, not on the device clock. A forcing whose observations end before the computed hour is nothing new: the
+ * status says so (observedUntil before computedUntil) and its new readings wait, saved with the engine, for a forcing
+ * that reaches the state. One that does not reach back to where a run must start throws ForcingRangeError (needFromMs).
  *
  * Snapshots and copies are kept compact: the piste layer only for the cells with piste (elsewhere it is always at its
  * defaults). `update` works on a copy of what it changes and replaces the engine's state only at the end, so a call that
@@ -46,19 +52,41 @@ const DAY = 24 * HOUR;
 export interface SnowFields {
   /** Epoch ms of the hour. */
   at: number; w: number; h: number;
-  /** Depth (mm), 65535 = 65.5 m cap; pisteDepthMm = depthMm where the cell has no piste. */
+  /**
+   * Depth (mm), capped at 65535 (65.5 m); pisteDepthMm = depthMm where the cell has no piste. A groomed piste is denser
+   * than the snow beside it, so its depth can read lower with as much snow: compare pistes by water content.
+   */
   depthMm: Uint16Array; pisteDepthMm: Uint16Array;
   /**
-   * New-snow depth of the last 48 h (fresh SWE / 100 kg/m³ × 1000), faded out below P.freshTraceToMm and 0 below
+   * Water content, snow water equivalent (mm of water = kg/m²), rounded, capped at 65535; pisteSweMm = sweMm where the
+   * cell has no piste. The measure of how much snow there is: a piste never has less than the natural snow of its cell.
+   */
+  sweMm: Uint16Array; pisteSweMm: Uint16Array;
+  /**
+   * New-snow depth of the last 48 h (fresh SWE / P.freshShowRho × 1000), faded out below P.freshTraceToMm and 0 below
    * P.freshTraceFromMm.
    */
   freshMm: Uint16Array;
 }
 
+/**
+ * The forcing does not reach back to the hour a run must start from (the computed hour, the saved state of a re-run, or
+ * a new season's start): fetch it from `needFromMs` and update again. Nothing was changed.
+ */
+export class ForcingRangeError extends DataError {
+  constructor(readonly needFromMs: number, startsAt: number) {
+    super(`forcing does not reach back to ${new Date(needFromMs).toISOString()}: it starts at ${new Date(startsAt).toISOString()}`);
+    this.name = 'ForcingRangeError';
+  }
+}
+
 export interface SnowStatus {
   /** The hour the state is at: every observed hour before it is computed. */
   computedUntil: number;
-  /** The forcing's end of observations (to the whole hour), as last given. */
+  /**
+   * The end of observations of the forcing last given (Forcing.observedUntil, to the whole hour). Before computedUntil
+   * when that forcing was behind the state: nothing was computed from it, and its new readings wait (pendingReadings).
+   */
   observedUntil: number;
   /** The newest reading of a correcting station at or before computedUntil; null if none this season. */
   lastReadingAt: number | null;
@@ -70,6 +98,11 @@ export interface SnowStatus {
   skippedReadings: number;
   /** Hourly readings within the deadband, not applied (see the module comment); older readings of a station in its hour are not counted. */
   quietReadings: number;
+  /**
+   * New readings given with a forcing that was behind the state, kept to be taken in (applied, counted or skipped) by
+   * the next update whose forcing reaches computedUntil.
+   */
+  pendingReadings: number;
   /**
    * The stations of the snow card: Garmisch-Partenkirchen (its daily and hourly readings: the same place), Grainau-Eibsee
    * (a check station), Osterfelderkopf and Zugspitzplatt. measuredCm: the newest reading at or before computedUntil;
@@ -89,15 +122,6 @@ export interface SnowEngineOptions {
   hourlyCopies?: number;
 }
 
-/**
- * An hourly reading moves the snow only when it differs from the station point's depth by more than max(minCm, share ×
- * the reading): hourly depths are noisy (Zugspitzplatt read 38 → 33 → 39 cm over eight dry hours), and correcting each
- * hour by that noise makes the snow above 1800 m jitter. The band is wider than the noise of the recorded hourly series.
- */
-export const HOURLY_DEADBAND = Object.freeze({ minCm: 2, share: 0.05 });
-
-/** Density (kg/m³) new snow is shown at in SnowFields.freshMm. */
-const FRESH_RHO = 100;
 const CAP_MM = 65535;
 /** Snapshots are taken at this hour of each day (UTC): the daily stations' morning reading, the one that arrives late. */
 const SNAPSHOT_HOUR = 6 * HOUR;
@@ -120,7 +144,8 @@ const KEPT = new Set([...CORRECTING, ...SHOWN.flatMap((s) => s.from)]);
 /** How far (ms) behind the computed hour a late reading of correcting station `station` is still applied. */
 const horizon = (station: string): number => (replayHorizonH(station) ?? 0) * HOUR;
 const isDaily = (station: string): boolean => STATIONS[station].kind === 'daily';
-const band = (cm: number): number => Math.max(HOURLY_DEADBAND.minCm, HOURLY_DEADBAND.share * cm);
+/** The deadband of an hourly reading of `cm` (P.deadbandMinCm). */
+const band = (cm: number): number => Math.max(P.deadbandMinCm, P.deadbandShare * cm);
 
 const floorHour = (ms: number): number => Math.floor(ms / HOUR) * HOUR;
 /** The hour whose correction a reading at `ms` belongs to: the hour ending at or after it. */
@@ -130,6 +155,7 @@ const iso = (ms: number): string => new Date(ms).toISOString();
 const keyOf = (r: Reading): string => `${r.station}@${r.at}`;
 const depthCm = (s: SnowState): number => (s.swe[0] > 0 ? (s.swe[0] / s.rho[0]) * 100 : 0);
 const mm = (swe: number, rho: number): number => (swe > 0 ? Math.min(CAP_MM, Math.round((1000 * swe) / rho)) : 0);
+const waterMm = (swe: number): number => (swe > 0 ? Math.min(CAP_MM, Math.round(swe)) : 0);
 
 /** The state that is advanced and corrected. */
 interface Core {
@@ -147,7 +173,8 @@ interface Core {
 /** What update changes; it works on one of these and puts it in place at the end. */
 interface Work { core: Core; snapshots: Frozen[]; copies: Frozen[]; records: HourRecord[] }
 
-const FORCING_VALUES = ['tV', 'tS', 'rhV', 'rhS', 'precipV', 'cloudV', 'cloudS', 'windS'] as const;
+/** The forcing's values the model reads (not wind, solarS may be NaN). */
+const FORCING_VALUES = ['tV', 'tS', 'rhV', 'rhS', 'precipV', 'cloudV', 'cloudS'] as const;
 
 function cloneCore(c: Core): Core {
   return { s: cloneState(c.s), points: c.points.map(cloneState), doneThrough: c.doneThrough, correctedAt: c.correctedAt,
@@ -199,6 +226,8 @@ export class SnowEngine {
   /** Keys of the readings that were skipped: never applied, not even in a later re-run. */
   private skipped = new Set<string>();
   private observedUntil = 0;
+  /** New readings given with a forcing that was behind the state (see SnowStatus.pendingReadings), by key. */
+  private pending = new Map<string, Reading>();
   private fieldsCache: { core: Core; fields: SnowFields } | null = null;
   /** The id of each snapshot whose bytes save() has returned (or restore() was given). */
   private readonly savedIds = new WeakMap<Frozen, string>();
@@ -235,17 +264,24 @@ export class SnowEngine {
    * Advances to the last observed hour at or before `nowMs` (never past the forcing's observed part, taken to the whole
    * hour), correcting at each hour with readings. `readings` may hold any readings (the caller's whole store, or only new
    * ones): those of other stations or of an earlier season are ignored, those already seen change nothing, and a new or
-   * changed one for an hour already computed is applied as the module comment says. A state from before the season of
-   * `nowMs` is reset to an empty one at that season's start. Throws DataError when the forcing is malformed, holds a
-   * value that is not a number in the hours to run, ends its observations before the hour computed already, or does
-   * not reach back to the hour the run must start from (the
-   * stored hour, the saved state of a re-run, or the new season's start; the message names it, so the caller can fetch
-   * from it). Whatever it throws, the engine is left as it was.
+   * changed one for an hour already computed is applied as the module comment says.
+   *
+   * A new season starts (the state is reset to an empty one at its start) when the hour to compute to, the earlier of
+   * `nowMs` and the forcing's observed end, is in a later season than the state: a device clock set ahead alone does not
+   * reset anything.
+   *
+   * A forcing whose observations end before the hour computed already holds nothing new: nothing is computed, nothing is
+   * thrown, the new readings wait for the next update (SnowStatus.pendingReadings), and the status shows the forcing's
+   * end before computedUntil. Throws ForcingRangeError (a DataError, with `needFromMs`) when the forcing does not reach
+   * back to the hour the run must start from (the stored hour, the saved state of a re-run, or the new season's start),
+   * and DataError when the forcing is malformed or holds a value that is not a number in the hours to run. Whatever it
+   * throws, the engine is left as it was.
    */
   update(forcing: Forcing, readings: Reading[], nowMs: number): SnowStatus {
     if (!Number.isFinite(nowMs)) throw new RangeError(`snow engine: now is ${nowMs}`);
     checkForcing(forcing);
-    const season = seasonStart(new Date(nowMs)).getTime();
+    const observedEnd = Math.min(floorHour(forcing.observedUntil), forcing.t0 + forcing.n * HOUR);
+    const season = seasonStart(new Date(Math.min(floorHour(nowMs), observedEnd))).getTime();
     const reset = season > this.seasonStart;
     const start = reset ? season : this.seasonStart;
     const base: Work = reset ? this.emptyWork(start)
@@ -254,14 +290,24 @@ export class SnowEngine {
     const skipped = new Set(reset ? [] : this.skipped);
     const curHour = base.core.s.hour;
     const doneThrough = base.core.doneThrough;
-    const observedEnd = Math.min(floorHour(forcing.observedUntil), forcing.t0 + forcing.n * HOUR);
+    const given = this.pending.size > 0 ? [...this.pending.values(), ...readings] : readings;
+
     if (observedEnd < curHour) {
-      throw new DataError(`forcing: observed until ${iso(observedEnd)}, before the hour computed already, ${iso(curHour)}`);
+      // Nothing new: keep the new readings for an update with a forcing that reaches the state.
+      const pending = new Map(this.pending);
+      for (const r of readings) {
+        if (!KEPT.has(r?.station) || !(Number.isFinite(r.at) && r.at >= start) || !(Number.isFinite(r.depthCm) && r.depthCm >= 0)) continue;
+        if (known.get(keyOf(r))?.depthCm === r.depthCm) pending.delete(keyOf(r));
+        else pending.set(keyOf(r), { station: r.station, elev: STATIONS[r.station].elev, at: r.at, depthCm: r.depthCm });
+      }
+      this.pending = pending;
+      this.observedUntil = observedEnd;
+      return this.status();
     }
 
     // New or changed readings (within the input the last one of a station and time wins).
     const incoming = new Map<string, Reading>();
-    for (const r of readings) {
+    for (const r of given) {
       if (!KEPT.has(r?.station) || !(Number.isFinite(r.at) && r.at >= start) || !(Number.isFinite(r.depthCm) && r.depthCm >= 0)) continue;
       incoming.set(keyOf(r), { station: r.station, elev: STATIONS[r.station].elev, at: r.at, depthCm: r.depthCm });
     }
@@ -315,7 +361,7 @@ export class SnowEngine {
     if (source) target = Math.max(target, curHour);
     const run = source !== null || target > doneThrough;
     if (run && target > from) {
-      if (forcing.t0 > from) throw new DataError(`forcing does not reach back to ${iso(from)}: it starts at ${iso(forcing.t0)}`);
+      if (forcing.t0 > from) throw new ForcingRangeError(from, forcing.t0);
       checkForcingValues(forcing, from, target);
     }
 
@@ -340,7 +386,8 @@ export class SnowEngine {
     this.byKey = byKey;
     this.readings = sorted;
     this.skipped = skipped;
-    this.observedUntil = floorHour(forcing.observedUntil);
+    this.pending = new Map();
+    this.observedUntil = observedEnd;
     return this.status();
   }
 
@@ -369,8 +416,9 @@ export class SnowEngine {
    * The snow at each of `timesMs` (ascending), run on from a copy of the state with `forcing` (observed and forecast
    * hours alike, without corrections); the engine does not change. Each SnowFields is at the whole hour at or before its
    * time. Times before the computed hour, and times beyond the end of the forcing, are dropped: the result is then
-   * shorter than `timesMs`. Throws RangeError for times not ascending, and DataError when the forcing does not reach back
-   * to the computed hour or holds a value that is not a number in the hours to run.
+   * shorter than `timesMs`. Throws RangeError for times not ascending, ForcingRangeError (a DataError) when the forcing
+   * does not reach back to the computed hour, and DataError when it is malformed or holds a value that is not a number
+   * in the hours to run.
    */
   forecast(forcing: Forcing, timesMs: number[]): SnowFields[] {
     checkForcing(forcing);
@@ -383,7 +431,7 @@ export class SnowEngine {
     const end = forcing.t0 + forcing.n * HOUR;
     const last = Math.min(end, floorHour(timesMs[timesMs.length - 1] ?? cu));
     if (last > cu) {
-      if (forcing.t0 > cu) throw new DataError(`forcing does not reach back to ${iso(cu)}: it starts at ${iso(forcing.t0)}`);
+      if (forcing.t0 > cu) throw new ForcingRangeError(cu, forcing.t0);
       checkForcingValues(forcing, cu, last);
     }
     const out: SnowFields[] = [];
@@ -414,7 +462,7 @@ export class SnowEngine {
   save(options: { allSnapshots?: boolean } = {}): Saved {
     const current = encodeCurrent(this.fingerprint, { seasonStart: this.seasonStart, observedUntil: this.observedUntil,
       stations: POINT_STATIONS, readings: this.readings, isSkipped: (r) => this.skipped.has(keyOf(r)), records: this.records,
-      state: this.freeze(this.core) });
+      pending: [...this.pending.values()], state: this.freeze(this.core) });
     const keep: Saved['keep'] = [];
     const newSnapshots: SavedSnapshot[] = [];
     for (const f of this.snapshots) {
@@ -446,6 +494,7 @@ export class SnowEngine {
     e.byKey = new Map(d.readings.map((r) => [keyOf(r), r]));
     e.skipped = new Set(d.readings.filter((_, k) => d.skipped[k]).map(keyOf));
     e.observedUntil = d.observedUntil;
+    e.pending = new Map(d.pending.map((r) => [keyOf(r), r]));
     return e;
   }
 
@@ -610,6 +659,7 @@ export class SnowEngine {
       computedUntil: cu, observedUntil: this.observedUntil,
       lastReadingAt: newest((r) => CORRECTING.has(r.station))?.at ?? null,
       correctedAt: c.correctedAt, filledHours: c.filledHours, skippedReadings: this.skipped.size, quietReadings: c.quietReadings,
+      pendingReadings: this.pending.size,
       stations: SHOWN.map(({ station, from }) => ({
         station, elev: STATIONS[station].elev,
         measuredCm: newest((r) => from.includes(r.station))?.depthCm ?? null,
@@ -623,19 +673,23 @@ export class SnowEngine {
     const n = g.w * g.h;
     const depthMm = new Uint16Array(n);
     const pisteDepthMm = new Uint16Array(n);
+    const sweMm = new Uint16Array(n);
+    const pisteSweMm = new Uint16Array(n);
     const freshMm = new Uint16Array(n);
     const lo = P.freshTraceFromMm;
     const span = P.freshTraceToMm - P.freshTraceFromMm;
     for (let i = 0; i < n; i++) {
       depthMm[i] = mm(s.swe[i], s.rho[i]);
       pisteDepthMm[i] = g.piste[i] > 0 ? mm(s.sweP[i], s.rhoP[i]) : depthMm[i];
-      const fresh = (s.fresh[i] * 1000) / FRESH_RHO;
+      sweMm[i] = waterMm(s.swe[i]);
+      pisteSweMm[i] = g.piste[i] > 0 ? waterMm(s.sweP[i]) : sweMm[i];
+      const fresh = (s.fresh[i] * 1000) / P.freshShowRho;
       if (fresh > lo) {
         const t = Math.min(1, (fresh - lo) / span);
         freshMm[i] = Math.min(CAP_MM, Math.round(fresh * t * t * (3 - 2 * t)));
       }
     }
-    return { at: s.hour, w: g.w, h: g.h, depthMm, pisteDepthMm, freshMm };
+    return { at: s.hour, w: g.w, h: g.h, depthMm, pisteDepthMm, sweMm, pisteSweMm, freshMm };
   }
 }
 

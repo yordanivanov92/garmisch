@@ -5,7 +5,8 @@
  * A part: 'GSNC' (current) or 'GSNS' (snapshot), u16 format 2, u16 0, u32 length, u32 CRC-32 of the bytes after it, the
  * grid's fingerprint (8 bytes), u32 JSON length, the JSON header, zero padding to 4 bytes, then float32 data: the grid's
  * swe, rho, albedo, fresh (w·h each), sweP, rhoP, albedoP (piste cells only, in cell order), then each station point's
- * seven values. All little-endian.
+ * seven values. All little-endian. The current part's JSON header holds the status, the readings, the skipped ones, the
+ * hour records, and the readings pending for a forcing that reaches the state (`pending`: [station, at, depthCm]).
  */
 import { DataError } from '../data/load';
 import { crc32, fnv1a } from './checksum';
@@ -77,6 +78,8 @@ export interface CurrentPart {
   readings: Reading[];
   isSkipped: (r: Reading) => boolean;
   records: HourRecord[];
+  /** Readings waiting for a forcing that reaches the state (SnowStatus.pendingReadings). */
+  pending: Reading[];
   state: Frozen;
 }
 
@@ -87,6 +90,7 @@ export interface Decoded {
   /** Per reading, whether it was skipped. */
   skipped: boolean[];
   records: HourRecord[];
+  pending: Reading[];
   current: Frozen;
   snapshots: Frozen[];
   ids: string[];
@@ -127,6 +131,7 @@ export function encodeCurrent(fingerprint: string, c: CurrentPart): Uint8Array {
     seasonStart: c.seasonStart, observedUntil: c.observedUntil, stations: c.stations,
     readings: c.readings.map((r) => [r.station, r.at, r.depthCm, c.isSkipped(r) ? 1 : 0]),
     records: c.records.map((r) => [r.hour, r.applied ? 1 : 0, r.depthCm]),
+    pending: c.pending.map((r) => [r.station, r.at, r.depthCm]),
     core: metaOf(c.state),
   };
   return encodePart(MAGIC_CURRENT, fingerprint, head, c.state);
@@ -189,6 +194,16 @@ export function decodeParts(grid: SnowGrid, saved: SavedParts, layout: { station
     return { hour: hour(v[0], `record ${k} hour`), applied: v[1] === 1, depthCm };
   });
   for (let k = 1; k < records.length; k++) if (!(records[k].hour > records[k - 1].hour)) fail('records are not in time order');
+  if (!Array.isArray(head.pending)) fail('pending readings are not a list');
+  const pending: Reading[] = (head.pending as unknown[]).map((item, k) => {
+    const v = Array.isArray(item) ? item : [];
+    const station = typeof v[0] === 'string' ? v[0] : '';
+    if (v.length !== 3 || !kept.has(station)) fail(`pending reading ${k} is ${JSON.stringify(item)}`);
+    const r: Reading = { station, elev: STATIONS[station].elev, at: num(v[1], `pending reading ${k} time`),
+      depthCm: num(v[2], `pending reading ${k} depth`) };
+    if (!(r.depthCm >= 0) || r.at < start) fail(`pending reading ${k} is ${JSON.stringify(item)}`);
+    return r;
+  });
 
   const frozenOf = (part: ReturnType<typeof readPart>, what: string): Frozen => {
     const m = part.head.core as Record<string, unknown> | undefined;
@@ -231,7 +246,7 @@ export function decodeParts(grid: SnowGrid, saved: SavedParts, layout: { station
   }
   if (snapshots.length === 0) fail('no snapshot');
   if (records.length > 0 && records[records.length - 1].hour > now.hour) fail('a record is newer than the state');
-  return { seasonStart: start, observedUntil, readings, skipped, records, current: now, snapshots, ids };
+  return { seasonStart: start, observedUntil, readings, skipped, records, pending, current: now, snapshots, ids };
 }
 
 /** A part's bytes (see the module comment). */

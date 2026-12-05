@@ -50,7 +50,7 @@ function syntheticGrid(): SnowGrid {
 
 function station(dwd: string): { until: number; rows: ReturnType<typeof trimRows> } {
   const file = JSON.parse(readFileSync(new URL(`../../tests/fixtures/snow/weather-${dwd}.json`, import.meta.url), 'utf8'));
-  return { until: Date.parse(file.observedUntil), rows: trimRows({ weather: file.rows }) };
+  return { until: Date.parse(file.firstForecastAt), rows: trimRows({ weather: file.rows }) };
 }
 
 const g = syntheticGrid();

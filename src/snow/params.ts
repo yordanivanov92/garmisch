@@ -18,6 +18,12 @@ export function seasonStart(date: Date): Date {
   return new Date(date.getTime() >= thisYear ? thisYear : Date.UTC(year - 1, 9, 1));
 }
 
+/**
+ * Magnus formula over water, coefficients of WMO No. 8 (2008): e_s(t) = a · exp(b·t / (c + t)) hPa, t in °C. The one set
+ * used for humidity from the dew point (weather.ts) and for the wet-bulb temperature (point.ts).
+ */
+export const MAGNUS = Object.freeze({ a: 6.112, b: 17.62, c: 243.12 });
+
 export const P = Object.freeze({
   /** Longest gap (hours) bridged by linear interpolation; longer gaps are held. Plan, Task 1. */
   fillMaxInterpHours: 6,
@@ -172,6 +178,8 @@ export const P = Object.freeze({
    * new snow neither appears nor vanishes at once and has no hard edge. Task 5, fix round 1.
    */
   freshTraceToMm: 7.5,
+  /** Density (kg/m³) new snow is shown at in the engine's SnowFields.freshMm. Task 5. */
+  freshShowRho: 100,
   /** Height step (m) of the per-hour tables (temperature, wet-bulb, sky factor) that cells interpolate in. */
   bandStepM: 10,
 
@@ -205,4 +213,15 @@ export const P = Object.freeze({
    * plan held it there; held, daily corrections multiply at heights no station anchors). Task 4.
    */
   correctFadeM: 500,
+  /**
+   * An hourly reading moves the snow only when it differs from its station point's depth by more than
+   * max(deadbandMinCm, deadbandShare × the reading): hourly depths are noisy (Zugspitzplatt read 38 → 33 → 39 cm over
+   * eight dry hours), and correcting each hour by that noise makes the snow above 1800 m jitter. The band is wider than
+   * the noise of the recorded hourly series. Task 5.
+   */
+  deadbandMinCm: 2,
+  /** See deadbandMinCm. Task 5. */
+  deadbandShare: 0.05,
+  /** How many days of readings the store keeps (observations.ts mergeReadings), counted back from its newest. Task 4. */
+  readingsKeepDays: 400,
 });
