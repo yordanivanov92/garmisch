@@ -174,7 +174,7 @@ test('as trees shrink on screen the forest thins to none, and the tint takes ove
   expect(f.share.value).toBeGreaterThan(0);
   expect(f.share.value).toBeLessThan(1);
   const far = settle(f, centre, TREES_NONE_MPP, () => 2);
-  expect(far).toEqual({ meshes: 0, trees: 0, triangles: 0, casters: 0, shadowTriangles: 0, pending: false });
+  expect(far).toEqual({ meshes: 0, trees: 0, triangles: 0, casters: 0, shadowTriangles: 0, pending: false, fading: false });
   expect(f.share.value).toBe(0);
   expect(meshesOf(f)).toHaveLength(0);
 });
@@ -220,7 +220,7 @@ test('trees too small to see: no tile is placed, nothing is drawn, the tint carr
   placed.mockClear();
   const f = new ForestView(hf, density, 'high');
   for (const mpp of [TREES_NONE_MPP, 40, 400]) {
-    expect(f.update(centre, mpp, () => 4)).toEqual({ meshes: 0, trees: 0, triangles: 0, casters: 0, shadowTriangles: 0, pending: false });
+    expect(f.update(centre, mpp, () => 4)).toEqual({ meshes: 0, trees: 0, triangles: 0, casters: 0, shadowTriangles: 0, pending: false, fading: false });
     expect(f.share.value).toBe(0);
   }
   expect(placed).not.toHaveBeenCalled();
@@ -375,4 +375,21 @@ test('in live mode a pan stays smooth: the share drawn changes a little at a tim
     expect(Math.abs(f.share.value - last)).toBeLessThan(0.025);
     last = f.share.value;
   }
+});
+
+test('a live frame says while the trees are still fading in, and stops saying so once they are all there', () => {
+  const f = new ForestView(hf, density, 'medium');
+  const centre = hf.proj.toWorld(47.456, 11.064);
+  // Place everything first (still frames), then jump out of sight and come back with live frames.
+  for (let k = 0; k < 400 && f.update(centre, 1, () => 0).pending; k++);
+  f.update({ x: centre.x + 50_000, z: centre.z }, 1, () => 0, Infinity, 0.016);
+  const steps: boolean[] = [];
+  for (let k = 0; k < 200; k++) {
+    const frame = f.update(centre, 1, () => 0, Infinity, 0.016);
+    if (frame.pending) continue;
+    steps.push(frame.fading);
+    if (!frame.fading) break;
+  }
+  expect(steps[0]).toBe(true);
+  expect(steps.at(-1)).toBe(false);
 });

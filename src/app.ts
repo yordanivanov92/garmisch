@@ -4,6 +4,7 @@
 import {
   NeutralToneMapping, PCFShadowMap, PerspectiveCamera, Scene, Vector2, Vector3, WebGLRenderer,
 } from 'three';
+import { isMoving } from './camera/flyTo';
 import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, type CameraState } from './camera/mapCamera';
 import { ForestView, treesWithin } from './forest/forestView';
 import { buildDensityMap } from './forest/placement';
@@ -13,6 +14,7 @@ import { PostPipeline, type PostPath } from './post/pipeline';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
+import { KEEP_IDLE_MS, MAX_IDLE_MS } from './terrain/geometryCache';
 import { BASE_DEPTH, TerrainView } from './terrain/terrainView';
 
 /** The map data is missing, unreadable or does not match its description. */
@@ -60,13 +62,23 @@ export class App {
   /** Post-processing, while the quality has it on; null draws straight to the screen. */
   private post: PostPipeline | null = null;
   private readonly postPath: PostPath | 'auto';
-  /** Still mode: a frame is drawn only when something changed or one is asked for. */
+  /**
+   * Still mode: a frame is drawn only once the scene is complete, and the forest shows its final
+   * state at once (for tests and pictures). Either way frames are drawn only on demand: when
+   * something changed, while something moves or fades, or when one is asked for.
+   */
   readonly still: boolean;
+  /** Draw every animation frame regardless (while diagnostics measure the frame rate). */
+  private continuous = false;
+  /** Frames drawn so far. */
+  private renders = 0;
   private readonly gpu: string;
   private level: Quality;
   private time: Date | null;
   private state: CameraState;
   private rafId = 0;
+  /** Set once a frame has thrown: the loop has stopped for good, and nothing schedules a frame again. */
+  private failure: { error: unknown } | null = null;
   private lastFrameMs = 0;
   private readonly frameTimes: number[] = [];
   private readonly waiters: { resolve: () => void; reject: (e: unknown) => void }[] = [];
@@ -74,6 +86,11 @@ export class App {
   private readonly contextCallbacks: ((lost: boolean) => void)[] = [];
   private readonly failureCallbacks: ((e: unknown) => void)[] = [];
   private contextLost = false;
+  private readonly cssSize = new Vector2();
+  /** Trees drawn in the last frame (an upper bound, see ForestFrame). */
+  private lastTrees = 0;
+  /** Timers that release terrain geometries left unused once the map is at rest (no frames drawn). */
+  private trimTimers: number[] = [];
 
   /**
    * Creates the app inside host: checks for WebGL 2, loads the map data and builds the scene.
@@ -119,6 +136,8 @@ export class App {
     // A turn of the phone resizes the host; the window event covers browsers that report it late.
     new ResizeObserver(() => this.resize()).observe(host);
     window.addEventListener('resize', () => this.resize());
+    // Back in view (another app, the lock screen): draw once, whatever the system kept of the canvas.
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.invalidate(); });
 
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
@@ -194,17 +213,29 @@ export class App {
    */
   frame(): Promise<void> {
     return new Promise((resolve, reject) => {
+      if (this.failure) { reject(this.failure.error); return; }
       this.waiters.push({ resolve, reject });
       this.schedule();
     });
   }
 
   /** Whole-frame figures for the last frame, shadow pass and post-processing included. */
-  stats(): { triangles: number; calls: number; pixels: number; fps: number; gpu: string; quality: Quality; post: PostPath | null } {
+  stats(): { triangles: number; calls: number; pixels: number; fps: number; gpu: string; quality: Quality; post: PostPath | null;
+    trees: number; renders: number; loop: 'continuous' | 'on demand'; geometries: number[] } {
     const { render } = this.renderer.info;
     const c = this.renderer.domElement;
     return { triangles: render.triangles, calls: render.calls, pixels: c.width * c.height, fps: this.frameTimes.length,
-      gpu: this.gpu, quality: this.level, post: this.post?.path ?? null };
+      gpu: this.gpu, quality: this.level, post: this.post?.path ?? null, trees: this.lastTrees, renders: this.renders,
+      loop: this.continuous ? 'continuous' : 'on demand', geometries: this.terrain.cacheStats().resident };
+  }
+
+  /**
+   * Draws every animation frame while on, so the frame rate can be measured; off, frames are drawn
+   * only when something changed. Still mode ignores it.
+   */
+  setContinuous(on: boolean): void {
+    this.continuous = on && !this.still;
+    this.invalidate();
   }
 
   /**
@@ -213,6 +244,8 @@ export class App {
    */
   onFrame(cb: (dtSeconds: number) => void): () => void {
     this.frameCallbacks.push(cb);
+    // A new callback is usually a motion starting: it needs frames to run.
+    this.invalidate();
     return () => { this.frameCallbacks = this.frameCallbacks.filter((c) => c !== cb); };
   }
 
@@ -239,49 +272,66 @@ export class App {
     this.invalidate();
   }
 
-  /** In still mode, something changed: draw one frame. The continuous loop draws anyway. */
+  /** Something changed: draw a frame. */
   private invalidate(): void {
-    if (this.still) this.schedule();
+    this.schedule();
   }
 
   private schedule(): void {
-    if (this.rafId === 0) this.rafId = requestAnimationFrame((t) => this.tick(t));
+    if (this.rafId === 0 && !this.failure) this.rafId = requestAnimationFrame((t) => this.tick(t));
   }
 
   private tick(nowMs: number): void {
     this.rafId = 0;
+    // After a rest (lastFrameMs reset), the first frame steps nothing: a motion starting now must
+    // not jump by the time the map stood still.
     const dt = this.lastFrameMs === 0 ? 0 : (nowMs - this.lastFrameMs) / 1000;
     this.lastFrameMs = nowMs;
     this.frameTimes.push(nowMs);
     while (this.frameTimes[0] <= nowMs - 1000) this.frameTimes.shift();
     let settled = true;
+    let busy = false;
     try {
       // A copy: a callback may stop its own calls.
       for (const cb of [...this.frameCallbacks]) cb(dt);
-      settled = this.render(dt);
+      ({ settled, busy } = this.render(dt));
     } catch (e) {
       // The loop stops here: a frame that failed would most likely fail again, every frame.
       // Whoever waits for this frame learns how it went; with nobody waiting, the failure is
       // rethrown so it still reaches the console.
+      // Set first: the failure callbacks switch things off, which would otherwise ask for a frame.
+      this.failure = { error: e };
+      for (const id of this.trimTimers.splice(0)) window.clearTimeout(id);
       const waiters = this.waiters.splice(0);
       for (const cb of this.failureCallbacks) cb(e);
       for (const w of waiters) w.reject(e);
       if (waiters.length === 0) throw e;
       return;
     }
-    if (!this.still || !settled) this.schedule();
+    // Another frame follows while anything is still on its way: tile work, the forest fading, a
+    // flight or glide; or always, while diagnostics are shown. Otherwise the loop rests until
+    // something changes (invalidate) or a frame is asked for.
+    if (wantsNextFrame({ continuous: this.continuous, settled, busy, moving: isMoving(this) })) this.schedule();
+    for (const id of this.trimTimers.splice(0)) window.clearTimeout(id);
+    if (this.rafId === 0) {
+      this.lastFrameMs = 0;
+      // At rest no frame runs the terrain's release policy; these do, once the hold and the longest
+      // idle time are over.
+      this.trimTimers = [KEEP_IDLE_MS, MAX_IDLE_MS].map((ms) => window.setTimeout(() => this.terrain.trim(), ms + 100));
+    }
     // A frame counts as done once the scene is complete: while tile work is pending, waiters wait.
     if (!settled) return;
     for (const w of this.waiters.splice(0)) w.resolve();
   }
 
   /**
-   * Draws a frame dt seconds after the previous one; returns false while the scene still has tile
-   * work pending (see ForestView). In still mode such a frame is not drawn, only stepped: the
-   * picture is drawn once it is complete, and shows its final state (no fade in progress).
+   * Draws a frame dt seconds after the previous one. settled is false while the scene still has
+   * tile work pending (see ForestView); in still mode such a frame is not drawn, only stepped: the
+   * picture is drawn once it is complete, and shows its final state (no fade in progress). busy is
+   * true while the trees are still fading, so the next frame must be drawn too.
    */
-  private render(dt: number): boolean {
-    if (this.contextLost) return true;
+  private render(dt: number): { settled: boolean; busy: boolean } {
+    if (this.contextLost) return { settled: true, busy: false };
     const hf = this.hf;
     const { target, domeRadius } = placeCamera(this.view, this.state, hf);
     const date = this.time ?? new Date();
@@ -294,17 +344,30 @@ export class App {
     const ground = this.terrain.update(this.view, this.sky.shadowCamera);
     // Trees get what the frame budget leaves after the terrain, up to the quality's tree cap.
     const budget = QUALITY[this.level].budget.triangles;
-    const metresPerPixel = (2 * Math.tan((FOV_DEG * Math.PI) / 360) * this.state.distance) / this.renderer.domElement.height;
+    // Per CSS pixel, not drawing-buffer pixel: what is worth drawing depends on how big it looks,
+    // which is the same on a phone at 2.6 device pixels per CSS pixel as on a screen at 1.
+    const metresPerPixel = (2 * Math.tan((FOV_DEG * Math.PI) / 360) * this.state.distance) / this.renderer.getSize(this.cssSize).y;
     const trees = this.forest.update(target, metresPerPixel, (k) => this.terrain.lodOf(k),
       treesWithin(budget * (1 - OTHER_TRIANGLES_SHARE), ground.triangles + ground.shadowTriangles),
       this.still ? Infinity : dt);
-    if (this.still && trees.pending) return false;
+    if (this.still && trees.pending) return { settled: false, busy: true };
+    this.lastTrees = trees.trees;
 
     this.renderer.info.reset();
     if (this.post) this.post.render(this.state.distance, lighting.isNight, this.state.tilt);
     else this.renderer.render(this.scene, this.view);
-    return !trees.pending;
+    this.renders++;
+    return { settled: !trees.pending, busy: trees.fading };
   }
+}
+
+/**
+ * Whether the frame loop draws another frame after this one: always while continuous (diagnostics
+ * shown); otherwise while tile work is pending (not settled), the trees are fading (busy) or a
+ * flight or glide moves the camera. Anything else that changes the picture asks for a frame itself.
+ */
+export function wantsNextFrame(s: { continuous: boolean; settled: boolean; busy: boolean; moving: boolean }): boolean {
+  return s.continuous || !s.settled || s.busy || s.moving;
 }
 
 /**

@@ -103,6 +103,8 @@ export interface ForestFrame {
    * (none at first, the terrain's tint showing the forest), thinned if the frame's room requires.
    */
   pending: boolean;
+  /** The trees drawn are still fading in or out towards what this place calls for (live frames only). */
+  fading: boolean;
 }
 
 /** Most trees, each drawn in the view and into the shadow map, that fit in a triangle budget of which others are already taken. */
@@ -343,7 +345,8 @@ diffuseColor.rgb = mix(diffuseColor.rgb, uTreeSnow, treeSnow);`);
 
   /** Counts what is drawn. */
   private frame(pending: boolean): ForestFrame {
-    const out: ForestFrame = { meshes: 0, trees: 0, triangles: 0, casters: 0, shadowTriangles: 0, pending };
+    const out: ForestFrame = { meshes: 0, trees: 0, triangles: 0, casters: 0, shadowTriangles: 0, pending,
+      fading: Math.abs(this.threshold.value - this.goal) > 1e-9 };
     for (const f of this.forests.values()) {
       if (f.mesh === null) continue;
       out.meshes++;

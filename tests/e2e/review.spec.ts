@@ -91,10 +91,27 @@ test.describe('controls', () => {
     await page.screenshot({ path: `${dir}/settings-${info.project.name}.png` });
   });
 
+  test('review screenshot settings credits', async ({ page }, info) => {
+    await open(page, { still: '1', quality: 'medium', time: TIME, view: 'classic' });
+    await page.locator('#open-settings').click();
+    await settle(page);
+    await page.locator('#settings .credits').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${dir}/settings-credits-${info.project.name}.png` });
+  });
+
   test('review screenshot diagnostics', async ({ page }, info) => {
     await open(page, { still: '1', quality: 'medium', time: TIME, view: 'classic', diag: '1' });
     await page.evaluate(() => window.__garmisch.frame());
     await page.waitForTimeout(600); // the overlay refreshes twice a second
     await page.screenshot({ path: `${dir}/diagnostics-${info.project.name}.png` });
+  });
+});
+
+// The overview as a phone draws it: 2.625 device pixels per CSS pixel.
+test.describe('phone density', () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  test('review screenshot overview at device scale 2.625', async ({ page }, info) => {
+    await open(page, { still: '1', quality: 'medium', time: TIME, view: 'overview' });
+    await page.screenshot({ path: `${dir}/overview-dsf2.625-${info.project.name}.png` });
   });
 });

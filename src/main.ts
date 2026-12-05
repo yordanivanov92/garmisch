@@ -4,6 +4,7 @@ import { attachGestures } from './camera/gestures';
 import { PRESETS, presetState, type PresetName } from './camera/mapCamera';
 import type { Quality } from './quality';
 import { createTestApi } from './testApi';
+import { createBackStack } from './ui/back';
 import { createDiagnostics } from './ui/diagnostics';
 import { createHud } from './ui/hud';
 import { createSettings } from './ui/settings';
@@ -63,6 +64,14 @@ function startControls(app: App): void {
   const diagnostics = createDiagnostics(app, diag);
   const settings = createSettings(app, { time, diag, onDiag: (on) => diagnostics.show(on) });
   createHud(app, { openSettings: () => settings.open() });
+  // Android Back: close the settings sheet if it is open; otherwise leave Back to the system.
+  const back = createBackStack();
+  back.add(() => {
+    if (!settings.isOpen()) return false;
+    settings.close();
+    return true;
+  });
+  window.garmischBack = () => back.handle();
 }
 
 async function boot(): Promise<App> {
