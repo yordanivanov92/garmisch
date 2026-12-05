@@ -1,0 +1,102 @@
+/**
+ * The on-screen controls over the map: the three preset views, the compass and the settings button.
+ */
+import type { App } from '../app';
+import { flyTo, isMoving } from '../camera/flyTo';
+import { presetState, type CameraState, type PresetName } from '../camera/mapCamera';
+
+const BUTTONS: { name: Exclude<PresetName, 'overview'>; label: string }[] = [
+  { name: 'classic', label: 'Classic' },
+  { name: 'zugspitze', label: 'Zugspitze' },
+  { name: 'farchant', label: 'Farchant' },
+];
+
+const TWO_PI = 2 * Math.PI;
+
+/** An eight-toothed gear with a hole, centred in a 24 x 24 box. */
+function gearPath(): string {
+  const teeth = 8;
+  const outer = 10;
+  const root = 7.4;
+  const pt = (r: number, deg: number) => {
+    const a = (deg * Math.PI) / 180;
+    return `${(12 + r * Math.cos(a)).toFixed(2)} ${(12 + r * Math.sin(a)).toFixed(2)}`;
+  };
+  const parts: string[] = [];
+  for (let i = 0; i < teeth; i++) {
+    const c = (i * 360) / teeth;
+    parts.push(`${i === 0 ? 'M' : 'L'}${pt(root, c - 15)}`, `L${pt(outer, c - 9)}`, `L${pt(outer, c + 9)}`, `L${pt(root, c + 15)}`);
+  }
+  const hole = 3.2;
+  return `${parts.join(' ')} Z M${12 + hole} 12 A${hole} ${hole} 0 1 0 ${12 - hole} 12 A${hole} ${hole} 0 1 0 ${12 + hole} 12 Z`;
+}
+
+const GEAR = `<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+  <path d="${gearPath()}" fill="currentColor" fill-rule="evenodd" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
+</svg>`;
+
+/** A compass needle: red half to the north, slate half to the south, pivot in the middle. */
+const NEEDLE = `<svg class="needle" viewBox="-16 -16 32 32" width="36" height="36" aria-hidden="true">
+  <path d="M0 -13 L4.6 0 L-4.6 0 Z" fill="#e0453a" stroke="#e0453a" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M0 13 L4.6 0 L-4.6 0 Z" fill="#8494a8" stroke="#8494a8" stroke-width="1" stroke-linejoin="round"/>
+  <circle r="1.9" fill="#fff"/>
+</svg>`;
+
+/** True when two views are the same to within a millimetre and a milliradian. */
+function sameView(a: CameraState, b: CameraState): boolean {
+  const turn = Math.abs(a.azimuth - b.azimuth) % TWO_PI;
+  return Math.abs(a.tx - b.tx) < 1e-3 && Math.abs(a.tz - b.tz) < 1e-3 && Math.abs(a.distance - b.distance) < 1e-3
+    && Math.min(turn, TWO_PI - turn) < 1e-3 && Math.abs(a.tilt - b.tilt) < 1e-3;
+}
+
+/** Builds the controls and keeps the compass and the selected view in step with the camera. */
+export function createHud(app: App, opts: { openSettings: () => void }): void {
+  const hud = document.createElement('div');
+  hud.id = 'hud';
+  hud.innerHTML = `
+    <div class="hud-corner">
+      <button id="open-settings" class="round" type="button" aria-label="Settings" aria-haspopup="dialog">${GEAR}</button>
+      <button id="compass" class="round" type="button" aria-label="Turn north up">${NEEDLE}</button>
+    </div>
+    <nav class="presets" aria-label="Views">
+      ${BUTTONS.map((b) => `<button id="go-${b.name}" type="button" aria-pressed="false"><span>${b.label}</span></button>`).join('')}
+    </nav>`;
+  document.body.appendChild(hud);
+
+  const needle = hud.querySelector<SVGElement>('.needle')!;
+  const buttons = new Map(BUTTONS.map((b) => [b.name, hud.querySelector<HTMLButtonElement>(`#go-${b.name}`)!]));
+  const presets = new Map(BUTTONS.map((b) => [b.name, presetState(b.name, app.hf)]));
+  let active: PresetName | null = null;
+  let shownAzimuth = NaN;
+
+  const select = (name: PresetName | null) => {
+    if (name === active) return;
+    active = name;
+    for (const [n, el] of buttons) el.setAttribute('aria-pressed', String(n === name));
+  };
+
+  const update = () => {
+    const cam = app.camera;
+    if (cam.azimuth !== shownAzimuth) {
+      shownAzimuth = cam.azimuth;
+      // The needle points north: on screen, north is turned back by the azimuth.
+      needle.style.transform = `rotate(${-cam.azimuth}rad)`;
+    }
+    // While a flight is on its way the button pressed stays selected; otherwise the selected
+    // button is the view the camera is at, if any.
+    if (!isMoving(app)) select(BUTTONS.find((b) => sameView(cam, presets.get(b.name)!))?.name ?? null);
+  };
+
+  for (const [name, el] of buttons) {
+    el.addEventListener('click', () => {
+      select(name);
+      void flyTo(app, presets.get(name)!);
+    });
+  }
+  hud.querySelector('#compass')!.addEventListener('click', () => {
+    void flyTo(app, { ...app.camera, azimuth: 0 });
+  });
+  hud.querySelector('#open-settings')!.addEventListener('click', opts.openSettings);
+  app.onFrame(update);
+  update();
+}

@@ -1,5 +1,6 @@
 /** The test handle, window.__garmisch: drives the app from end-to-end tests. */
 import type { App } from './app';
+import { flyTo, isMoving } from './camera/flyTo';
 import { clampState, presetState, type CameraState, type PresetName } from './camera/mapCamera';
 import type { Quality } from './quality';
 
@@ -9,8 +10,15 @@ export interface TestApi {
   getCamera(): CameraState;
   /** Changes some camera fields; the result is clamped into the valid range. */
   setCamera(s: Partial<CameraState>): void;
-  /** Moves to a preset view and resolves after the next frame. Jumps for now; animate is not used yet. */
+  /**
+   * Moves to a preset view and resolves after the next frame once there. In the live loop it flies
+   * there (unless animate is false); in still mode it jumps, so pictures stay the same run to run.
+   */
   flyTo(name: PresetName, animate?: boolean): Promise<void>;
+  /** True while a flight or the glide after a gesture is moving the camera. */
+  moving(): boolean;
+  /** Width over height of the camera's view. */
+  aspect(): number;
   setQuality(q: Quality): void;
   /** Fixes the time of day to an ISO instant; null follows the clock. */
   setTime(iso: string | null): void;
@@ -37,11 +45,13 @@ export function createTestApi(appReady: Promise<App>): TestApi {
       const a = need();
       a.setCamera(clampState({ ...a.camera, ...s }, a.hf));
     },
-    flyTo: async (name) => {
+    flyTo: async (name, animate = true) => {
       const a = need();
-      a.setCamera(clampState(presetState(name, a.hf), a.hf));
+      await flyTo(a, presetState(name, a.hf), animate ? undefined : 0);
       await a.frame();
     },
+    moving: () => isMoving(need()),
+    aspect: () => need().aspect,
     setQuality: (q) => need().setQuality(q),
     setTime: (iso) => {
       const d = iso === null ? null : new Date(iso);

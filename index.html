@@ -2,15 +2,15 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <title>Garmisch 3D</title>
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #cfe2f4; }
       body { font: 17px/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; color: #1d2a3a; }
-      #map { position: fixed; inset: 0; }
+      #map { position: fixed; inset: 0; z-index: 0; }
       #map canvas { display: block; touch-action: none; }
       #loading, #error { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-        padding: 24px; box-sizing: border-box; text-align: center; }
+        padding: 24px; box-sizing: border-box; text-align: center; z-index: 10; }
       #loading { background: linear-gradient(#3f86d8, #cfe2f4); color: #fff; font-weight: 600; }
       #error { background: #e9eef4; }
       [hidden] { display: none !important; }

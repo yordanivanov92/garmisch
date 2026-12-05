@@ -153,3 +153,61 @@ what could not be done and why.
   force and every stage keeps the 70% rule until the owner reports
   numbers.
 - The app grows. The bundled data target rises from 150 MB to 250 MB.
+
+## Stage 3 decisions after the source research (5 December, overnight)
+
+Each source below was called from the build machine and its answer read.
+
+- **Weather comes from two stations.** Garmisch (719 m) measures
+  precipitation but no sunshine; the Zugspitze (2956 m) measures sunshine
+  and radiation but no precipitation. The model takes precipitation from
+  the valley and scales it with height, takes measured radiation from the
+  summit, and takes temperature, humidity and cloud from both, so every
+  cell gets values for its own altitude. Inversions (cold valley, warm
+  sunny summit) fall out of this without special handling.
+- **The grid is 40 m**, not 50 m: it divides the 10 m logic grid evenly
+  (512 × 640 cells).
+- **Pistes are a second layer** on the same grid. A 40 m cell is wider
+  than most pistes, so each cell that holds piste carries two snowpacks:
+  natural ground and piste. The picture chooses between them with the
+  fine piste mask.
+- **Snowmaking is rule-based.** The resort publishes nothing about it.
+  Where OpenStreetMap marks a piste as having snowmaking, the model makes
+  snow on cold, dry nights from 1 November until a base is reached.
+- **Measured depths for correction:** Garmisch (719 m) and Grainau-Eibsee
+  (1008 m) daily, Osterfelder (1800 m) and Zugspitzplatt (2420 m) hourly.
+  The two high stations publish only their last 25 hours, so the season's
+  history at altitude is not available; the app keeps every reading it
+  sees. The Zugspitze summit station stopped reporting snow depth in
+  February 2026.
+- **The avalanche service's own station data is not used:** its data
+  server could not be reached from the build machine, and its terms ask
+  for consent. The same two stations are read from the weather service's
+  open files instead.
+- **The resort's snow report is not read for the model.** Its mountain
+  figure is the Zugspitzplatt sensor, which the open files already give.
+- **Not modelled in this version:** wind moving snow, avalanches moving
+  snow (steep ground simply holds little), the glacier's old ice, and
+  refreezing. The picture is honest about depth; it is not a forecast of
+  conditions.
+- **The DWD files have no cross-origin headers**, so the phone fetches
+  them through the native side of the app. Bright Sky can be fetched
+  directly.
+
+## Stage 4 findings so far
+
+- **Rain and snow radar** works through Bright Sky: 1 km cells, every
+  5 minutes, with a two-hour forecast, a few kilobytes per request.
+- **Clouds:** cloud amount comes from the stations and the forecast.
+  EUMETSAT serves satellite cloud pictures without a key, at 3–5 km
+  detail and about 20 minutes late; usable as a hint for where clouds
+  sit, not as a measurement. Its terms page could not be read from the
+  build machine and must be checked before release.
+- **Lift and piste status, car parks:** only the resort's own pages cover
+  all three areas. They are plain web pages with all rights reserved and
+  no programming interface. The app can read them as a browser would for
+  the owner's personal use; publishing the app would need the operator's
+  permission. Car parks are "free" or "occupied" only.
+- **Webcams:** foto-webcam.eu pictures are shown unmodified with link and
+  credit (18 cameras in the map area). Panomax terms could not be read;
+  no automated use. Busyness is therefore a labelled estimate.
