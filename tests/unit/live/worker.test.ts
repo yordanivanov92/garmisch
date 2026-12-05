@@ -27,6 +27,7 @@ describe('live worker', () => {
     const http = fakeHttp(() => ({ ok: true, body: PAGE, receivedMs: T, serverMs: T + 2000 }));
     const a = await handleLiveRequest(http, { seq: 7, id: 'facilities', url: 'https://zugspitze.de/anlagen' });
     expect(http.asked).toEqual([['https://zugspitze.de/anlagen', 'text']]);
+    expect(a.type).toBe('answer');
     expect(a.seq).toBe(7);
     expect(a.id).toBe('facilities');
     if (!('parsed' in a.result)) throw new Error('not parsed');
@@ -63,76 +64,79 @@ describe('live worker', () => {
     });
   });
 
-  test('in a browser the worker fetches itself, without the cache', async () => {
+  test('in a browser the worker fetches itself, without the cache; DWD through the page\'s /dwd path', async () => {
     const posted: FromWorker[] = [];
     const fetched: { url: string; cache: RequestCache | undefined }[] = [];
     const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
       fetched.push({ url: String(input), cache: init?.cache });
-      return new Response(PAGE, { headers: { date: new Date(T).toUTCString() } });
+      return new Response(String(input).includes('/dwd/') ? 'no cloud base here' : PAGE, { headers: { date: new Date(T).toUTCString() } });
     }) as typeof fetch;
-    const onMessage = liveWorker((m) => posted.push(m), { fetch: fetchFn, now: () => T, sleep: () => new Promise(() => {}) });
-    onMessage({ init: { native: false } });
-    onMessage({ seq: 1, id: 'facilities', url: 'https://zugspitze.de/anlagen' });
+    const onMessage = liveWorker((m) => posted.push(m), { fetch: fetchFn, now: () => T, sleep: instantSpacing });
+    onMessage({ type: 'init', native: false, origin: 'http://localhost:4193' } satisfies ToWorker);
+    onMessage({ type: 'request', seq: 1, id: 'facilities', url: 'https://zugspitze.de/anlagen' } satisfies ToWorker);
     await until(() => posted.length === 1);
-    expect(fetched).toEqual([{ url: 'https://zugspitze.de/anlagen', cache: 'no-store' }]);
-    expect(posted[0]).toMatchObject({ seq: 1, id: 'facilities', result: { parsed: { ok: true }, serverMs: T } });
+    expect(posted[0]).toMatchObject({ type: 'answer', seq: 1, id: 'facilities', result: { parsed: { ok: true }, serverMs: T } });
+    onMessage({ type: 'request', seq: 2, id: 'cloud-base', url: 'https://opendata.dwd.de/weather/weather_reports/poi/10963-BEOB.csv' } satisfies ToWorker);
+    await until(() => posted.length === 2);
+    expect(fetched).toEqual([
+      { url: 'https://zugspitze.de/anlagen', cache: 'no-store' },
+      { url: 'http://localhost:4193/dwd/weather/weather_reports/poi/10963-BEOB.csv', cache: 'no-store' },
+    ]);
   });
 
   test('a request before init is answered offline, without a fetch', async () => {
     const posted: FromWorker[] = [];
     const fetchFn = (() => { throw new Error('must not fetch'); }) as unknown as typeof fetch;
     const onMessage = liveWorker((m) => posted.push(m), { fetch: fetchFn, now: () => T, sleep: () => new Promise(() => {}) });
-    onMessage({ seq: 5, id: 'facilities', url: 'https://zugspitze.de/anlagen' });
-    expect(posted).toEqual([{ seq: 5, id: 'facilities', result: { error: 'worker not started', kind: 'offline', retryAtMs: 0 } }]);
+    onMessage({ type: 'request', seq: 5, id: 'facilities', url: 'https://zugspitze.de/anlagen' } satisfies ToWorker);
+    expect(posted).toEqual([{ type: 'answer', seq: 5, id: 'facilities', result: { error: 'worker not started', kind: 'offline', retryAtMs: 0 } }]);
   });
 
-  test('on the phone every request goes through the main thread\'s native route', async () => {
+  test('on the phone every request goes through the page by the shared relay (src/net/nativeRelay.ts)', async () => {
     const posted: FromWorker[] = [];
     const fetchFn = (() => { throw new Error('the WebView must not fetch'); }) as unknown as typeof fetch;
     const onMessage = liveWorker((m) => posted.push(m), { fetch: fetchFn, now: () => T, sleep: () => new Promise(() => {}) });
-    onMessage({ init: { native: true } });
-    onMessage({ seq: 3, id: 'facilities', url: 'https://zugspitze.de/anlagen' });
+    onMessage({ type: 'init', native: true, origin: 'https://localhost' } satisfies ToWorker);
+    onMessage({ type: 'request', seq: 3, id: 'facilities', url: 'https://zugspitze.de/anlagen' } satisfies ToWorker);
     await until(() => posted.length === 1);
-    expect(posted[0]).toEqual({ nativeCall: 1, url: 'https://zugspitze.de/anlagen', as: 'text' });
-    onMessage({ nativeReply: 1, status: 200, body: PAGE, headers: { Date: new Date(T).toUTCString() } });
+    expect(posted[0]).toEqual({ type: 'nativeCall', seq: 1, url: 'https://zugspitze.de/anlagen', as: 'text' });
+    onMessage({ type: 'nativeReply', seq: 1, ok: true, status: 200, body: PAGE, headers: { Date: new Date(T).toUTCString() } } satisfies ToWorker);
     await until(() => posted.length === 2);
-    expect(posted[1]).toMatchObject({ seq: 3, id: 'facilities', result: { parsed: { ok: true }, serverMs: T } });
-
-    // no answer from the native side: the host is offline
-    onMessage({ seq: 4, id: 'radar', url: 'https://api.brightsky.dev/radar' });
-    await until(() => posted.length === 3);
-    expect(posted[2]).toMatchObject({ nativeCall: 2, as: 'json' });
-    onMessage({ nativeReply: 2, failed: true });
-    await until(() => posted.length === 4);
-    expect(posted[3]).toMatchObject({ seq: 4, id: 'radar', result: { kind: 'offline' } });
+    expect(posted[1]).toMatchObject({ type: 'answer', seq: 3, id: 'facilities', result: { parsed: { ok: true }, serverMs: T } });
   });
 });
 
-describe('the main thread\'s side of the worker', () => {
+describe('the page\'s side of the worker', () => {
   /** A worker in memory: what the page posts goes to liveWorker's handler, what it posts comes back as messages. */
   function linked(fetchFn: typeof fetch) {
-    const listeners: { message: ((e: MessageEvent) => void)[]; error: ((e: Event) => void)[] } = { message: [], error: [] };
-    const toPage = (m: FromWorker) => queueMicrotask(() => listeners.message.forEach((l) => l({ data: m } as MessageEvent)));
+    const listeners = new Map<string, Set<(e: MessageEvent) => void>>([['message', new Set()], ['error', new Set()]]);
+    const toPage = (m: FromWorker) => queueMicrotask(() => listeners.get('message')!.forEach((l) => l({ data: m } as MessageEvent)));
     const handle = liveWorker(toPage, { fetch: fetchFn, now: () => T, sleep: instantSpacing });
-    const sent: ToWorker[] = [];
+    const sent: unknown[] = [];
     const port: WorkerPort = {
-      postMessage: (m) => { sent.push(m as ToWorker); queueMicrotask(() => handle(m as ToWorker)); },
-      addEventListener: (type: 'message' | 'error', l: (e: MessageEvent) => void) => { listeners[type].push(l as never); },
+      postMessage: (m: unknown) => { sent.push(m); queueMicrotask(() => handle(m)); },
+      addEventListener: (type: string, l: (e: MessageEvent) => void) => { listeners.get(type)!.add(l); },
+      removeEventListener: (type: string, l: (e: MessageEvent) => void) => { listeners.get(type)!.delete(l); },
     };
-    return { port, sent, fail: () => listeners.error.forEach((l) => l(new Event('error'))) };
+    const count = () => listeners.get('message')!.size + listeners.get('error')!.size;
+    return { port, sent, count, fail: () => listeners.get('error')!.forEach((l) => l(new Event('error') as MessageEvent)) };
   }
 
-  test('requests and answers pair by number; the native route is served from the page', async () => {
+  test('requests and answers pair by number; the native route is served from the page by the shared relay', async () => {
     const native: HttpDeps['native'] = async (url) => ({ status: 200, body: url.endsWith('parken') ? 'not a page' : PAGE, headers: {} });
     const w = linked((() => Promise.reject(new Error('no fetch'))) as unknown as typeof fetch);
-    const fetchParsed = workerFetchParsed(w.port, native);
+    const { fetchParsed, stop } = workerFetchParsed(w.port, native, 'https://localhost');
     const [a, b] = await Promise.all([
       fetchParsed('facilities', 'https://zugspitze.de/anlagen'),
       fetchParsed('parking', 'https://zugspitze.de/parken'),
     ]);
-    expect(w.sent[0]).toEqual({ init: { native: true } });
+    expect(w.sent[0]).toEqual({ type: 'init', native: true, origin: 'https://localhost' });
+    expect(w.sent.filter((m) => (m as { type: string }).type === 'nativeReply')).toHaveLength(2);
     expect(a).toMatchObject({ parsed: { id: 'facilities', ok: true } });
     expect(b).toMatchObject({ parsed: { id: 'parking', ok: false } });
+    // stopped: the page no longer listens (relay included)
+    stop();
+    expect(w.count()).toBe(0);
   });
 
   test('a Worker is a WorkerPort', () => {
@@ -140,14 +144,15 @@ describe('the main thread\'s side of the worker', () => {
     expect(port).toBeNull();
   });
 
-  test('a worker that fails answers every request in flight as offline', async () => {
+  test('a worker that fails answers every request in flight, and every later one, as offline', async () => {
     const w = linked((() => new Promise(() => {})) as unknown as typeof fetch);
-    const fetchParsed = workerFetchParsed(w.port, null);
+    const { fetchParsed } = workerFetchParsed(w.port, null, 'http://localhost');
     const p = fetchParsed('radar', 'https://api.brightsky.dev/radar');
     await new Promise((r) => setTimeout(r, 0));
     w.fail();
     expect(await p).toMatchObject({ kind: 'offline' });
-    expect(w.sent[0]).toEqual({ init: { native: false } });
+    expect(await fetchParsed('radar', 'https://api.brightsky.dev/radar')).toMatchObject({ kind: 'offline' });
+    expect(w.sent[0]).toEqual({ type: 'init', native: false, origin: 'http://localhost' });
   });
 });
 

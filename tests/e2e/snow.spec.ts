@@ -87,9 +87,9 @@ const phases = async (page: Page) => (await page.evaluate(() => (window as unkno
 const snowView = (page: Page) => page.evaluate(() => window.__garmisch.snow().view());
 const frameInfo = (page: Page) => page.evaluate(() => window.__garmisch.snow().frames().map((f) => ({ at: f.at, w: f.w, h: f.h, bytes: f.rgba.length })));
 
-test('baked mode shows frames without any request leaving the page', async ({ page }) => {
+test('baked mode shows frames without any request leaving the page', async ({ page, baseURL }) => {
   const outside: string[] = [];
-  page.context().on('request', (r) => { if (new URL(r.url()).origin !== 'http://localhost:4173') outside.push(r.url()); });
+  page.context().on('request', (r) => { if (new URL(r.url()).origin !== new URL(baseURL!).origin) outside.push(r.url()); });
   await serveSnowStart(page);
   const seen = await serveWeather(page);
   await open(page, { still: '1' });

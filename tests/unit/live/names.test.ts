@@ -197,8 +197,14 @@ describe.skipIf(!real)('on the real map', () => {
       FEATURES.pistes.filter((p) => p.name === name).map((p) => m.pistes.find((q) => q.id === p.id)!.area);
     expect(pisteArea('Riffelabfahrt')).toEqual(['zugspitze']);
     expect(pisteArea('Kandahar-Abfahrt')).toEqual(['garmisch-classic']);
-    expect(pisteArea('Neue Welt Abfahrt')).toEqual(['', '']);
-    expect(pisteArea('Panoramaabfahrt').sort()).toEqual(['', 'zugspitze']);    // one on the Ehrwalder Alm, one on the Platt
+    // how many features a run is drawn as changes from bake to bake; the area of each does not
+    const areasOf = (name: string): (Area | '')[] => {
+      const areas = pisteArea(name);
+      expect(areas.length, name).toBeGreaterThan(0);
+      return [...new Set(areas)].sort();
+    };
+    expect(areasOf('Neue Welt Abfahrt')).toEqual(['']);                      // the Tyrolean side
+    expect(areasOf('Panoramaabfahrt')).toEqual(['', 'zugspitze']);            // one on the Ehrwalder Alm, one on the Platt
     // every area has lifts
     for (const a of AREAS) expect(m.lifts.some((l) => l.area === a), a).toBe(true);
   });

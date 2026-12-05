@@ -1,16 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
-import {
-  LIVE_DEFAULTS, SAVE_MAX_BYTES, createLiveClient, neededSources, saveText, type Busyness, type CarParkStatus,
-  type LiveHooks, type LiveSettings, type WeatherState,
-} from '../../../src/live/client';
+import { LIVE_DEFAULTS, SAVE_MAX_BYTES, createLiveClient, neededSources, saveText, type LiveSettings } from '../../../src/live/client';
 import { LIVE, LIVE_VERSION, NOTICES, applyAnswer, emptyLive, parseAnswer, type LiveState, type SourceId } from '../../../src/live/engine';
 import { restoreLive, saveLive } from '../../../src/live/persist';
 import { RADAR_BOX, type RadarSeries } from '../../../src/live/radar';
 import { STATUS_CREDIT, type StatusItem } from '../../../src/live/resort';
 import { memoryLiveStore, type LiveStore } from '../../../src/live/store';
 import type { LiveResult } from '../../../src/live/worker';
+import type { Busyness, CarParkStatus, Overlays, WeatherState } from '../../../src/overlays/hooks';
 import { HOUR, MIN, NAMES, cellWorld, radarBody, rainCell, squareAt, stationBody } from './answers';
 import { makeResortHtml, type GroupSpec } from './makeResortHtml';
 
@@ -97,7 +95,7 @@ function checkBusyness(b: Busyness | null): void {
 function harness(opts: {
   t?: number; store?: LiveStore; reply?: (id: SourceId, t: number) => Reply; settings?: Partial<LiveSettings>;
   /** Run before a hook records a call (to make one throw, as a hook does on a value it refuses). */
-  before?: { weather?: () => void; busyness?: () => void; carParks?: () => void };
+  before?: { weather?: (s: WeatherState | null) => void; busyness?: (b: Busyness | null) => void; carParks?: (s: Record<string, CarParkStatus> | null) => void };
 } = {}) {
   const clock = { t: opts.t ?? T };
   const timers = new Map<number, { at: number; cb: () => void }>();
@@ -106,10 +104,10 @@ function harness(opts: {
   const requests: Request[] = [];
   const calls = { weather: [] as (WeatherState | null)[], busyness: [] as (Busyness | null)[], carParks: [] as (Record<string, CarParkStatus> | null)[] };
   const cells = [WET, DRY, { eKm: WET.eKm, nKm: WET.nKm + 3 }, OUTSIDE, NO_HEIGHT];
-  const hooks: LiveHooks = {
-    weather: { set: (s) => { opts.before?.weather?.(); checkWeather(s); calls.weather.push(s); } },
-    busyness: { set: (b) => { opts.before?.busyness?.(); checkBusyness(b); calls.busyness.push(b); } },
-    carParks: { set: (s) => { opts.before?.carParks?.(); calls.carParks.push(s); } },
+  const hooks: Overlays = {
+    weather: { set: (s) => { opts.before?.weather?.(s); checkWeather(s); calls.weather.push(s); }, get: () => lastOf(calls.weather) ?? null },
+    busyness: { set: (b) => { opts.before?.busyness?.(b); checkBusyness(b); calls.busyness.push(b); }, get: () => lastOf(calls.busyness) ?? null },
+    carParks: { set: (s) => { opts.before?.carParks?.(s); calls.carParks.push(s); }, get: () => lastOf(calls.carParks) ?? null },
     weatherCells: () => cells,
   };
   const settings: LiveSettings = { ...LIVE_DEFAULTS, ...opts.settings };
@@ -603,6 +601,67 @@ describe('live client rulings', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  test('stale lift status clears the car parks: they carry no time of their own', async () => {
+    let facilitiesDown = false;
+    const h = harness({ reply: (id, t) => (id === 'facilities' && facilitiesDown ? { fail: 'offline' } : { body: goodBody(id, t) }) });
+    await h.start();
+    await h.advance(SECOND);
+    expect(lastOf(h.calls.carParks)).toEqual({ 'carpark:kreuzeck': 'occupied', 'carpark:hausberg': 'free' });
+    // the lift status stops answering; the parking page goes on answering
+    facilitiesDown = true;
+    await h.advance(40 * MIN);
+    expect(h.client.snapshot()!.ages.facilities.state).toBe('fresh');
+    expect(lastOf(h.calls.carParks)).not.toBeNull();
+    await h.advance(10 * MIN);                                       // 50 min since the last lift status: stale
+    expect(h.client.snapshot()!.ages.facilities.state).toBe('stale');
+    expect(h.client.snapshot()!.ages.parking.state).toBe('fresh');
+    expect(lastOf(h.calls.carParks)).toBeNull();
+    // answering again: filled again
+    facilitiesDown = false;
+    await h.advance(20 * MIN);
+    expect(lastOf(h.calls.carParks)).toEqual({ 'carpark:kreuzeck': 'occupied', 'carpark:hausberg': 'free' });
+    h.client.dispose();
+  });
+
+  test('a hook that refuses a value is set to null: the value before it is not left standing', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      // 16:29 in Germany: the Kreuzeck car park is full while the lifts run until 16:30, then 'unknown'
+      let refuse = true;
+      const h = harness({ t: Date.UTC(2026, 11, 5, 15, 29), before: { carParks: (s) => {
+        if (refuse && s !== null && Object.values(s).includes('unknown')) throw new RangeError('far out of range');
+      } } });
+      await h.start();
+      await h.advance(SECOND);
+      expect(lastOf(h.calls.carParks)).toEqual({ 'carpark:kreuzeck': 'occupied', 'carpark:hausberg': 'free' });
+      // the next value is refused: the hook is cleared, not left at 'occupied'
+      await h.advance(2 * MIN);
+      expect(h.calls.carParks.filter((c) => c !== null).length).toBe(1);
+      expect(lastOf(h.calls.carParks)).toBeNull();
+      expect(warn.mock.calls.map((c) => String(c[0]))).toEqual(['live: the car-park hook failed: far out of range']);
+      // tried again each second; accepted once the hook takes it
+      refuse = false;
+      await h.advance(SECOND);
+      expect(lastOf(h.calls.carParks)).toEqual({ 'carpark:kreuzeck': 'unknown', 'carpark:hausberg': 'free' });
+      h.client.dispose();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('a changed hook value is announced; an unchanged one is not', async () => {
+    const h = harness({ settings: { clouds: false, precipitation: false } });
+    let announced = 0;
+    h.client.onHooksChanged(() => { announced++; });
+    await h.start();
+    await h.advance(SECOND);
+    expect(announced).toBeGreaterThan(0);
+    const n = announced;
+    await h.advance(20 * SECOND);                                   // busyness and car parks unchanged within the minute
+    expect(announced).toBe(n);
+    h.client.dispose();
   });
 
   test('a host in back-off is no error; a failure is, and the core decides when to ask again', async () => {

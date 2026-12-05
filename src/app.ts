@@ -11,6 +11,8 @@ import { ForestView, treesWithin } from './forest/forestView';
 import { buildDensityMap } from './forest/placement';
 import { halfResolution } from './forest/tiles';
 import { Heightfield } from './geo/heightfield';
+import type { LiveClient } from './live/client';
+import { createLive, type LiveContext } from './live/start';
 import type { Overlays } from './overlays/hooks';
 import { createOverlays } from './overlays/overlays';
 import { PostPipeline, type PostPath } from './post/pipeline';
@@ -36,6 +38,8 @@ export interface AppOptions {
   shadows?: boolean;
   /** The snow layer's client; off when not given. */
   snow?: SnowClient;
+  /** Makes the live client over the app's hooks and height grid (src/live/start.ts); off when not given. */
+  live?: (ctx: LiveContext) => LiveClient;
 }
 
 /** Share of the triangle budget kept for everything but terrain and trees (sky dome, base block). */
@@ -60,6 +64,8 @@ export class App {
   readonly overlays: Overlays;
   /** The snow worker's frames and status (src/snow/client.ts). */
   readonly snow: SnowClient;
+  /** The live data (src/live/start.ts): fills the overlay hooks once started (main.ts starts it after the first frame). */
+  readonly live: LiveClient;
   readonly scene = new Scene();
   private readonly host: HTMLElement;
   private readonly renderer: WebGLRenderer;
@@ -131,6 +137,9 @@ export class App {
     // Features are not loaded yet: the busyness and car-park layers accept every id until they are.
     // Creating the layers schedules nothing; once a layer is drawn, its set must call this.invalidate() (none is yet).
     this.overlays = createOverlays(core.meta);
+    const live: LiveContext = { overlays: this.overlays, meta: core.meta, heightAt: (x, z) => hf.heightAt(x, z) };
+    this.live = opts.live ? opts.live(live) : createLive('off', live);
+    this.live.onHooksChanged(() => this.liveHooksChanged());
     this.debug = opts.debug ?? null;
     this.snow = opts.snow ?? createSnowClient('off', null);
     this.level = opts.quality;
@@ -328,6 +337,13 @@ export class App {
     this.cleared = true;
     this.invalidate();
   }
+
+  /**
+   * A live hook was set to a new value (after a tick of the live client; the weather's every second while its time
+   * follows the clock). Nothing is drawn from the hooks yet, so no frame is asked for: the frame loop stays at rest. A
+   * layer drawn from a hook calls this.invalidate() here when a value it draws has changed.
+   */
+  private liveHooksChanged(): void {}
 
   /** Something changed: draw a frame. */
   private invalidate(): void {
