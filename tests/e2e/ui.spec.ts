@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { presetState } from '../../src/camera/mapCamera';
+import type { Attribution, MapFeatures } from '../../src/data/formats';
 import { berlinMinutes } from '../../src/ui/settings';
+import { FIXTURE_DIR } from '../fixtures/serve';
 import { hf } from '../unit/terrain';
 import { activeIntervals, consoleErrors, meanBrightness, open, setHidden, watchTimers } from './helpers';
 
@@ -252,3 +255,80 @@ test('the clock and the diagnostics pause while the app is hidden, and catch up 
   await page.locator('#time-slider').fill('600');
   expect(await activeIntervals(page)).toEqual([500]);
 });
+
+test('hooks draw nothing yet', async ({ page }) => {
+  const features = JSON.parse(readFileSync(`${FIXTURE_DIR}/features.json`, 'utf8')) as MapFeatures;
+  const ids = { pistes: features.pistes.map((p) => p.id), lifts: features.lifts.map((l) => l.id), carParks: features.carParks.map((c) => c.id) };
+  await open(page, { still: '1', time: '2026-12-21T12:30:00Z' }, { fixture: true });
+  await frame(page);
+  const triangles = (await stats(page)).triangles;
+  const picture = await page.locator('canvas').screenshot();
+  const stored = await page.evaluate((ids) => {
+    const o = window.__garmisch.overlays;
+    // The worst weather there is, everything full and every car park taken.
+    o.weather.set({
+      validAt: new Date(), haze: 1, sunScale: 0, approximate: true,
+      cells: o.weatherCells().map((c) => ({ ...c, precipMmH: 8, snowFraction: 1, cloudCover: 1, cloudBaseM: 900 })),
+      clouds: [{ x: 0, z: 0, baseY: 900, topY: 3000, radiusM: 2000, density: 1 }],
+    });
+    o.busyness.set({
+      at: new Date(), estimate: false, pistes: Object.fromEntries(ids.pistes.map((id) => [id, 1])),
+      lifts: Object.fromEntries(ids.lifts.map((id) => [id, 1])), queues: Object.fromEntries(ids.lifts.map((id) => [id, 300])),
+    });
+    o.carParks.set(Object.fromEntries(ids.carParks.map((id) => [id, 'occupied' as const])));
+    return { cells: o.weather.get()?.cells.length, lifts: Object.keys(o.busyness.get()?.lifts ?? {}).length,
+      carParks: Object.keys(o.carParks.get() ?? {}).length };
+  }, ids);
+  expect(stored).toEqual({ cells: 36, lifts: ids.lifts.length, carParks: ids.carParks.length });
+  await frame(page);
+  expect((await stats(page)).triangles).toBe(triangles);
+  expect((await page.locator('canvas').screenshot()).equals(picture)).toBe(true);
+});
+
+const WEATHER_CREDIT = 'Weather and snow data: Deutscher Wetterdienst (DWD), CC BY 4.0, via Bright Sky';
+const BUILT_IN_CREDITS = {
+  bvv: 'Terrain and buildings: Bayerische Vermessungsverwaltung – www.geodaten.bayern.de (CC BY 4.0)',
+  osm: 'Map data: © OpenStreetMap contributors (ODbL)',
+  copernicus: 'Terrain outside Bavaria produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space '
+    + 'GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.',
+};
+
+test('attribution', async ({ page }) => {
+  const attribution = JSON.parse(readFileSync(`${FIXTURE_DIR}/attribution.json`, 'utf8')) as Attribution;
+  await open(page, { still: '1' }, { fixture: true });
+  await openSettings(page);
+  // The file's lines, then the weather service's credit, which the app always adds.
+  await expect(page.locator('#attribution p')).toHaveText([...attribution.lines.map((l) => l.text), WEATHER_CREDIT]);
+  // One Credits block: software, the first version's terrain, the map data, and the weather credit last.
+  await expect(page.locator('#settings h3', { hasText: 'Credits' })).toHaveCount(1);
+  await expect(page.locator('#settings .credits p').last()).toHaveText(WEATHER_CREDIT);
+  // The first version's one-line Mapzen credit is gone.
+  await expect(page.locator('#settings')).not.toContainText('Mapzen Terrain Tiles on AWS');
+});
+
+const brokenFiles: { name: string; body: string; contentType: string; want: string[] }[] = [
+  // What the preview server answers for a file it does not have: the app's page, not JSON.
+  { name: 'cannot be loaded', contentType: 'text/html', body: '<!doctype html><html></html>',
+    want: [BUILT_IN_CREDITS.bvv, BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, WEATHER_CREDIT] },
+  { name: 'is malformed', contentType: 'application/json', body: JSON.stringify({ format: 'garmisch-attribution-1', lines: 'none' }),
+    want: [BUILT_IN_CREDITS.bvv, BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, WEATHER_CREDIT] },
+  { name: 'lacks required credits', contentType: 'application/json',
+    body: JSON.stringify({ format: 'garmisch-attribution-1', lines: [{ id: 'bvv', text: 'BVV from the file', url: 'https://www.geodaten.bayern.de' }] }),
+    want: ['BVV from the file', BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, WEATHER_CREDIT] },
+];
+
+for (const file of brokenFiles) {
+  test(`attribution: every required credit is shown when attribution.json ${file.name}`, async ({ page }) => {
+    await page.route('**/data/attribution.json', (r) => r.fulfill({ status: 200, contentType: file.contentType, body: file.body }));
+    const info: string[] = [];
+    // Only the credits' own messages: other parts of the app (the snow service) say things too.
+    page.on('console', (m) => { if (m.type() === 'info' && /attribution|credit/.test(m.text())) info.push(m.text()); });
+    await open(page, { still: '1' });
+    // Once the file has been read (said once, as information, not as an error) the lines stay as they are.
+    await expect.poll(() => info.length).toBe(1);
+    await openSettings(page);
+    await expect(page.locator('#attribution p')).toHaveText(file.want);
+    await expect(page.locator('#settings')).not.toContainText('Mapzen Terrain Tiles on AWS');
+    expect(info).toHaveLength(1);
+  });
+}

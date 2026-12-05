@@ -2,6 +2,7 @@
 import type { App } from './app';
 import { flyTo, isMoving } from './camera/flyTo';
 import { clampState, presetState, type CameraState, type PresetName } from './camera/mapCamera';
+import type { Overlays } from './overlays/hooks';
 import type { Quality } from './quality';
 
 export interface TestApi {
@@ -24,6 +25,25 @@ export interface TestApi {
   setTime(iso: string | null): void;
   stats(): ReturnType<App['stats']>;
   frame(): Promise<void>;
+  /** Draws frames until the terrain (later: every view) has nothing pending and no fade running. */
+  settle(): Promise<void>;
+  terrainStats(): ReturnType<App['terrainView']['stats']>;
+  /**
+   * Scales the terrain's level-of-detail ranges (1: the quality's), leaving the camera where it is; resolves once a
+   * frame is drawn with them, and rejects if it throws.
+   */
+  setTerrainLodScale(k: number): Promise<void>;
+  /** Height of the terrain as drawn at world (x, z). */
+  heightAt(x: number, z: number): number;
+  /**
+   * Where a world point appears, in CSS pixels (off screen too); visible: in front of the camera and on screen; inFront:
+   * between the camera's near and far planes.
+   */
+  project(x: number, y: number, z: number): { x: number; y: number; visible: boolean; inFront: boolean };
+  /** The app's overlay hooks (weather, busyness, car parks). */
+  readonly overlays: Overlays;
+  /** The snow layer's client. */
+  snow(): App['snow'];
 }
 
 declare global {
@@ -60,5 +80,22 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     },
     stats: () => need().stats(),
     frame: () => need().frame(),
+    settle: async () => {
+      const a = need();
+      // A frame resolves once the scene is complete (still mode draws only then); one more draws what settled.
+      await a.frame();
+      await a.terrainView.whenSettled();
+      await a.frame();
+    },
+    terrainStats: () => need().terrainView.stats(),
+    setTerrainLodScale: async (k) => {
+      const a = need();
+      a.terrainView.lodScale = k;
+      await a.frame();
+    },
+    heightAt: (x, z) => need().terrainView.heightAt(x, z),
+    project: (x, y, z) => need().project(x, y, z),
+    get overlays() { return need().overlays; },
+    snow: () => need().snow,
   };
 }

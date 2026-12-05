@@ -251,7 +251,7 @@ body.settings-open #hud > * { pointer-events: none; }
   font-variant-numeric: tabular-nums;
 }
 
-.attribution { margin: 24px 0 0; font-size: 12px; line-height: 16px; color: var(--ink-soft); }
+.attribution { margin: 24px 0 0; font-size: 12px; line-height: 16px; color: var(--ink-soft); overflow-wrap: anywhere; }
 .attribution .group-title { margin-bottom: 4px; }
 .attribution p { margin: 0 0 6px; }
 .attribution ul { margin: 0 0 6px; padding-left: 16px; }

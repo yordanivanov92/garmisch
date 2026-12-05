@@ -4,7 +4,9 @@
  */
 
 import type { App } from '../app';
+import { loadAttribution } from '../data/load';
 import type { Quality } from '../quality';
+import { creditLines } from './attribution';
 
 const ZONE = 'Europe/Berlin';
 const MINUTES_PER_DAY = 1440;
@@ -66,13 +68,16 @@ const TERRAIN_SOURCES = [
   'Global ETOPO1 terrain data U.S. National Oceanic and Atmospheric Administration.',
   'Global GMTED2010 and SRTM terrain data courtesy of the U.S. Geological Survey.',
 ];
+// The app still ships the first version's heights (data/height.bin, made from these tiles), so their credits stay.
+// The map-data lines of attribution.json and the weather credit follow them in #attribution.
 const CREDITS = `
   <h3 class="group-title">Credits</h3>
+  <p>Software: three.js (MIT licence, © three.js authors) and Capacitor (MIT licence, © Drifty Co.).
+    Licence texts: LICENSES.txt in the app.</p>
   <p>Terrain: Terrain Tiles by Mapzen (Tilezen), from AWS Open Data; stitched and rounded to 0.1 m
     for this map.</p>
   <ul>${TERRAIN_SOURCES.map((t) => `<li>${t}</li>`).join('')}</ul>
-  <p>Software: three.js (MIT licence, © three.js authors) and Capacitor (MIT licence, © Drifty Co.).
-    Licence texts: LICENSES.txt in the app.</p>`;
+  <div id="attribution"></div>`;
 /** With "Now" on, the clock is read this often (ms); the sun moves on each new minute. */
 const CLOCK_MS = 10_000;
 
@@ -199,6 +204,21 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
   now.checked = opts.time === null;
   showMinutes(berlinMinutes(opts.time ?? new Date()));
   syncClock();
+
+  // Attribution: the lines of attribution.json, a built-in line for each required credit it does not give (all of
+  // them until it is in, or if it cannot be loaded), and the weather credit.
+  const attribution = $('#attribution');
+  const showAttribution = (lines: string[]) => attribution.replaceChildren(...lines.map((text) => {
+    const line = document.createElement('p');
+    line.textContent = text;
+    return line;
+  }));
+  showAttribution(creditLines(null).lines);
+  loadAttribution().then((a) => {
+    const credits = creditLines(a);
+    showAttribution(credits.lines);
+    if (credits.builtIn.length > 0) console.info(`attribution.json gives no line for ${credits.builtIn.join(', ')}: showing the built-in ones`);
+  }, (e: unknown) => console.info(`Showing the built-in credit lines: ${(e as Error).message}`));
 
   // Diagnostics.
   diag.checked = opts.diag;

@@ -9,6 +9,7 @@
  * - PisteSegment.outline repeats its first point at the end;
  * - the signed distance to a union of painted shapes is the largest of the shapes' signed distances.
  */
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -33,6 +34,9 @@ export const FIXTURE: {
   dir: '.cache/fixtures/map', W: 512, H: 512, mPerPx: 10, originE: 655600, originN: 5258000,
   detail: { name: 'classic', l2: [1, 1, 2, 2] }, tileCounts: [1, 4, 16, 16],
 };
+
+/** The frozen sources of the fixture map's snow start: a short window cut from a real freeze (see its README). */
+export const FIXTURE_SNOW_SOURCES = 'tests/fixtures/snow/start';
 
 const DEG = Math.PI / 180;
 /** The map spans ±HALF metres on both axes. */
@@ -789,12 +793,33 @@ export function makeFixtureMap(dir: string = resolve(ROOT, FIXTURE.dir)): void {
     treeIndex.chunks.push([tx, tz, trees.length]);
   }
   write('trees/index.json', JSON.stringify(treeIndex));
+
+  bakeFixtureSnow(dir);
 }
 
-/** Hash of the generator's sources: the fixture map is rebuilt when it changes. */
+/**
+ * The snow start of the map in `dir` (into dir/snow), by the snow bake itself (tools/bake/snow.ts) from
+ * FIXTURE_SNOW_SOURCES. The bake reads station files with the engine's parsers, which are asynchronous, so it runs as a
+ * process of its own and this stays synchronous.
+ */
+function bakeFixtureSnow(dir: string): void {
+  try {
+    execFileSync(process.execPath, ['--import', 'tsx', 'tools/bake/snow.ts', 'bake', '--map', dir,
+      '--sources', FIXTURE_SNOW_SOURCES, '--out', join(dir, 'snow')], { cwd: ROOT, stdio: 'pipe' });
+  } catch (e) {
+    const err = e as { stderr?: Buffer; message: string };
+    throw new Error(`fixture snow bake failed: ${err.stderr?.toString().trim() || err.message}`);
+  }
+}
+
+/** Hash of the generator's sources, the snow bake's code and the snow start's frozen sources: the fixture map is rebuilt when one changes. */
 function sourceHash(): string {
   const hash = createHash('sha256');
-  for (const f of ['tests/fixtures/makeFixtures.ts', 'src/data/formats.ts']) hash.update(readFileSync(resolve(ROOT, f)));
+  const snow = readdirSync(resolve(ROOT, 'src/snow')).filter((f) => f.endsWith('.ts')).sort().map((f) => `src/snow/${f}`);
+  const frozen = readdirSync(resolve(ROOT, FIXTURE_SNOW_SOURCES)).sort().map((f) => `${FIXTURE_SNOW_SOURCES}/${f}`);
+  for (const f of ['tests/fixtures/makeFixtures.ts', 'src/data/formats.ts', 'src/data/load.ts', 'tools/bake/snow.ts', ...snow, ...frozen]) {
+    hash.update(f).update(readFileSync(resolve(ROOT, f)));
+  }
   return hash.digest('hex');
 }
 

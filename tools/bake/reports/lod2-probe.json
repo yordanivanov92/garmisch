@@ -1,0 +1,130 @@
+{
+  "tile": "656_5260.gml",
+  "url": "https://download1.bayernwolke.de/a/lod2/citygml/656_5260.gml",
+  "bytes": 52728159,
+  "sha256": "783956cd8ea6de216db594ceb6dfeb053099ef324632f2d07f251b2986735147",
+  "tileKm": 2,
+  "root": {
+    "name": "CityModel",
+    "localName": "CityModel",
+    "namespaces": {
+      "tex": "http://www.opengis.net/citygml/texturedsurface/1.0",
+      "sch": "http://www.ascc.net/xml/schematron",
+      "veg": "http://www.opengis.net/citygml/vegetation/1.0",
+      "xlink": "http://www.w3.org/1999/xlink",
+      "gml": "http://www.opengis.net/gml",
+      "tran": "http://www.opengis.net/citygml/transportation/1.0",
+      "grp": "http://www.opengis.net/citygml/cityobjectgroup/1.0",
+      "base": "http://www.citygml.org/citygml/profiles/base/1.0",
+      "bldg": "http://www.opengis.net/citygml/building/1.0",
+      "wtr": "http://www.opengis.net/citygml/waterbody/1.0",
+      "dem": "http://www.opengis.net/citygml/relief/1.0",
+      "gen": "http://www.opengis.net/citygml/generics/1.0",
+      "app": "http://www.opengis.net/citygml/appearance/1.0",
+      "frn": "http://www.opengis.net/citygml/cityfurniture/1.0",
+      "smil20": "http://www.w3.org/2001/SMIL20/",
+      "xsi": "http://www.w3.org/2001/XMLSchema-instance",
+      "smil20lang": "http://www.w3.org/2001/SMIL20/Language",
+      "xAL": "urn:oasis:names:tc:ciq:xsdschema:xAL:2.0",
+      "": "http://www.opengis.net/citygml/1.0",
+      "luse": "http://www.opengis.net/citygml/landuse/1.0"
+    }
+  },
+  "cityGmlVersion": "1.0",
+  "srsName": [
+    "urn:adv:crs:ETRS89_UTM32*DE_DHHN2016_NH"
+  ],
+  "srsNameCounts": [
+    [
+      "urn:adv:crs:ETRS89_UTM32*DE_DHHN2016_NH",
+      1
+    ]
+  ],
+  "srsDimension": [
+    "3"
+  ],
+  "counts": {
+    "Building": 3061,
+    "BuildingPart": 0,
+    "RoofSurface": 7149,
+    "WallSurface": 26178,
+    "GroundSurface": 3061,
+    "ClosureSurface": 0,
+    "lod2Solid": 3061,
+    "lod2MultiSurface": 36388,
+    "measuredHeight": 3061,
+    "roofType": 3061,
+    "function": 3061
+  },
+  "present": {
+    "measuredHeight": true,
+    "roofType": true,
+    "function": true
+  },
+  "genericAttributes": {
+    "Flaeche": 36388,
+    "Z_MAX": 36388,
+    "Z_MAX_ASL": 36388,
+    "Z_MIN": 36388,
+    "Z_MIN_ASL": 36388,
+    "Dachneigung": 7149,
+    "Dachorientierung": 7149,
+    "DatenquelleBodenhoehe": 3061,
+    "DatenquelleDachhoehe": 3061,
+    "DatenquelleLage": 3061,
+    "Gemeindeschluessel": 3061,
+    "Geometrietyp2DReferenz": 3061,
+    "Grundrissaktualitaet": 3061,
+    "HoeheDach": 3061,
+    "HoeheGrund": 3061,
+    "Methode": 3061,
+    "NiedrigsteTraufeDesGebaeudes": 3061
+  },
+  "posListSample": {
+    "numbers": 21,
+    "first": "657383.999 5261908.937 699.76 657383.921 5261908.899 699.76 657382.609 5261911.761 699.76 657380.755 5261915.803 699.76 657385.029 5261918.089 699.76 657388.458 5261911.125 699.76 657383.999 5261908.937 699.76"
+  },
+  "elements": {
+    "Address": 1242,
+    "AddressDetails": 1242,
+    "Building": 3061,
+    "CityModel": 1,
+    "CompositeSurface": 3061,
+    "Country": 1242,
+    "CountryName": 1242,
+    "Envelope": 1,
+    "GroundSurface": 3061,
+    "LinearRing": 36388,
+    "Locality": 1242,
+    "LocalityName": 1242,
+    "MultiSurface": 36388,
+    "Polygon": 36388,
+    "RoofSurface": 7149,
+    "Solid": 3061,
+    "Thoroughfare": 1242,
+    "ThoroughfareName": 1242,
+    "WallSurface": 26178,
+    "address": 1242,
+    "boundedBy": 36389,
+    "cityObjectMember": 3061,
+    "creationDate": 3061,
+    "exterior": 39449,
+    "externalObject": 3061,
+    "externalReference": 3061,
+    "function": 3061,
+    "informationSystem": 3061,
+    "lod2MultiSurface": 36388,
+    "lod2Solid": 3061,
+    "lowerCorner": 1,
+    "measuredHeight": 3061,
+    "name": 3079,
+    "posList": 36388,
+    "roofType": 3061,
+    "storeysAboveGround": 322,
+    "stringAttribute": 226848,
+    "surfaceMember": 72776,
+    "upperCorner": 1,
+    "value": 226848,
+    "xalAddress": 1242
+  }
+}

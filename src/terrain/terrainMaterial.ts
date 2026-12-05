@@ -1,17 +1,23 @@
 /**
- * The terrain surface: a MeshStandardMaterial whose base colour and shading normal are computed
- * per pixel in world space. Normals and sky openness come from a texture of the full-resolution
- * heightfield, so lighting and the snow-rock split keep their detail on coarse levels of detail.
- * Snow covers everything below the rock onset; steep faces show rock with soft, irregular strata.
- * Forest ground is tinted from the forest density map: lightly where trees are drawn (the shaded
- * floor between them), strongly further out where the tint stands in for the trees themselves.
+ * The terrain surface: a MeshStandardMaterial on the quadtree terrain's instanced node grids (cdlodShader.ts places the
+ * vertices). Lighting uses the normals of the terrain tiles drawn, blended across a node's morph exactly as its heights
+ * are, and mipmapped so that distant slopes read their coarser normals instead of shimmering. Snow and rock are told
+ * apart by the slope of the logic grid's normal (10 m), which does not depend on the level of detail, so the split never
+ * moves as nodes morph: snow covers everything below the rock onset; steep faces show rock with soft, irregular strata,
+ * the edge between them thresholded on noise, crisp close up. Sky openness comes from a whole-map texture on the logic
+ * grid. Forest ground is tinted from the forest density map: lightly where trees are drawn (the shaded floor between
+ * them), strongly further out where the tint stands in for the trees themselves. On the map's edge the node skirts are
+ * the block's walls: a cut through earth and rock, darker towards the floor.
  */
 import {
   Color, DataTexture, LinearFilter, LinearMipmapLinearFilter, MeshDepthMaterial, MeshStandardMaterial, RedFormat, RGBAFormat,
-  UnsignedByteType, Vector4,
+  RGFormat, UnsignedByteType, Vector4, type DataArrayTexture, type Texture,
 } from 'three';
 import type { DensityMap } from '../forest/placement';
 import type { Heightfield } from '../geo/heightfield';
+import {
+  CDLOD_BEGIN_NORMAL_LIT, CDLOD_BEGIN_VERTEX, CDLOD_BEGIN_VERTEX_LIT, CDLOD_FRAGMENT_PARS, CDLOD_NORMAL_PARS, CDLOD_VERTEX_PARS,
+} from './cdlodShader';
 
 /** What the terrain needs to tint forest ground; the fade and share are driven by the forest view each frame. */
 export interface ForestTint {
@@ -41,10 +47,33 @@ const FOREST_CANOPY_SHADE = 0.15;
 
 /** Least share of the sky light that reaches the deepest gullies. */
 const MIN_OPENNESS = 0.55;
+/**
+ * How far a logic cell must stand above its two neighbours on a line, together, to count as a crest for snow and rock
+ * (see classificationSteepness): a knife ridge with 45° flanks stands 20 m above them, the bumps of rough ground a few
+ * metres. Lower values catch gentler ribs but spread rock over rough slopes: share of the map over the rock onset,
+ * against 19.2 % for the 10 m central difference: 6 m 20.8 %, 10 m 19.6 %, 15 m 18.9 %.
+ */
+const CREST_RISE_M = 10;
+/**
+ * The central difference spans this many logic cells each way (20 m): the slope of the ground over 40 m, as the
+ * earlier terrain read it from its 20 m grid. Over 20 m, the bumps of rough forested slopes cross the rock onset in
+ * patches and show as flat brown puddles among the trees.
+ */
+const SLOPE_SPAN = 2;
+/** Share of the openness darkening kept on steep faces (see the material's colour step). */
+const STEEP_OPENNESS = 0.35;
+
+/** The block's wall colour at the top and at the floor (linear), shaded by the square root of the height above the floor. */
+const WALL_TOP = [0.3, 0.255, 0.22];
+const WALL_LOW = [0.09, 0.075, 0.07];
+
+const vec3 = (c: number[]) => `vec3(${c.map((v) => v.toFixed(4)).join(', ')})`;
 
 const PARS = /* glsl */ `
-uniform sampler2D uSurface;
+uniform sampler2D uMapNormal;
+uniform sampler2D uMapCover;
 uniform vec4 uMapRect; // west x, north z, 1 / size x, 1 / size z
+uniform vec2 uWallRange; // floor y, top y of the wall shading
 uniform vec3 uSnowA;
 uniform vec3 uSnowB;
 uniform vec3 uRockA;
@@ -54,7 +83,6 @@ uniform vec4 uForestFade; // centre x, centre z, inner radius, outer radius
 uniform float uForestShare;
 uniform vec3 uForestFloor;
 uniform vec3 uForestCanopy;
-varying vec3 vTerrainPos;
 // Share of the sunlight kept off the ground here by the forest, set by forestTint.
 float terrainForestShade = 0.0;
 
@@ -78,14 +106,43 @@ float terrainFbm(vec2 p) {
   return 0.5 * terrainNoise(p) + 0.3 * terrainNoise(p * 2.03 + 17.1) + 0.2 * terrainNoise(p * 4.01 + 31.7);
 }
 
-// The full-resolution surface at the current pixel: world-space unit normal, and openness to the sky.
-vec4 terrainSurface() {
-  vec4 s = texture2D(uSurface, (vTerrainPos.xz - uMapRect.xy) * uMapRect.zw);
-  vec2 nxz = s.rg * 2.0 - 1.0;
-  return vec4(normalize(vec3(nxz.x, sqrt(max(1.0 - dot(nxz, nxz), 0.0)), nxz.y)), s.b);
+vec2 terrainMapUv() { return (vTerrainPos.xz - uMapRect.xy) * uMapRect.zw; }
+
+// The logic grid's slope here, as a unit normal with non-negative east and south components (only its steepness is
+// read): snow and rock are told apart by it, the same at every level of detail.
+vec3 terrainSlopeNormal() {
+  return cdlodDecodeNormal(texture2D(uMapNormal, terrainMapUv()).rg);
 }
 
-vec3 terrainColour(vec3 n) {
+// The normal the terrain is lit with: the drawn tiles' normals, blended across the morph as the heights are.
+vec3 terrainLitNormal() {
+  if (vWall > 0.5) return vWallNormal;
+  vec3 nd = cdlodDecodeNormal(texture(uNormals, vec3(cdlodNormalUv(vDataSample), vLayers.x)).rg);
+  vec3 np = cdlodDecodeNormal(texture(uNormals, vec3(cdlodNormalUv(vParentSample), vLayers.y)).rg);
+  return normalize(mix(nd, np, clamp(vMorph, 0.0, 1.0)));
+}
+
+// The wall's colour: earth and rock, darker towards the floor.
+vec3 terrainWallColour() {
+  float t = sqrt(clamp((vTerrainPos.y - uWallRange.x) / (uWallRange.y - uWallRange.x), 0.0, 1.0));
+  return mix(${vec3(WALL_LOW)}, ${vec3(WALL_TOP)}, t);
+}
+
+// Rock detail noise at this scale (metres per noise cell). On gentle ground it is addressed by map position; on steep
+// faces by position in the face's own planes (triplanar, weighted by the drawn normal), so that a wall does not show the
+// map's noise stretched down its fall line as streaks.
+float terrainRockDetail(vec3 litN, float scale) {
+  vec3 w = pow(abs(litN), vec3(4.0));
+  w /= w.x + w.y + w.z;
+  float d = w.y * terrainFbm(vTerrainPos.xz / scale);
+  if (w.x > 0.02) d += w.x * terrainFbm(vTerrainPos.zy / scale + 13.7);
+  else d += w.x * 0.5;
+  if (w.z > 0.02) d += w.z * terrainFbm(vTerrainPos.xy / scale + 29.1);
+  else d += w.z * 0.5;
+  return d;
+}
+
+vec3 terrainColour(vec3 n, vec3 litN) {
   float slopeDeg = degrees(acos(clamp(n.y, 0.0, 1.0)));
   vec2 xz = vTerrainPos.xz;
   float h = vTerrainPos.y;
@@ -113,7 +170,7 @@ vec3 terrainColour(vec3 n) {
   float bed = h + dot(xz, dip) + 90.0 * (terrainFbm(xz / 1100.0) - 0.5) + 14.0 * (terrainNoise(xz / 90.0) - 0.5);
   float beds = 0.7 * terrainNoise(vec2(bed / 60.0, 3.1)) + 0.3 * terrainNoise(vec2(bed / 23.0, 8.7));
   float banding = smoothstep(0.3, 0.8, terrainFbm(xz / 700.0 + 41.0));
-  float shade = mix(terrainFbm(xz / 160.0), beds, 0.2 + 0.6 * banding);
+  float shade = mix(terrainRockDetail(litN, 160.0), beds, 0.2 + 0.6 * banding);
   vec3 rockColour = mix(uRockA, uRockB, smoothstep(0.15, 0.85, shade));
 
   return mix(snow, rockColour, rock);
@@ -124,7 +181,7 @@ vec3 terrainColour(vec3 n) {
 // a little so they do not run as smooth curves.
 float forestCover(vec3 n) {
   float slopeDeg = degrees(acos(clamp(n.y, 0.0, 1.0)));
-  float density = texture2D(uForestDensity, (vTerrainPos.xz - uMapRect.xy) * uMapRect.zw).r;
+  float density = texture2D(uForestDensity, terrainMapUv()).r;
   density += 0.12 * (terrainNoise(vTerrainPos.xz / 35.0) - 0.5);
   // A crisp edge: over a narrow band of density, or a pixel where the density map is minified.
   float edge = max(0.06, fwidth(density));
@@ -199,42 +256,95 @@ function localMean(hf: Heightfield, r: number): Float32Array {
 }
 
 /**
- * Surface texture of the full-resolution heightfield, one texel per sample. Red and green: east
- * and south components of the unit normal, mapped from [-1, 1] to [0, 255]; the up component is
- * rebuilt in the shader. Blue: how open the ground is to the sky, 255 for ridges and plains,
- * darker in gullies and narrow valleys (how far the sample lies below the mean of its
- * surroundings ~100 m and ~400 m out). It darkens only the sky light.
+ * The steepness snow and rock are told apart by, per logic cell, as the tangent of the slope: the central difference
+ * over SLOPE_SPAN cells each way, except at a crest. A crest is a cell higher than both its neighbours along x, z or
+ * either diagonal, by more than CREST_RISE_M together (not a bump on rough ground). Across a crest the central
+ * difference reads the ground as flat, or only as steep as the crest falls along its length, and a knife ridge or a
+ * rib down a face would show a line of snow along its top. So the crest, and the cells whose differences reach across
+ * it, take the steepest slope within SLOPE_SPAN cells: their own flanks. Gully floors keep the central difference
+ * (snow lies in gullies), and elsewhere the value is the central difference, unbiased.
  */
-function buildSurfaceTexture(hf: Heightfield): DataTexture {
+export function classificationSteepness(hf: Heightfield): Float32Array {
   const { W, H, mPerPx } = hf.meta;
-  const near = localMean(hf, 8);
-  const wide = localMean(hf, 32);
-  const data = new Uint8Array(W * H * 4);
+  const central = new Float32Array(W * H);
   for (let j = 0; j < H; j++) {
-    const jn = Math.max(j - 1, 0);
-    const js = Math.min(j + 1, H - 1);
+    const jn = Math.max(j - SLOPE_SPAN, 0);
+    const js = Math.min(j + SLOPE_SPAN, H - 1);
     for (let i = 0; i < W; i++) {
-      const iw = Math.max(i - 1, 0);
-      const ie = Math.min(i + 1, W - 1);
-      const h = hf.cell(i, j);
-      const dhdx = (hf.cell(ie, j) - hf.cell(iw, j)) / ((ie - iw) * mPerPx);
-      const dhdz = (hf.cell(i, js) - hf.cell(i, jn)) / ((js - jn) * mPerPx);
-      const len = Math.hypot(dhdx, 1, dhdz);
-      const k = j * W + i;
-      const open = 1 - 0.008 * Math.max(near[k] - h, 0) - 0.0015 * Math.max(wide[k] - h, 0);
-      data[k * 4] = Math.round((-dhdx / len * 0.5 + 0.5) * 255);
-      data[k * 4 + 1] = Math.round((-dhdz / len * 0.5 + 0.5) * 255);
-      data[k * 4 + 2] = Math.round(Math.min(Math.max(open, MIN_OPENNESS), 1) * 255);
-      data[k * 4 + 3] = 255;
+      const iw = Math.max(i - SLOPE_SPAN, 0);
+      const ie = Math.min(i + SLOPE_SPAN, W - 1);
+      const dx = (hf.cell(ie, j) - hf.cell(iw, j)) / ((ie - iw) * mPerPx);
+      const dz = (hf.cell(i, js) - hf.cell(i, jn)) / ((js - jn) * mPerPx);
+      central[j * W + i] = Math.hypot(dx, dz);
     }
   }
-  const tex = new DataTexture(data, W, H, RGBAFormat, UnsignedByteType);
-  tex.magFilter = LinearFilter;
-  tex.minFilter = LinearMipmapLinearFilter;
-  tex.generateMipmaps = true;
-  tex.anisotropy = 4;
-  tex.needsUpdate = true;
-  return tex;
+  const crest = new Uint8Array(W * H);
+  for (let j = 1; j < H - 1; j++) {
+    for (let i = 1; i < W - 1; i++) {
+      const h = hf.cell(i, j);
+      const over = (p: number, q: number) => h > p && h > q && 2 * h - p - q > CREST_RISE_M;
+      if (over(hf.cell(i - 1, j), hf.cell(i + 1, j)) || over(hf.cell(i, j - 1), hf.cell(i, j + 1))
+        || over(hf.cell(i - 1, j - 1), hf.cell(i + 1, j + 1)) || over(hf.cell(i + 1, j - 1), hf.cell(i - 1, j + 1))) {
+        // The crest and the cells whose differences reach across it.
+        for (let jj = Math.max(j - SLOPE_SPAN + 1, 0); jj <= Math.min(j + SLOPE_SPAN - 1, H - 1); jj++) {
+          for (let ii = Math.max(i - SLOPE_SPAN + 1, 0); ii <= Math.min(i + SLOPE_SPAN - 1, W - 1); ii++) crest[jj * W + ii] = 1;
+        }
+      }
+    }
+  }
+  const out = new Float32Array(central);
+  for (let j = 0; j < H; j++) {
+    for (let i = 0; i < W; i++) {
+      if (!crest[j * W + i]) continue;
+      let m = central[j * W + i];
+      for (let jj = Math.max(j - SLOPE_SPAN, 0); jj <= Math.min(j + SLOPE_SPAN, H - 1); jj++) {
+        for (let ii = Math.max(i - SLOPE_SPAN, 0); ii <= Math.min(i + SLOPE_SPAN, W - 1); ii++) m = Math.max(m, central[jj * W + ii]);
+      }
+      out[j * W + i] = m;
+    }
+  }
+  return out;
+}
+
+/**
+ * Whole-map textures on the logic grid, one texel per cell. normal: the steepness of the ground, as the east and south
+ * components of a unit normal, mapped from [-1, 1] to [0, 255]; the up component is rebuilt in the shader. It holds
+ * classificationSteepness as the east component alone (unsigned, so filtering never cancels it), the south one 0.
+ * cover: red is how
+ * open the ground is to the sky, 255 for ridges and plains, darker in gullies and narrow valleys (how far the cell lies
+ * below the mean of its surroundings ~100 m and ~400 m out; it darkens only the sky light); green and blue are left for
+ * land cover.
+ */
+export function buildMapTextures(hf: Heightfield): { normal: DataTexture; cover: DataTexture } {
+  const { W, H } = hf.meta;
+  const near = localMean(hf, 8);
+  const wide = localMean(hf, 32);
+  const steep = classificationSteepness(hf);
+  const normal = new Uint8Array(W * H * 2);
+  const cover = new Uint8Array(W * H * 4);
+  for (let j = 0; j < H; j++) {
+    for (let i = 0; i < W; i++) {
+      const h = hf.cell(i, j);
+      const k = j * W + i;
+      const len = Math.hypot(steep[k], 1);
+      const open = 1 - 0.008 * Math.max(near[k] - h, 0) - 0.0015 * Math.max(wide[k] - h, 0);
+      normal[k * 2] = Math.round((-steep[k] / len * 0.5 + 0.5) * 255);
+      normal[k * 2 + 1] = 128;
+      cover[k * 4] = Math.round(Math.min(Math.max(open, MIN_OPENNESS), 1) * 255);
+      cover[k * 4 + 3] = 255;
+    }
+  }
+  const make = (data: Uint8Array, format: typeof RGFormat | typeof RGBAFormat) => {
+    const tex = new DataTexture(data, W, H, format, UnsignedByteType);
+    tex.unpackAlignment = 1;
+    tex.magFilter = LinearFilter;
+    tex.minFilter = LinearMipmapLinearFilter;
+    tex.generateMipmaps = true;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    return tex;
+  };
+  return { normal: make(normal, RGFormat), cover: make(cover, RGBAFormat) };
 }
 
 /**
@@ -254,19 +364,32 @@ function buildDensityTexture(density: DensityMap | null): DataTexture {
   return tex;
 }
 
+/** The uniforms the terrain's vertex program reads (see cdlodShader.ts), owned and updated by the terrain renderer. */
+export interface CdlodUniforms {
+  uHeights: { value: DataArrayTexture };
+  uNormals: { value: DataArrayTexture };
+  uEye: { value: { x: number; y: number; z: number } };
+  uEyeLift: { value: number };
+  uNow: { value: number };
+  uGrid: { value: number };
+  uFloorY: { value: number };
+}
+
 /**
- * Creates the terrain material for this heightfield, with forest ground tinted when a forest is
- * given. Geometry is read as world space through modelMatrix and needs a float attribute `skirt`:
- * metres below the surface, 0 on the surface.
+ * Creates the terrain material for this heightfield, with forest ground tinted when a forest is given. cdlod: the vertex
+ * program's uniforms; map: the whole-map textures (buildMapTextures), released with the material.
  */
-export function createTerrainMaterial(hf: Heightfield, forest: ForestTint | null = null): MeshStandardMaterial {
+export function createTerrainMaterial(hf: Heightfield, cdlod: CdlodUniforms, map: { normal: Texture; cover: Texture },
+  forest: ForestTint | null = null): MeshStandardMaterial {
   const material = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0, dithering: true });
-  const surface = buildSurfaceTexture(hf);
   const density = buildDensityTexture(forest?.density ?? null);
   const { sizeX, sizeZ } = hf.proj;
   const uniforms = {
-    uSurface: { value: surface },
+    ...cdlod,
+    uMapNormal: { value: map.normal },
+    uMapCover: { value: map.cover },
     uMapRect: { value: new Vector4(-sizeX / 2, -sizeZ / 2, 1 / sizeX, 1 / sizeZ) },
+    uWallRange: { value: [cdlod.uFloorY.value, hf.meta.maxElev] },
     uSnowA: { value: new Color('#f6faff') },
     uSnowB: { value: new Color('#e2eefc') },
     uRockA: { value: new Color('#767074') },
@@ -277,37 +400,48 @@ export function createTerrainMaterial(hf: Heightfield, forest: ForestTint | null
     uForestFloor: { value: new Color('#dce6f2') },
     uForestCanopy: { value: new Color('#1c4d26') },
   };
+  material.defines = { CDLOD_NORMALS: '' };
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
-    // Skirts (see TerrainView) are coloured, lit and shadowed as the surface edge above them, so
-    // where one shows at a seam it matches the ground around it.
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float skirt;\nvarying vec3 vTerrainPos;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvTerrainPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvTerrainPos.y += skirt;')
-      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n#ifdef USE_SHADOWMAP\nworldPosition.y += skirt;\n#endif');
+      .replace('#include <common>', `#include <common>\n${CDLOD_NORMAL_PARS}\n${CDLOD_VERTEX_PARS}`)
+      .replace('#include <beginnormal_vertex>', CDLOD_BEGIN_NORMAL_LIT)
+      .replace('#include <begin_vertex>', CDLOD_BEGIN_VERTEX_LIT);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${PARS}`)
-      .replace('#include <color_fragment>', '#include <color_fragment>\nvec4 terrainS = terrainSurface();\nvec3 terrainN = terrainS.xyz;\nfloat terrainCover = forestCover(terrainN);\ndiffuseColor.rgb *= forestTint(terrainColour(terrainN), terrainCover);')
+      .replace('#include <common>', `#include <common>\n${CDLOD_NORMAL_PARS}\n${CDLOD_FRAGMENT_PARS}\n${PARS}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+vec3 terrainN = terrainLitNormal();
+float terrainCover = 0.0;
+float terrainOpen = 1.0;
+if (vWall > 0.5) {
+  diffuseColor.rgb *= terrainWallColour();
+} else {
+  vec3 slopeN = terrainSlopeNormal();
+  terrainCover = forestCover(slopeN);
+  // Openness comes from the 10 m logic grid; on a steep face one of its cells spans tens of metres of height, and its
+  // gully darkening would run down the face as smears. There the drawn normals carry the relief: keep a third of it.
+  float steep = smoothstep(35.0, 60.0, degrees(acos(clamp(terrainN.y, 0.0, 1.0))));
+  terrainOpen = mix(1.0, texture2D(uMapCover, terrainMapUv()).r, 1.0 - ${(1 - STEEP_OPENNESS).toFixed(3)} * steep);
+  diffuseColor.rgb *= forestTint(terrainColour(slopeN, terrainN), terrainCover);
+}`)
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize((viewMatrix * vec4(terrainN, 0.0)).xyz);')
       // Forest shades its floor from the sun (see forestTint). A canopy has no sheen: the sun's glancing reflection would turn its dark green khaki.
-      .replace('#include <aomap_fragment>', `#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= terrainS.w;\nreflectedLight.directDiffuse *= 1.0 - terrainForestShade;\nreflectedLight.directSpecular *= 1.0 - terrainCover;`);
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= terrainOpen;\nreflectedLight.directDiffuse *= 1.0 - terrainForestShade;\nreflectedLight.directSpecular *= 1.0 - terrainCover;`);
   };
-  material.customProgramCacheKey = () => 'garmisch-terrain';
-  material.addEventListener('dispose', () => { surface.dispose(); density.dispose(); });
+  material.customProgramCacheKey = () => 'garmisch-terrain-cdlod';
+  material.addEventListener('dispose', () => density.dispose());
   return material;
 }
 
-/**
- * Depth material for the terrain's shadow pass: skirts are folded up onto the surface edge they
- * hang from, so where neighbouring tiles differ in detail a skirt never shadows the ground beside it.
- */
-export function createTerrainDepthMaterial(): MeshDepthMaterial {
+/** Depth material for the terrain's shadow caster: the same vertex program on the caster's coarser grid. */
+export function createTerrainDepthMaterial(cdlod: CdlodUniforms): MeshDepthMaterial {
   const material = new MeshDepthMaterial();
   material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, cdlod);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float skirt;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.y += skirt;');
+      .replace('#include <common>', `#include <common>\n${CDLOD_VERTEX_PARS}`)
+      .replace('#include <begin_vertex>', CDLOD_BEGIN_VERTEX);
   };
-  material.customProgramCacheKey = () => 'garmisch-terrain-depth';
+  material.customProgramCacheKey = () => 'garmisch-terrain-cdlod-depth';
   return material;
 }

@@ -127,7 +127,10 @@ test('the last frame drawn after a flick and its glide is the settled picture', 
   expect(changed(shown, await canvasShot(page))).toBe(0);
 });
 
-test('after a pan over the whole map, the map at rest keeps at most the cap of detailed tiles, without drawing', async ({ page }) => {
+// The terrain keeps its tiles in a fixed number of texture layers per quality (TileCache): what a
+// pan leaves behind is evicted as new tiles need the room, so nothing grows past the cap and there
+// is nothing to release at rest.
+test('after a pan over the whole map, the map at rest keeps no more terrain than its layers, without drawing', async ({ page }) => {
   test.setTimeout(300_000);
   await open(page, { quality: 'medium', view: 'classic', time: TIME });
   // The map's half extent: setCamera clamps the target into it.
@@ -135,7 +138,7 @@ test('after a pan over the whole map, the map at rest keeps at most the cap of d
     window.__garmisch.setCamera({ tx: 1e7, tz: 1e7 });
     return window.__garmisch.getCamera();
   });
-  // Low over a grid across the whole map, a frame or two at each point: every tile at full detail.
+  // Low over a grid across the whole map, a frame or two at each point: the finest tiles everywhere.
   for (let i = 0; i < 8; i++) {
     for (let j = 0; j < 8; j++) {
       const tx = -edge.tx + (2 * edge.tx * (i + 0.5)) / 8;
@@ -145,13 +148,55 @@ test('after a pan over the whole map, the map at rest keeps at most the cap of d
     }
   }
   await settle(page);
-  const moving = await page.evaluate(() => window.__garmisch.stats().geometries);
-  // Left alone past the hold, the geometries left behind are released, and nothing is drawn for it.
   const before = await page.evaluate(() => window.__garmisch.stats().renders);
   await page.waitForTimeout(6_500);
-  const rest = await page.evaluate(() => window.__garmisch.stats());
-  expect(rest.renders, `drawn while at rest (geometries ${moving} before)`).toBe(before);
-  expect(rest.geometries[0]).toBeLessThanOrEqual(8);
-  expect(rest.geometries[1]).toBeLessThanOrEqual(16);
+  const rest = await page.evaluate(() => ({ s: window.__garmisch.stats(), t: window.__garmisch.terrainStats() }));
+  expect(rest.s.renders, 'drawn while at rest').toBe(before);
+  expect(rest.t.layersUsed).toBeLessThanOrEqual(rest.t.layersCap);
+  expect(rest.t.pending).toBe(0);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('tile loads and level fades keep the loop drawing until they are done; the last frame is the settled picture', async ({ page }) => {
+  test.setTimeout(240_000);
+  await open(page, { quality: 'medium', view: 'classic', time: TIME });
+  await settle(page);
+  const home = await page.evaluate(() => window.__garmisch.getCamera());
+  // A jump far across the map, low: new tiles must load and the levels they bring fade in.
+  type Sample = { renders: number; pending: number; fading: number };
+  const samples: Sample[] = await page.evaluate(async (c) => {
+    const g = window.__garmisch;
+    g.setCamera({ ...c, tx: c.tx - 9000, tz: c.tz + 4000, distance: 1200 });
+    const out: { renders: number; pending: number; fading: number }[] = [];
+    let quiet = 0;
+    // Until 20 animation frames in a row draw nothing (at most 3000 frames).
+    for (let k = 0; k < 3000 && quiet < 20; k++) {
+      await new Promise((r) => requestAnimationFrame(r));
+      const t = g.terrainStats();
+      const renders = g.stats().renders;
+      quiet = out.length > 0 && renders === out[out.length - 1].renders ? quiet + 1 : 0;
+      out.push({ renders, pending: t.pending, fading: t.fading });
+    }
+    return out;
+  }, home);
+  const busy = samples.filter((s) => s.pending > 0 || s.fading > 0).length;
+  // The case is exercised: the jump brought loads and fades.
+  expect(busy, 'frames with loads or fades').toBeGreaterThan(0);
+  // While loads or fades were under way, no two animation frames in a row went undrawn.
+  const gaps: number[] = [];
+  for (let k = 1; k + 2 < samples.length; k++) {
+    const s = samples[k];
+    if ((s.pending > 0 || s.fading > 0) && samples[k + 2].renders === s.renders) gaps.push(k);
+  }
+  expect(gaps, 'busy frames followed by two undrawn ones').toEqual([]);
+  // The loop came to rest only once nothing was on its way, and stays there.
+  const last = samples[samples.length - 1];
+  expect(last.pending).toBe(0);
+  expect(last.fading).toBe(0);
+  expect(await rendersOver(page, 60)).toBe(0);
+  // The picture on screen is the finished one: a forced frame changes nothing.
+  const shown = await canvasShot(page);
+  await page.evaluate(() => window.__garmisch.frame());
+  expect(changed(shown, await canvasShot(page))).toBe(0);
   expect(consoleErrors(page)).toEqual([]);
 });

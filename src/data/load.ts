@@ -2,6 +2,9 @@
  * Loaders and parsers for every Stage 2 data file (formats in ./formats.ts). Each one checks the file's format string,
  * magic, version and exact byte length, and throws DataError naming the file and the rule it breaks.
  */
+import type { SnowFrame } from '../snow/frames';
+import type { Saved, SavedParts } from '../snow/persist';
+import type { StationRows } from '../snow/rows';
 import {
   MASK_SAMPLES, TILE_SAMPLES, tileKey,
   type Attribution, type BuildingIndex, type MapFeatures, type MapMeta, type TerrainIndex, type TreeIndex,
@@ -51,15 +54,17 @@ async function fetchBytes(base: string, rel: string, get: Fetcher): Promise<Arra
   }
 }
 
-async function fetchJson<T>(base: string, rel: string, format: string, get: Fetcher): Promise<T> {
-  const path = joinPath(base, rel);
-  const bytes = await fetchBytes(base, rel, get);
-  let value: unknown;
+function parseJson(path: string, bytes: ArrayBuffer | Uint8Array): unknown {
   try {
-    value = JSON.parse(new TextDecoder().decode(bytes));
+    return JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     throw new DataError(`${path}: not valid JSON`);
   }
+}
+
+async function fetchJson<T>(base: string, rel: string, format: string, get: Fetcher): Promise<T> {
+  const path = joinPath(base, rel);
+  const value = parseJson(path, await fetchBytes(base, rel, get));
   const found = value !== null && typeof value === 'object' ? (value as { format?: unknown }).format : undefined;
   if (found !== format) throw new DataError(`${path}: format is ${JSON.stringify(found)}, expected "${format}"`);
   return value as T;
@@ -69,7 +74,8 @@ function checkLength(path: string, actual: number, expected: number): void {
   if (actual !== expected) throw new DataError(`${path}: expected ${expected} bytes, got ${actual}`);
 }
 
-async function fetchInflated(base: string, rel: string, expected: number, get: Fetcher): Promise<Uint8Array> {
+/** A zlib file, inflated; its inflated length must be `expected` unless that is null. */
+async function fetchInflated(base: string, rel: string, expected: number | null, get: Fetcher): Promise<Uint8Array> {
   const path = joinPath(base, rel);
   const bytes = await fetchBytes(base, rel, get);
   let out: Uint8Array;
@@ -78,13 +84,17 @@ async function fetchInflated(base: string, rel: string, expected: number, get: F
   } catch (e) {
     throw new DataError(`${path}: not a valid zlib stream (${(e as Error).message})`);
   }
-  checkLength(`${path} (inflated)`, out.length, expected);
+  if (expected !== null) checkLength(`${path} (inflated)`, out.length, expected);
   return out;
 }
 
 /** Inflates a zlib stream (RFC 1950). */
 export async function inflate(bytes: ArrayBuffer): Promise<Uint8Array> {
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'));
+  return decompress(bytes, 'deflate');
+}
+
+async function decompress(bytes: ArrayBuffer, format: 'deflate' | 'gzip'): Promise<Uint8Array> {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
@@ -248,4 +258,151 @@ export function parseTreeChunk(key: string, buf: ArrayBuffer, path = `trees/${ke
     data[i * 5 + 4] = (dv.getUint8(o + 7) / 256) * 2 * Math.PI;
   }
   return { key, count, data };
+}
+
+// ---------------------------------------------------------------------------------------------- the baked snow start
+
+/**
+ * snow/start.json: the snow state baked with the app (tools/bake/snow.ts), as of `computedUntil`. Beside it:
+ * snow/grid.zl (the packed snow grid, 'GSNW', zlib), snow/start/current.zl and snow/start/snap-{id}.zl (the engine's
+ * saved parts, zlib), snow/start/rows.json.gz (StartRows, gzip) and snow/start/frame.bin (the display frame at
+ * computedUntil, w · h · 4 bytes, as is).
+ */
+export interface SnowStartMeta {
+  version: 1;
+  /** The snow grid's fingerprint (persist.ts gridFingerprint); the saved parts are for this grid only. */
+  fingerprint: string;
+  /** Snow grid size in cells. */
+  w: number; h: number;
+  /** Epoch ms the weather and the station readings were frozen (fetched). */
+  builtAt: number;
+  /** Epoch ms, a whole hour: the hour the start state is at. */
+  computedUntil: number;
+  /** What the bake had to do without: missing map inputs or sources, in plain words. Empty when nothing is missing. */
+  provisional: string[];
+  /** The snapshot parts, oldest first: start/snap-{id}.zl each. */
+  keep: { at: number; id: string }[];
+  /** The number of rows of each station in start/rows.json.gz. */
+  rows: { valley: number; summit: number };
+}
+
+/** Both stations' weather rows from the season start to the end of the forecast, each with its first forecast hour. */
+export interface StartRows { valley: StationRows; summit: StationRows }
+
+/** What the main thread needs of the baked start: the packed snow grid (inflated), its description, and its frame. */
+export interface SnowStart { grid: Uint8Array; meta: SnowStartMeta; frame: SnowFrame }
+
+/**
+ * The saved parts of the baked start in both forms they are taken in: SavedParts (SnowEngine.restore) and Saved
+ * (SnowStore.writeState: every snapshot is new to an empty store).
+ */
+export type StartParts = SavedParts & Saved;
+
+const GRID_MAGIC = 'GSNW';
+const GRID_HEADER = 32;
+const HOUR = 3_600_000;
+
+function checkSnowStartMeta(path: string, v: unknown): SnowStartMeta {
+  const fail = (why: string): never => { throw new DataError(`${path}: ${why}`); };
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return fail('not an object');
+  const m = v as Record<string, unknown>;
+  if (m.version !== 1) fail(`version is ${JSON.stringify(m.version)}, expected 1`);
+  if (typeof m.fingerprint !== 'string' || !/^[0-9a-f]{16}$/.test(m.fingerprint)) fail('fingerprint must be 16 hex digits');
+  for (const k of ['w', 'h'] as const) {
+    if (!Number.isInteger(m[k]) || (m[k] as number) <= 0 || (m[k] as number) > 0xffff) fail(`${k} must be a positive integer`);
+  }
+  if (typeof m.builtAt !== 'number' || !Number.isFinite(m.builtAt)) fail('builtAt must be epoch ms');
+  if (typeof m.computedUntil !== 'number' || !Number.isFinite(m.computedUntil) || m.computedUntil % HOUR !== 0) {
+    fail('computedUntil must be epoch ms of a whole hour');
+  }
+  if (!Array.isArray(m.provisional) || m.provisional.some((p) => typeof p !== 'string')) fail('provisional must be a list of strings');
+  if (!Array.isArray(m.keep) || m.keep.length === 0) fail('keep must list at least one snapshot');
+  (m.keep as unknown[]).forEach((k, i) => {
+    const s = k as { at?: unknown; id?: unknown } | null;
+    if (typeof s?.at !== 'number' || typeof s.id !== 'string' || !/^\d+-[0-9a-f]{8}$/.test(s.id)) {
+      fail(`keep entry ${i} is ${JSON.stringify(k)}`);
+    }
+  });
+  const rows = m.rows as Record<string, unknown> | null;
+  for (const k of ['valley', 'summit']) {
+    if (!Number.isInteger(rows?.[k]) || (rows![k] as number) < 0) fail(`rows.${k} must be a count`);
+  }
+  return v as SnowStartMeta;
+}
+
+/** The baked snow start for the main thread: snow/start.json, snow/grid.zl and snow/start/frame.bin. */
+export async function loadSnowStart(base = DEFAULT_BASE, get: Fetcher = defaultFetch): Promise<SnowStart> {
+  const metaPath = joinPath(base, 'snow/start.json');
+  const [metaBytes, grid, frameBytes] = await Promise.all([
+    fetchBytes(base, 'snow/start.json', get),
+    fetchInflated(base, 'snow/grid.zl', null, get),
+    fetchBytes(base, 'snow/start/frame.bin', get),
+  ]);
+  const meta = checkSnowStartMeta(metaPath, parseJson(metaPath, metaBytes));
+  const gridPath = joinPath(base, 'snow/grid.zl');
+  if (grid.length < GRID_HEADER) throw new DataError(`${gridPath}: ${grid.length} bytes, shorter than the ${GRID_HEADER}-byte header`);
+  const magic = String.fromCharCode(grid[0], grid[1], grid[2], grid[3]);
+  if (magic !== GRID_MAGIC) throw new DataError(`${gridPath}: magic is ${JSON.stringify(magic)}, expected "${GRID_MAGIC}"`);
+  const dv = new DataView(grid.buffer, grid.byteOffset, grid.byteLength);
+  const [w, h] = [dv.getUint16(8, true), dv.getUint16(10, true)];
+  if (w !== meta.w || h !== meta.h) throw new DataError(`${gridPath}: grid is ${w} × ${h}, start.json says ${meta.w} × ${meta.h}`);
+  checkLength(joinPath(base, 'snow/start/frame.bin'), frameBytes.byteLength, meta.w * meta.h * 4);
+  return { grid, meta, frame: { at: meta.computedUntil, w: meta.w, h: meta.h, rgba: new Uint8Array(frameBytes) } };
+}
+
+/** A saved part (persist.ts), inflated; checks its magic and its stated length. */
+async function fetchPart(base: string, rel: string, magic: string, get: Fetcher): Promise<Uint8Array> {
+  const path = joinPath(base, rel);
+  const bytes = await fetchInflated(base, rel, null, get);
+  const found = bytes.length >= 12 ? String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) : '';
+  if (found !== magic) throw new DataError(`${path}: magic is ${JSON.stringify(found)}, expected "${magic}"`);
+  const stated = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(8, true);
+  checkLength(`${path} (inflated)`, bytes.length, stated);
+  return bytes;
+}
+
+function checkStationRows(path: string, name: string, v: unknown, count: number): StationRows {
+  const fail = (why: string): never => { throw new DataError(`${path}: ${name} ${why}`); };
+  const s = v as { rows?: unknown; firstForecastAt?: unknown } | null;
+  if (s === null || typeof s !== 'object') return fail('is missing');
+  if (!Array.isArray(s.rows)) fail('rows are not a list');
+  const rows = s.rows as unknown[];
+  if (rows.length !== count) fail(`has ${rows.length} rows, start.json says ${count}`);
+  rows.forEach((r, i) => {
+    const t = (r as { timestamp?: unknown } | null)?.timestamp;
+    if (typeof t !== 'string' || Number.isNaN(Date.parse(t))) fail(`row ${i} has no valid timestamp`);
+  });
+  if (s.firstForecastAt !== null && (typeof s.firstForecastAt !== 'number' || !Number.isFinite(s.firstForecastAt))) {
+    fail(`firstForecastAt is ${JSON.stringify(s.firstForecastAt)}, expected epoch ms or null`);
+  }
+  return s as StationRows;
+}
+
+/**
+ * The baked start state for the snow worker: the engine's saved parts (start/current.zl and the snapshots of
+ * meta.keep) and both stations' rows (start/rows.json.gz). The parts are checked here only as far as naming the broken
+ * file needs; SnowEngine.restore checks them in full.
+ */
+export async function loadSnowStartState(base: string, meta: SnowStartMeta, get: Fetcher = defaultFetch):
+  Promise<{ parts: StartParts; rows: StartRows }> {
+  const rowsPath = joinPath(base, 'snow/start/rows.json.gz');
+  const [current, snapshots, rowsBytes] = await Promise.all([
+    fetchPart(base, 'snow/start/current.zl', 'GSNC', get),
+    Promise.all(meta.keep.map(async ({ at, id }) => ({ at, id, bytes: await fetchPart(base, `snow/start/snap-${id}.zl`, 'GSNS', get) }))),
+    fetchBytes(base, 'snow/start/rows.json.gz', get),
+  ]);
+  let rowsJson: Uint8Array;
+  try {
+    rowsJson = await decompress(rowsBytes, 'gzip');
+  } catch (e) {
+    throw new DataError(`${rowsPath}: not a valid gzip stream (${(e as Error).message})`);
+  }
+  const value = parseJson(rowsPath, rowsJson) as { valley?: unknown; summit?: unknown } | null;
+  const rows: StartRows = {
+    valley: checkStationRows(rowsPath, 'valley', value?.valley, meta.rows.valley),
+    summit: checkStationRows(rowsPath, 'summit', value?.summit, meta.rows.summit),
+  };
+  const grid = { w: meta.w, h: meta.h, fingerprint: meta.fingerprint };
+  const parts: StartParts = { version: 2, grid, current, snapshots, keep: meta.keep.map(({ at, id }) => ({ at, id })), newSnapshots: snapshots };
+  return { parts, rows };
 }

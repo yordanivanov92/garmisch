@@ -15,6 +15,11 @@ for (const view of ['overview', 'classic', 'zugspitze', 'farchant']) {
   });
 }
 
+test('review screenshot night-classic', async ({ page }, info) => {
+  await open(page, { still: '1', quality: 'medium', time: '2026-12-21T21:00:00Z', view: 'classic' });
+  await page.screenshot({ path: `${dir}/night-classic-${info.project.name}.png` });
+});
+
 const DEG = Math.PI / 180;
 /**
  * Forest views: a wooded north-west slope above Garmisch (in shade at noon) seen uphill from 700 m
@@ -27,6 +32,10 @@ const CLOSE = {
   'forest-sun-900m': { lat: 47.4934, lon: 11.0295, distance: 900, azimuthDeg: 354, tiltDeg: 26 },
   'forest-sun-6km': { lat: 47.4934, lon: 11.0295, distance: 6000, azimuthDeg: 354, tiltDeg: 32 },
   'treeline': { lat: 47.4475, lon: 11.0623, distance: 1200, azimuthDeg: 215, tiltDeg: 22 },
+  // Terrain close up: the Alpspitze summit from 600 m, the Zugspitze summit ridge, the Kreuzeck and Hausberg slopes.
+  'alpspitze-600m': { lat: 47.42934, lon: 11.04764, distance: 600, azimuthDeg: 200, tiltDeg: 30 },
+  'zugspitze-ridge': { lat: 47.42122, lon: 10.98632, distance: 1200, azimuthDeg: 75, tiltDeg: 22 },
+  'kreuzeck-1500m': { lat: 47.455, lon: 11.07, distance: 1500, azimuthDeg: 200, tiltDeg: 25 },
 };
 
 for (const [name, v] of Object.entries(CLOSE)) {
@@ -34,7 +43,7 @@ for (const [name, v] of Object.entries(CLOSE)) {
     await open(page, { still: '1', quality: 'medium', time: TIME });
     const t = hf.proj.toWorld(v.lat, v.lon);
     const s = { tx: t.x, tz: t.z, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG };
-    await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.frame(); }, s);
+    await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, s);
     await page.screenshot({ path: `${dir}/${name}-${info.project.name}.png` });
   });
 }
@@ -57,7 +66,7 @@ for (const [name, v] of Object.entries(EDGE)) {
   test(`review screenshot ${name}`, async ({ page }, info) => {
     await open(page, { still: '1', quality: 'medium', time: TIME });
     const s = { tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG };
-    await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.frame(); }, s);
+    await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, s);
     await page.screenshot({ path: `${dir}/${name}-${info.project.name}.png` });
   });
 }
