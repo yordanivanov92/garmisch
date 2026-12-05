@@ -347,7 +347,8 @@ export interface BusyEstimate {
   flows?: { upPerHour: number; downPerHour: number };
 }
 
-const LABELS = ['closed', 'quiet', 'moderate', 'busy', 'very busy'] as const;
+/** The label of each level (index): the one mapping, for the estimate and for whatever shows a level. */
+export const LEVEL_LABELS = Object.freeze(['closed', 'quiet', 'moderate', 'busy', 'very busy'] as const);
 const clamp = (x: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, x));
 
 /** Piecewise-linear lookup, constant beyond the ends. Points are sorted by x. */
@@ -381,7 +382,7 @@ const hasOwn = (o: object, k: string): boolean => Object.prototype.hasOwnPropert
 
 function result(area: Area, level: BusyEstimate['level'], load: number, skiers: number, reasons: BusyReason[],
   missing: Set<Missing>, flows?: BusyEstimate['flows']): BusyEstimate {
-  const est: BusyEstimate = { area, level, label: LABELS[level], load, skiers, basis: 'estimate', reasons };
+  const est: BusyEstimate = { area, level, label: LEVEL_LABELS[level], load, skiers, basis: 'estimate', reasons };
   if (missing.size > 0) est.missing = [...missing];
   if (flows) est.flows = flows;
   return est;

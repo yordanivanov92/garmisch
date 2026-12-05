@@ -1,10 +1,10 @@
 /**
- * The busyness estimate (busyness.ts) fed from the live engine's snapshot: the inputs for an area, and the level
- * shown, held against flicker.
+ * The busyness estimate (busyness.ts) fed from the live engine's snapshot: the inputs for an area, and what is shown
+ * (level, label and reasons together), held against flicker.
  */
 import { wetBulbAt } from '../snow/point';
 import { rhFromDewPoint } from '../snow/weather';
-import { berlinParts, estimate, type BusyEstimate, type BusyInputs } from './busyness';
+import { LEVEL_LABELS, berlinParts, estimate, type BusyEstimate, type BusyInputs } from './busyness';
 import { LIVE, isValidTime, type LiveSnapshot } from './engine';
 import { lonLatToWorld } from './geo';
 import { precipKind } from './radar';
@@ -141,17 +141,53 @@ export function busyness(snap: LiveSnapshot, ctx: AreaContext): BusyEstimate {
   return estimate(busyInputs(snap, ctx));
 }
 
-/** The level shown for an area, held so that a load hovering at a threshold does not flicker. */
-export interface LevelHold { level: BusyEstimate['level']; pendingLevel: BusyEstimate['level']; pendingSinceMs: number }
+// ---------------------------------------------------------------------------------------------------- level shown
+
+const MIN = 60_000;
+const HOLD_MINUTES = LIVE.levelHoldMs / MIN;
 
 /**
- * The level to show: the first value, and any change to or from 0 (closed), at once; any other change only once the
- * new level has lasted LIVE.levelHoldMs of `nowMs`. Pure: keep the returned hold and pass it back next time.
+ * What to show for an area's busyness: level, label and reasons together, all from `estimate`, the newest estimate of
+ * the level shown. Keep it and pass it back (holdBusyness, shownBusyness); never change it.
  */
-export function holdLevel(prev: LevelHold | null, level: BusyEstimate['level'], nowMs: number): LevelHold {
-  if (!prev || level === prev.level || level === 0 || prev.level === 0) return { level, pendingLevel: level, pendingSinceMs: nowMs };
-  if (level !== prev.pendingLevel || !(nowMs >= prev.pendingSinceMs)) return { level: prev.level, pendingLevel: level, pendingSinceMs: nowMs };
-  if (nowMs - prev.pendingSinceMs >= LIVE.levelHoldMs) return { level, pendingLevel: level, pendingSinceMs: nowMs };
-  return prev;
+export interface BusyHold {
+  level: BusyEstimate['level'];
+  label: (typeof LEVEL_LABELS)[number];
+  reasons: BusyEstimate['reasons'];
+  estimate: BusyEstimate;
+  /** The whole minute (nowMs / 60 000, rounded down) last sampled, or null when none was valid. */
+  minute: number | null;
+  /** A different level seen since `pendingSinceMinute` at every minute sampled, waiting to last LIVE.levelHoldMs. */
+  pendingLevel: BusyEstimate['level']; pendingSinceMinute: number;
 }
 
+const showing = (est: BusyEstimate, minute: number | null): BusyHold => ({
+  level: est.level, label: LEVEL_LABELS[est.level], reasons: est.reasons, estimate: est, minute,
+  pendingLevel: est.level, pendingSinceMinute: minute ?? 0,
+});
+
+/**
+ * The busyness to show, held so that a load hovering at a threshold does not flicker. Sampled on a whole-minute grid:
+ * the first call in a minute decides that minute and later calls in it return `prev` unchanged, so the result does
+ * not depend on how often it is asked for. The first value, a change to or from 0 (closed), the first value after a
+ * gap longer than LIVE.levelHoldMs and the first after the clock moved back are shown at once; any other change once
+ * the new level has been sampled at every minute for LIVE.levelHoldMs. A time that is not valid changes nothing.
+ */
+export function holdBusyness(prev: BusyHold | null, est: BusyEstimate, nowMs: number): BusyHold {
+  if (!isValidTime(nowMs)) return prev ?? showing(est, null);
+  const m = Math.floor(nowMs / MIN);
+  if (!prev || prev.minute === null || m < prev.minute || m - prev.minute > HOLD_MINUTES) return showing(est, m);
+  if (m === prev.minute) return prev;
+  if (est.level === prev.level || est.level === 0 || prev.level === 0) return showing(est, m);
+  if (est.level !== prev.pendingLevel) return { ...prev, minute: m, pendingLevel: est.level, pendingSinceMinute: m };
+  if (m - prev.pendingSinceMinute >= HOLD_MINUTES) return showing(est, m);
+  return { ...prev, minute: m };
+}
+
+/**
+ * holdBusyness of the area's estimate at the snapshot's time, the estimate worked out only when a new minute begins.
+ */
+export function shownBusyness(prev: BusyHold | null, snap: LiveSnapshot, ctx: AreaContext): BusyHold {
+  if (prev && prev.minute !== null && (!isValidTime(snap.nowMs) || Math.floor(snap.nowMs / MIN) === prev.minute)) return prev;
+  return holdBusyness(prev, busyness(snap, ctx), snap.nowMs);
+}

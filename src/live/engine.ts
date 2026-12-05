@@ -69,7 +69,7 @@ export const LIVE = Object.freeze({
   mismatchMinFrames: 9,
   /** At most this many notices. Brief. */
   maxNotices: 3,
-  /** A busyness level is shown only after it has lasted this long (ms of `nowMs`); see holdLevel. */
+  /** A busyness level is shown only after it has lasted this long (ms of `nowMs`, whole minutes); see holdBusyness. */
   levelHoldMs: 10 * MIN,
   /** A request marked `started` and not settled after this long counts as lost: the source may be due again. Longer
    *  than any timeout the caller sets for one request. */
