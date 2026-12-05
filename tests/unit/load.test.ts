@@ -233,8 +233,6 @@ test('broken snow start files are DataErrors', async () => {
   await rejectsWithDataError(loadSnowStartState(FIXTURE_BASE, meta, patched({ [snap]: null })), snap, /404/);
   await rejectsWithDataError(loadSnowStartState(FIXTURE_BASE, meta, patched({ 'snow/start/current.zl': deflateSync(new Uint8Array(40)) })),
     'snow/start/current.zl', /GSNC/);
-  await rejectsWithDataError(loadSnowStartState(FIXTURE_BASE, meta, patched({ 'snow/start/rows.json.gz': new Uint8Array([1, 2, 3]) })),
-    'snow/start/rows.json.gz', /gzip/);
   const rows = JSON.parse(inflateGzip(await fixtureFile('snow/start/rows.json.gz')));
   await rejectsWithDataError(loadSnowStartState(FIXTURE_BASE, meta,
     patched({ 'snow/start/rows.json.gz': gzipSync(json({ ...rows, valley: { ...rows.valley, rows: rows.valley.rows.slice(1) } })) })),
@@ -242,6 +240,24 @@ test('broken snow start files are DataErrors', async () => {
   await rejectsWithDataError(loadSnowStartState(FIXTURE_BASE, meta,
     patched({ 'snow/start/rows.json.gz': gzipSync(json({ ...rows, summit: { ...rows.summit, firstForecastAt: 'now' } })) })),
   'snow/start/rows.json.gz', /summit firstForecastAt/);
+});
+
+test('the start rows are read by their content: gzip as baked, or already decoded by a server that sent Content-Encoding: gzip', async () => {
+  const meta = JSON.parse(await fixtureFile('snow/start.json').then(String)) as SnowStartMeta;
+  const gz = await fixtureFile('snow/start/rows.json.gz');
+  expect([gz[0], gz[1]]).toEqual([0x1f, 0x8b]);
+  const asBaked = await loadSnowStartState(FIXTURE_BASE, meta, readFileFetcher);
+  const decoded = await loadSnowStartState(FIXTURE_BASE, meta, patched({ 'snow/start/rows.json.gz': gunzipSync(gz) }));
+  expect(decoded.rows).toEqual(asBaked.rows);
+  expect(decoded.rows.valley.rows.length).toBe(meta.rows.valley);
+  // A gzip stream cut short, and a body that is neither gzip nor JSON: DataErrors naming the file.
+  const truncated = gz.subarray(0, gz.length >> 1);
+  await rejectsWithDataError(loadSnowStartState(FIXTURE_BASE, meta, patched({ 'snow/start/rows.json.gz': truncated })),
+    'snow/start/rows.json.gz', /not a valid gzip stream/);
+  for (const body of [new Uint8Array([1, 2, 3]), '<html>not found</html>']) {
+    await rejectsWithDataError(loadSnowStartState(FIXTURE_BASE, meta, patched({ 'snow/start/rows.json.gz': body })),
+      'snow/start/rows.json.gz', /not valid JSON/);
+  }
 });
 
 function inflateGzip(bytes: Uint8Array): string {

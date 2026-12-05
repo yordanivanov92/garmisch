@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { resolve, sep } from 'node:path';
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { build } from 'vite';
@@ -16,13 +17,23 @@ const SNOW_DIR = resolve(FIXTURE_DIR, 'snow');
 const HOUR = 3_600_000;
 const meta = (): SnowStartMeta => JSON.parse(readFileSync(resolve(SNOW_DIR, 'start.json'), 'utf8')) as SnowStartMeta;
 
-/** data/snow/** from the fixture map. */
-async function serveSnowStart(page: Page): Promise<void> {
+/**
+ * data/snow/** from the fixture map. With `encoded`, a .gz member reaches the app as through Vite's dev and preview
+ * servers, which send it with Content-Type application/json and Content-Encoding gzip, so the browser decodes it before
+ * the app sees it. Chromium does not decode a body given to route.fulfill, so the route gives the decoded bytes, with
+ * the server's headers.
+ */
+async function serveSnowStart(page: Page, opts: { encoded?: boolean } = {}): Promise<void> {
   await page.route('**/data/snow/**', async (route) => {
     const { pathname } = new URL(route.request().url());
     const file = resolve(SNOW_DIR, decodeURIComponent(pathname.slice(pathname.indexOf('/data/snow/') + '/data/snow/'.length)));
     const body = file.startsWith(SNOW_DIR + sep) ? readFileSync(file, { flag: 'r' }) : null;
-    return body ? route.fulfill({ status: 200, body }) : route.fulfill({ status: 404, body: 'not found' });
+    if (!body) return route.fulfill({ status: 404, body: 'not found' });
+    if (opts.encoded && file.endsWith('.gz')) {
+      const headers = { 'content-type': 'application/json', 'content-encoding': 'gzip' };
+      return route.fulfill({ status: 200, body: gunzipSync(body), headers });
+    }
+    return route.fulfill({ status: 200, body });
   });
 }
 
@@ -112,6 +123,20 @@ test('baked mode shows frames without any request leaving the page', async ({ pa
   expect(consoleErrors(page)).toEqual([]);
 });
 
+test('a start whose .gz member is served with Content-Encoding: gzip loads, and the snow runs', async ({ page }) => {
+  const messages: string[] = [];
+  page.on('console', (m) => { if (m.text().includes('snow')) messages.push(`${m.type()}: ${m.text()}`); });
+  await recordPhases(page);
+  await serveSnowStart(page, { encoded: true });
+  await serveWeather(page);
+  await open(page, { still: '1', snow: 'live' });
+  await page.waitForFunction(() => window.__garmisch.snow().view()?.phase === 'current', null, { timeout: 120_000 });
+  expect(await phases(page)).toEqual(['baked', 'updating', 'current']);
+  expect((await frameInfo(page)).length).toBeGreaterThanOrEqual(2);
+  expect(messages).toEqual([]);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
 test('live mode: one round reaches phase current and survives a reload from IndexedDB', async ({ page }) => {
   await recordPhases(page);
   await serveSnowStart(page);
@@ -191,6 +216,10 @@ test('without a baked snow start the snow is off: one console.info, no error, no
   page.on('console', (m) => { if (m.text().includes('snow')) messages.push({ type: m.type(), text: m.text() }); });
   const snowRequests: string[] = [];
   page.on('request', (r) => { if (r.url().includes('/data/snow/')) snowRequests.push(r.url()); });
+  // No start, whatever public/data holds: the snow files answered as the dev and preview servers answer a file they do
+  // not have, with their HTML fallback page, which the app reads as 404 (a bare 404 status Chromium logs as an error).
+  const fallback = '<!doctype html><title>app</title>';
+  await page.route('**/data/snow/**', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: fallback }));
   await open(page, { still: '1', snow: 'live' });
   await page.waitForTimeout(1000);
   expect(await page.evaluate(() => [window.__garmisch.snow().view(), window.__garmisch.snow().frames().length])).toEqual([null, 0]);

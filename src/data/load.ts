@@ -93,6 +93,23 @@ export async function inflate(bytes: ArrayBuffer): Promise<Uint8Array> {
   return decompress(bytes, 'deflate');
 }
 
+/**
+ * A `.gz` member's content, judged by its bytes, not its name: a server that maps the extension to an encoding (Vite's
+ * dev server: Content-Encoding: gzip) has the browser decode it before the app sees it. Bytes that begin with the gzip
+ * magic (1f 8b, which no JSON text begins with) are inflated; any others are taken as already decoded. DataError naming
+ * `path` for a broken gzip stream.
+ */
+async function gzipMember(path: string, bytes: ArrayBuffer): Promise<Uint8Array> {
+  const head = new Uint8Array(bytes, 0, Math.min(2, bytes.byteLength));
+  if (head.length < 2 || head[0] !== 0x1f || head[1] !== 0x8b) return new Uint8Array(bytes);
+  try {
+    return await decompress(bytes, 'gzip');
+  } catch (e) {
+    // A stream error surfaces from Response.arrayBuffer() as a TypeError, in Chrome "Failed to fetch".
+    throw new DataError(`${path}: not a valid gzip stream (${(e as Error).message})`);
+  }
+}
+
 async function decompress(bytes: ArrayBuffer, format: 'deflate' | 'gzip'): Promise<Uint8Array> {
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format));
   return new Uint8Array(await new Response(stream).arrayBuffer());
@@ -265,8 +282,8 @@ export function parseTreeChunk(key: string, buf: ArrayBuffer, path = `trees/${ke
 /**
  * snow/start.json: the snow state baked with the app (tools/bake/snow.ts), as of `computedUntil`. Beside it:
  * snow/grid.zl (the packed snow grid, 'GSNW', zlib), snow/start/current.zl and snow/start/snap-{id}.zl (the engine's
- * saved parts, zlib), snow/start/rows.json.gz (StartRows, gzip) and snow/start/frame.bin (the display frame at
- * computedUntil, w · h · 4 bytes, as is).
+ * saved parts, zlib), snow/start/rows.json.gz (StartRows, gzip; read by its content, as a server may send it decoded:
+ * gzipMember) and snow/start/frame.bin (the display frame at computedUntil, w · h · 4 bytes, as is).
  */
 export interface SnowStartMeta {
   version: 1;
@@ -392,13 +409,7 @@ export async function loadSnowStartState(base: string, meta: SnowStartMeta, get:
     Promise.all(meta.keep.map(async ({ at, id }) => ({ at, id, bytes: await fetchPart(base, `snow/start/snap-${id}.zl`, 'GSNS', get) }))),
     fetchBytes(base, 'snow/start/rows.json.gz', get),
   ]);
-  let rowsJson: Uint8Array;
-  try {
-    rowsJson = await decompress(rowsBytes, 'gzip');
-  } catch (e) {
-    throw new DataError(`${rowsPath}: not a valid gzip stream (${(e as Error).message})`);
-  }
-  const value = parseJson(rowsPath, rowsJson) as { valley?: unknown; summit?: unknown } | null;
+  const value = parseJson(rowsPath, await gzipMember(rowsPath, rowsBytes)) as { valley?: unknown; summit?: unknown } | null;
   const rows: StartRows = {
     valley: checkStationRows(rowsPath, 'valley', value?.valley, meta.rows.valley),
     summit: checkStationRows(rowsPath, 'summit', value?.summit, meta.rows.summit),
