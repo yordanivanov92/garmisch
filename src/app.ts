@@ -15,6 +15,7 @@ import { PostPipeline, type PostPath } from './post/pipeline';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
+import { createSnowClient, type SnowClient } from './snow/client';
 import { KEEP_IDLE_MS, MAX_IDLE_MS } from './terrain/geometryCache';
 import { BASE_DEPTH, TerrainView } from './terrain/terrainView';
 
@@ -28,6 +29,8 @@ export interface AppOptions {
   time: Date | null;
   /** How post-processing gets the scene (see choosePostPath); 'auto' unless a test forces one. */
   postPath?: PostPath | 'auto';
+  /** The snow layer's client; off when not given. */
+  snow?: SnowClient;
 }
 
 /** Share of the triangle budget kept for everything but terrain and trees (sky dome, base block). */
@@ -52,6 +55,8 @@ async function loadHeightfield(): Promise<Heightfield> {
 
 export class App {
   readonly hf: Heightfield;
+  /** The snow worker's frames and status (src/snow/client.ts). */
+  readonly snow: SnowClient;
   readonly scene = new Scene();
   private readonly host: HTMLElement;
   private readonly renderer: WebGLRenderer;
@@ -108,6 +113,7 @@ export class App {
     opts: AppOptions) {
     this.host = host;
     this.hf = hf;
+    this.snow = opts.snow ?? createSnowClient('off', null);
     this.level = opts.quality;
     this.still = opts.still;
     this.time = opts.time;

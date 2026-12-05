@@ -8,7 +8,6 @@ import { execFile } from 'node:child_process';
 export const USER_AGENT = 'garmisch-map-bake/1.0';
 const MIN_GAP_MS = 1000;                       // at most one request a second per host
 const BACKOFF_MS = [2000, 4000, 8000, 16000];  // waits before the retries
-const HOUR = 3_600_000;
 
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 const lastRequest = new Map<string, number>();
@@ -61,24 +60,5 @@ export async function getJson(url: string): Promise<unknown> {
   }
 }
 
-/**
- * Of a Bright Sky /weather answer: the start of the first hour whose row comes from a forecast source (MOSMIX), null
- * when no row does, and the start of the last row's hour. Throws when the answer's `sources` do not describe its rows
- * or it has no rows.
- */
-export function forecastStart(json: unknown, url: string): { first: number | null; last: number } {
-  const { weather, sources } = json as { weather: { timestamp: string; source_id?: unknown }[]; sources?: unknown };
-  if (!Array.isArray(sources)) throw new Error(`${url}: "sources" is not an array`);
-  const types = new Map<unknown, unknown>(sources.map((s: { id?: unknown; observation_type?: unknown }) => [s?.id, s?.observation_type]));
-  let first = Infinity;
-  let last = -Infinity;
-  for (const row of weather) {
-    const type = types.get(row.source_id);
-    if (typeof type !== 'string') throw new Error(`${url}: row ${row.timestamp} has unknown source ${JSON.stringify(row.source_id)}`);
-    const hour = Math.floor(Date.parse(row.timestamp) / HOUR) * HOUR;
-    if (type === 'forecast') first = Math.min(first, hour);
-    last = Math.max(last, hour);
-  }
-  if (last === -Infinity) throw new Error(`${url}: no rows`);
-  return { first: first === Infinity ? null : first, last };
-}
+/** The rule for where an answer's forecast rows begin lives with the app's rows (src/snow/rows.ts). */
+export { forecastStart } from '../../src/snow/rows';

@@ -24,6 +24,8 @@ export interface TestApi {
   setTime(iso: string | null): void;
   stats(): ReturnType<App['stats']>;
   frame(): Promise<void>;
+  /** The snow layer's client. */
+  snow(): App['snow'];
 }
 
 declare global {
@@ -60,5 +62,6 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     },
     stats: () => need().stats(),
     frame: () => need().frame(),
+    snow: () => need().snow,
   };
 }
