@@ -10,6 +10,7 @@
  *   decimal comma, '---' for missing, the snow depth (cm) in the column named total_snow_depth.
  */
 import { DataError } from '../data/load';
+import { crc32 } from './checksum';
 
 /** One measured snow depth: station key (as STATIONS), its height (m), time (epoch ms, UTC) and depth (cm). */
 export interface Reading { station: string; elev: number; at: number; depthCm: number }
@@ -59,23 +60,6 @@ const EOCD_SIG = 0x06054b50;
 const ZIP64_LOCATOR_SIG = 0x07064b50;
 const CENTRAL_SIG = 0x02014b50;
 const LOCAL_SIG = 0x04034b50;
-
-let crcTable: Uint32Array | null = null;
-
-/** CRC-32 (IEEE 802.3), as stored in a zip entry. */
-function crc32(bytes: Uint8Array): number {
-  if (!crcTable) {
-    crcTable = new Uint32Array(256);
-    for (let n = 0; n < 256; n++) {
-      let c = n;
-      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-      crcTable[n] = c >>> 0;
-    }
-  }
-  let c = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) c = crcTable[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
 
 async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
   const stream = new Blob([new Uint8Array(data)]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
