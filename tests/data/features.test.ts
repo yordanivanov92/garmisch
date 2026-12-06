@@ -166,9 +166,9 @@ describe('rules on synthetic input', () => {
   test('streets: town streets and access roads are painted, driveways and parking aisles are not', () => {
     const L: [number, number][] = [[0, 0], [100, 0]];
     const streets = [
-      way(201, { highway: 'residential' }, L), way(202, { highway: 'living_street' }, L), way(203, { highway: 'unclassified', bridge: 'yes' }, L),
+      way(201, { highway: 'residential' }, L, [5001, 5002]), way(202, { highway: 'living_street' }, L), way(203, { highway: 'unclassified', bridge: 'yes' }, L),
       way(204, { highway: 'pedestrian' }, L), way(205, { highway: 'pedestrian', area: 'yes' }, square(0, 0, 20)),
-      way(206, { highway: 'service' }, L), way(207, { highway: 'service', service: 'alley' }, L),
+      way(206, { highway: 'service' }, L, [5002, 5003]), way(207, { highway: 'service', service: 'alley' }, L),
       way(208, { highway: 'service', service: 'driveway' }, L), way(209, { highway: 'service', service: 'parking_aisle' }, L),
       way(210, { highway: 'service', access: 'private' }, L), way(211, { highway: 'residential', tunnel: 'building_passage' }, L),
       way(212, { highway: 'service', service: 'drive-through' }, L), way(213, { highway: 'residential', covered: 'yes' }, L),
@@ -229,15 +229,20 @@ describe('rules on synthetic input', () => {
     const streets = [
       way(401, { highway: 'service' }, [[500, 0], [530, 0]]),                                    // 30 m alone: dropped
       way(403, { highway: 'residential' }, [[500, 200], [700, 200]]),                            // 200 m alone: kept
-      way(404, { highway: 'service' }, [[500, 400], [530, 400]], [4001, 4002]),                  // 30 m + 30 m joined: 60 m, kept
+      way(404, { highway: 'service', service: 'alley' }, [[500, 400], [530, 400]], [4001, 4002]),  // 30 m + 30 m joined: 60 m, kept
       way(405, { highway: 'service' }, [[530, 400], [560, 400]], [4002, 4003]),
       way(406, { highway: 'service' }, [[29, 0], [49, 0]]),                                      // 20 m touching the car park: kept
       way(407, { highway: 'service' }, [[500, 600], [520, 600]], [4004, 4005]),                  // 20 m joining a road: kept
+      way(409, { highway: 'service' }, [[500, 800], [600, 800]], [4007, 4008]),                  // access roads only, 100 + 100 m,
+      way(410, { highway: 'service' }, [[600, 800], [600, 900]], [4008, 4009]),                  // joining nothing: dropped
     ];
     const road = way(408, { highway: 'tertiary' }, [[520, 600], [800, 600]], [4005, 4006]);
     const { painted, verdicts } = selectInfrastructure({ roads: [road], railways: [], water: [], waterways: [], parking: [park], streets });
     expect(painted.filter((p) => p.kind === 'road_street').map((p) => osmId(p.element))).toEqual(['w403', 'w404', 'w405', 'w406', 'w407']);
     expect(verdicts.streets.get('w401')).toEqual({ reason: 'too_small', note: 'a street joining nothing painted, 30 m' });
+    // An access road whose link to the rest is a track or a private drive (service roads alone, no lane or street among
+    // them) is a stray hook in the snow, whatever its length; a hamlet's lane (an alley, a residential street) stays.
+    for (const id of ['w409', 'w410']) expect(verdicts.streets.get(id)).toEqual({ reason: 'unsupported_type', note: 'access roads joining nothing painted, 200 m' });
   });
 
   test('parking under 500 m² is not painted', () => {

@@ -320,24 +320,31 @@ export function selectInfrastructure(infra: Infrastructure): { painted: InfraEle
   }
   // Streets that join nothing painted: a group of painted streets linked by shared nodes, none of which shares a node with
   // a painted road or touches a painted car park, shorter in all than ISOLATED_STREET_M on the map, is not painted: it
-  // would be a dash on its own (a lone yard road whose link is a track or a private drive).
+  // would be a dash on its own (a lone yard road whose link is a track or a private drive). Nor is such a group of
+  // access roads alone (highway=service without service=alley), whatever its length: a farm's or yard's road reached by
+  // a track draws a stray hook in the snow. A group with a lane or street of a hamlet in it stays.
   const streets = kinds.get('road_street')!;
   const roadNodes = new Set([...kinds.get('road_major')!, ...kinds.get('road_minor')!].flatMap((p) => p.element.nodes ?? []));
   const group = streets.map((_, i) => i);
   const root = (i: number): number => (group[i] === i ? i : (group[i] = root(group[i])));
   const byNode = new Map<number, number>();
   streets.forEach((p, i) => { for (const n of p.element.nodes ?? []) { const j = byNode.get(n); if (j === undefined) byNode.set(n, i); else group[root(i)] = root(j); } });
-  const groups = new Map<number, { length: number; joins: boolean }>();
+  const groups = new Map<number, { length: number; joins: boolean; access: boolean }>();
   streets.forEach((p, i) => {
-    const g = groups.get(root(i)) ?? { length: 0, joins: false };
+    const g = groups.get(root(i)) ?? { length: 0, joins: false, access: true };
+    g.access &&= p.element.tags.highway === 'service' && p.element.tags.service !== 'alley';
     const lines = p.lines ?? linesOf(p.element);
     g.length += lines.flatMap((l) => clipLine(l)).reduce((s, l) => s + length2(l), 0);
     g.joins ||= (p.element.nodes ?? []).some((n) => roadNodes.has(n)) || lines.some((l) => l.some((q) => nearRings(q, parkRings, ACCESS_TOUCH_M)));
     groups.set(root(i), g);
   });
-  const lone = (i: number) => { const g = groups.get(root(i))!; return !g.joins && g.length < ISOLATED_STREET_M; };
+  const short = (i: number) => { const g = groups.get(root(i))!; return !g.joins && g.length < ISOLATED_STREET_M; };
+  const stray = (i: number) => { const g = groups.get(root(i))!; return !g.joins && g.access; };
+  const lone = (i: number) => short(i) || stray(i);
   streets.forEach((p, i) => {
-    if (lone(i)) verdicts.streets.set(osmId(p.element), { reason: 'too_small', note: `a street joining nothing painted, ${Math.round(groups.get(root(i))!.length)} m` });
+    const m = Math.round(groups.get(root(i))!.length);
+    if (short(i)) verdicts.streets.set(osmId(p.element), { reason: 'too_small', note: `a street joining nothing painted, ${m} m` });
+    else if (stray(i)) verdicts.streets.set(osmId(p.element), { reason: 'unsupported_type', note: `access roads joining nothing painted, ${m} m` });
   });
   kinds.set('road_street', streets.filter((_, i) => !lone(i)));
   for (const p of kinds.get('river')!) if (p.polygon && riverNames.has(p.element)) p.rivers = [...riverNames.get(p.element)!].sort();

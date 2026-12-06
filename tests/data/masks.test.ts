@@ -14,7 +14,7 @@ import {
 import { selectInfrastructure, type InfraElement } from '../../tools/bake/features/paint';
 import { DATA_DIR, TERRAIN_REPORTS_DIR } from '../../tools/bake/lib/dataDir';
 import { extractChoice, linesOf, osmId, readExtract, ringsOf, type OsmElement, type OsmQueryName, type XZ } from '../../tools/bake/lib/osm';
-import { PAINT_ORDER, idReachM, openedArea, polygonDistance, polylineDistance, type PaintShape } from '../../tools/bake/lib/sdf';
+import { PAINT_ORDER, drawnMarginM, idReachM, openedArea, polygonDistance, polylineDistance, type PaintShape } from '../../tools/bake/lib/sdf';
 import { EASE_M, riverRibbons, type RiverPolygon } from '../../tools/bake/features/riverWidth';
 import { PARKING_PAINT_M2 } from '../../tools/bake/features/paint';
 import { paintShapes, riverWidthM, streetWidthM } from '../../tools/bake/masks';
@@ -747,6 +747,143 @@ describe('ground-paint masks', () => {
     }
   });
 
+  test('no street pixel lies inside a road: none between road pixels on opposite sides (level 2)', () => {
+    // sdf.ts FOOTPRINT_KINDS and the passes after the seams: a street takes no pixel of a road's closed footprint, so
+    // where it crosses a road mapped as two carriageways the median stays road; and a street pixel whose two neighbours
+    // in a row, a column or a diagonal both carry road_major or road_minor (a grey patch inside the road, or a notch of a
+    // diagonal road's staircase) takes the road, wherever a road reaches it (idReachM: a road's code goes no further).
+    const STREET = code('road_street');
+    const roads = [code('road_major'), code('road_minor')];
+    const road = new Set(roads);
+    const geo = channelGeometry(1, L2.s);
+    const dirs = [[1, 0], [0, 1], [1, 1], [1, -1]];
+    const found: string[] = [];
+    let streets = 0, unreached = 0;
+    forEachPixel(2, (m, x, z, c, r) => {
+      if (codes(m, offset(c, r))[1] !== STREET) return;
+      streets++;
+      if (!dirs.some(([dc, dr]) => road.has(codes(m, offset(c + dc, r + dr))[1]) && road.has(codes(m, offset(c - dc, r - dr))[1]))) return;
+      if (roads.every((k) => geo.codeDistance(x, z, k) >= idReachM(INFRA_KINDS[k], L2.s))) unreached++;
+      else found.push(`(${x}, ${z})`);
+    });
+    console.log(`street pixels inside a road: ${found.length} of ${streets}; between road pixels but beyond every road's reach: ${unreached}`);
+    // One such pixel: (−8892.5, −10182.5), where two streets meet a road at an acute angle, the road 4.3 m off.
+    expect(unreached).toBeLessThanOrEqual(1);
+    expect(streets).toBeGreaterThan(100_000);
+    expect(found.slice(0, 20), `${found.length} street pixels inside a road`).toEqual([]);
+  });
+
+  // ---- railway widths: the railway-coded drawn width across the line by formats.ts's rule (the nearest pixel's code is
+  // railway, the bilinear infrastructure distance exceeds railway's threshold), walked both ways along the normal.
+  const railwayWidth = (lv: Level, p: XZ, n: XZ): number => {
+    const thr = paintThresholdM('railway', lv.s);
+    const drawn = (x: number, z: number) => lv.at(x, z)[1] === code('railway') && lv.sdf(x, z, 3) > thr;
+    let w = 0;
+    for (const sign of [1, -1]) for (let k = sign === 1 ? 0 : 0.25; k < 150; k += 0.25) { if (!drawn(p.x + sign * k * n.x, p.z + sign * k * n.z)) break; w += 0.25; }
+    return w;
+  };
+  const railLines = (): { id: string; lines: XZ[][] }[] => infrastructure().filter((p) => p.kind === 'railway')
+    .map((p) => ({ id: osmId(p.element), lines: p.lines ?? linesOf(p.element) }));
+  const segDistance = (p: XZ, a: XZ, b: XZ): number => polylineDistance(p, [a, b]);
+
+  test('a single railway track is drawn no wider than 8 m at level 2 clear of other paint, and beside paint no wider than its kind boundary allows', () => {
+    // Every 5 m along every painted railway line (the full sample), a point is on a single track when no other railway
+    // element lies within 15 m (two tracks closer than that form a yard by the closing, which is fine), and is measured
+    // unless another painted line crosses the railway within 12 m (there the walk across runs along the crossing road)
+    // or it lies within 10 m of the map's edge. A single track is drawn about 6 m wide at level 2 (4 m and the drawing
+    // rule's metre each side). Clear of other paint (no other kind's drawn edge within 2 pixels of the railway's: beyond
+    // the closing's reach) it is drawn no wider than 8 m. Beside paint the closing joins to it (a filled gap, which the
+    // road, street or car park takes: sdf.ts GAP_CLASS) or over it, the railway's edge there is the kind boundary between
+    // pixels, which formats.ts's rule (the nearest pixel's code) puts at most half a pixel's diagonal beyond the railway's
+    // last pixel: there it is drawn no wider than its 6 m and a pixel's diagonal (13.07 m). Its centre line is drawn
+    // throughout (sdf.ts CENTRE_KINDS).
+    const rails = railLines();
+    const crossers = infrastructure().filter((p) => !p.polygon && p.kind !== 'railway').flatMap((p) => p.lines ?? linesOf(p.element));
+    const crossings: XZ[] = [];
+    const cross = (a: XZ, b: XZ, c: XZ, d: XZ): XZ | null => {
+      const rx = b.x - a.x, rz = b.z - a.z, qx = d.x - c.x, qz = d.z - c.z, den = rx * qz - rz * qx;
+      if (Math.abs(den) < 1e-12) return null;
+      const t = ((c.x - a.x) * qz - (c.z - a.z) * qx) / den, u = ((c.x - a.x) * rz - (c.z - a.z) * rx) / den;
+      return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? { x: a.x + t * rx, z: a.z + t * rz } : null;
+    };
+    for (const { lines } of rails) for (const l of lines) for (let i = 0; i + 1 < l.length; i++) for (const o of crossers) for (let k = 0; k + 1 < o.length; k++) {
+      if (Math.max(o[k].x, o[k + 1].x) < Math.min(l[i].x, l[i + 1].x) || Math.min(o[k].x, o[k + 1].x) > Math.max(l[i].x, l[i + 1].x)) continue;
+      const c = cross(l[i], l[i + 1], o[k], o[k + 1]);
+      if (c) crossings.push(c);
+    }
+    const widths: { p: XZ; w: number }[] = [];
+    for (const { id, lines } of rails) for (const l of lines) {
+      let next = 0;
+      for (let i = 0; i + 1 < l.length; i++) {
+        const a = l[i], b = l[i + 1], len = Math.hypot(b.x - a.x, b.z - a.z);
+        if (!len) continue;
+        const n = { x: -(b.z - a.z) / len, z: (b.x - a.x) / len };
+        for (; next < len; next += 5) {
+          const p = { x: a.x + ((b.x - a.x) * next) / len, z: a.z + ((b.z - a.z) * next) / len };
+          if (Math.abs(p.x) > HALF_W - 10 || Math.abs(p.z) > HALF_H - 10) continue;
+          if (rails.some((o) => o.id !== id && o.lines.some((m) => m.some((_, k) => k + 1 < m.length && segDistance(p, m[k], m[k + 1]) < 15)))) continue;
+          if (crossings.some((c) => Math.hypot(c.x - p.x, c.z - p.z) < 12)) continue;
+          widths.push({ p, w: railwayWidth(L2, p, n) });
+        }
+        next -= len;
+      }
+    }
+    // Beside other paint: another kind's drawn edge within 2 pixels of the railway's drawn edge (3 m from its centre line).
+    const geo = channelGeometry(1, L2.s);
+    const half = 2 - paintThresholdM('railway', L2.s);
+    const others = INFRA_KINDS.map((_, k) => k).filter((k) => k !== 0 && INFRA_KINDS[k] !== 'railway');
+    const beside = (p: XZ) => others.some((k) => geo.insideCode(p.x, p.z, k) || geo.codeDistance(p.x, p.z, k) - drawnMarginM(INFRA_KINDS[k], L2.s) < half + 2 * L2.s);
+    const bound = 2 * half + L2.s * Math.SQRT2;
+    const at = (q: { p: XZ; w: number }) => `${q.w} m at (${q.p.x.toFixed(0)}, ${q.p.z.toFixed(0)})`;
+    const [near, clear] = [widths.filter((q) => beside(q.p)), widths.filter((q) => !beside(q.p))];
+    const over = (set: typeof widths, b: number) => set.filter((q) => q.w > b).sort((a, b2) => b2.w - a.w);
+    const bands = [6.5, 8].map((b) => widths.filter((q) => q.w > 0 && q.w <= b).length);
+    console.log(`single track at level 2: ${widths.length} points, ${bands[0]} at most 6.5 m, ${bands[1] - bands[0]} 6.5–8 m, ${over(widths, 8).length} over 8 m; ` +
+      `clear of other paint ${clear.length} (over 8 m: ${over(clear, 8).length}); beside paint ${near.length} (over 8 m: ${over(near, 8).length}, widest ${over(near, 8).slice(0, 5).map(at).join(', ')})`);
+    expect(widths.length).toBeGreaterThan(7000);
+    expect(clear.length).toBeGreaterThan(5000);
+    expect(over(clear, 8).slice(0, 20).map(at), `${over(clear, 8).length} clear of other paint over 8 m`).toEqual([]);
+    expect(over(near, bound).slice(0, 20).map(at), `${over(near, bound).length} beside paint over ${bound.toFixed(2)} m`).toEqual([]);
+    const undrawn = widths.filter((q) => q.w === 0);
+    expect(undrawn.map((q) => `(${q.p.x.toFixed(0)}, ${q.p.z.toFixed(0)})`)).toEqual([]);
+  });
+
+  test('the five named railway places are drawn no wider than before streets (c70960c), at every level', () => {
+    // The width across the line at the railway point nearest each place, by the rule above. The c70960c widths, measured
+    // so on its masks: Kreuzeck's rack railway past the car parks, the Zugspitzbahn at Eibsee, the Garmisch station
+    // yard (a yard: parallel tracks closed), the Mittenwaldbahn through Farchant, and the Hausberg stop (two tracks).
+    const PLACES: [string, XZ, [number, number, number]][] = [
+      ['Kreuzeck valley station', { x: -830, z: 180 }, [26.5, 6.8, 10.8]],
+      ['Zugspitzbahn at Eibsee', { x: -5958.6, z: 2024.1 }, [32.3, 21.0, 22.0]],
+      ['Garmisch station yard', { x: 1685, z: -2093 }, [113.5, 84.0, 72.3]],
+      ['Farchant line', { x: 2911, z: -6329 }, [23.5, 12.3, 5.3]],
+      ['Hausberg stop', { x: 1477, z: -1243 }, [29.3, 18.0, 12.0]],
+    ];
+    // At level 2 two of them lie beside streets the closing joins to the railway, so the railway's edge there is a kind
+    // boundary on the pixel grid (see the single-track test): the Farchant line between a service road 3 m west of its
+    // drawn edge and Partenkirchner Straße east of it (7.75 m; 5–6.25 m along the line 10 m and more either way, as at
+    // c70960c), and the Hausberg stop, where Am Petersbad overlaps the two tracks' corridor (12.5 m). They are held to
+    // those widths: wider than c70960c by the kind boundary, not by a swell into a gap.
+    const BESIDE_L2: Record<string, number> = { 'Farchant line': 7.75, 'Hausberg stop': 12.5 };
+    const lines = railLines().flatMap((r) => r.lines);
+    const report: string[] = [];
+    for (const [name, at, before] of PLACES) {
+      let best = { d: Infinity, p: at, n: { x: 1, z: 0 } };
+      for (const l of lines) for (let i = 0; i + 1 < l.length; i++) {
+        const a = l[i], b = l[i + 1], ex = b.x - a.x, ez = b.z - a.z, len2 = ex * ex + ez * ez;
+        if (!len2) continue;
+        const t = Math.max(0, Math.min(1, ((at.x - a.x) * ex + (at.z - a.z) * ez) / len2));
+        const q = { x: a.x + t * ex, z: a.z + t * ez }, d = Math.hypot(q.x - at.x, q.z - at.z);
+        if (d < best.d) { const len = Math.sqrt(len2); best = { d, p: q, n: { x: -ez / len, z: ex / len } }; }
+      }
+      expect(best.d, name).toBeLessThan(10);
+      const w = levels.map((lv) => railwayWidth(lv, best.p, best.n));
+      report.push(`${name} ${w.join(' / ')} (c70960c ${before.join(' / ')})`);
+      for (let l = 0; l < 3; l++) expect(w[l], `${name}, level ${l}`).toBeLessThanOrEqual(l === 2 && name in BESIDE_L2 ? BESIDE_L2[name] : before[l]);
+    }
+    console.log(`railway widths, levels 0 / 1 / 2: ${report.join('; ')}`);
+  });
+
   test('no street the app draws breaks into beads (level 2)', () => {
     // Per tile, the app's drawing (drawnSamples, 3 x 3 samples a pixel, the code of the nearest pixel): 8-connected
     // components of samples drawn as road_street that touch no sample drawn as another kind and no sampled border, of
@@ -967,9 +1104,11 @@ describe('ground-paint masks', () => {
    * The painted river width across the line at distance s along it: walk both ways along the normal while the
    * infrastructure distance is positive. Null when the walk meets another painted kind (a bridge, a road on the bank),
    * or, with `alone`, another river shape: a river polygon (`alone.polys`, e.g. where a tributary meets its main river
-   * at an angle) or another river line (`alone.lines`, within its half width and a pixel).
+   * at an angle) or another river line (`alone.lines`, within its half width and a pixel). With `coded`, the river's own
+   * width: the walk ends where the nearest pixel's code stops being river (a street or road on the bank that took the
+   * gap between them), and is null only where the sample itself is not river (a bridge over it).
    */
-  const riverWidthAcross = (line: XZ[], s: number, alone?: { polys: RiverPolygon[]; lines: { line: XZ[]; half: number }[] }): number | null => {
+  const riverWidthAcross = (line: XZ[], s: number, alone?: { polys: RiverPolygon[]; lines: { line: XZ[]; half: number }[] }, coded = false): number | null => {
     const { at } = lineAt(line);
     const p = at(s);
     const a = at(s - 5), b = at(s + 5);
@@ -982,6 +1121,7 @@ describe('ground-paint masks', () => {
         const q = { x: p.x + sign * k * n.x, z: p.z + sign * k * n.z };
         if (L2.sdf(q.x, q.z, 3) <= 0) break;
         const kind = L2.at(q.x, q.z)[1];
+        if (coded && kind !== code('river')) { if (k === 0) return null; break; }
         if (kind !== 0 && kind !== code('river')) return null;
         if (alone && (inRiverPolygon(q, alone.polys) || near.some((o) => polylineDistance(q, o.line) < o.half + L2.s))) return null;
         width += 0.25;
@@ -1157,23 +1297,17 @@ describe('ground-paint masks', () => {
     const own = riverWidthM(e.element.tags);
     const polys = riverPolygons();
     const widths: (number | null)[] = [];
-    // Streets run along its banks in Garmisch: a sample whose walk across meets one (a painted street's edge within the
-    // brook's half width and the closing's 1.5 pixels of the sample) is excused like a road on the bank, and counted with
-    // the measured ones.
-    const streets = channelGeometry(1, L2.s);
-    let besideStreet = 0;
-    for (let d = 20; d <= 400; d += 20) {
-      if (end - d < 0 || end - d > length) continue;
-      const w = riverWidthAcross(line, end - d, { polys, lines: [] });
-      widths.push(w);
-      const p = lineAt(line).at(end - d);
-      if (w === null && streets.codeDistance(p.x, p.z, code('road_street')) < own / 2 + 1.5 * L2.s) besideStreet++;
-    }
-    console.log(`Lahnenwiesgraben, last 400 m: ${widths.map((w) => (w === null ? '-' : w.toFixed(1))).join(' ')}; ${besideStreet} beside a street`);
+    // Streets run along its banks in Garmisch: the brook's own (river-coded) width is measured beside them too; the gap
+    // between brook and street goes to the street (sdf.ts GAP_CLASS), so the brook keeps its width.
+    for (let d = 20; d <= 400; d += 20) if (end - d >= 0 && end - d <= length) widths.push(riverWidthAcross(line, end - d, { polys, lines: [] }, true));
+    console.log(`Lahnenwiesgraben, last 400 m: ${widths.map((w) => (w === null ? '-' : w.toFixed(1))).join(' ')}`);
     const ok = widths.filter((w): w is number => w !== null);
-    expect(ok.length + besideStreet).toBeGreaterThanOrEqual(15);
-    expect(ok.length).toBeGreaterThanOrEqual(3);
+    expect(ok.length).toBeGreaterThanOrEqual(15);
     for (const w of ok) expect(Math.abs(w - own)).toBeLessThanOrEqual(RIVER_STEP_M);
+    for (let i = 1; i < widths.length; i++) {
+      const [u, v] = [widths[i - 1], widths[i]];
+      if (u !== null && v !== null) expect(Math.abs(u - v), `step at sample ${i}`).toBeLessThanOrEqual(RIVER_STEP_M);
+    }
   });
 
   test('the Loisach below Farchant: its riverbank polygon as mapped, never narrower than the centre line\'s 14 m', () => {
@@ -1395,7 +1529,7 @@ describe('ground-paint masks', () => {
   test('a code reaches no further than idReachM, or 2 rho into a gap the closing filled', () => {
     // A pixel's code is of a shape whose own signed distance there exceeds −idReachM (its kind, the level), except in a
     // gap the closing filled (outside every shape as drawn, inside the closed union): there the shapes beside the gap,
-    // within 2 rho = 1.5 px, qualify too.
+    // within 2 rho = 1.5 px of it as drawn (their own distance less their kind's drawn margin), qualify too.
     const bad: string[] = [];
     const filled = [0, 0];
     for (const ch of [0, 1] as const) {
@@ -1410,7 +1544,7 @@ describe('ground-paint masks', () => {
           if (geo.insideCode(x, z, v)) return;
           const inGap = geo.drawnDistance(x, z, lv.s) >= -1e-6 && !geo.clearDisc(x, z, lv.s, true);
           if (inGap) filled[ch]++;
-          if (!(inGap && d < 1.5 * lv.s + 1e-6)) bad.push(`${CHANNEL[ch]} level ${lv.level} (${x}, ${z}) ${kind} ${v} at ${d.toFixed(2)} m${inGap ? ' in a filled gap' : ''}`);
+          if (!(inGap && d - drawnMarginM(kind, lv.s) < 1.5 * lv.s + 1e-6)) bad.push(`${CHANNEL[ch]} level ${lv.level} (${x}, ${z}) ${kind} ${v} at ${d.toFixed(2)} m${inGap ? ' in a filled gap' : ''}`);
         });
       }
     }

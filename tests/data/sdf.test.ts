@@ -390,35 +390,190 @@ describe('closing gaps in the infrastructure union', () => {
     // Level 2: a railway along z = 48 (drawn to 51), a 5 m street along z = 60 (drawn from 56.25) and a car park from
     // z = 58 over the street's far half. Row 10 (53.5) lies in the filled gap between railway and street, 2.5 m from the
     // railway as drawn, 2.75 m from the street and 4.5 m from the car park: the two shapes beside the gap are the
-    // railway and the street, so the nearer, the railway, takes it; the car park would reach over the street.
+    // railway and the street, so the street takes it (a railway never swells into a gap beside a street); the car park
+    // would reach over the street.
     const m = new MaskPainter([ribbon(1, 'railway', [P(-100, 48), P(3000, 48)], 4), ribbon(2, 'road_street', [P(-100, 60), P(3000, 60)], 5),
       area(3, 'parking', [square(-100, 58, 3000, 400)])]).paint(0, 1, S);
     for (let c = 0; c < 256; c++) {
-      expect(metres(pixel(m, c, 10)[3]), `column ${c}`).toBeGreaterThan(paintThresholdM('railway', S));
-      expect(pixel(m, c, 10)[1], `column ${c}`).toBe(RAILWAY);
+      expect(metres(pixel(m, c, 10)[3]), `column ${c}`).toBeGreaterThan(paintThresholdM('road_street', S));
+      expect(pixel(m, c, 9)[1], `column ${c}`).toBe(RAILWAY);
+      expect(pixel(m, c, 10)[1], `column ${c}`).toBe(STREET);
       expect(pixel(m, c, 11)[1], `column ${c}`).toBe(PARKING);
     }
   });
 
-  test('between two lines a filled gap goes to the nearer as drawn, not to the one on top', () => {
+  test('a filled gap between a railway or a river and a road or street goes to the road or street; a street before a road', () => {
     // Level 2: a railway along z = 50 (edge 52, drawn to 53) and a road along z = 62 (6.5 m: edge 58.75, drawn there):
-    // drawn 5.75 m apart, filled. Row r of a tile at z0 = 1: row 10 (53.5) lies 0.5 m from the railway as drawn, 5.25 m
-    // from the road; row 11 (58.5) 0.25 m from the road, 5.5 m from the railway.
+    // drawn 5.75 m apart, filled. Row r of a tile at z0 = 1: row 9 (48.5) lies on the railway, row 10 (53.5) 0.5 m from
+    // the railway as drawn, 5.25 m from the road; row 11 (58.5) 0.25 m from the road. The railway, the darkest and
+    // thinnest line, keeps its own drawn width: the road takes the whole gap.
     const m = new MaskPainter([ribbon(1, 'railway', [P(-100, 50), P(3000, 50)], 4), ribbon(2, 'road_minor', [P(-100, 62), P(3000, 62)], 6.5)]).paint(0, 1, S);
     for (let c = 0; c < 256; c++) {
       for (const r of [10, 11]) expect(metres(pixel(m, c, r)[3]), `column ${c}, row ${r}`).toBeGreaterThan(0);
-      expect(pixel(m, c, 10)[1], `column ${c}`).toBe(RAILWAY);
+      expect(pixel(m, c, 9)[1], `column ${c}`).toBe(RAILWAY);
+      expect(pixel(m, c, 10)[1], `column ${c}`).toBe(ROAD_MINOR);
       expect(pixel(m, c, 11)[1], `column ${c}`).toBe(ROAD_MINOR);
     }
-    // A river ribbon is a line too: a 14 m brook along z = 40 (edge 47) and a 5 m street along z = 58 (edge 55.5, drawn to
+    // A river keeps its width too: a 14 m brook along z = 40 (edge 47) and a 5 m street along z = 58 (edge 55.5, drawn to
     // 54.25), drawn 7.25 m apart: row 9 (48.5) is 1.5 m from the brook, row 10 (53.5) 0.75 m from the street as drawn.
-    // Neither swells into the gap beyond its half.
+    // The street takes both; the brook's pixels are those of its own 14 m.
     const bank = new MaskPainter([ribbon(1, 'river', [P(-100, 40), P(3000, 40)], 14), ribbon(2, 'road_street', [P(-100, 58), P(3000, 58)], 5)]).paint(0, 1, S);
     for (let c = 0; c < 256; c++) {
       for (const r of [9, 10]) expect(metres(pixel(bank, c, r)[3]), `column ${c}, row ${r}`).toBeGreaterThan(paintThresholdM('road_street', S));
-      expect(pixel(bank, c, 9)[1], `column ${c}`).toBe(RIVER);
+      expect(pixel(bank, c, 8)[1], `column ${c}`).toBe(RIVER);
+      expect(pixel(bank, c, 9)[1], `column ${c}`).toBe(STREET);
       expect(pixel(bank, c, 10)[1], `column ${c}`).toBe(STREET);
     }
+    // Between a road and a street the street takes the gap: a road along z = 48 (edge 51.25) and a 4 m street along
+    // z = 60 (edge 58, drawn to 56.75): row 10 (53.5) is 2.25 m from the road, 3.25 m from the street as drawn.
+    const side = new MaskPainter([ribbon(1, 'road_minor', [P(-100, 48), P(3000, 48)], 6.5), ribbon(2, 'road_street', [P(-100, 60), P(3000, 60)], 4)]).paint(0, 1, S);
+    for (let c = 0; c < 256; c++) {
+      expect(pixel(side, c, 9)[1], `column ${c}`).toBe(ROAD_MINOR);
+      expect(pixel(side, c, 10)[1], `column ${c}`).toBe(STREET);
+    }
+    // A railway and a river are of one class and split a gap by distance as drawn: a railway along z = 50 (drawn to 53)
+    // and a 14 m river along z = 67 (edge 60): row 10 (53.5) is 0.5 m from the railway as drawn, row 11 (58.5) 1.5 m from
+    // the river.
+    const tracks = new MaskPainter([ribbon(1, 'railway', [P(-100, 50), P(3000, 50)], 4), ribbon(2, 'river', [P(-100, 67), P(3000, 67)], 14)]).paint(0, 1, S);
+    for (let c = 0; c < 256; c++) {
+      expect(metres(pixel(tracks, c, 10)[3]), `column ${c}`).toBeGreaterThan(0);
+      expect(pixel(tracks, c, 10)[1], `column ${c}`).toBe(RAILWAY);
+      expect(pixel(tracks, c, 11)[1], `column ${c}`).toBe(RIVER);
+    }
+    expect(enclosedUndrawn(m, S)).toEqual([]);
+    expect(enclosedUndrawn(bank, S)).toEqual([]);
+  });
+
+  test('a street crossing a road mapped as two carriageways takes no pixel between them', () => {
+    // Level 2: two carriageways of a road along z = 40 and z = 53 (6.5 m: edges 43.25 and 49.75, 6.5 m apart: the closing
+    // fills the median) and a 4 m street across them along x = 602.5 (pixel column 120). Rows 8 (43.5) and 9 (48.5) lie in
+    // the median; on the street they are drawn by the street at their centres, yet the road, on top, keeps its closed
+    // footprint whole: the street ends at the road's edge on either side, and the road's code draws there.
+    const shapes = [ribbon(1, 'road_minor', [P(-100, 40), P(3000, 40)], 6.5), ribbon(2, 'road_minor', [P(-100, 53), P(3000, 53)], 6.5),
+      ribbon(3, 'road_street', [P(602.5, -200), P(602.5, 300)], 4)];
+    const m = new MaskPainter(shapes).paint(0, 1, S);
+    for (const c of [50, 119, 120, 121, 200]) {
+      for (const r of [8, 9]) {
+        expect(pixel(m, c, r)[1], `column ${c}, row ${r}`).toBe(ROAD_MINOR);
+        expect(metres(pixel(m, c, r)[3]), `column ${c}, row ${r}`).toBeGreaterThan(paintThresholdM('road_minor', S));
+      }
+    }
+    // Beyond the road the street is a street.
+    for (const r of [2, 3, 13, 14]) expect(pixel(m, 120, r)[1], `row ${r}`).toBe(STREET);
+    expect(enclosedUndrawn(m, S)).toEqual([]);
+    // Level 1 holds no street at all; the road's closed median is road there too.
+    const l1 = new MaskPainter(shapes).paint(0, 1, 10);
+    expect(pixel(l1, 60, 4)[1]).toBe(ROAD_MINOR);
+  });
+
+  test('a street meeting a diagonal road takes no pixel between two of the road\'s pixels', () => {
+    // Level 2: a 6.5 m road along the diagonal x − z = 0 and 4 m streets meeting it square from the north-east side, at
+    // offsets along the road that put its pixel staircase in every phase. Where the street's last pixel sits in a notch of
+    // the staircase (the road's pixels on either side of it in a row, column or diagonal) the road takes it: the street
+    // ends at the road's edge, the junction is drawn as before (no undrawn sample enclosed).
+    const shapes: PaintShape[] = [ribbon(1, 'road_minor', [P(-100, -100), P(1400, 1400)], 6.5)];
+    const u = Math.SQRT1_2;
+    for (let k = 0; k < 12; k++) {
+      const t = 200 + 80 * k + 0.83 * k;
+      shapes.push(ribbon(2 + k, 'road_street', [P(t, t), P(t + 40 * u, t - 40 * u)], 4));
+    }
+    const m = new MaskPainter(shapes).paint(0, 1, S);
+    const between: string[] = [];
+    let streets = 0;
+    for (let r = 0; r < 256; r++) {
+      for (let c = 0; c < 256; c++) {
+        if (pixel(m, c, r)[1] !== STREET) continue;
+        streets++;
+        const road = (a: number, b: number) => [ROAD_MAJOR, ROAD_MINOR].includes(pixel(m, a, b)[1]);
+        if ([[1, 0], [0, 1], [1, 1], [1, -1]].some(([a, b]) => road(c + a, r + b) && road(c - a, r - b))) between.push(`(${c}, ${r})`);
+      }
+    }
+    expect(streets).toBeGreaterThan(12 * 5);
+    expect(between).toEqual([]);
+    expect(enclosedUndrawn(m, S)).toEqual([]);
+  });
+
+  test('a railway is drawn no wider than 8 m clear of other paint; beside paint the closing joins to it, its edge is the kind boundary', () => {
+    // Level 2 (5 m pixels): 4 m railways (drawn 6 m wide alone) along z = z0 at four phases of the pixel grid, each with a
+    // 4 m street along it 1.75 m away as drawn (a filled gap: the street's), a street converging on it at a shallow angle,
+    // overlapping it and crossing, a road along it overlapping half its width, a street crossing it square at x = 1100,
+    // and nothing else from x = 1115 on. Across the railway, at every pixel column at least 12 m from the square crossing,
+    // the railway's own drawn width (the nearest pixel's code railway, the bilinear distance above its threshold, the run
+    // through the centre line) is more than 0; clear of other paint at most 8 m; beside paint the closing joins to it, the
+    // railway's edge there is the kind boundary between pixels, at most a pixel's half diagonal beyond its last pixel on
+    // either side: at most its drawn width plus a pixel diagonal.
+    const shapes: PaintShape[] = [];
+    const rails = [50, 351.25, 652.5, 953.75];
+    rails.forEach((z0, k) => {
+      const id = 10 * k;
+      shapes.push(ribbon(id + 1, 'railway', [P(-100, z0), P(3000, z0)], 4), ribbon(id + 2, 'road_street', [P(-100, z0 + 8.5), P(300, z0 + 8.5)], 4),
+        ribbon(id + 3, 'road_street', [P(400, z0 - 30), P(700, z0), P(800, z0 + 10)], 4), ribbon(id + 4, 'road_major', [P(850, z0 + 5), P(1050, z0 + 5)], 9),
+        ribbon(id + 5, 'road_street', [P(1100, z0 - 100), P(1100, z0 + 100)], 4));
+    });
+    const m = new MaskPainter(shapes).paint(0, 1, S);
+    const thr = paintThresholdM('railway', S);
+    const beside = 2 * (2 - thr) + S * Math.SQRT2;
+    const v = (c: number, r: number) => metres(pixel(m, c, r)[3]);
+    const drawn = (x: number, z: number): boolean => {
+      const u = x / S - 0.5, w = (z - 1) / S - 0.5, i = Math.floor(u), j = Math.floor(w), fu = u - i, fv = w - j;
+      if (pixel(m, Math.round(u), Math.round(w))[1] !== RAILWAY) return false;
+      return (v(i, j) * (1 - fu) + v(i + 1, j) * fu) * (1 - fv) + (v(i, j + 1) * (1 - fu) + v(i + 1, j + 1) * fu) * fv > thr;
+    };
+    const bad: string[] = [];
+    const widest = [0, 0];
+    for (const z0 of rails) {
+      for (let c = 0; c < 256; c++) {
+        const x = (c + 0.5) * S;
+        if (Math.abs(x - 1100) < 12) continue;
+        let w = 0;
+        for (const sg of [1, -1]) for (let t = sg === 1 ? 0 : 0.25; t < 30 && drawn(x, z0 + sg * t); t += 0.25) w += 0.25;
+        const clear = x > 1112;
+        widest[clear ? 0 : 1] = Math.max(widest[clear ? 0 : 1], w);
+        if (!(w > 0 && w <= (clear ? 8 : beside))) bad.push(`x ${x}, z ${z0}: ${w} m${clear ? ' (clear)' : ''}`);
+      }
+    }
+    expect(bad, `widest clear ${widest[0]} m, beside paint ${widest[1]} m`).toEqual([]);
+    expect(enclosedUndrawn(m, S)).toEqual([]);
+  });
+
+  test('a railway keeps every pixel its centre line crosses: beside a road on a diagonal its centre line is drawn throughout', () => {
+    // Level 2: a 4 m railway at 30° and 60° through the tile with a 9 m road along it 6 m off (overlapping the railway as
+    // drawn) and a 4 m street 11.5 m off (a filled gap, the street's). Where the road or street takes the pixels beside the
+    // railway, a railway on a diagonal would be left as pixels meeting at their corners, its centre line undrawn between
+    // them; every point of its centre line (each 0.5 m) is drawn railway by formats.ts's rule.
+    const thr = paintThresholdM('railway', S);
+    const undrawn: string[] = [];
+    for (const deg of [30, 60]) {
+      for (const [kind, w, off] of [['road_major', 9, 6], ['road_street', 4, 11.5]] as const) {
+        const a = (deg * Math.PI) / 180, dx = Math.cos(a), dz = Math.sin(a), nx = -dz, nz = dx;
+        const L = (o: number) => [P(640 - dx * 900 + nx * o, 640 - dz * 900 + nz * o), P(640 + dx * 900 + nx * o, 640 + dz * 900 + nz * o)];
+        const m = new MaskPainter([ribbon(1, 'railway', L(0), 4), ribbon(2, kind, L(off), w)]).paint(0, 1, S);
+        const v = (c: number, r: number) => metres(pixel(m, c, r)[3]);
+        for (let t = -300; t <= 300; t += 0.5) {
+          const x = 640 + dx * t, z = 640 + dz * t;
+          const u = x / S - 0.5, q = (z - 1) / S - 0.5, i = Math.floor(u), j = Math.floor(q), fu = u - i, fv = q - j;
+          const f = (v(i, j) * (1 - fu) + v(i + 1, j) * fu) * (1 - fv) + (v(i, j + 1) * (1 - fu) + v(i + 1, j + 1) * fu) * fv;
+          if (pixel(m, Math.round(u), Math.round(q))[1] !== RAILWAY || !(f > thr)) undrawn.push(`${deg}° ${kind}: (${x.toFixed(1)}, ${z.toFixed(1)})`);
+        }
+        expect(enclosedUndrawn(m, S), `${deg}° ${kind}`).toEqual([]);
+      }
+    }
+    expect(undrawn).toEqual([]);
+  });
+
+  test('a filled gap\'s candidates are the shapes within 2 rho of it as drawn: a street beyond 2 rho by its own edge takes the gap beside a railway', () => {
+    // Level 2: a 4 m railway along z = 50 (drawn to 53) and a 4 m street along z = 63.2 (edge 61.2, drawn to 59.95): drawn
+    // 6.95 m apart, under 2 rho = 7.5 m, filled. Row 10 (53.5) lies 0.5 m beyond the railway as drawn; the street's own
+    // edge is 7.7 m off (beyond 2 rho), its drawn edge 6.45 m: it is beside the gap as drawn and takes it.
+    const m = new MaskPainter([ribbon(1, 'railway', [P(-100, 50), P(3000, 50)], 4), ribbon(2, 'road_street', [P(-100, 63.2), P(3000, 63.2)], 4)]).paint(0, 1, S);
+    for (let c = 0; c < 256; c++) {
+      expect(pixel(m, c, 9)[1], `column ${c}`).toBe(RAILWAY);
+      for (const r of [10, 11]) {
+        expect(pixel(m, c, r)[1], `column ${c}, row ${r}`).toBe(STREET);
+        expect(metres(pixel(m, c, r)[3]), `column ${c}, row ${r}`).toBeGreaterThan(paintThresholdM('road_street', S));
+      }
+    }
+    expect(enclosedUndrawn(m, S)).toEqual([]);
   });
 
   test('where a filled gap takes a car park beside a line, no undrawn sample is left enclosed by paint', () => {

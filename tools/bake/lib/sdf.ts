@@ -18,12 +18,14 @@
  * rule (paintThresholdM) paints at the pixel centre, or if none, those whose own signed distance there exceeds
  * −idReachM(kind) (so every fragment the drawing rule paints finds a code at its nearest pixel); of them first the kind
  * (PAINT_ORDER), then the largest signed distance (deepest inside), then the lowest code. In a gap the closing filled,
- * the shapes beside it (within 2 rho, 1.5 pixels) are candidates too (so fragments there find a code). Where no shape is
- * drawn at the centre, the nearest as drawn (its own signed distance plus its drawn margin) wins, pistes first; in a
- * filled gap, of the two candidates nearest as drawn, a line of its own narrow width (LINE_KINDS) comes after the other
- * kinds: a line keeps its own drawn width beside a car park or a lake instead of swelling into the gap the closing
- * fills, and two lines split a gap (ORDER, Candidates.inGap). A filled gap pixel whose code would leave an undrawn
- * speck against a line's pixel that the line's lower threshold draws takes the line (see paint()). Distances are
+ * the shapes beside it (within 2 rho, 1.5 pixels, as drawn) are candidates too (so fragments there find a code). Where
+ * no shape is drawn at the centre, the nearest as drawn (its own signed distance plus its drawn margin) wins, pistes
+ * first; in a filled gap, of the two candidates nearest as drawn, the lower GAP_CLASS takes it (areas, then streets,
+ * then roads, then railways and rivers), and two of one class split it (ORDER, Candidates.inGap): a railway keeps its
+ * own drawn width instead of swelling into the gap. A railway or river keeps the pixels its centre line crosses
+ * (CENTRE_KINDS). A filled gap pixel whose code would leave an undrawn speck against a line's pixel that the line's
+ * lower threshold draws takes the line; a street takes no pixel of a road's closed footprint, nor one between two road
+ * pixels (see paint()). Distances are
  * exact, brute force over the edges within SDF_RANGE_M of a pixel. Speckle is then removed per layer: a pixel whose code none of its
  * eight neighbours shares takes the candidate its neighbours carry most, which may be of another kind of the same layer
  * (but a code drawn at the pixel centre only gives way to one the rule also draws there; see Candidates.resolve). Pistes mapped
@@ -40,6 +42,22 @@ export const SNOW_KINDS: PaintKind[] = ['piste', 'nordic'];
 /** Lines of a kind's own narrow width (a fixed width, a street's or a river's tagged one): in a pixel no shape is drawn
  *  at, they come last (river polygons with them: a river is one kind). */
 export const LINE_KINDS: PaintKind[] = ['nordic', 'railway', 'road_major', 'road_minor', 'road_street', 'river'];
+/**
+ * Who takes a gap the closing filled, of the two shapes beside it (lower first; equal: split by distance as drawn):
+ * kinds that are not lines (areas: car parks, lakes, pistes), then streets, then roads, then the lines that must keep
+ * their own width (railways, the darkest and thinnest line; rivers, whose width steps are bounded; cross-country tracks).
+ */
+export const GAP_CLASS: Record<PaintKind, number> = { none: 0, piste: 0, parking: 0, lake: 0, road_street: 1, road_major: 2, road_minor: 2,
+  railway: 3, river: 3, nordic: 3 };
+/** The kinds whose closed footprint a crossing street does not enter: a road mapped as two carriageways keeps its median. */
+const FOOTPRINT_KINDS: PaintKind[] = ['road_major', 'road_minor'];
+/**
+ * Lines of the last GAP_CLASS in the infrastructure channel (railways, rivers) keep every pixel whose cell their centre
+ * line crosses, as if drawn at its centre: where a filled gap another kind takes, or a road over it, would leave a thin
+ * railway on a diagonal as pixels meeting at their corners, its centre line undrawn between them, it stays drawn
+ * throughout.
+ */
+const CENTRE_KINDS: PaintKind[] = (Object.keys(GAP_CLASS) as PaintKind[]).filter((k) => GAP_CLASS[k] >= 3 && !SNOW_KINDS.includes(k));
 /** Distances saturate here: SDF bytes span ±128 units of SDF_UNIT. */
 export const SDF_RANGE_M = 128 * SDF_UNIT;
 /** How far a pixel centre may lie outside a shape and still carry its id, in pixels, at least. */
@@ -512,12 +530,14 @@ const SEAM_K = [3, 6];
 /** Pixels beyond the mask whose codes the cleanup finishes: the seam test reads SEAM_WINDOW pixels further, and each
  *  later pass one more. */
 const SEAM_MARGIN = SEAM_WINDOW + SEAM_LONE_PASSES;
+/** Passes in which a street's pixel between two road pixels takes the road (paint()); each reads a pixel further out. */
+const INROAD_PASSES = 4;
 /** Candidates remembered per pixel for the cleanup. */
 const SLOTS = 16;
 
 /** A square of pixels (c, r), c, r ∈ [−o, w − o − 1], stored row-major; pixel centres at x0 + (c + 0.5)s. */
 interface Grid { w: number; o: number }
-const ID_GRID: Grid = { w: N - 2 + 2 * (1 + 2 * CLEAN_PASSES + SEAM_MARGIN), o: 1 + 2 * CLEAN_PASSES + SEAM_MARGIN };
+const ID_GRID: Grid = { w: N - 2 + 2 * (1 + 2 * CLEAN_PASSES + INROAD_PASSES + SEAM_MARGIN), o: 1 + 2 * CLEAN_PASSES + INROAD_PASSES + SEAM_MARGIN };
 
 /** The paints of a map; paint() renders the mask of one tile. */
 export class MaskPainter {
@@ -545,6 +565,10 @@ export class MaskPainter {
   seams = 0;
   /** Of those, the pixels the later passes gave a line, left alone with their code by the first. */
   seamLone = 0;
+  /** Pixels (the mask's apron and margin included) where the last paint() gave a street's pixel in a road's footprint to the road. */
+  footprint = 0;
+  /** Pixels (the mask's apron and margin included) where the last paint() gave a street's pixel between two road pixels to the road. */
+  inroad = 0;
 
   /** minParkingPieceM2: where a car park loses thin parts at a level, pieces of the rest smaller than this go too. */
   constructor(shapes: PaintShape[], private readonly minParkingPieceM2 = 0) {
@@ -626,12 +650,13 @@ export class MaskPainter {
   }
 
   /**
-   * A channel's drawn union (each shape grown by its kind's drawn margin at pixel size s) dilated by the closing
-   * radius: each area with a capsule of margin + radius round every edge, each ribbon segment with its radius grown by
+   * A channel's drawn union (each shape grown by its kind's drawn margin at pixel size s; with `only`, of those kinds'
+   * shapes alone) dilated by the closing radius: each area with a capsule of margin + radius round every edge, each ribbon segment with its radius grown by
    * both; as union-edge segments, built once per channel and size, with chords of sag s × DILATION_SAG_PER_PX.
    */
-  private dilation(layer: 0 | 1, s: number): Dilation {
-    const key = `${layer}:${s}`;
+  private dilation(layer: 0 | 1, s: number, only?: PaintKind[]): Dilation {
+    const key = `${layer}:${s}:${only?.join(',') ?? ''}`;
+    const takes = (rank: number) => paintedAt(PAINT_ORDER[rank], s) && (!only || only.includes(PAINT_ORDER[rank]));
     let d = this.dilations.get(key);
     if (!d) {
       const rho = closingRadiusM(s);
@@ -639,12 +664,13 @@ export class MaskPainter {
       const grow = PAINT_ORDER.map((k) => drawnMarginM(k, s) + rho);   // by rank
       const polys: Poly[] = [];
       for (const { poly, rank } of layer === 0 ? this.areasOf[0] : this.infraAt(s).areas) {
+        if (!takes(rank)) continue;
         polys.push(poly);
         const e = poly.e;
         for (let k = 0; k < e.length; k += 4) polys.push(capsule(e[k], e[k + 1], e[k + 2], e[k + 3], grow[rank], sag));
       }
       const g = this.segsOf[layer];
-      for (let i = 0; i < g.length; i += 6) if (paintedAt(PAINT_ORDER[g[i + 5]], s)) polys.push(capsule(g[i], g[i + 1], g[i + 2], g[i + 3], g[i + 4] + grow[g[i + 5]], sag));
+      for (let i = 0; i < g.length; i += 6) if (takes(g[i + 5])) polys.push(capsule(g[i], g[i + 1], g[i + 2], g[i + 3], g[i + 4] + grow[g[i + 5]], sag));
       const edge = unionEdge(polys);
       const edgeBuckets = new Buckets(BUCKET_M);
       for (let i = 0; i < edge.length; i += 4) {
@@ -709,16 +735,23 @@ export class MaskPainter {
 
     // The codes, one per channel (snow: the paint id; infrastructure: the kind's INFRA_KINDS code), assigned independently:
     // among the shapes of the channel the drawing rule paints at the pixel centre if any, else those reaching it
-    // (idReachM; in a filled gap, those within 2 rho: the shapes beside it), the kind on top, then the deepest inside,
+    // (idReachM; in a filled gap, those within 2 rho as drawn: the shapes beside it), the kind on top, then the deepest inside,
     // then the lowest code.
     const channels = [new Candidates(P), new Candidates(P)];
-    const beside = [new Candidates(P), new Candidates(P)];   // within 2 rho but beyond idReachM: candidates in filled gaps only
+    const beside = [new Candidates(P), new Candidates(P)];   // within 2 rho as drawn but beyond idReachM: candidates in filled gaps only
     const reachOf = PAINT_ORDER.map((k) => idReachM(k, s));   // by rank
     const marginOf = PAINT_ORDER.map((k) => drawnMarginM(k, s));   // by rank
-    const windowOf = PAINT_ORDER.map((_, rank) => Math.max(reachOf[rank], 2 * rho, rho + marginOf[rank]));
+    const windowOf = PAINT_ORDER.map((_, rank) => Math.max(reachOf[rank], 2 * rho + marginOf[rank]));
     const thresholdOf = PAINT_ORDER.map((k) => paintThresholdM(k, s));   // by rank
     const d2 = new Float64Array(P);
     const inside = new Uint8Array(P);
+    // Where streets are painted: the drawn union of the kinds whose closed footprint streets do not enter, and per pixel
+    // the nearest of those shapes as drawn (its code and distance).
+    const footprints = paintedAt('road_street', s);
+    const footDu = new Float64Array(footprints ? P : 0).fill(-Infinity);
+    const footCode = new Int32Array(footprints ? P : 0);
+    // Per pixel, the CENTRE_KINDS code on top whose centre line crosses its cell (else 0).
+    const centreCode = new Int32Array(P);
     const ext = extent(g, x0, z0, s, Math.max(...windowOf));
     for (const fi of this.featureBuckets.query(ext.x0, ext.z0, ext.x1, ext.z1, this.featureSeen, this.stamp++)) {
       const f = this.features[fi];
@@ -746,6 +779,10 @@ export class MaskPainter {
       const radius = f.area ? SDF_RANGE_M : f.r + wm;
       for (let i = 0; i < segs.length; i += 4) splat(g, d2, segs[i], segs[i + 1], segs[i + 2], segs[i + 3], radius, x0, z0, s, win);
       if (f.area) fill(g, inside, poly!, x0, z0, s, win);
+      if (f.channel === 1 && !f.area && CENTRE_KINDS.includes(f.kind)) {
+        const mark = (i: number) => { const o = centreCode[i]; if (o === 0 || PAINT_ORDER.indexOf(INFRA_KINDS[o]) > f.rank) centreCode[i] = f.value; };
+        for (let i = 0; i < segs.length; i += 4) crossCells(g, x0, z0, s, segs[i], segs[i + 1], segs[i + 2], segs[i + 3], mark);
+      }
       for (let r = win.r0; r <= win.r1; r++) {
         for (let c = win.c0; c <= win.c1; c++) {
           const i = (r + g.o) * g.w + c + g.o;
@@ -753,10 +790,11 @@ export class MaskPainter {
           let sd = f.area ? (inside[i] ? d : -d) : f.r - d;
           if (sd > SDF_RANGE_M) sd = SDF_RANGE_M;
           if (sd + margin > du[i]) du[i] = sd + margin;
+          if (footprints && FOOTPRINT_KINDS.includes(f.kind) && sd + margin > footDu[i]) { footDu[i] = sd + margin; footCode[i] = f.value; }
           // A shape not drawn at the pixel centre is offered with its distance as drawn (keys: ORDER).
           const undrawnSd = sd + margin;
           if (!(sd > -reach)) {
-            if (sd > -2 * rho) beside[f.channel].add(i, f.value, undrawnSd, PAINT_ORDER.length + f.rank);
+            if (undrawnSd > -2 * rho) beside[f.channel].add(i, f.value, undrawnSd, PAINT_ORDER.length + f.rank);
             continue;
           }
           if (f.channel === 0 && sd > 0 && cover && c >= -1 && c <= N - 2 && r >= -1 && r <= N - 2) cover(c, r, f.id, sd);
@@ -794,9 +832,37 @@ export class MaskPainter {
     });
 
     // Where the closing raised a pixel into the closed union (gc > 0) the rule draws whatever code it ends with (below).
+    for (let i = 0; i < P; i++) if (centreCode[i] !== 0) channels[1].promote(i, centreCode[i], PAINT_ORDER.indexOf(INFRA_KINDS[centreCode[i]]));
     const codes = channels.map((ch, li) => ch.resolve(g, thresholdOf, U[li].map((u, i) => (closed[li][i] > 0 ? Infinity : u))));
     const infraRank = INFRA_KINDS.map((k) => PAINT_ORDER.indexOf(k));
     const rankOf = (li: number, cd: number): number => (li === 0 ? this.snowRank.get(cd)! : infraRank[cd]);
+
+    // A street takes no pixel of a road's closed footprint (FOOTPRINT_KINDS: the roads' drawn union closed alone, as the
+    // channel is): where a street crosses a road mapped as two carriageways, the median the closing fills stays road and
+    // the street ends at the road's edge. Such a pixel takes the nearest road as drawn, and stores at least the closed
+    // footprint's distance (raised like the channel's closing), so the road draws there.
+    const footClosed = new Float64Array(footprints ? P : 0).fill(NaN);
+    let footprint = 0;
+    if (footprints) {
+      const STREET = INFRA_KINDS.indexOf('road_street');
+      const dil = this.dilation(1, s, FOOTPRINT_KINDS);
+      const dExt = extent(g, x0, z0, s, R + rho);
+      const dD2 = new Float64Array(P).fill(Infinity);
+      for (const k of dil.edgeBuckets.query(dExt.x0, dExt.z0, dExt.x1, dExt.z1, dil.seen, this.stamp++)) {
+        const e = dil.edge;
+        splat(g, dD2, e[4 * k], e[4 * k + 1], e[4 * k + 2], e[4 * k + 3], R + rho, x0, z0, s, null);
+      }
+      for (let i = 0; i < P; i++) {
+        if (!(footDu[i] > -rho)) continue;
+        const gc = Math.sqrt(dD2[i]) - rho;
+        if (!(gc > 0)) continue;
+        footClosed[i] = gc;
+        if (codes[1][i] === STREET) { codes[1][i] = footCode[i]; footprint++; }
+      }
+    }
+    // Raised distances of the street pixels given to a road between road pixels (below), else -Infinity.
+    const inroad = new Float64Array(footprints ? P : 0).fill(-Infinity);
+    let inroadSwaps = 0;
     // The distance a pixel stores with code cd, as its byte reads back.
     const stored = (li: number, i: number, cd: number): number => {
       let v = U[li][i];
@@ -806,10 +872,15 @@ export class MaskPainter {
         v = Math.max(v, gc - marginOf[rank]);
         if (gc > 0) v = Math.max(v, thresholdOf[rank] + SDF_UNIT);
       }
+      if (li === 1 && footprints && footClosed[i] > 0 && FOOTPRINT_KINDS.includes(INFRA_KINDS[cd])) {
+        const rank = rankOf(li, cd);
+        v = Math.max(v, footClosed[i] - marginOf[rank], thresholdOf[rank] + SDF_UNIT);
+      }
+      if (li === 1 && inroad[i] > -Infinity) v = Math.max(v, inroad[i]);
       return (sdfByte(v) - SDF_ZERO) * SDF_UNIT;
     };
-    // Seams: a filled gap pixel takes a kind that is not a line (above), with its threshold; a line's pixel beside it may
-    // hold a distance below that, drawn by the line's lower threshold. Between them, on the gap pixel's side, the rule
+    // Seams: a filled gap pixel takes a kind that is not a line, or a street or road (above), with its threshold; a
+    // line's pixel beside it may hold a distance below that, drawn by the line's lower threshold. Between them, on the gap pixel's side, the rule
     // may leave a speck undrawn that paint drawn by the line's threshold encloses. Where it would (sampled SEAM_K times
     // a pixel side over the pixels around: an undrawn piece in the gap pixel's cell, no bigger than a pixel, that reaches
     // no edge of the window) and the line instead (the nearest as drawn among the lines offered there) leaves none, the
@@ -819,19 +890,21 @@ export class MaskPainter {
     let seams = 0, lone = 0;
     const dirs = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
     const isLine = (li: number, cd: number) => LINE_KINDS.includes(PAINT_ORDER[rankOf(li, cd)]);
+    /** A code of the last GAP_CLASS (railway, river, track): it takes a gap only beside its own class, and seams leave it. */
+    const keepsWidth = (li: number, cd: number) => GAP_CLASS[PAINT_ORDER[rankOf(li, cd)]] >= 3;
     for (let li = 0; li < 2; li++) {
       const cs = codes[li];
       for (let pass = 0; pass <= SEAM_LONE_PASSES; pass++) {
-        const reach = SEAM_LONE_PASSES - pass;
+        const reach = SEAM_LONE_PASSES - pass + INROAD_PASSES;
         const swap: [number, number][] = [];
         for (let r = -1 - reach; r <= N - 2 + reach; r++) {
           for (let c = -1 - reach; c <= N - 2 + reach; c++) {
             const i = (r + g.o) * g.w + c + g.o;
             const cd = cs[i];
-            if (!(closed[li][i] > 0) || cd === 0 || isLine(li, cd)) continue;
+            if (!(closed[li][i] > 0) || cd === 0 || keepsWidth(li, cd)) continue;
             const alone = pass > 0 && !dirs.some(([dc, dr]) => cs[i + dr * g.w + dc] === cd);
             if (pass > 0 && !alone) continue;
-            const line = channels[li].best(i, (cand) => cand !== 0 && isLine(li, cand));
+            const line = channels[li].best(i, (cand) => cand !== 0 && cand !== cd && isLine(li, cand));
             if (line === 0) continue;
             if (pass === 0 && !(besideLowerLine(li, i, cd) && speckAt(li, i, cd) && !speckAt(li, i, line))) continue;
             swap.push([i, line]);
@@ -843,6 +916,42 @@ export class MaskPainter {
     }
     this.seams = seams;
     this.seamLone = lone;
+    // A street's pixel between two road pixels (in a row, a column or a diagonal: in a median the footprint missed, or in
+    // a notch of a diagonal road's pixel staircase where the street meets it) takes the road nearest as drawn among the
+    // roads offered at it (if any: a road beyond idReachM does not reach it); one these leave with no street beside it
+    // takes the best candidate offered at it that a neighbour carries (as the cleanup would). Drawn as a street at its
+    // centre, it stores as much above its new kind's threshold as it did above the street's. Passes repeat over a pixel
+    // less each, so aprons agree with their neighbours.
+    if (footprints) {
+      const STREET = INFRA_KINDS.indexOf('road_street');
+      const isRoad = (cd: number) => FOOTPRINT_KINDS.includes(INFRA_KINDS[cd]);
+      const cs = codes[1];
+      const across = [[1, 0], [0, 1], [1, 1], [1, -1]];
+      for (let pass = 0; pass < INROAD_PASSES; pass++) {
+        const reach = INROAD_PASSES - 1 - pass;
+        const swap: [number, number][] = [];
+        for (let r = -1 - reach; r <= N - 2 + reach; r++) {
+          for (let c = -1 - reach; c <= N - 2 + reach; c++) {
+            const i = (r + g.o) * g.w + c + g.o;
+            if (cs[i] !== STREET) continue;
+            const between = across.some(([dc, dr]) => isRoad(cs[i + dr * g.w + dc]) && isRoad(cs[i - dr * g.w - dc]));
+            const alone = !dirs.some(([dc, dr]) => cs[i + dr * g.w + dc] === STREET);
+            if (!between && !alone) continue;
+            const nb = (cand: number) => dirs.some(([dc, dr]) => cs[i + dr * g.w + dc] === cand);
+            const to = between ? channels[1].best(i, isRoad) : channels[1].best(i, (cand) => cand !== 0 && cand !== STREET && nb(cand));
+            if (to !== 0) swap.push([i, to]);
+          }
+        }
+        for (const [i, to] of swap) {
+          const sv = stored(1, i, STREET), thr = thresholdOf[rankOf(1, STREET)];
+          if (sv > thr) inroad[i] = sv - thr + thresholdOf[rankOf(1, to)];
+          cs[i] = to;
+          inroadSwaps++;
+        }
+      }
+    }
+    this.footprint = footprint;
+    this.inroad = inroadSwaps;
     for (let r = -1; r <= N - 2; r++) {
       for (let c = -1; c <= N - 2; c++) {
         const i = (r + g.o) * g.w + c + g.o;
@@ -959,20 +1068,23 @@ class Candidates {
     return win;
   }
 
+  /** Code `code`, if offered at pixel i, takes the key of paint drawn at the centre (its kind's rank). */
+  promote(i: number, code: number, rank: number): void {
+    for (let q = 0; q < this.slots[i]; q++) if (this.code[i * SLOTS + q] === code) this.key[i * SLOTS + q] = Math.min(this.key[i * SLOTS + q], rank);
+  }
+
   /**
-   * Pixel i lies in a gap the closing filled: of the two candidates nearest as drawn (the shapes on either side of the
-   * gap), those of kinds that are not lines take their gap keys (ORDER), so a car park beside a line takes the gap; one
-   * behind a nearer line (a street along a car park, then the gap, then a railway) does not reach over it.
+   * Pixel i lies in a gap the closing filled: the two candidates nearest as drawn (the shapes on either side of the
+   * gap) take their gap keys, ordered by GAP_CLASS (ORDER): a car park beside a line takes the gap, a street or road
+   * beside a railway or river takes it; one behind a nearer shape (a street along a car park, then the gap, then a
+   * railway) does not reach over it.
    */
   inGap(i: number): void {
     const L = PAINT_ORDER.length;
     const undrawn: number[] = [];
     for (let q = 0; q < this.slots[i]; q++) if (this.key[i * SLOTS + q] >= L && this.key[i * SLOTS + q] < 2 * L) undrawn.push(q);
     undrawn.sort((p, q) => this.sd[i * SLOTS + q] - this.sd[i * SLOTS + p] || this.code[i * SLOTS + p] - this.code[i * SLOTS + q]);
-    for (const q of undrawn.slice(0, 2)) {
-      const key = this.key[i * SLOTS + q];
-      if (!LINE_KINDS.includes(PAINT_ORDER[key - L])) this.key[i * SLOTS + q] = key + L;
-    }
+    for (const q of undrawn.slice(0, 2)) this.key[i * SLOTS + q] += L;
   }
 
   /** Offers a candidate at pixel i; a code already there keeps its better (key, then depth) offer. */
@@ -1074,19 +1186,20 @@ const TILE = N - 2;
 
 /**
  * A candidate's key: its kind's rank (PAINT_ORDER) if the rule draws it at the pixel centre, else L = PAINT_ORDER.length
- * plus the rank, and in a gap the closing filled 2 L plus the rank for kinds that are not lines among the two nearest as
- * drawn (Candidates.inGap). Undrawn candidates are offered with their distance as drawn (their own plus their drawn
- * margin). Candidates are ordered by
- * ORDER[key]: drawn ones by rank; then, undrawn, pistes by rank, and in a filled gap the kinds that are not lines by
- * rank; then every other undrawn candidate alike, so the nearest as drawn wins. A line thus keeps its own drawn width
- * beside a car park instead of taking the gap between them, two lines split a gap, and at the union's outer edge a
- * pixel takes the shape whose drawn edge is nearest.
+ * plus the rank, and in a gap the closing filled 2 L plus the rank for the two nearest as drawn (Candidates.inGap).
+ * Undrawn candidates are offered with their distance as drawn (their own plus their drawn margin). Candidates are
+ * ordered by ORDER[key]: drawn ones by rank; then, undrawn, pistes by rank, and in a filled gap the two nearest by
+ * GAP_CLASS (kinds that are not lines by rank, then streets, then roads); then every other undrawn candidate alike, and
+ * a gap's railway, river or track with them, so the nearest as drawn wins. A railway or river thus keeps its own drawn
+ * width beside a car park, a road or a street instead of taking the gap between them, two lines of one class split a
+ * gap, and at the union's outer edge a pixel takes the shape whose drawn edge is nearest.
  */
 const ORDER = (() => {
   const L = PAINT_ORDER.length;
+  const plain = 2 * L + 2;   // an undrawn candidate outside a gap's two nearest, and a gap's line of the last class
   return Uint8Array.from([...PAINT_ORDER.map((_, rank) => rank),
-    ...PAINT_ORDER.map((k, rank) => (k === 'piste' ? L + rank : 2 * L)),
-    ...PAINT_ORDER.map((k, rank) => (LINE_KINDS.includes(k) ? 2 * L : L + rank))]);
+    ...PAINT_ORDER.map((k, rank) => (k === 'piste' ? L + rank : plain)),
+    ...PAINT_ORDER.map((k, rank) => (GAP_CLASS[k] === 0 ? L + rank : Math.min(plain, 2 * L - 1 + GAP_CLASS[k])))]);
 })();
 /** Is candidate (keyA, sdA) worse than (keyB, sdB)? */
 const worse = (keyA: number, sdA: number, keyB: number, sdB: number): boolean =>
@@ -1112,6 +1225,22 @@ function splat(g: Grid, d2: Float64Array, ax: number, az: number, bx: number, bz
       const v = segDist2(x0 + (c + 0.5) * s, pz, ax, az, bx, bz);
       if (v < d2[row + c]) d2[row + c] = v;
     }
+  }
+}
+
+/** Calls mark(i) for every pixel of grid g whose cell (a square of side s round its centre) segment a–b crosses. */
+function crossCells(g: Grid, x0: number, z0: number, s: number, ax: number, az: number, bx: number, bz: number, mark: (i: number) => void): void {
+  const dx = bx - ax, dz = bz - az, sc = dx > 0 ? 1 : -1, sr = dz > 0 ? 1 : -1;
+  let c = Math.floor((ax - x0) / s), r = Math.floor((az - z0) / s);
+  const tdx = dx !== 0 ? s / Math.abs(dx) : Infinity, tdz = dz !== 0 ? s / Math.abs(dz) : Infinity;
+  let tx = dx !== 0 ? (sc > 0 ? x0 + (c + 1) * s - ax : ax - (x0 + c * s)) / Math.abs(dx) : Infinity;
+  let tz = dz !== 0 ? (sr > 0 ? z0 + (r + 1) * s - az : az - (z0 + r * s)) / Math.abs(dz) : Infinity;
+  const lo = -g.o, hi = g.w - g.o - 1;
+  const at = () => { if (c >= lo && c <= hi && r >= lo && r <= hi) mark((r + g.o) * g.w + c + g.o); };
+  at();
+  while (Math.min(tx, tz) <= 1) {
+    if (tx < tz) { c += sc; tx += tdx; } else { r += sr; tz += tdz; }
+    at();
   }
 }
 

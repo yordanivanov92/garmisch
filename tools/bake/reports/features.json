@@ -10478,7 +10478,7 @@
     },
     "streets": {
       "extracted": 4588,
-      "kept": 2544,
+      "kept": 2523,
       "dropped": [
         {
           "id": "w4067697",
@@ -11715,6 +11715,21 @@
           "id": "w58300673",
           "reason": "unsupported_type",
           "note": "service=driveway"
+        },
+        {
+          "id": "w58308521",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 66 m"
+        },
+        {
+          "id": "w58312904",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 101 m"
+        },
+        {
+          "id": "w58312907",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 101 m"
         },
         {
           "id": "w58324165",
@@ -14377,6 +14392,16 @@
           "note": "service=driveway"
         },
         {
+          "id": "w61574518",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 521 m"
+        },
+        {
+          "id": "w61577691",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 521 m"
+        },
+        {
           "id": "w61582655",
           "reason": "unsupported_type",
           "note": "service=driveway"
@@ -16341,6 +16366,16 @@
           "note": "service=driveway"
         },
         {
+          "id": "w230765721",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 68 m"
+        },
+        {
+          "id": "w230765731",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 92 m"
+        },
+        {
           "id": "w231561765",
           "reason": "unsupported_type",
           "note": "service=parking_aisle"
@@ -16524,6 +16559,16 @@
           "id": "w263678661",
           "reason": "private",
           "note": "access=private"
+        },
+        {
+          "id": "w263678678",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 137 m"
+        },
+        {
+          "id": "w263678679",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 137 m"
         },
         {
           "id": "w263795254",
@@ -16961,6 +17006,21 @@
           "note": "access=private"
         },
         {
+          "id": "w427363623",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 56 m"
+        },
+        {
+          "id": "w432564221",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 521 m"
+        },
+        {
+          "id": "w432564224",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 521 m"
+        },
+        {
           "id": "w438409088",
           "reason": "outside_map"
         },
@@ -16998,6 +17058,11 @@
           "id": "w483223840",
           "reason": "unsupported_type",
           "note": "service=parking_aisle"
+        },
+        {
+          "id": "w484044239",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 167 m"
         },
         {
           "id": "w484044264",
@@ -17385,6 +17450,16 @@
           "id": "w627382293",
           "reason": "unsupported_type",
           "note": "service=parking_aisle"
+        },
+        {
+          "id": "w627399366",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 521 m"
+        },
+        {
+          "id": "w627399368",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 521 m"
         },
         {
           "id": "w627399370",
@@ -18647,6 +18722,16 @@
           "note": "service=parking_aisle"
         },
         {
+          "id": "w1089373884",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 199 m"
+        },
+        {
+          "id": "w1089373885",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 199 m"
+        },
+        {
           "id": "w1089393014",
           "reason": "unsupported_type",
           "note": "service=driveway"
@@ -18996,6 +19081,21 @@
           "id": "w1256944792",
           "reason": "private",
           "note": "access=no"
+        },
+        {
+          "id": "w1260739501",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 200 m"
+        },
+        {
+          "id": "w1260739503",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 200 m"
+        },
+        {
+          "id": "w1260739504",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 200 m"
         },
         {
           "id": "w1268466193",
@@ -19469,6 +19569,11 @@
           "id": "w1370247935",
           "reason": "unsupported_type",
           "note": "service=driveway"
+        },
+        {
+          "id": "w1370473275",
+          "reason": "unsupported_type",
+          "note": "access roads joining nothing painted, 66 m"
         },
         {
           "id": "w1370473276",

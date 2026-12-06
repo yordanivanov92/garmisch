@@ -2,7 +2,7 @@
   "builtAt": "2026-12-05T06:13:27.175Z",
   "computedUntil": "2026-12-05T05:00:00.000Z",
   "seasonStart": "2026-10-01T00:00:00.000Z",
-  "runSeconds": 20.3,
+  "runSeconds": 19.8,
   "grid": {
     "w": 512,
     "h": 640,
@@ -20,13 +20,13 @@
     }
   },
   "files": {
-    "grid.zl": 5065523,
+    "grid.zl": 5065519,
     "start.json": 543,
-    "start/current.zl": 4250094,
-    "start/snap-1796104800000-15229f3e.zl": 4226945,
-    "start/snap-1796191200000-06be59c2.zl": 4251578,
-    "start/snap-1796277600000-6d28e0de.zl": 4235469,
-    "start/snap-1796364000000-229863b8.zl": 4222979,
+    "start/current.zl": 4250085,
+    "start/snap-1796104800000-84040bca.zl": 4226957,
+    "start/snap-1796191200000-6b2f97f7.zl": 4251581,
+    "start/snap-1796277600000-7d27dbae.zl": 4235469,
+    "start/snap-1796364000000-6f8460c8.zl": 4222977,
     "start/rows.json.gz": 42436,
     "start/frame.bin": 1310720
   },

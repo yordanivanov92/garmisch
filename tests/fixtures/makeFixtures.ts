@@ -20,7 +20,7 @@ import { deflateSync } from 'node:zlib';
 import type { CameraState } from '../../src/camera/mapCamera';
 import {
   CABLE_SAG, CHUNK_SIZE, INFRA_KINDS, MASK_LEVELS, MASK_SAMPLES, SDF_UNIT, SDF_ZERO, TERRAIN_LEVELS, TILE_CELLS, TILE_SAMPLES,
-  levelSpacing, maskInfraKind, maskSnowId, paintThresholdM, tileKey, tileSize,
+  levelSpacing, maskInfraKind, maskSnowId, paintThresholdM, paintedAt, tileKey, tileSize,
   type Attribution, type BuildingIndex, type CarPark, type Difficulty, type Lift, type LiftType, type MapFeatures,
   type MapMeta, type NordicTrack, type PaintEntry, type PaintKind, type Peak, type Piste, type PisteSegment, type Place,
   type Poi, type Station, type Support, type TerrainIndex, type TerrainTileEntry, type TreeIndex, type WaterLabel,
@@ -239,7 +239,8 @@ export const FIXTURE_NORDIC_WIDTH_M = 4;
 export interface FixtureInfrastructure { kind: Exclude<PaintKind, 'none' | 'piste' | 'nordic'>; line?: P2[]; width?: number; ring?: P2[] }
 /**
  * The fixture's infrastructure paint. It has no paint entries (a mask stores only its kind) and is drawn under snow:
- * the minor road crosses the Fixture Kandahar at z = 1150; the river leaves the lake southwards to the map edge.
+ * the minor road crosses the Fixture Kandahar at z = 1150; the river leaves the lake southwards to the map edge; a
+ * street runs from the minor road to the car park (painted at level 2 only, formats.ts paintedAt).
  */
 export const FIXTURE_INFRASTRUCTURE: readonly FixtureInfrastructure[] = [
   { kind: 'road_major', line: [[-2300, -HALF], [-2300, HALF]], width: 9 },
@@ -248,6 +249,7 @@ export const FIXTURE_INFRASTRUCTURE: readonly FixtureInfrastructure[] = [
   { kind: 'lake', ring: circleRing(LAKE.x, LAKE.z, LAKE.shoreR, 64) },
   { kind: 'river', line: [[-1500, LAKE.z + LAKE.shoreR], [-1500, HALF]], width: 16 },
   { kind: 'parking', ring: rectRing(-300, 1350, 60, 40) },
+  { kind: 'road_street', line: [[-300, 1150], [-300, 1340]], width: 5 },
 ];
 
 /**
@@ -564,6 +566,7 @@ function paintMask(level: number, shapes: Shape[]): { n: number; bytes: Uint8Arr
   const bestCode = [new Uint16Array(count), new Uint16Array(count)];
   const reach = SDF_UNIT * SDF_ZERO;            // distances saturate here
   for (const shape of shapes) {
+    if (!paintedAt(shape.kind, s)) continue;      // streets: level 2 only, no code and no distance elsewhere
     const ch = shape.snow ? 0 : 1;
     const idReach = idReachM(shape.kind, s);
     const drawnAbove = paintThresholdM(shape.kind, s);

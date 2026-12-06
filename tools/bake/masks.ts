@@ -320,7 +320,7 @@ export function bakeMasks(): void {
   for (let level = 0; level < MASK_LEVELS; level++) {
     const s = levelSpacing(level);
     const entries = index.tiles.filter((t) => t[0] === level);
-    let masks = 0, bytes = 0, streetPixels = 0, seams = 0, seamLone = 0;
+    let masks = 0, bytes = 0, streetPixels = 0, seams = 0, seamLone = 0, footprint = 0, inroad = 0;
     const lone = { snow: 0, infrastructure: 0 }, cleaned = { snow: 0, infrastructure: 0 };
     for (const entry of entries) {
       const [, tx, tz] = entry;
@@ -340,6 +340,8 @@ export function bakeMasks(): void {
       cleaned.infrastructure += painter.cleanedInfra;
       seams += painter.seams;
       seamLone += painter.seamLone;
+      footprint += painter.footprint;
+      inroad += painter.inroad;
       for (const [k, ids] of covers) {
         if (ids.length < 2) continue;
         const segs = ids.map((id) => pisteOf.get(id)!);
@@ -386,7 +388,7 @@ export function bakeMasks(): void {
     const thin = painter.thinParking(s);
     const thinParking = { dropped: thin.dropped.map(osmOf), cut: thin.cut.map(osmOf) };
     levels.push({ level, tiles: entries.length, masks, bytes, speckleCleaned: cleaned, lonePixels: lone, thinParking, streetPixels });
-    log(`level ${level}: ${masks} of ${entries.length} tiles have a mask, ${bytes} bytes; speckle pixels cleaned ${JSON.stringify(cleaned)}, lone pixels left ${JSON.stringify(lone)}; car parks thinner than 1.5 px dropped ${thinParking.dropped.length}, cut ${thinParking.cut.length}; street pixels ${streetPixels}; filled-gap pixels given a line at a seam ${seams}, then left alone ${seamLone}`);
+    log(`level ${level}: ${masks} of ${entries.length} tiles have a mask, ${bytes} bytes; speckle pixels cleaned ${JSON.stringify(cleaned)}, lone pixels left ${JSON.stringify(lone)}; car parks thinner than 1.5 px dropped ${thinParking.dropped.length}, cut ${thinParking.cut.length}; street pixels ${streetPixels}; filled-gap pixels given a line at a seam ${seams}, then left alone ${seamLone}; street pixels in a road's footprint given to the road ${footprint}, between road pixels ${inroad}`);
   }
   for (const entry of index.tiles) if (entry[0] >= MASK_LEVELS) entry[5] = 0;
   // Mask files of an earlier bake that this one did not write (stale, or beside a tile no longer in the index).
