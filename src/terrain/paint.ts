@@ -71,11 +71,12 @@
  * railway among the four lies more than RAIL_LINE_FROM_M inside the union (beside other kinds, or a yard), and where a
  * street does more than STREET_SNOW_FROM_M - 1 m (a surface far wider than a street) while streets are drawn, 21 more
  * integer fetches for the kind's share (paintKindShare: the 5 x 5 nearest, of which the four nearest are read
- * already); where the four hold one kind alone, five more integer fetches per level (paintNearMixed: the 3 x 3
- * nearest), and within half a cell of a cell whose pixels hold more than one kind, the 21 of the kind's share as above;
- * on a road or railway alone among the four, and on a street alone while streets are drawn, five more for its line from
- * the cells around (paintLineAround: the 3 x 3 nearest), and on a street two more for each of those cells whose
- * distances fit two mirrored lines nearly as well (STREET_TIE, paintStreetCell);
+ * already: five for the 3 x 3 nearest, paintRing, and 16 beyond them); where the four hold one kind alone, the five of
+ * the 3 x 3 nearest (paintRing, read once per level: paintNearMixed, the line from the cells around and the kind's
+ * share all read them), and within half a cell of a cell whose pixels hold more than one kind the kind's share's 16
+ * more; on a road or railway alone among the four, and on a street alone while streets are drawn, its line from the
+ * cells around (paintLineAround) reads nothing more but, on a street, two for each of those cells whose distances fit
+ * two mirrored lines nearly as well (STREET_TIE, paintStreetCell);
  * where a track's pixel is among the four, 21 more integer fetches per level for its line (paintTrackAround: the 5 x 5
  * nearest) and a paint-info fetch for each snow id among the 3 x 3 nearest not among the four's (usually none); on a
  * freeride piste close enough for dashes, one fetch per freeride segment (at most FREERIDE_MAX_SEGMENTS) and one more
@@ -561,6 +562,19 @@ export interface KindShare {
 /** A railway's pixels in the window are a band, not a yard's edge, where none lies this deep (pixels; railBand). */
 export const RAIL_LINE_DEEP = [2.2, 3] as const;
 /**
+ * ... and where no pixel of another kind lies inside the strip the band's line is drawn as (railBandHalf either side of
+ * it): each such pixel by how far inside it its centre lies (pixels; not at all up to RAIL_BAND_INSIDE[0], fully from
+ * [1]) and its paintWindowTaper, summed; the band is drawn not at all from RAIL_BAND_CLEAN[1] of that sum, fully up to
+ * [0]. Beside a true band, other kinds' pixels lie outside its strip (their centres about half a pixel outside its
+ * edge; beside a staircase, whose line the window's few steps tilt, up to a tenth of a pixel inside it). Where they lie
+ * further inside, the line is not where the pixels put the railway: the window sees the edge of a wider railway (two
+ * or three of its rows) and takes it for a band, or a road's pixel lies within the band. Drawn there, the line cut the
+ * other kind's area: drops of railway into a street every two pixels along a yard's edge, lenses of road or street
+ * inside the railway, slivers of railway inside the street.
+ */
+export const RAIL_BAND_INSIDE = [0.1, 0.35] as const;
+export const RAIL_BAND_CLEAN = [0.1, 0.5] as const;
+/**
  * A railway's pixels in the 5 x 5 window are drawn as a line beside other kinds where they lie within this range across
  * it (pixels: fully up to the first, not past the second): a band one or two pixels wide, steps and all. Wider, it may be
  * a yard's edge, which the window cannot tell from a wide band: there its pixels decide.
@@ -677,14 +691,16 @@ export function kindShare(kindAt: (c: number, r: number) => number, p: readonly 
     out.railAt = -(nx * mx + ny * my);
     out.railSpread = Math.sqrt(Math.max(0.5 * (q0 + q2) - r, 0));
     const isRail = (i: number, j: number) => i >= 0 && i < 5 && j >= 0 && j < 5 && win[j * 5 + i].k === KIND_CODE.railway;
-    let [mine, theirs, sum, lo, hi, deep] = [0, 0, rw, 1e3, -1e3, 0];
+    let [mine, theirs, sum, lo, hi, deep, inside] = [0, 0, rw, 1e3, -1e3, 0, 0];
+    const half = railBandHalf(out.railSpread);
     for (let j = 0; j < 5; j++) for (let i = 0; i < 5; i++) {
       const px = win[j * 5 + i];
+      const o = nx * (px.c - p[0] - mx) + ny * (px.r - p[1] - my);
       if (px.k === KIND_CODE.railway) {
-        const o = nx * (px.c - p[0] - mx) + ny * (px.r - p[1] - my);
         [lo, hi, deep] = [Math.min(lo, o), Math.max(hi, o), Math.max(deep, depthAt(px.c, px.r))];
       }
       if (px.k === 0 || px.k === KIND_CODE.railway) continue;
+      inside += smooth(RAIL_BAND_INSIDE[0], RAIL_BAND_INSIDE[1], half - Math.abs(o)) * windowTaper(px.c - p[0], px.r - p[1]);
       const w = along(px.c - p[0], px.r - p[1]);
       sum += w;
       let touch = false;
@@ -696,7 +712,9 @@ export function kindShare(kindAt: (c: number, r: number) => number, p: readonly 
     const both = Math.min(out.railTowards, smooth(0.02, 0.1, theirs / Math.max(sum, 1e-6)));
     const shallow = 1 - smooth(RAIL_LINE_DEEP[0] * s, RAIL_LINE_DEEP[1] * s, deep);
     const lengthwise = smooth(RAIL_LINE_ALONG[0], RAIL_LINE_ALONG[1], Math.sqrt(Math.max(0.5 * (q0 + q2) + r, 0)));
-    out.railBand = (1 - smooth(RAIL_LINE_RANGE[0], RAIL_LINE_RANGE[1], hi - lo)) * Math.max(both, shallow) * lengthwise * runs;
+    const clean = 1 - smooth(RAIL_BAND_CLEAN[0], RAIL_BAND_CLEAN[1], inside);
+    out.railBand = (1 - smooth(RAIL_LINE_RANGE[0], RAIL_LINE_RANGE[1], hi - lo)) * Math.max(both, shallow) * lengthwise * runs
+      * clean;
     Object.assign(out, railEdgeLine(win.map((px) => ({ ...px, x: px.c - p[0], y: px.r - p[1] }))));
   }
   return out;
@@ -1634,25 +1652,51 @@ int paintFourAlone(int a, int b, int c, int d) {
   return alone ? one : -1;
 }
 
-// How much the window decides the kinds in a cell whose four pixels hold one kind alone (k; t: where the point lies in
-// it): fully on the border of a cell beside it, side by side or corner to corner, whose pixels hold more than one kind
-// (there the window decides), none half a cell from every such cell; from the 3 x 3 pixels nearest (five more fetches).
-float paintNearMixed(ivec3 b, ivec4 k, vec2 t, float s) {
-  ivec2 lo = ivec2(t.x > 0.5 ? 0 : -1, t.y > 0.5 ? 0 : -1);
+// The 3 x 3 pixels nearest a point (t: where it lies between the four nearest, b the first of them, k their kinds and
+// z their distances as paintLevel reads them; s the pixel size), from the four's first plus lo: their kinds (as
+// paintLevel reads them), raw distances, and whether each lies within the tile's samples (not clamped to its apron).
+// The four are read already: five more integer fetches, read once for paintNearMixed, paintLineAround and
+// paintKindShare (the middle of its window).
+struct PaintRing {
+  ivec2 lo;
+  int k[9];
+  float z[9];
+  bool inTile[9];
+};
+PaintRing paintRing(ivec3 b, ivec4 k, vec4 z, vec2 t, float s) {
+  PaintRing R;
+  R.lo = ivec2(t.x > 0.5 ? 0 : -1, t.y > 0.5 ? 0 : -1);
   ivec2 top = ivec2(${MASK_SAMPLES - 1});
-  int kk[9];
   for (int j = 0; j < 3; j++) {
     for (int i = 0; i < 3; i++) {
-      ivec2 r = lo + ivec2(i, j);
-      kk[j * 3 + i] = r.x >= 0 && r.x <= 1 && r.y >= 0 && r.y <= 1 ? k[r.y * 2 + r.x]
-        : paintKnownKind(paintInfraKind(paintTexel(ivec3(clamp(b.xy + r, ivec2(0), top), b.z))), s);
+      ivec2 r = R.lo + ivec2(i, j);
+      int n = j * 3 + i;
+      if (r.x >= 0 && r.x <= 1 && r.y >= 0 && r.y <= 1) {
+        R.k[n] = k[r.y * 2 + r.x];
+        R.z[n] = z[r.y * 2 + r.x];
+        R.inTile[n] = true;
+      } else {
+        ivec2 at = b.xy + r;
+        ivec4 p = paintTexel(ivec3(clamp(at, ivec2(0), top), b.z));
+        R.k[n] = paintKnownKind(paintInfraKind(p), s);
+        R.z[n] = float(p.w);
+        R.inTile[n] = at == clamp(at, ivec2(0), top);
+      }
     }
   }
+  return R;
+}
+
+// How much the window decides the kinds in a cell whose four pixels hold one kind alone (t: where the point lies in
+// it): fully on the border of a cell beside it, side by side or corner to corner, whose pixels hold more than one kind
+// (there the window decides), none half a cell from every such cell; from the 3 x 3 pixels nearest (R: no fetches).
+float paintNearMixed(PaintRing R, vec2 t) {
+  ivec2 lo = R.lo;
   float near = 0.0;
   for (int j = 0; j < 2; j++) {
     for (int i = 0; i < 2; i++) {
       int n = j * 3 + i;
-      if (paintFourAlone(kk[n], kk[n + 1], kk[n + 3], kk[n + 4]) >= 0) continue;
+      if (paintFourAlone(R.k[n], R.k[n + 1], R.k[n + 3], R.k[n + 4]) >= 0) continue;
       vec2 c0 = vec2(lo + ivec2(i, j));
       vec2 away = max(max(c0 - t, t - c0 - 1.0), vec2(0.0));
       near = max(near, 1.0 - smoothstep(0.0, 0.5, max(away.x, away.y)));
@@ -1667,29 +1711,16 @@ float paintNearMixed(ivec3 b, ivec4 k, vec2 t, float s) {
 // middles; so where the street's edge crosses a cell whose own pixels fit no line (a narrow diagonal street's edge cells,
 // which mix street and none), the cells beside it draw it, and edge and fit run on smoothly from cell to cell. Returns
 // the weight drawn so (0 to 1; the rest is the bilinear distances'); e, the distance inside the street's true edge
-// here, and grad, its gradient (per metre). b, z, k, t: the four nearest pixels as paintLevel reads them; five more
-// integer fetches (the 3 x 3 nearest), and two for each cell whose lines tie (paintStreetCell).
-float paintLineAround(ivec3 b, vec4 z, ivec4 k, vec2 t, float s, int lineKind, out float e, out vec2 grad) {
-  ivec2 lo = ivec2(t.x > 0.5 ? 0 : -1, t.y > 0.5 ? 0 : -1);
-  ivec2 top = ivec2(${MASK_SAMPLES - 1});
+// here, and grad, its gradient (per metre). b, t: the first of the four nearest pixels and where the point lies between
+// them, R the 3 x 3 nearest (paintRing); no fetches but two for each cell whose lines tie (paintStreetCell).
+float paintLineAround(ivec3 b, PaintRing R, vec2 t, float s, int lineKind, out float e, out vec2 grad) {
+  ivec2 lo = R.lo;
   float zz[9];
   bool ok[9];
-  for (int j = 0; j < 3; j++) {
-    for (int i = 0; i < 3; i++) {
-      ivec2 r = lo + ivec2(i, j);
-      if (r.x >= 0 && r.x <= 1 && r.y >= 0 && r.y <= 1) {
-        int kind = k[r.y * 2 + r.x];
-        zz[j * 3 + i] = z[r.y * 2 + r.x];
-        ok[j * 3 + i] = kind == 0 || kind == lineKind;
-      } else {
-        ivec2 at = b.xy + r;
-        ivec4 p = paintTexel(ivec3(clamp(at, ivec2(0), top), b.z));
-        int kind = paintKnownKind(paintInfraKind(p), s);
-        zz[j * 3 + i] = float(p.w);
-        // Past the tile's apron: not counted.
-        ok[j * 3 + i] = at == clamp(at, ivec2(0), top) && (kind == 0 || kind == lineKind);
-      }
-    }
+  for (int n = 0; n < 9; n++) {
+    zz[n] = R.z[n];
+    // Past the tile's apron: not counted.
+    ok[n] = R.inTile[n] && (R.k[n] == 0 || R.k[n] == lineKind);
   }
   vec2 pos = t - vec2(lo);
   float sum = 0.0;
@@ -1946,8 +1977,8 @@ vec2 paintRailNormal(vec3 q) {
 
 // The kinds' shares around a point (b: the first of its four nearest pixels, k their kinds, t where it lies between them;
 // s the pixel size). A street counts STREET_GIVES_WAY of its pull where it meets a road or a car park: they lie on
-// top (kindShare in paint.ts). The four nearest are read already: twenty-one more fetches, not twenty-five.
-PaintShare paintKindShare(ivec3 b, ivec4 k, vec4 z, vec2 t, float s, vec2 dpx, vec2 dpy) {
+// top (kindShare in paint.ts). The 3 x 3 nearest are read already (R, paintRing): sixteen more fetches, not twenty-five.
+PaintShare paintKindShare(ivec3 b, PaintRing R, vec2 t, float s, vec2 dpx, vec2 dpy) {
   ivec2 n = ivec2(step(vec2(0.5), t));
   float wxs[5];
   float wys[5];
@@ -1976,9 +2007,10 @@ PaintShare paintKindShare(ivec3 b, ivec4 k, vec4 z, vec2 t, float s, vec2 dpx, v
   for (int j = 0; j < 5; j++) {
     for (int i = 0; i < 5; i++) {
       ivec2 c = n + ivec2(i - 2, j - 2);
-      bool inner = c.x >= 0 && c.x <= 1 && c.y >= 0 && c.y <= 1;
+      ivec2 rc = c - R.lo;
+      bool inner = rc.x >= 0 && rc.x <= 2 && rc.y >= 0 && rc.y <= 2;
       ivec4 px = inner ? ivec4(0) : paintTexel(ivec3(clamp(b.xy + c, ivec2(0), ivec2(${MASK_SAMPLES - 1})), b.z));
-      int kind = inner ? k[c.y * 2 + c.x] : paintKnownKind(paintInfraKind(px), s);
+      int kind = inner ? R.k[rc.y * 3 + rc.x] : paintKnownKind(paintInfraKind(px), s);
       kinds[j * 5 + i] = kind;
       if (kind == 0) continue;
       if (kind == PAINT_KIND_RAILWAY) railBits |= 1 << (j * 5 + i);
@@ -1990,7 +2022,7 @@ PaintShare paintKindShare(ivec3 b, ivec4 k, vec4 z, vec2 t, float s, vec2 dpx, v
       kg[kind] += p * vec2(gxs[i] * wys[j], wxs[i] * gys[j]);
       if (kind == PAINT_KIND_RAILWAY) {
         vec2 y = vec2(c) - t;
-        railDeep = max(railDeep, ((inner ? z[c.y * 2 + c.x] : float(px.w)) - ${glslFloat(SDF_ZERO)}) * ${glslFloat(SDF_UNIT)} * paintWindowTaper(y));
+        railDeep = max(railDeep, ((inner ? R.z[rc.y * 3 + rc.x] : float(px.w)) - ${glslFloat(SDF_ZERO)}) * ${glslFloat(SDF_UNIT)} * paintWindowTaper(y));
         rw += w;
         rm += w * y;
         rq += w * vec3(y.x * y.x, y.x * y.y, y.y * y.y);
@@ -2113,6 +2145,9 @@ PaintShare paintKindShare(ivec3 b, ivec4 k, vec4 z, vec2 t, float s, vec2 dpx, v
     float mine = 0.0, theirs = 0.0;
     float sum = rw;
     float lo = 1e3, hi = -1e3;
+    // Other kinds' pixels inside the strip the band's line is drawn as (RAIL_BAND_INSIDE): there it is no band.
+    float inside = 0.0;
+    float bandHalf = paintRailBandHalf(S.railSpread);
     for (int j = 0; j < 5; j++) {
       for (int i = 0; i < 5; i++) {
         int bit = 1 << (j * 5 + i);
@@ -2124,6 +2159,7 @@ PaintShare paintKindShare(ivec3 b, ivec4 k, vec4 z, vec2 t, float s, vec2 dpx, v
           hi = max(hi, o);
         }
         if ((otherBits & bit) == 0) continue;
+        inside += smoothstep(${glslFloat(RAIL_BAND_INSIDE[0])}, ${glslFloat(RAIL_BAND_INSIDE[1])}, bandHalf - abs(dot(nrm, y - m))) * tw;
         float w = paintKindWeight(dot(dir, y) / ${glslFloat(RAIL_ALONG)}) * tw;
         sum += w;
         int rows = 0;
@@ -2141,8 +2177,9 @@ PaintShare paintKindShare(ivec3 b, ivec4 k, vec4 z, vec2 t, float s, vec2 dpx, v
     // And a line at all: its pixels spread along it (RAIL_LINE_ALONG); one pixel has no axis.
     float lengthwise = smoothstep(${glslFloat(RAIL_LINE_ALONG[0])}, ${glslFloat(RAIL_LINE_ALONG[1])},
       sqrt(max(0.5 * (q.x + q.z) + length(vec2(0.5 * (q.x - q.z), q.y)), 0.0)));
+    float clean = 1.0 - smoothstep(${glslFloat(RAIL_BAND_CLEAN[0])}, ${glslFloat(RAIL_BAND_CLEAN[1])}, inside);
     S.railBand = (1.0 - smoothstep(${glslFloat(RAIL_LINE_RANGE[0])}, ${glslFloat(RAIL_LINE_RANGE[1])}, hi - lo)) * max(both, shallow) * lengthwise
-      * runs;
+      * runs * clean;
     // Where it meets other kinds on one side (a yard's edge beside a car park or a road, which the bake draws as a pixel
     // staircase), the line through the midpoints between them, weighed as the railway's own line is.
     vec2 em, eg, ends;
@@ -2284,9 +2321,13 @@ PaintLevel paintLevel(vec4 m, float d, float fw, float pxm, vec2 dpx, vec2 dpy) 
       railHere ? smoothstep(${glslFloat(RAIL_LINE_FROM_M - 1)}, ${glslFloat(RAIL_LINE_FROM_M)}, dHere) : 0.0,
       kt == PAINT_KIND_ROAD_STREET && paintStreetStrength > 0.0
         ? smoothstep(${glslFloat(STREET_SNOW_FROM_M - 2)}, ${glslFloat(STREET_SNOW_FROM_M - 1)}, dHere) : 0.0);
-    float near = alone ? paintNearMixed(b, k, t, m.w) : 1.0;
+    // The 3 x 3 nearest, read once (paintRing): for near, the line around and the window.
+    PaintRing R;
+    if (alone) R = paintRing(b, k, z, t, m.w);
+    float near = alone ? paintNearMixed(R, t) : 1.0;
     if (gate > 0.0 || near > 0.0) {
-      PaintShare S = paintKindShare(b, k, z, t, m.w, dpx, dpy);
+      if (!alone) R = paintRing(b, k, z, t, m.w);
+      PaintShare S = paintKindShare(b, R, t, m.w, dpx, dpy);
       if (!alone || near > 0.0) {
         kt = S.top;
         ks = S.next;
@@ -2385,13 +2426,13 @@ PaintLevel paintLevel(vec4 m, float d, float fw, float pxm, vec2 dpx, vec2 dpy) 
     if (alone) {
       if (h < 50.0) {
         float e;
-        L.lineFit = paintLineAround(b, z, k, t, m.w, kAlone, e, L.lineGrad);
+        L.lineFit = paintLineAround(b, R, t, m.w, kAlone, e, L.lineGrad);
         L.lineDist = h - e;
         L.lineHalf = h - paintThresholdAt(h, PAINT_FINEST_PIXEL);
       } else if (kAlone == PAINT_KIND_ROAD_STREET && paintStreetStrength > 0.0) {
         // Its distance inside the true edge as the distance from a centreline at half width 0 (paintLineEdge).
         float e;
-        L.lineFit = paintLineAround(b, z, k, t, m.w, PAINT_KIND_ROAD_STREET, e, L.lineGrad);
+        L.lineFit = paintLineAround(b, R, t, m.w, PAINT_KIND_ROAD_STREET, e, L.lineGrad);
         L.lineDist = -e;
         L.lineHalf = 0.0;
       }

@@ -1272,6 +1272,7 @@ export class BuildingView {
   get isSettled(): boolean {
     return !this.last.pending && !this.last.changing;
   }
+  get nowFar(): number { return this.now.far; }
 
   stats(): BuildingStats {
     let chunks = 0;

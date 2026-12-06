@@ -1,4 +1,6 @@
 import type { Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { inflateSync } from 'node:zlib';
 import { MASK_SAMPLES, SDF_UNIT, SDF_ZERO } from '../../src/data/formats';
 import { PAINT_FRAGMENT, PAINT_INFO_WIDTH } from '../../src/terrain/paint';
 
@@ -36,6 +38,39 @@ export function maskBytes(mask: ProbeMask): Uint8Array {
     }
   }
   return out;
+}
+
+/**
+ * The real finest masks (level 2, public/data/terrain/2, formats.ts) around world point (x, z) as a probe mask: the tile
+ * of our making is the 256 x 256 pixels of the map's own grid whose middle lies nearest (x, z), read from whichever real
+ * tiles hold them (none where no tile does). ox, oz: the world position of its corner, so that world (x, z) lies at
+ * (x - ox, z - oz) in the probe's view.
+ */
+export function realMask(x: number, z: number, data = 'public/data'): { mask: ProbeMask; ox: number; oz: number } {
+  const [west, north, s, tile] = [-10240, -12800, 5, 1280];
+  const ox = west + s * Math.round((x - 640 - west) / s);
+  const oz = north + s * Math.round((z - 640 - north) / s);
+  const tiles = new Map<string, Uint8Array | null>();
+  const bytes = (tx: number, tz: number) => {
+    const key = `${tx}_${tz}`;
+    if (!tiles.has(key)) {
+      try { tiles.set(key, inflateSync(readFileSync(`${data}/terrain/2/${key}.mask.zl`))); } catch { tiles.set(key, null); }
+    }
+    return tiles.get(key)!;
+  };
+  return {
+    ox, oz, mask: {
+      pixelAt: (c, r) => {
+        const wx = ox + s * (c + 0.5), wz = oz + s * (r + 0.5);
+        const tx = Math.floor((wx - west) / tile), tz = Math.floor((wz - north) / tile);
+        const b = bytes(tx, tz);
+        if (!b) return { kind: 0, d: -32 };
+        const cc = Math.floor((wx - west - tx * tile) / s), rr = Math.floor((wz - north - tz * tile) / s);
+        const o = ((rr + 1) * MASK_SAMPLES + cc + 1) * 4;
+        return { kind: b[o + 1] >> 4, d: (b[o + 3] - SDF_ZERO) * SDF_UNIT };
+      },
+    },
+  };
 }
 
 const VERTEX = `#version 300 es

@@ -278,13 +278,19 @@ describe('where two infrastructure kinds meet', () => {
   });
   test('the shader decides the same way, blending only the two kinds\' colours where they meet', () => {
     expect(PAINT_FRAGMENT).toMatch(/L\.infraBase = mix\(PAINT_INFRA\[ks\], PAINT_INFRA\[kt\], blend\)/);
-    expect(PAINT_FRAGMENT).toContain('PaintShare S = paintKindShare(b, k, z, t, m.w, dpx, dpy);');
+    expect(PAINT_FRAGMENT).toContain('PaintShare S = paintKindShare(b, R, t, m.w, dpx, dpy);');
   });
-  test('the share reads twenty-one more pixels: the four nearest are not fetched again', () => {
+  test('the share reads sixteen more pixels: the 3 x 3 nearest, read once for the cell\'s other paths, are not fetched again', () => {
     const body = PAINT_FRAGMENT.slice(PAINT_FRAGMENT.indexOf('PaintShare paintKindShare('), PAINT_FRAGMENT.indexOf('PaintLevel paintLevel('));
-    expect(body).toMatch(/int kind = inner \? k\[c\.y \* 2 \+ c\.x\]/);
+    expect(body).toMatch(/int kind = inner \? R\.k\[rc\.y \* 3 \+ rc\.x\]/);
     expect(body).toMatch(/for \(int j = 0; j < 5; j\+\+\)/);
     expect(body.match(/paintTexel\(/g)).toHaveLength(1);
+    // paintNearMixed and paintLineAround read none of their own: the ring (paintRing) holds the 3 x 3, read once.
+    const fn = (name: string) => PAINT_FRAGMENT.slice(PAINT_FRAGMENT.indexOf(name), PAINT_FRAGMENT.indexOf('\n}\n', PAINT_FRAGMENT.indexOf(name)));
+    expect(fn('float paintNearMixed(')).not.toContain('paintTexel(');
+    expect(fn('float paintLineAround(').match(/paintTexel\(/g)).toBeNull();
+    expect(fn('PaintRing paintRing(').match(/paintTexel\(/g)).toHaveLength(1);
+    expect(PAINT_FRAGMENT.match(/= paintRing\(/g)).toHaveLength(2);
   });
 });
 
@@ -885,6 +891,20 @@ describe('a railway\'s lines end where its pixels end', () => {
     expect(PAINT_FRAGMENT).toContain('S.railBand = (1.0 - smoothstep(');
     expect(PAINT_FRAGMENT).toMatch(/\* run;\n/);
   });
+  test('its band\'s line is not drawn where another kind\'s pixel lies inside it: no lens of that kind in the railway', () => {
+    // A road (columns up to -1), a railway a pixel wide (column 0) and a street (1 on), as at the B 23 tooth (-9252,
+    // -587): a road pixel takes the railway's place at row 1. Drawn as a band there, its line cut that pixel off from
+    // the road, a road-coloured lens inside the railway; its pixels decide instead.
+    const band = (c: number) => (c < 0 ? KIND_CODE.road_minor : c === 0 ? rail : street);
+    const tooth = (c: number, r: number) => (c === 0 && r === 1 ? KIND_CODE.road_minor : band(c));
+    for (const p of [[0.5, 0.5], [0.5, 1.5], [0.8, 0.2], [-0.3, 1]] as [number, number][]) {
+      expect(kindShare(band, p).railBand, `${p}`).toBe(1);
+      expect(kindShare(tooth, p).railBand, `${p}`).toBe(0);
+    }
+    expect(PAINT_FRAGMENT).toContain('    S.railBand = (1.0 - smoothstep(');
+    expect(PAINT_FRAGMENT).toMatch(/inside \+= smoothstep\([^;]*bandHalf - abs\(dot\(nrm, y - m\)\)\) \* tw;/);
+    expect(PAINT_FRAGMENT).toMatch(/\* runs \* clean;\n/);
+  });
 });
 
 describe('a railway beside other kinds is drawn on its line', () => {
@@ -1157,7 +1177,7 @@ describe('a street\'s edges', () => {
     expect(worstFit).toBeLessThan(0.2);
     expect(fitted / all).toBeGreaterThan(0.9);
     // The shader draws a street alone in its cell so.
-    expect(PAINT_FRAGMENT).toContain('L.lineFit = paintLineAround(b, z, k, t, m.w, PAINT_KIND_ROAD_STREET, e, L.lineGrad);');
+    expect(PAINT_FRAGMENT).toContain('L.lineFit = paintLineAround(b, R, t, m.w, PAINT_KIND_ROAD_STREET, e, L.lineGrad);');
     // Only where streets are drawn (paintStreetStrength: their reach and their width on screen).
     expect(PAINT_FRAGMENT).toContain('} else if (kAlone == PAINT_KIND_ROAD_STREET && paintStreetStrength > 0.0) {');
   });
@@ -1194,7 +1214,7 @@ describe('a street\'s edges', () => {
     // Set every frame from the quality, or from the buildings' far range as drawn where the triangle budget makes it
     // shorter (scaled only by the tests' streetReachScale, 1 otherwise).
     expect(renderer).toContain('const [from, to] = streetReach(Math.min(QUALITY[this.quality].buildingFar, this.buildingFar ?? Infinity));');
-    expect(readFileSync('src/app.ts', 'utf8')).toContain('this.terrain.setBuildingFar(this.buildings.stats().nowFar);');
+    expect(readFileSync('src/app.ts', 'utf8')).toContain('this.terrain.setBuildingFar(this.buildings.nowFar);');
     expect(renderer).toContain('this.paintUniforms.uStreetReach.value.set(from * this.streetReachScale, to * this.streetReachScale);');
     expect(renderer).toContain('streetReachScale = 1;');
   });
@@ -1240,8 +1260,8 @@ describe('an infrastructure kind this build does not know', () => {
     const body = PAINT_FRAGMENT.replace(MASK_CODE_GLSL, '');
     const reads = body.match(/paintInfraKind\(/g) ?? [];
     const guarded = body.match(/paintKnownKind\((raw\.[xyzw]|paintInfraKind\()/g) ?? [];
-    expect(reads.length).toBe(7);
-    expect(guarded.length).toBe(7);
+    expect(reads.length).toBe(6);
+    expect(guarded.length).toBe(6);
     // Where it shares a cell with a known kind, the known one fades out towards it as towards none.
     expect(PAINT_FRAGMENT).toContain('cover *= strength * (1.0 - mix(F.infraUnknown, C.infraUnknown, k));');
   });
