@@ -11,9 +11,10 @@ import {
 } from '../../src/terrain/paint';
 import { BORN_MISSING, maskSlotsFor } from '../../src/terrain/terrainRenderer';
 import {
-  NIGHT_TONES, RAIL_YARD_FROM_M, RAIL_YARD_TO_M, TRACK_COLOUR, TRACK_FAR_FULL_PX, TRACK_LINE_HALF, TRACK_MIN_PX, knownInfraKind,
-  paintNightShare, railYard, trackAmount, trackHalfWidth,
+  NIGHT_TONES, RAIL_YARD_FROM_M, RAIL_YARD_TO_M, TRACK_COLOUR, TRACK_EDGE_PEAK, TRACK_FAR_FULL_PX, TRACK_FAR_NONE_PX, TRACK_LINE_HALF,
+  TRACK_MIN_PX, knownInfraKind, paintNightShare, railYard, trackAmount, trackHalfWidth, trackInside, trackReach,
 } from '../../src/terrain/paint';
+import { glslFunctions } from './glsl';
 import { createTerrainMaterial, type CdlodUniforms, type PaintUniforms } from '../../src/terrain/terrainMaterial';
 import { Heightfield } from '../../src/geo/heightfield';
 import { DataArrayTexture, DataTexture, MeshStandardMaterial, ShaderLib, type WebGLProgramParametersWithUniforms } from 'three';
@@ -401,67 +402,161 @@ describe('mask tiles fade in, never pop', () => {
 describe('cross-country tracks', () => {
   // q: the metres across a track one screen pixel spans; from 5 cm (250 m away on a phone) to 40 m (the far valley).
   const qs = [0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 15, 25, 40];
+  // The shader's own functions, run in JavaScript: the model below is held to them, not to their text.
+  const glsl = glslFunctions(PAINT_FRAGMENT,
+    ['paintTrackHalf', 'paintTrackInside', 'paintTrackPeak', 'paintTrackRoom', 'paintTrackAmount', 'paintTrackReach'],
+    ['PAINT_TRACK_LINE_HALF']);
+  // The two models of a track's colour: the JavaScript one and the shader's.
+  const models = {
+    js: { amount: trackAmount, inside: trackInside, half: trackHalfWidth },
+    shader: {
+      amount: (e: number, half: number, q: number, linePx = (2 * half) / q, keep = 1) => glsl.paintTrackAmount(e, half, q, linePx, keep),
+      inside: (linePx: number) => glsl.paintTrackInside(linePx),
+      half: (q: number) => glsl.paintTrackHalf(q),
+    },
+  };
 
-  test('far away a track is a line of one colour, no thinner than TRACK_MIN_PX pixels, the same from every mask level', () => {
-    // The width drawn: the finest level's (4 m, drawn 6 m wide there), the same from every level: it takes no level.
-    expect(TRACK_LINE_HALF).toBeCloseTo(PAINT_MIN_WIDTH_M.nordic / 2 - paintThresholdM('nordic', levelSpacing(MASK_LEVELS - 1)), 9);
-    for (const q of qs) {
+  test('the shader draws a track as the JavaScript model says', () => {
+    for (const q of [0.03, 0.05, 0.1, 0.2, 0.3, 0.45, 0.6, 0.8, 1, 2, 5, 40]) {
       const half = trackHalfWidth(q);
-      expect(half).toBeGreaterThanOrEqual(TRACK_LINE_HALF);
-      expect((2 * half) / q, `${q} m a pixel`).toBeGreaterThanOrEqual(TRACK_MIN_PX - 1e-9);
-      // Under TRACK_FAR_FULL_PX pixels wide, the whole of it is the track's colour, evenly: no beads, no band.
-      if ((2 * half) / q <= TRACK_FAR_FULL_PX) {
-        for (let e = 0; e <= half; e += half / 16) expect(trackAmount(e, half, q), `${q} m a pixel, ${e} m in`).toBe(1);
-        // Drawn from the distances of any level (any band limit), the same.
-        for (const bandMax of [0, 0.3, 2]) expect(trackAmount(half / 2, half, q, bandMax)).toBe(1);
-        // Where a coarser level draws it wider than the line (at a bend, where no straight line fits its four pixels),
-        // it is still the far line's even colour, never a pale middle between two bands: no light beads at its bends.
-        for (const wider of [2, 4]) {
-          for (let e = 0; e <= wider * half; e += half / 4) {
-            expect(trackAmount(e, wider * half, q, Infinity, (2 * half) / q), `${q} m a pixel, ${wider} x wider, ${e} m in`).toBe(1);
+      expect(glsl.paintTrackHalf(q)).toBeCloseTo(half, 9);
+      for (const linePx of [1.6, 5, 10, 12, 15, 17, 20, 24, 30, (2 * half) / q]) {
+        expect(glsl.paintTrackInside(linePx), `${linePx} px`).toBeCloseTo(trackInside(linePx), 9);
+        for (const keep of [0, 0.5, 1]) {
+          for (let e = -0.5; e <= half + 0.5; e += half / 23) {
+            expect(glsl.paintTrackAmount(e, half, q, linePx, keep), `${q} m, ${linePx} px, ${e} m in`).toBeCloseTo(trackAmount(e, half, q, linePx, keep), 9);
           }
         }
       }
     }
-    // The shader: the line's half width from the finest level's (no level in it) and the screen pixel, and where the
-    // track is drawn from a coarser level's distances, paler by as much as that level draws it wider than the line.
+  });
+
+  test('far away a track is a line of one colour, no thinner than TRACK_MIN_PX pixels, the same from every mask level', () => {
+    // The width drawn: the finest level's (4 m, drawn 6 m wide there), the same from every level: it takes no level.
+    expect(TRACK_LINE_HALF).toBeCloseTo(PAINT_MIN_WIDTH_M.nordic / 2 - paintThresholdM('nordic', levelSpacing(MASK_LEVELS - 1)), 9);
+    for (const [name, m] of Object.entries(models)) {
+      for (const q of qs) {
+        const half = m.half(q);
+        expect(half).toBeGreaterThanOrEqual(TRACK_LINE_HALF);
+        expect((2 * half) / q, `${name}: ${q} m a pixel`).toBeGreaterThanOrEqual(TRACK_MIN_PX - 1e-9);
+        // Under TRACK_FAR_FULL_PX pixels wide, the whole of it is the track's colour, evenly: no beads, no band; drawn
+        // from the distances (its fill, however wide a coarser level draws it, at a bend or a junction) the same.
+        if ((2 * half) / q <= TRACK_FAR_FULL_PX) {
+          for (let e = 0; e <= half; e += half / 16) expect(m.amount(e, half, q), `${name}: ${q} m a pixel, ${e} m in`).toBe(1);
+          expect(m.inside((2 * half) / q)).toBe(1);
+        }
+      }
+    }
+    // The shader: the line's half width from the finest level's (no level in it) and the screen pixel.
     expect(PAINT_FRAGMENT).toContain(`const float PAINT_TRACK_LINE_HALF = ${TRACK_LINE_HALF.toFixed(1)};`);
-    expect(PAINT_FRAGMENT).toContain('float paintTrackHalf(float q) { return max(PAINT_TRACK_LINE_HALF, 0.8 * q); }');
-    expect(PAINT_FRAGMENT).toMatch(/float hw = paintTrackHalf\(q\);\s+return vec3\(hw - L\.trackDist, hw, q\);/);
-    expect(PAINT_FRAGMENT).toContain('float ink = pow(min(lineT / max(drawn, 1e-3), 1.0), 0.4);');
-    expect(PAINT_FRAGMENT).toContain('vec4 look = vec4(drawn, qT, hN - 0.5 * s - 0.5 * pxm - thr, 2.0 * lineT / pxm);');
-    // One edge, moved from the distances' to the line's by how well the line fits (each level's own), never two.
-    expect(PAINT_FRAGMENT).toContain('vec3 line = (wF * paintTrackLine(F, dpx, dpy) + wC * paintTrackLine(C, dpx, dpy)) / fit;');
-    expect(PAINT_FRAGMENT).toContain('trackAmount = track * ink * paintTrackAmount(e, look.x, look.y, look.z, look.w);');
-    expect(PAINT_FRAGMENT).toContain('paintSnowCover = smoothstep(-aa, aa, e) * strengthSnow;');
-    // Tracks merged side by side into one surface (a pixel deeper inside than one track's half width) are drawn from
-    // their distances as one wider groomed area, never as a line fitted cell by cell (a checkerboard of two looks).
-    expect(PAINT_FRAGMENT).toContain('L.trackFit *= 1.0 - smoothstep(hN + 0.25, hN + 0.75, deepest);');
   });
 
   test('close up a groomed surface with a quiet, soft edge: no line, nothing in its middle', () => {
-    for (const q of [0.05, 0.1, 0.2]) {
-      const half = trackHalfWidth(q);
-      let peak = 0;
-      for (let e = 0; e <= half; e += 0.01) peak = Math.max(peak, trackAmount(e, half, q));
-      expect(peak, `${q} m a pixel`).toBeGreaterThan(0.3);
-      expect(peak).toBeLessThanOrEqual(0.45 + 1e-9);
-      // Soft: nothing at the drawn edge, rising over a few pixels; nothing in the middle.
-      expect(trackAmount(0, half, q)).toBe(0);
-      expect(trackAmount(half, half, q)).toBe(0);
-    }
-    // Where the band cannot be drawn (drawn from the distances at a bend, the band's room cut to bandMax), the track is
-    // its band's average colour all over, not a pale hole in the line: as much colour across it as the band gives.
-    for (const q of [0.05, 0.1, 0.2, 0.5, 1]) {
-      const half = trackHalfWidth(q);
-      let sum = 0;
-      const n = 400;
-      for (let i = 0; i < n; i++) sum += trackAmount(((i + 0.5) / n) * half, half, q);
-      const mean = sum / n;
-      for (const e of [0.25 * half, 0.5 * half, 0.75 * half]) {
-        expect(trackAmount(e, half, q, 0), `${q} m a pixel, ${e} m in`).toBeCloseTo(mean, 2);
+    for (const [name, m] of Object.entries(models)) {
+      for (const q of [0.05, 0.1, 0.2]) {
+        const half = m.half(q);
+        expect((2 * half) / q).toBeGreaterThanOrEqual(TRACK_FAR_NONE_PX);
+        let peak = 0;
+        for (let e = 0; e <= half; e += 0.01) peak = Math.max(peak, m.amount(e, half, q));
+        expect(peak, `${name}: ${q} m a pixel`).toBeGreaterThan(0.3);
+        expect(peak).toBeLessThanOrEqual(TRACK_EDGE_PEAK + 1e-9);
+        // Soft: nothing at the drawn edge, rising over a few pixels; nothing in the middle.
+        expect(m.amount(0, half, q)).toBe(0);
+        expect(m.amount(half, half, q)).toBe(0);
       }
     }
+    expect(trackInside(TRACK_FAR_NONE_PX)).toBe(0);
+  });
+
+  // A track's look from the far line (left) to the close look (right) as one track comes nearer: its strongest colour
+  // and its colour on average across it, by the line's width on screen, every quarter pixel from 1.6 to 60 pixels.
+  function handOver(m: (typeof models)['js']) {
+    const rows: { linePx: number; peak: number; middle: number; mean: number; fill: number }[] = [];
+    for (let linePx = TRACK_MIN_PX; linePx <= 60; linePx += 0.25) {
+      const q = (2 * TRACK_LINE_HALF) / linePx;
+      const half = m.half(q);
+      let peak = 0;
+      let sum = 0;
+      const n = 600;
+      for (let i = 0; i < n; i++) {
+        const a = m.amount(((i + 0.5) / n) * half, half, q);
+        peak = Math.max(peak, a);
+        sum += a;
+      }
+      rows.push({ linePx: (2 * half) / q, peak, middle: m.amount(half, half, q), mean: sum / n, fill: m.inside((2 * half) / q) });
+    }
+    return rows;
+  }
+
+  test('from the far line to the close look a track never grows paler as it comes nearer, and changes without a step', () => {
+    for (const [name, m] of Object.entries(models)) {
+      const rows = handOver(m);
+      const close = rows[rows.length - 1];
+      expect(close.linePx).toBeGreaterThan(TRACK_FAR_NONE_PX);
+      expect(rows[0].mean).toBe(1);
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        const at = `${name}: ${r.linePx.toFixed(2)} px`;
+        // Never below the close look's strength: its strongest colour at least the close look's edge, and as much
+        // colour across it as the close look holds.
+        // (The strongest colour as sampled: 600 points across.)
+        expect(r.peak, at).toBeGreaterThanOrEqual(TRACK_EDGE_PEAK - 1e-4);
+        expect(r.mean, at).toBeGreaterThanOrEqual(close.mean - 1e-9);
+        // The same thing throughout: a solid line, or edges that stand out from its middle at least as much as the
+        // close look's do. Never a pale wash between the two (the far line's colour spread thin over a wide track).
+        if (r.middle <= 0.5) expect(r.peak - r.middle, at).toBeGreaterThanOrEqual(TRACK_EDGE_PEAK - 1e-4);
+        // Drawn from the distances (its fill only): the line's middle, never stronger than the line.
+        expect(r.fill, at).toBeCloseTo(r.middle, 9);
+        if (i === 0) continue;
+        const p = rows[i - 1];
+        // Nearer (wider on screen) never stronger: no zone paler than both ends.
+        expect(r.peak, at).toBeLessThanOrEqual(p.peak + 1e-6);
+        expect(r.mean, at).toBeLessThanOrEqual(p.mean + 1e-6);
+        expect(r.fill, at).toBeLessThanOrEqual(p.fill + 1e-9);
+        // No step: a quarter pixel wider changes it by little (the hand-over spans 20 pixels of the line's width, which
+        // along a track in one view is hundreds of screen pixels).
+        expect(p.peak - r.peak, at).toBeLessThan(0.04);
+        expect(p.mean - r.mean, at).toBeLessThan(0.04);
+      }
+    }
+  });
+
+  test('where the line\'s edge band cannot be trusted it is left out, and the rest of the look stays', () => {
+    for (const [name, m] of Object.entries(models)) {
+      for (const linePx of [5, 12, 16, 20, 30]) {
+        const q = (2 * TRACK_LINE_HALF) / linePx;
+        const half = m.half(q);
+        for (let e = 0; e <= half; e += half / 16) {
+          // Without the band: the even inside only; with half of it, between.
+          expect(m.amount(e, half, q, linePx, 0), `${name}: ${linePx} px, ${e} m in`).toBeCloseTo(trackInside(linePx), 9);
+          // Its middle half is its fill alone, band or no band: where the band fades out the middle stays as it was.
+          if (e >= half / 2) expect(m.amount(e, half, q, linePx, 1), `${name}: ${linePx} px, ${e} m in`).toBeCloseTo(trackInside(linePx), 9);
+          const mid = m.amount(e, half, q, linePx, 0.5);
+          expect(mid).toBeGreaterThanOrEqual(trackInside(linePx) - 1e-9);
+          expect(mid).toBeLessThanOrEqual(m.amount(e, half, q, linePx, 1) + 1e-9);
+        }
+      }
+    }
+  });
+
+  test('the early-out leaves room for a track drawn wide on screen, but never past the distances\' stored range', () => {
+    const stored = -SDF_UNIT * SDF_ZERO;
+    const hN = PAINT_MIN_WIDTH_M.nordic / 2;
+    for (let px = 0.01; px < 1e4; px *= 1.1) {
+      const r = trackReach(px);
+      expect(glsl.paintTrackReach(px), `${px} m a pixel`).toBeCloseTo(r, 9);
+      // Down to where the widest line drawn ends, as far as the stored range goes ...
+      const edge = hN - trackHalfWidth(px);
+      if (edge >= stored + 2) expect(r).toBeCloseTo(edge, 9);
+      // ... but above the stored range's end, so where a pixel spans tens of metres the early-out still fires far from
+      // any paint (the distances read there at their stored end).
+      expect(r).toBeGreaterThanOrEqual(stored + 2 - 1e-9);
+      // A pixel of a few metres or less: no lower than the line's own edge (the finest level's reach).
+      if (px <= 2) expect(r).toBeCloseTo(hN - TRACK_LINE_HALF, 9);
+    }
+    expect(decodeSdf(0)).toBe(stored);
+    // The early-out takes it.
+    expect(PAINT_FRAGMENT).toMatch(/float reachS = min\(min\(paintReachSnow\(vMaskF\.w\), paintReachSnow\(vMaskC\.w\)\),\s+paintTrackReach\(/);
   });
 
   test('its colour, as the map draws it, is no piste\'s, no road\'s, railway\'s, river\'s or car park\'s, by day and at a low sun', () => {
@@ -507,6 +602,10 @@ describe('roads, the railway and car parks after sunset', () => {
     const at = (deg: number) => paintNightShare((deg * Math.PI) / 180);
     expect([at(30), at(3), at(0), at(-3), at(-6), at(-20)]).toEqual([0, 0, 0, 0.5, 1, 1]);
     expect(PAINT_FRAGMENT).toContain('PAINT_INFRA[i] = mix(PAINT_INFRA_DAY[i], PAINT_INFRA_NIGHT[i], uPaintNight);');
+    // Mixed only for fragments that draw paint: after the early-out, not for every terrain fragment.
+    const out = PAINT_FRAGMENT.indexOf('(d.x <= reachS && d.y <= reachI)) return albedo;');
+    expect(out).toBeGreaterThan(0);
+    expect(PAINT_FRAGMENT.indexOf('PAINT_INFRA[i] = mix(')).toBeGreaterThan(out);
   });
 });
 

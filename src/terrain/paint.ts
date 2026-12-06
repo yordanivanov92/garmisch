@@ -35,9 +35,13 @@
  *   Elsewhere paint drawn from a coarser mask is drawn wider by its lower threshold, and roads and railways paler by as
  *   much.
  * - Cross-country tracks are drawn as a trail map draws them: far away a calm line of one colour (TRACK_COLOUR), no
- *   thinner than TRACK_MIN_PX pixels, the same from every mask level (as a straight line through its four pixels where
- *   one fits, as roads; from the distances elsewhere, paler where a coarser level draws it wider); close up a groomed
- *   surface with a quiet, soft edge in that colour (trackAmount).
+ *   thinner than TRACK_MIN_PX pixels, the same from every mask level; close up a groomed surface with a quiet, soft edge
+ *   in that colour; between, the edges grow to the line's colour before the middle fills in, so nearer is never
+ *   stronger and never a pale wash (trackAmount). Drawn as a straight line where one fits, from the cells around
+ *   (paintTrackAround: line, fit and width run on smoothly from cell to cell); where none does (junctions, tight
+ *   bends, tracks merged side by side) from the distances, its fill only (trackInside: no edge band, which the
+ *   distances cannot place), paler where a coarser level draws it wider. The line's edge band fades out where its edge
+ *   leaves the track's own (a junction), so it never cuts across a track.
  * - A railway's surface wider than a couple of tracks is a snowed-in yard: a light, snow-dusted bed inside a dark rim
  *   (railYard); single lines are drawn as before.
  * - After sunset roads, the railway and car parks take darker night tones (NIGHT_TONES, uPaintNight), so they keep
@@ -55,9 +59,15 @@
  * morph blends two levels); where paint can be drawn, also four integer fetches of the nearest pixels per level and
  * one paint-info fetch per distinct snow id among them (usually one); where two infrastructure kinds meet, twelve more
  * integer fetches for the kind's share (paintKindShare: the 4 x 4 nearest, of which the four nearest are read already);
- * on a freeride piste close enough for dashes, one fetch per
- * freeride segment (at most FREERIDE_MAX_SEGMENTS) and one more for the nearest. Tracks drawn as lines, the yard and
- * the night tones read nothing more: the line comes from the four pixels already read.
+ * where a track's pixel is among the four, 21 more integer fetches per level for its line (paintTrackAround: the 5 x 5
+ * nearest) and a paint-info fetch for each snow id among the 3 x 3 nearest not among the four's (usually none); on a
+ * freeride piste close enough for dashes, one fetch per freeride segment (at most FREERIDE_MAX_SEGMENTS) and one more
+ * for the nearest. The yard and the night tones read nothing more.
+ * "Where paint can be drawn": d within its levels' reach of a kind's edge (paintReachSnow, paintReachInfra), and for
+ * snow also within the widest a track can be drawn on screen (paintTrackReach): that is lower than the levels' own reach
+ * only where a pixel spans more than about 2.6, 5.3 or 10.6 m (mask levels of 5, 10 and 20 m), and is near any snow
+ * paint's edge then, pistes' too; it never goes below the distances' stored range, so the early-out still fires there
+ * away from paint.
  */
 import { Color } from 'three';
 import {
@@ -248,33 +258,65 @@ export function trackHalfWidth(q: number): number {
   return Math.max(TRACK_LINE_HALF, 0.5 * TRACK_MIN_PX * q);
 }
 
+/** GLSL's smoothstep. */
+function smooth(e0: number, e1: number, x: number): number {
+  const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+}
+
+/** How far a track's look is from its close look to its far line (0 to 1), by the line's width on screen in pixels. */
+function trackFar(linePx: number): number {
+  return 1 - smooth(TRACK_FAR_FULL_PX, TRACK_FAR_NONE_PX, linePx);
+}
+
+/**
+ * How strongly a cross-country track's colour lies all over it, whatever its edge does (paintTrackInside): nothing close
+ * up, all of it where the line is narrow on screen (under TRACK_FAR_FULL_PX pixels: a calm line of one colour), filling in
+ * once the edges have grown strong.
+ */
+export function trackInside(linePx: number): number {
+  return smooth(0.3, 1, trackFar(linePx));
+}
+
+/** The strongest colour of a track's edge band at a line width of linePx pixels: TRACK_EDGE_PEAK close up, rising to full. */
+function trackPeak(linePx: number): number {
+  return TRACK_EDGE_PEAK + (1 - TRACK_EDGE_PEAK) * smooth(0, 0.5, trackFar(linePx));
+}
+
+/**
+ * How wide a track's edge band is (m): TRACK_EDGE_M, at least TRACK_EDGE_MIN_PX pixels, but no more than half its half
+ * width: its middle is always its fill alone, so where the band fades out (a junction) the middle stays as it was.
+ */
+function trackRoom(half: number, q: number): number {
+  return Math.min(Math.max(TRACK_EDGE_M, TRACK_EDGE_MIN_PX * q), 0.5 * half);
+}
+
 /**
  * How strongly a cross-country track's colour lies at e metres inside its drawn edge, as the shader draws it
- * (paintTrackAmount): half its half width as drawn, q as for trackHalfWidth, bandMax how far in from the edge a band can
- * be trusted (Infinity where the track is drawn as a straight line; where it is drawn from the distances, up to half a
- * pixel short of where they dip on its middle), linePx the line's width on screen in pixels (2 trackHalfWidth / q; a
- * coarser level's distances draw it wider at a bend, and it stays far or close as the line is; the shader measures it
- * by the pixel's size, which runs on smoothly where the distances' direction turns or, on merged tracks' middle, has
- * none). Far away (the line under
- * TRACK_FAR_FULL_PX pixels wide) one even colour over all of it: a calm line, no pale bead at a bend. Close up (over
- * TRACK_FAR_NONE_PX) a quiet, soft band along its edges, TRACK_EDGE_M wide (at least TRACK_EDGE_MIN_PX pixels), rising
- * over a third of it and fading inwards over the rest, at most TRACK_EDGE_PEAK: the groomed surface keeps its shape.
- * Where bandMax leaves the band less room, the rest of it is spread over the track as its average: no pale holes.
+ * (paintTrackAmount): half its half width as drawn, q as for trackHalfWidth, linePx the line's width on screen in
+ * pixels (the shader measures it by the pixel's size, which runs on smoothly where the distances' direction turns), keep
+ * how far its edge band can be trusted (1 on a straight line; less where the line's edge leaves the track's own, at a
+ * junction: the band fades out there, never cuts across the track). Far away (the line under TRACK_FAR_FULL_PX pixels
+ * wide) one even colour over all of it: a calm line. Close up (over TRACK_FAR_NONE_PX) a quiet, soft band along its
+ * edges, TRACK_EDGE_M wide (at least TRACK_EDGE_MIN_PX pixels), rising over a third of it and fading inwards over the
+ * rest, at most TRACK_EDGE_PEAK: the groomed surface keeps its shape. Between, the edges grow to the line's full colour
+ * first, then the middle fills in: always a line or its edges, never the far line's colour spread thin over a wide
+ * track, and nearer never stronger.
  */
-export function trackAmount(e: number, half: number, q: number, bandMax = Infinity, linePx = (2 * half) / q): number {
-  const smooth = (e0: number, e1: number, x: number) => {
-    const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
-    return t * t * (3 - 2 * t);
-  };
-  const far = 1 - smooth(TRACK_FAR_FULL_PX, TRACK_FAR_NONE_PX, linePx);
-  const room = Math.min(Math.max(TRACK_EDGE_M, TRACK_EDGE_MIN_PX * q), half);
-  const bw = Math.min(room, bandMax);
-  const f = Math.max(bw / 3, 1e-3);
-  const band = bw > 0 ? TRACK_EDGE_PEAK * smooth(0, f, e) * (1 - smooth(f, bw, e)) : 0;
-  // As much of the band as bandMax cuts away, its average colour over all of it (a band of peak p, w wide, rising over
-  // a third of it and fading over the rest, holds p * w / 2).
-  const fill = room > 0 ? (1 - Math.max(bw, 0) / room) * TRACK_EDGE_PEAK * 0.5 * (room / half) : 0;
-  return far + (1 - far) * (band + fill);
+export function trackAmount(e: number, half: number, q: number, linePx = (2 * half) / q, keep = 1): number {
+  const room = trackRoom(half, q);
+  const f = Math.max(room / 3, 1e-3);
+  const band = keep * trackPeak(linePx) * smooth(0, f, e) * (1 - smooth(f, room, e));
+  return band + (1 - band) * trackInside(linePx);
+}
+
+/**
+ * How far outside a snow paint's edge (in distance metres) the early-out lets fragments through for a track drawn
+ * TRACK_MIN_PX pixels wide (paintTrackReach): to the widest line's edge, for a pixel px metres across; no lower than the
+ * distances' stored range (less two metres), where they read at their stored end and say nothing.
+ */
+export function trackReach(px: number): number {
+  return Math.max(HALF_MIN_WIDTH[KIND_CODE.nordic] - trackHalfWidth(px), TRACK_REACH_FLOOR);
 }
 
 /**
@@ -438,9 +480,9 @@ const RAIL_YARD_BED = '#c4c9d0';
  */
 export const TRACK_MIN_PX = 1.6;
 export const TRACK_FAR_FULL_PX = 10;
-export const TRACK_FAR_NONE_PX = 24;
+export const TRACK_FAR_NONE_PX = 30;
 const TRACK_EDGE_M = 1.2;
-const TRACK_EDGE_PEAK = 0.4;
+export const TRACK_EDGE_PEAK = 0.4;
 const TRACK_EDGE_MIN_PX = 2.5;
 /** The finest mask pixel, in metres: paint drawn from a coarser mask is no darker in all than this level would draw it. */
 const FINEST_MASK_PIXEL_M = tileSize(MASK_LEVELS - 1) / (MASK_SAMPLES - 2);
@@ -452,6 +494,8 @@ const TRACK_FIT_SLACK = 2;
 
 /** Half a cross-country track's width as the finest mask level draws it (its 4 m, wider by that level's threshold). */
 export const TRACK_LINE_HALF = HALF_MIN_WIDTH[KIND_CODE.nordic] - thresholdLikeShader(KIND_CODE.nordic, FINEST_MASK_PIXEL_M);
+/** The lowest the early-out's room for a wide track goes (trackReach): two metres short of the distances' stored end. */
+const TRACK_REACH_FLOOR = 2 - SDF_UNIT * SDF_ZERO;
 /** The freeride band's dashes: DASH_ON_M on, the rest of DASH_PERIOD_M off, along the edge (freerideDashLines). */
 const DASH_ON_M = 6;
 const DASH_PERIOD_M = 10;
@@ -547,6 +591,19 @@ float paintInfraCover = 0.0;
 // The metres a screen pixel spans at this distance, square on (set by terrainPaint): how close up the paint is seen,
 // whatever the slope of the ground.
 float paintViewPixel = 0.0;
+// The ground here for paintTrackSpan (set by terrainPaint): the smooth slope normal, the view ray along the ground, and
+// how squarely the ground faces the view.
+vec3 paintGroundN = vec3(0.0, 1.0, 0.0);
+vec3 paintAlong = vec3(1.0, 0.0, 0.0);
+float paintFacing = 1.0;
+
+// How many metres of the ground's horizontal direction n a screen pixel spans, smoothly: from the pixel square on
+// (paintViewPixel), foreshortened along the view by the smooth slope. dFdx of the position is constant over each of the
+// mesh's triangles, so a look that follows it (a track's width on screen, its band) steps at the triangles' edges.
+float paintTrackSpan(vec2 n) {
+  vec3 n3 = vec3(n.x, 0.0, n.y);
+  return paintViewPixel * length(vec2(dot(n3, paintAlong) / paintFacing, dot(n3, cross(paintGroundN, paintAlong))));
+}
 
 const int PAINT_KIND_ROAD_MAJOR = ${KIND_CODE.road_major};
 const int PAINT_KIND_ROAD_MINOR = ${KIND_CODE.road_minor};
@@ -637,63 +694,202 @@ struct PaintLevel {
   float lineFit;
   float infraUnknown;  // the bilinear share of pixels whose infrastructure kind this build does not know (drawn as none)
   float track;         // the share of cross-country tracks among the four snow ids
-  // Cross-country tracks alone in the cell, as a straight line (paintLineFit): as lineDist, lineGrad and lineFit.
+  // Cross-country tracks as a straight line, from the cells around (paintTrackAround): the distance from its centreline,
+  // the metres across it a screen pixel spans, and how well a line fits (0 where none does).
   float trackDist;
-  vec2 trackGrad;
+  float trackQ;
   float trackFit;
 };
 
-// A line of fixed half width h alone in a cell, from its four pixels' distance bytes z (b00, b10, b01, b11) at t between
-// them, s the pixel size: the distances are h less the distance from its centreline; where the line runs straight across
-// the cell, the four of them with the right signs (the sides of the line) are a plane, and interpolated, its size is the
-// distance from the centreline, exact between the pixels. Returns how well a straight line fits (a plane within the
-// distances' 0.25 m steps and a curve's bend, and a slope of one; slack widens both, for a line whose edge need not
-// be exact); dist and grad: the distance from the centreline and its gradient (per metre).
-float paintLineFit(vec4 z, float h, vec2 t, float s, float slack, out float dist, out vec2 grad) {
+// A line of fixed half width h alone in a cell, from its four pixels' distance bytes z (b00, b10, b01, b11), s the pixel
+// size: the distances are h less the distance from its centreline; where the line runs straight across the cell, the
+// four of them with the right signs (the sides of the line) are a plane. Returns how well a straight line fits (a plane
+// within the distances' 0.25 m steps and a curve's bend, and a slope of one; slack widens both, for a line whose edge
+// need not be exact); f: the four signed distances from the centreline, grad: their gradient (per metre).
+float paintLinePlane(vec4 z, float h, float s, float slack, out vec4 f, out vec2 grad) {
   vec4 dd = max(vec4(h) - (z - ${glslFloat(SDF_ZERO)}) * ${glslFloat(SDF_UNIT)}, vec4(0.0));
   float twist = 1e9;
-  vec4 f = dd;
+  f = dd;
   for (int c = 0; c < 8; c++) {
     vec4 sg = vec4(1.0, (c & 1) != 0 ? -1.0 : 1.0, (c & 2) != 0 ? -1.0 : 1.0, (c & 4) != 0 ? -1.0 : 1.0);
     float tw = abs(dot(dd * sg, vec4(1.0, -1.0, -1.0, 1.0)));
     if (tw < twist) { twist = tw; f = dd * sg; }
   }
   grad = vec2(f.y - f.x + f.w - f.z, f.z - f.x + f.w - f.y) * 0.5 / s;
-  dist = abs(mix(mix(f.x, f.y, t.x), mix(f.z, f.w, t.x), t.y));
   return (1.0 - smoothstep((0.5 + 0.05 * s) * slack, (1.0 + 0.1 * s) * slack, twist))
     * (1.0 - smoothstep(0.12 * slack, 0.25 * slack, abs(length(grad) - 1.0)));
+}
+
+// The same at t between the four pixels: dist, the distance from the centreline there, interpolated (exact between the
+// pixels on a straight line).
+float paintLineFit(vec4 z, float h, vec2 t, float s, float slack, out float dist, out vec2 grad) {
+  vec4 f;
+  float fit = paintLinePlane(z, h, s, slack, f, grad);
+  dist = abs(mix(mix(f.x, f.y, t.x), mix(f.z, f.w, t.x), t.y));
+  return fit;
+}
+
+// A cell's cross-country track as a straight line: how well one fits, its signed distance from the centreline at the
+// cell's middle (mid) and its gradient (per metre). zz: the 5 x 5 pixels' distance bytes around the point
+// (paintTrackAround), the cell's four at (ci + 1, cj + 1) to (ci + 2, cj + 2); s the pixel size. Its four pixels'
+// distances are hN less the distance from the centreline; signed by the side of the line each lies on they are a plane
+// (as paintLinePlane, loosely: TRACK_FIT_SLACK). Four distances often fit two lines nearly as well (one along the
+// track, one across it), so of the signs that fit, the plane that best says the distances of the twelve pixels around
+// the cell is taken: only the line along the track does. All of it from the cell's own 4 x 4 pixels, so every point
+// that weighs the cell sees the same line. None unless its four pixels are all a track's or nothing's (ok), and none
+// where one lies deeper inside than a single track's half width: tracks merged side by side into one surface (the bake
+// closes narrow gaps), which no one line draws.
+float paintTrackCell(float zz[25], int ci, int cj, bool ok, float s, out float mid, out vec2 grad) {
+  float hN = PAINT_HALF_MIN_WIDTH[PAINT_KIND_NORDIC];
+  int o = (cj + 1) * 5 + ci + 1;
+  vec4 z = vec4(zz[o], zz[o + 1], zz[o + 5], zz[o + 6]);
+  vec4 dd = max(vec4(hN) - (z - ${glslFloat(SDF_ZERO)}) * ${glslFloat(SDF_UNIT)}, vec4(0.0));
+  float slack = PAINT_TRACK_FIT_SLACK;
+  float best = 1e9;
+  float twist = 1e9;
+  float ring = 0.0;
+  vec4 f = dd;
+  for (int c = 0; c < 8; c++) {
+    vec4 fc = dd * vec4(1.0, (c & 1) != 0 ? -1.0 : 1.0, (c & 2) != 0 ? -1.0 : 1.0, (c & 4) != 0 ? -1.0 : 1.0);
+    float tw = abs(dot(fc, vec4(1.0, -1.0, -1.0, 1.0)));
+    if (tw >= (1.0 + 0.1 * s) * slack) continue;
+    float m = 0.25 * (fc.x + fc.y + fc.z + fc.w);
+    vec2 g = vec2(fc.y - fc.x + fc.w - fc.z, fc.z - fc.x + fc.w - fc.y) * 0.5 / s;
+    // The twelve around: how far each lies from this line, against how far its distance says (pixels whose distance
+    // says nothing near, or is at the stored range's end, not counted).
+    float r = 0.0;
+    float n = 0.0;
+    for (int j = 0; j < 4; j++) {
+      for (int i = 0; i < 4; i++) {
+        if ((i == 1 || i == 2) && (j == 1 || j == 2)) continue;
+        float zr = zz[(cj + j) * 5 + ci + i];
+        float sd = (zr - ${glslFloat(SDF_ZERO)}) * ${glslFloat(SDF_UNIT)};
+        float dp = max(hN - sd, 0.0);
+        if (zr < 0.0 || sd < -24.0 || dp > hN + 2.5 * s) continue;
+        float e = abs(m + dot(g, vec2(float(i) - 1.5, float(j) - 1.5) * s)) - dp;
+        r += e * e;
+        n += 1.0;
+      }
+    }
+    float rms = sqrt(r / max(n, 1.0));
+    float score = rms + tw;
+    if (score < best) { best = score; twist = tw; ring = rms; f = fc; }
+  }
+  grad = vec2(f.y - f.x + f.w - f.z, f.z - f.x + f.w - f.y) * 0.5 / s;
+  mid = 0.25 * (f.x + f.y + f.z + f.w);
+  float deepest = (max(max(z.x, z.y), max(z.z, z.w)) - ${glslFloat(SDF_ZERO)}) * ${glslFloat(SDF_UNIT)};
+  float fit = (1.0 - smoothstep((0.5 + 0.05 * s) * slack, (1.0 + 0.1 * s) * slack, twist))
+    * (1.0 - smoothstep(0.12 * slack, 0.25 * slack, abs(length(grad) - 1.0)))
+    * (1.0 - smoothstep(0.5 + 0.1 * s, 1.0 + 0.2 * s, ring))
+    * (1.0 - smoothstep(hN + 0.25, hN + 0.75, deepest));
+  return ok ? fit : 0.0;
+}
+
+// A cross-country track as a straight line at this point (PaintLevel.track*), from the cells around it: each of the four
+// cells whose middles are nearest gives its line (paintTrackCell: its distance from the centreline here, the plane's
+// own, and the metres across it a screen pixel spans, paintTrackSpan) by how well it fits, and they are weighted bilinearly by where the
+// point lies between their middles. So the line, how well it fits and how wide it is drawn run on smoothly from cell to
+// cell: a cell's own line, fit and width would step at its borders (hooks, boxes and creases at bends and junctions).
+// b, z, t: the four nearest pixels as paintLevel reads them; ids and ok4: their snow ids, and whether each is a track's
+// or nothing's. 21 more integer fetches (the 5 x 5 pixels nearest, the four nearest read already), and one paint-info
+// fetch for each snow id among the 3 x 3 nearest that is not among the four's (usually none).
+void paintTrackAround(inout PaintLevel L, ivec3 b, vec4 z, ivec4 ids, bvec4 ok4, vec2 t, float s) {
+  // The four cells: the point's own and those on the side it lies towards; their pixels the 3 x 3 from lo, and the
+  // pixels around those, the 5 x 5 from lo - 1.
+  ivec2 lo = ivec2(t.x > 0.5 ? 0 : -1, t.y > 0.5 ? 0 : -1);
+  float zz[25];
+  bool ok[9];
+  for (int j = 0; j < 5; j++) {
+    for (int i = 0; i < 5; i++) {
+      ivec2 r = lo + ivec2(i - 1, j - 1);
+      bool own = r.x >= 0 && r.x <= 1 && r.y >= 0 && r.y <= 1;
+      bool cell = i >= 1 && i <= 3 && j >= 1 && j <= 3;
+      if (own) {
+        zz[j * 5 + i] = z[r.y * 2 + r.x];
+        ok[(j - 1) * 3 + i - 1] = ok4[r.y * 2 + r.x];
+      } else {
+        ivec2 at = b.xy + r;
+        ivec4 p = paintTexel(ivec3(clamp(at, ivec2(0), ivec2(${MASK_SAMPLES - 1})), b.z));
+        // Past the tile's apron (a ring pixel of a cell on its edge): none (-1), not counted.
+        zz[j * 5 + i] = at == clamp(at, ivec2(0), ivec2(${MASK_SAMPLES - 1})) ? float(p.z) : -1.0;
+        if (cell) {
+          int id = paintSnowId(p);
+          bool known = false;
+          bool track = false;
+          for (int c = 0; c < 4; c++) {
+            if (id == ids[c]) { known = true; track = ok4[c]; }
+          }
+          ok[(j - 1) * 3 + i - 1] = id == 0 || (known ? track : paintEntry(id).x == PAINT_KIND_NORDIC);
+        }
+      }
+    }
+  }
+  // The point among the four cells' middles (at 0.5 and 1.5 pixels in the 3 x 3).
+  vec2 pos = t - vec2(lo);
+  float sum = 0.0;
+  float dist = 0.0;
+  float q = 0.0;
+  for (int j = 0; j < 2; j++) {
+    for (int i = 0; i < 2; i++) {
+      int n = j * 3 + i;
+      vec2 off = pos - vec2(float(i) + 0.5, float(j) + 0.5);
+      float w = (1.0 - abs(off.x)) * (1.0 - abs(off.y));
+      if (w <= 0.0) continue;
+      float mid;
+      vec2 g;
+      w *= paintTrackCell(zz, i, j, ok[n] && ok[n + 1] && ok[n + 3] && ok[n + 4], s, mid, g);
+      if (w <= 0.0) continue;
+      vec2 across = g / max(length(g), 1e-3);
+      sum += w;
+      dist += w * abs(mid + dot(g, off * s));
+      q += w * paintTrackSpan(across);
+    }
+  }
+  L.trackFit = sum;
+  if (sum > 0.0) {
+    L.trackDist = dist / sum;
+    L.trackQ = max(q / sum, 1e-4);
+  }
 }
 
 // An infrastructure kind code as this build draws it: a kind beyond its table (a newer bake's) is none, so it draws nothing.
 int paintKnownKind(int k) { return k < PAINT_INFRA_KINDS ? k : 0; }
 
-// How strongly a cross-country track's colour lies at e metres inside its drawn edge (trackAmount in paint.ts: the same
-// in JavaScript): hw its half width as drawn, q the metres of distance across it a screen pixel spans, bandMax how far
-// in a band can be trusted, linePx the line's width on screen in pixels. One even colour where the line is narrow on
-// screen (also where a coarser level draws it wider, at a bend); close up a quiet soft band along its edges.
-float paintTrackAmount(float e, float hw, float q, float bandMax, float linePx) {
+// A cross-country track's look by the line's width on screen, linePx (trackInside in paint.ts: the same in JavaScript):
+// how strongly its colour lies all over it, whatever its edge does: nothing close up, all of it on a narrow line.
+float paintTrackInside(float linePx) {
   float far = 1.0 - smoothstep(${glslFloat(TRACK_FAR_FULL_PX)}, ${glslFloat(TRACK_FAR_NONE_PX)}, linePx);
-  float room = min(max(${glslFloat(TRACK_EDGE_M)}, ${glslFloat(TRACK_EDGE_MIN_PX)} * q), hw);
-  float bw = min(room, bandMax);
-  float f = max(bw / 3.0, 1e-3);
-  float band = bw > 0.0 ? ${glslFloat(TRACK_EDGE_PEAK)} * smoothstep(0.0, f, e) * (1.0 - smoothstep(f, bw, e)) : 0.0;
-  // Where bandMax cuts the band away (a bend drawn from the distances), its average colour over all of it instead.
-  float fill = room > 0.0 ? (1.0 - max(bw, 0.0) / room) * ${glslFloat(TRACK_EDGE_PEAK / 2)} * room / hw : 0.0;
-  return far + (1.0 - far) * (band + fill);
+  return smoothstep(0.3, 1.0, far);
+}
+
+// Its edge band's strongest colour: TRACK_EDGE_PEAK close up, rising to full through the first half of the hand-over.
+float paintTrackPeak(float linePx) {
+  float far = 1.0 - smoothstep(${glslFloat(TRACK_FAR_FULL_PX)}, ${glslFloat(TRACK_FAR_NONE_PX)}, linePx);
+  return ${glslFloat(TRACK_EDGE_PEAK)} + ${glslFloat(1 - TRACK_EDGE_PEAK)} * smoothstep(0.0, 0.5, far);
+}
+
+// How wide its edge band is (m), half width hw as drawn, q the metres across it a screen pixel spans: no more than half
+// its half width, so its middle is its fill alone.
+float paintTrackRoom(float hw, float q) { return min(max(${glslFloat(TRACK_EDGE_M)}, ${glslFloat(TRACK_EDGE_MIN_PX)} * q), 0.5 * hw); }
+
+// How strongly a cross-country track's colour lies at e metres inside its drawn edge (trackAmount in paint.ts: the same
+// in JavaScript): keep how far its edge band can be trusted. A calm line where it is narrow on screen; close up a quiet
+// soft band along its edges; between, the edges grow to the line's colour first, then the middle fills in.
+float paintTrackAmount(float e, float hw, float q, float linePx, float keep) {
+  float room = paintTrackRoom(hw, q);
+  float f = max(room / 3.0, 1e-3);
+  float band = keep * paintTrackPeak(linePx) * smoothstep(0.0, f, e) * (1.0 - smoothstep(f, room, e));
+  return band + (1.0 - band) * paintTrackInside(linePx);
 }
 
 // A track's half width as drawn (trackHalfWidth in paint.ts): its width at the finest mask level, no thinner than
 // TRACK_MIN_PX pixels on screen; q as for paintTrackAmount.
 float paintTrackHalf(float q) { return max(PAINT_TRACK_LINE_HALF, ${glslFloat(0.5 * TRACK_MIN_PX)} * q); }
 
-// A level's track as a straight line (PaintLevel.track*): x the metres inside its drawn edge, y its half width as drawn,
-// z the metres across it a screen pixel spans (along the line's normal: at a bend, where the fitted plane is less steep,
-// it is no nearer, so no paler).
-vec3 paintTrackLine(PaintLevel L, vec2 dpx, vec2 dpy) {
-  vec2 n = L.trackGrad / max(length(L.trackGrad), 1e-3);
-  float q = max(length(vec2(dot(n, dpx), dot(n, dpy))), 1e-4);
-  float hw = paintTrackHalf(q);
-  return vec3(hw - L.trackDist, hw, q);
+// How far outside a snow paint's edge the early-out lets fragments through for a track drawn wide on screen, px the
+// metres a pixel spans (trackReach in paint.ts): no lower than the distances' stored range allows.
+float paintTrackReach(float px) {
+  return max(${glslFloat(HALF_MIN_WIDTH[KIND_CODE.nordic])} - paintTrackHalf(px), ${glslFloat(TRACK_REACH_FLOOR)});
 }
 
 // The paint's difficulty colour at distance d from a piste's true edge (pisteAmount in paint.ts: the same in JavaScript):
@@ -813,7 +1009,7 @@ vec2 paintKindShare(ivec3 b, ivec4 k, vec2 t, int kt, int ks, float s, vec2 dpx,
 
 PaintLevel paintLevel(vec4 m, float d, float fw, float pxm, vec2 dpx, vec2 dpy) {
   PaintLevel L = PaintLevel(0.0, 0.0, vec4(0.0), 0.0, 0.0, 0.0, vec4(0.0), vec4(0.0), vec2(0.0), 0.0, 0, 0.0, vec3(0.0), 0.0, 1.0,
-    vec2(0.0), 1e6, vec2(0.0), 0.0, 0.0, 0.0, 0.0, 1e6, vec2(0.0), 0.0);
+    vec2(0.0), 1e6, vec2(0.0), 0.0, 0.0, 0.0, 0.0, 1e6, 0.0, 0.0);
   if (m.x < 0.0) return L;
   // Pixel (c, r) is centred at (c + 0.5) * s from the tile's corner and stored at c + 1.
   vec2 u = (vTerrainPos.xz - m.yz) / m.w + 0.5;
@@ -855,15 +1051,12 @@ PaintLevel paintLevel(vec4 m, float d, float fw, float pxm, vec2 dpx, vec2 dpy) 
     L.snowThr *= inv;
     vec4 z = vec4(p00.z, p10.z, p01.z, p11.z);
     L.snowGrad = vec2(mix(z.y - z.x, z.w - z.z, t.y), mix(z.z - z.x, z.w - z.y, t.x)) * ${glslFloat(SDF_UNIT)} / m.w;
-    // Cross-country tracks alone among the four: drawn as a straight line where one fits (a 4 m track's own distances
-    // never reach its middle at any mask level, and its drawn edge would step with the pixel grid). Not where a pixel
-    // lies deeper inside than a single track's half width: tracks merged side by side into one surface (the bake closes
-    // narrow gaps), which no one line draws; its pixels would fit one at random, cell by cell.
-    if (L.track > 0.999) {
-      float hN = PAINT_HALF_MIN_WIDTH[PAINT_KIND_NORDIC];
-      L.trackFit = paintLineFit(z, hN, t, m.w, PAINT_TRACK_FIT_SLACK, L.trackDist, L.trackGrad);
-      float deepest = (max(max(z.x, z.y), max(z.z, z.w)) - ${glslFloat(SDF_ZERO)}) * ${glslFloat(SDF_UNIT)};
-      L.trackFit *= 1.0 - smoothstep(hN + 0.25, hN + 0.75, deepest);
+    // Cross-country tracks: drawn as a straight line where one fits (a 4 m track's own distances never reach its middle
+    // at any mask level, and its drawn edge would step with the pixel grid), from the cells around (paintTrackAround).
+    if (L.track > 0.0) {
+      bvec4 ok4 = bvec4(s00 == 0 || e00.x == PAINT_KIND_NORDIC, s10 == 0 || e10.x == PAINT_KIND_NORDIC,
+        s01 == 0 || e01.x == PAINT_KIND_NORDIC, s11 == 0 || e11.x == PAINT_KIND_NORDIC);
+      paintTrackAround(L, b, z, ivec4(s00, s10, s01, s11), ok4, t, m.w);
     }
   }
 
@@ -1025,13 +1218,14 @@ vec3 paintInfraLook(int kind, vec3 base, float d, float fw, float s, vec2 grad, 
     // placed by d: lines laid along its contours wander with the pixel grid.
     if (fine) c = mix(c, PAINT_RAIL, 0.35 * terrainNoise(xz / 0.3) * (1.0 - smoothstep(0.04, 0.1, fw)));
     // A yard (many tracks side by side; railYard in paint.ts) is snowed in: a light, grey, snow-dusted bed inside a dark
-    // rim, the ballast showing through in patches close up, evenly further out. A single line or two never.
+    // rim, the ballast showing through faintly unevenly close up, evenly further out. A single line or two never.
     float yard = smoothstep(${glslFloat(RAIL_YARD_FROM_M)}, ${glslFloat(RAIL_YARD_TO_M)}, d);
     if (yard > 0.0) {
-      // Patches of value noise turned off the axes (its lattice would show as squares) and gently graded.
-      vec2 pq = mat2(0.8, -0.6, 0.6, 0.8) * xz / 7.0;
+      // Broad, low patches of value noise turned off the axes (its lattice would show as squares): a calm bed, not
+      // blotches.
+      vec2 pq = mat2(0.8, -0.6, 0.6, 0.8) * xz / 12.0;
       float patches = fine ? mix(0.6 * terrainNoise(pq) + 0.4 * terrainNoise(pq * 2.3 + 11.3), 0.5, smoothstep(0.5, 2.0, spread)) : 0.5;
-      vec3 bed = mix(PAINT_YARD_BED, base, 0.12 + 0.36 * smoothstep(0.2, 0.8, patches));
+      vec3 bed = mix(PAINT_YARD_BED, base, 0.14 + 0.12 * smoothstep(0.2, 0.8, patches));
       c = mix(c, bed, yard);
     }
   } else if (kind == PAINT_KIND_RIVER) {
@@ -1085,7 +1279,6 @@ float paintEdgeWidth(float fw, vec2 grad, vec2 dpx, vec2 dpy) {
 vec3 terrainPaint(vec3 albedo, vec3 slopeN, float snowSlopeDeg) {
   vec2 dpx = dFdx(vTerrainPos.xz);
   vec2 dpy = dFdy(vTerrainPos.xz);
-  for (int i = 0; i < PAINT_INFRA_KINDS; i++) PAINT_INFRA[i] = mix(PAINT_INFRA_DAY[i], PAINT_INFRA_NIGHT[i], uPaintNight);
   // vViewPosition: three's varying of MeshStandardMaterial (the eye-space position, negated), which the terrain
   // material is; the paint stage declares none of its own (tests/unit/paint.test.ts pins that it is there).
   vec3 viewDir = normalize(vViewPosition);
@@ -1112,14 +1305,25 @@ vec3 terrainPaint(vec3 albedo, vec3 slopeN, float snowSlopeDeg) {
     ${glslFloat(SNOW_CUT_DEG - SNOW_STEEP_FROM_DEG)});
   float strengthSnow = presence
     * (1.0 - smoothstep(${glslFloat(SNOW_CUT_DEG)} - cutSoft, ${glslFloat(SNOW_CUT_DEG)}, snowSlopeDeg));
-  // A cross-country track is drawn no thinner than a few pixels: as far out as the widest a pixel can make it.
+  // A cross-country track is drawn no thinner than a few pixels: as far out as the widest a pixel can make it, within
+  // the distances' stored range (paintTrackReach). Below the levels' own reach only where a pixel spans metres.
   float reachS = min(min(paintReachSnow(vMaskF.w), paintReachSnow(vMaskC.w)),
-    PAINT_HALF_MIN_WIDTH[PAINT_KIND_NORDIC] - paintTrackHalf(length(vec2(length(dpx), length(dpy))))) - w.x;
+    paintTrackReach(length(vec2(length(dpx), length(dpy))))) - w.x;
   float reachI = min(paintReachInfra(vMaskF.w), paintReachInfra(vMaskC.w)) - w.y;
   float strength = presence * steep;
   if (max(strength, strengthSnow) <= 0.0 || (d.x <= reachS && d.y <= reachI)) return albedo;
+  // The kinds' colours now (uniform over the frame; only where paint can be drawn).
+  for (int i = 0; i < PAINT_INFRA_KINDS; i++) PAINT_INFRA[i] = mix(PAINT_INFRA_DAY[i], PAINT_INFRA_NIGHT[i], uPaintNight);
 
   float pxm = 0.5 * (length(dpx) + length(dpy));
+  // The ground as paintTrackSpan measures it.
+  vec3 ray = normalize(vTerrainPos - cameraPosition);
+  paintGroundN = slopeN;
+  paintAlong = ray - slopeN * dot(slopeN, ray);
+  paintAlong /= max(length(paintAlong), 1e-4);
+  paintFacing = max(abs(dot(slopeN, ray)), 0.1);
+  // The metres a screen pixel spans on the ground, smoothly (paintTrackSpan): how wide a track is on screen.
+  float pxmT = 0.5 * paintViewPixel * (1.0 + 1.0 / paintFacing);
   PaintLevel F = paintLevel(useF ? vMaskF : vec4(-1.0), d.x, w.x, pxm, dpx, dpy);
   PaintLevel C = F;
   if (useC) C = paintLevel(vMaskC, d.x, w.x, pxm, dpx, dpy);
@@ -1159,42 +1363,48 @@ vec3 terrainPaint(vec3 albedo, vec3 slopeN, float snowSlopeDeg) {
     float thr = mix(F.snowThr, C.snowThr, k);
     // Cross-country tracks: no thinner than TRACK_MIN_PX pixels on screen (q: the metres across the track a pixel spans,
     // from the distances' direction; on a track's middle, where they have none, the pixel's footprint), so a far track is
-    // a line, not beads. Drawn from the distances, only ever wider than the level draws it, and paler by as much as the
-    // level draws it wider than the line (as roads, paintInk), so a coarser level adds no colour.
+    // a line, not beads. Drawn from the distances, only ever wider than the level draws it.
     float track = mix(F.track, C.track, k);
     vec2 across = grad / max(length(grad), 1e-3);
-    float qT = length(grad) > 0.3 ? length(vec2(dot(across, dpx), dot(across, dpy))) : pxm;
+    float qT = length(grad) > 0.3 ? paintTrackSpan(across) : pxmT;
     float lineT = paintTrackHalf(qT);
     float hN = PAINT_HALF_MIN_WIDTH[PAINT_KIND_NORDIC];
     thr = mix(thr, min(thr, hN - lineT), track);
     float aa = paintEdgeWidth(w.x, grad, dpx, dpy);
     // e: the metres inside the drawn edge.
     float e = d.x - thr;
+    float cover = smoothstep(-aa, aa, e);
     float trackAmount = 0.0;
     if (track > 0.0) {
-      // Drawn from the distances: a band only up to half a pixel short of where they dip on its middle.
-      float s = mix(vMaskF.w, vMaskC.w, toCoarse);
+      // From the distances: its fill only, no edge band (the distances cannot place it: a 4 m track's never reach its
+      // middle), so where the line ends only its band fades out and its middle stays as it was; paler by as much as the
+      // level draws it wider than the line (as roads, paintInk), so a coarser level adds no colour. Its width on screen
+      // by the pixel's smooth size (pxmT; the distances' direction turns at a bend, and on merged tracks' middle it has
+      // none).
       float drawn = hN - thr;
       float ink = pow(min(lineT / max(drawn, 1e-3), 1.0), ${glslFloat(INK_GAMMA)});
-      // The line's width on screen by the pixel's size, which runs on smoothly from cell to cell (the distances'
-      // direction does not: it turns at a bend, and on merged tracks' middle it has none).
-      vec4 look = vec4(drawn, qT, hN - 0.5 * s - 0.5 * pxm - thr, 2.0 * lineT / pxm);
-      // As a straight line where one fits, each level's by how well it fits there: at the finest level's width from
-      // every level, the band from its true edge. One edge, moved from the distances' to the line's as the fit grows (the
-      // edge, its band and the cover together: never two edges, so no hooks where the fit changes).
+      float amount = ink * paintTrackInside(2.0 * lineT / pxmT);
+      // As a straight line where one fits, each level's by how well it fits here (both run on smoothly from cell to
+      // cell: paintTrackAround): at the finest level's width from every level, its band from its true edge.
       float wF = (1.0 - k) * F.trackFit;
       float wC = k * C.trackFit;
       float fit = wF + wC;
       if (fit > 0.0) {
-        vec3 line = (wF * paintTrackLine(F, dpx, dpy) + wC * paintTrackLine(C, dpx, dpy)) / fit;
-        e = mix(e, line.x, fit);
-        aa = mix(aa, 0.5 * line.z, fit);
-        look = mix(look, vec4(line.y, line.z, line.y, 2.0 * line.y / pxm), fit);
-        ink = mix(ink, 1.0, fit);
+        float q = (wF * F.trackQ + wC * C.trackQ) / fit;
+        float hw = paintTrackHalf(q);
+        float eL = hw - (wF * F.trackDist + wC * C.trackDist) / fit;
+        // The track's own edge from the distances, no wider than the line's. Where the line's edge lies well inside it
+        // (at a junction the line runs on into the other track) its band fades out: it never cuts across the track.
+        float eRef = d.x - max(thr, hN - lineT);
+        float keep = 1.0 - smoothstep(0.4, 1.0, eRef - eL);
+        // Covered: the line, and where it ends (a junction) the track's own surface; a coarser level's wider drawing
+        // only as far as no line fits.
+        cover = mix(cover, max(smoothstep(-0.5 * q, 0.5 * q, eL), smoothstep(-aa, aa, eRef)), fit * track);
+        amount = mix(amount, paintTrackAmount(eL, hw, q, 2.0 * hw / pxmT, keep), fit);
       }
-      trackAmount = track * ink * paintTrackAmount(e, look.x, look.y, look.z, look.w);
+      trackAmount = track * amount;
     }
-    paintSnowCover = smoothstep(-aa, aa, e) * strengthSnow;
+    paintSnowCover = cover * strengthSnow;
     // The pistes' colour and amounts, weighted by their share at each level.
     float pF = (1.0 - k) * F.edge.a;
     float pC = k * C.edge.a;

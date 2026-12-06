@@ -587,7 +587,7 @@ test.describe('paint at phone density, round 4', () => {
  * Task 5b (5b-), at phone density: the Farchant preset at noon, with a low sun and at night, upright and on its side;
  * the Farchant cross-country tracks from 2 km, 1 km, 500 m and 250 m, three junctions, a track beside a road and one
  * along the Loisach north of Oberau; Garmisch from 1500 m and 600 m and the valley from 5 km at night (with noon twins);
- * and the Garmisch station yard from 300 m, 600 m and 1500 m. REVIEW_PREFIX names the set (5b by default; "before-5b"
+ * the Garmisch station yard from 300 m, 600 m and 1500 m; one track from 400 m to 5 km (sweep-). REVIEW_PREFIX names the set (5b by default; "before-5b"
  * for the pictures of the code before the change).
  */
 const P5B = process.env.REVIEW_PREFIX ?? '5b';
@@ -609,6 +609,9 @@ const VIEWS_5B: Record<string, [View5b, (keyof typeof T5B)[]]> = {
   'garmisch-600m': [{ ...GARMISCH_5B, tx: 1500, tz: -1900, distance: 600 }, ['night', 'noon']],
   'valley-5km': [{ tx: 2000, tz: -4500, distance: 5000, azimuthDeg: 200, tiltDeg: 30 }, ['night', 'noon']],
   ...Object.fromEntries([300, 600, 1500].map((d) => [`yard-${d}m`, [{ ...YARD_5B, distance: d }, ['noon']]])),
+  // One track from far to close, the same straight stretch west of the Farchant tracks centred (task 5b fix round 1).
+  ...Object.fromEntries([400, 600, 900, 1300, 1900, 2700, 3800, 5000].map((d) => [`sweep-${d}m`,
+    [{ tx: 2525, tz: -6973, distance: d, azimuthDeg: 200, tiltDeg: 40 }, ['noon']]])),
 };
 test.describe('task 5b at phone density', () => {
   test.use({ deviceScaleFactor: 2.625 });
