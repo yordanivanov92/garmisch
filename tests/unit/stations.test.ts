@@ -1,11 +1,11 @@
-import { Matrix4, Vector3 } from 'three';
 import { describe, expect, test } from 'vitest';
 import type { Lift } from '../../src/data/formats';
-import { supportAxis, TRACK_HALF_GAUGE } from '../../src/lifts/cable';
+import { cableLine, supportAxis, TRACK_HALF_GAUGE } from '../../src/lifts/cable';
 import { forEachCarrier, HANGER, shuttlePeriod } from '../../src/lifts/carriers';
-import { carrierModel, carrierVariant, CARRIER_VARIANTS, planRadius, stationModel } from '../../src/lifts/models';
+import { carrierModel, carrierVariant, CARRIER_VARIANTS, modelBounds, stationModel } from '../../src/lifts/models';
 import {
-  boxesOf, cableRuns, CROWD_M, crowded, fitStation, fittedLift, hiddenBy, housesOf, minCableHeight, type StationFit,
+  boxesOf, cableRuns, CROWD_M, crowded, fitStation, fittedLift, hiddenBy, housesOf, inBuilding, INTO_M, MAX_TURN_DEG,
+  minCableHeight, roofAt, stationDrawn, type StationFit,
 } from '../../src/lifts/stations';
 import { lift } from './lifts';
 
@@ -59,111 +59,309 @@ function frame(l: Lift, end: 0 | 1, x: number, z: number) {
 
 const DEPTH = Math.max(...CARRIER_VARIANTS.filter((v) => v.startsWith('cabin-')).map((v) => -Math.min(...carrierModel(v, HANGER.cabin).position.filter((_, k) => k % 3 === 1))));
 
+/**
+ * A building's volume, as the test sees it: an axis-aligned footprint [x0, x1] × [z0, z1] standing from the ground up
+ * to `roof(x, z)`.
+ */
+interface Block { x0: number; x1: number; z0: number; z1: number; roof: (x: number, z: number) => number }
+
+const gable = (x0: number, x1: number, z0: number, z1: number, ground: number, eave: number, ridge: number): Block => ({
+  x0, x1, z0, z1, roof: (x) => ground + eave + ((ridge - eave) * (1 - Math.abs(x - (x0 + x1) / 2) / ((x1 - x0) / 2))),
+});
+const flat = (x0: number, x1: number, z0: number, z1: number, top: number): Block => ({ x0, x1, z0, z1, roof: () => top });
+
+const inBlock = (b: Block, x: number, y: number, z: number) => x > b.x0 && x < b.x1 && z > b.z0 && z < b.z1 && y < b.roof(x, z);
+
+/** Whether a model (bounds) at (x, y, z) turned by yaw reaches into a block: its plan sampled every 0.1 m, shrunk by `in`. */
+function boxInBlock(b: Block, box: ArrayLike<number>, x: number, y: number, z: number, yaw: number, shrink: number): boolean {
+  const c = Math.cos(yaw);
+  const s = Math.sin(yaw);
+  for (let lx = box[0] + shrink; lx <= box[3] - shrink + 1e-9; lx += 0.1) {
+    for (let lz = box[2] + shrink; lz <= box[5] - shrink + 1e-9; lz += 0.1) {
+      if (inBlock(b, x + lx * c + lz * s, y + box[1] + 0.05, z - lx * s + lz * c)) return true;
+    }
+  }
+  return false;
+}
+
+/** The runs' ends within `near` m of the lift's station end `end` (its map point). */
+function endsNear(l: Lift, end: 0 | 1, runs: { points: number[] }[], near: number) {
+  const s = l.supports[end === 0 ? 0 : l.supports.length - 1];
+  const out: { x: number; y: number; z: number; prev: number[] }[] = [];
+  for (const r of runs) {
+    const p = r.points;
+    for (const [k, j] of [[0, 3], [p.length - 3, p.length - 6]]) {
+      if (Math.hypot(p[k] - s.x, p[k + 2] - s.z) < near) out.push({ x: p[k], y: p[k + 1], z: p[k + 2], prev: [p[j], p[j + 1], p[j + 2]] });
+    }
+  }
+  return out;
+}
+
+/** Distance from a point to the polyline. */
+function toLine(p: number[], line: number[]): number {
+  let best = Infinity;
+  for (let k = 0; k + 5 < line.length; k += 3) {
+    const a = [line[k], line[k + 1], line[k + 2]];
+    const d = [line[k + 3] - a[0], line[k + 4] - a[1], line[k + 5] - a[2]];
+    const l = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    const t = l > 0 ? Math.min(1, Math.max(0, ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1] + (p[2] - a[2]) * d[2]) / l)) : 0;
+    best = Math.min(best, Math.hypot(p[0] - a[0] - t * d[0], p[1] - a[1] - t * d[1], p[2] - a[2] - t * d[2]));
+  }
+  return best;
+}
+
+/**
+ * The rule at one station end in its building: each rope ends in the building, on its own line (the drawn lift's whole
+ * rope, uncut), having just come in (the rope INTO_M + 5 cm back from its end is outside); no piece of rope near it
+ * crosses the track; its last span turns by no more than MAX_TURN_DEG.
+ */
+function expectRopesIntoBuilding(l: Lift, end: 0 | 1, fits: StationFit[], b: Block, ropes = 2) {
+  const fit = fits[end];
+  expect(fit.inside).toBe(true);
+  expect(fit.turn).toBeLessThanOrEqual(MAX_TURN_DEG);
+  const drawn = fittedLift(l, fits);
+  const runs = cableRuns(drawn, fits);
+  const ends = endsNear(l, end, runs, 60);
+  expect(ends).toHaveLength(ropes);
+  const whole = [cableLine(drawn, 1), cableLine(drawn, -1)];
+  for (const e of ends) {
+    expect(inBlock(b, e.x, e.y, e.z), `end at ${e.x.toFixed(2)}, ${e.y.toFixed(2)}, ${e.z.toFixed(2)}`).toBe(true);
+    expect(Math.min(...whole.map((w) => toLine([e.x, e.y, e.z], w)))).toBeLessThan(1e-3);
+    const d = [e.prev[0] - e.x, e.prev[1] - e.y, e.prev[2] - e.z];
+    const n = Math.hypot(d[0], d[1], d[2]);
+    const back = INTO_M + 0.05;
+    expect(inBlock(b, e.x + (d[0] * back) / n, e.y + (d[1] * back) / n, e.z + (d[2] * back) / n)).toBe(false);
+  }
+  // Within 12 m of the station's drawn point no piece of rope goes from one side of the line to the other.
+  const across = (x: number, z: number) => -(x - fit.x) * fit.uz + (z - fit.z) * fit.ux;
+  for (const r of runs) {
+    for (let k = 0; k + 5 < r.points.length; k += 3) {
+      const p = r.points;
+      if (Math.hypot(p[k] - fit.x, p[k + 2] - fit.z) > 12 || Math.hypot(p[k + 3] - fit.x, p[k + 5] - fit.z) > 12) continue;
+      const c0 = across(p[k], p[k + 2]);
+      const c1 = across(p[k + 3], p[k + 5]);
+      expect(c0 * c1 < 0 && Math.abs(c0 - c1) > 0.5, `${c0} → ${c1}`).toBe(false);
+    }
+  }
+}
+
+/** Over the lift's carriers at many times: none drawn while in the block, none hidden while clear of it. */
+function expectCarriersHiddenOnlyInBlock(l: Lift, fits: StationFit[], b: Block, until: number, dt: number) {
+  const drawn = fittedLift(l, fits);
+  const box = new Map<string, Float32Array>();
+  let hidden = 0;
+  let shown = 0;
+  for (let t = 0; t < until; t += dt) {
+    forEachCarrier(drawn, t, (_i, x, y, z, yaw, kind) => {
+      const v = carrierVariant(kind, l.occupancy, l.type);
+      if (!box.has(v)) box.set(v, modelBounds(carrierModel(v, HANGER[kind])));
+      const bb = box.get(v)!;
+      if (hiddenBy(fits, x, y, z, yaw, bb)) {
+        hidden++;
+        expect(boxInBlock(b, bb, x, y, z, yaw, -0.15), `hidden at ${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)}`).toBe(true);
+      } else {
+        shown++;
+        expect(boxInBlock(b, bb, x, y, z, yaw, 0.15), `drawn in the building at ${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)}`).toBe(false);
+      }
+    });
+  }
+  return { hidden, shown };
+}
+
 describe('stations with a building of their own', () => {
   // The valley station's hall: 16 m across the line, from 10 m behind the station point to 6 m into the line, eaves at
-  // 4.5 m and its ridge at 7 m: lower than the gondola's cable comes in (8 m).
-  const shape = housesOf(house(-8, 8, -6, 10, 1000, 4.5, 7), [3]).get(3)!;
+  // 7 m and its ridge at 9.5 m: the gondola's cable (8 m at the point, rising into the line) comes in through its roof.
+  const shape = housesOf(house(-8, 8, -6, 10, 1000, 7, 9.5), [3]).get(3)!;
+  const block = gable(-8, 8, -6, 10, 1000, 7, 9.5);
   const fits: [StationFit, StationFit] = [fitStation(GONDOLA, 0, shape, minCableHeight(GONDOLA, DEPTH)), fitStation(GONDOLA, 1, null, 0)];
   const drawn = fittedLift(GONDOLA, fits);
-  const inHouse = (x: number, z: number) => x > -8 + 1e-6 && x < 8 - 1e-6 && z > -6 + 1e-6 && z < 10 - 1e-6;
-  // A cable runs into the wall, and no more than half a metre in.
-  const deepInHouse = (x: number, z: number) => x > -7.5 && x < 7.5 && z > -5.5 && z < 9.5;
 
   test('its building is read from the chunk: footprint, eaves, top', () => {
-    expect(shape.topY).toBeCloseTo(1007, 4);
-    expect(shape.eaveY).toBeCloseTo(1004.5, 4);
+    expect(shape.topY).toBeCloseTo(1009.5, 4);
+    expect(shape.eaveY).toBeCloseTo(1007, 4);
     expect([...shape.box]).toEqual([-8, -6, 8, 10]);
+    expect(roofAt(shape, 0, 0)).toBeCloseTo(1009.5, 4);
+    expect(roofAt(shape, -4, 0)).toBeCloseTo(1008.25, 4);
+    expect(roofAt(shape, 9, 0)).toBe(-Infinity);
+    expect(inBuilding(shape, 0, 1009.4, 0)).toBe(true);
+    expect(inBuilding(shape, 0, 1009.6, 0)).toBe(false);
   });
 
-  test('a station inside its building: no wheel arc there, and no cable or carrier drawn inside the building', () => {
-    expect(fits[0].inside).toBe(true);
+  test('a station in its building: the loop opens, each rope runs into the building on its own line and ends there', () => {
     expect(fits[1].inside).toBe(false);
     const runs = cableRuns(drawn, fits);
-    // The loop is open at the valley station: two runs or one open one, and no point of it deep inside the building.
     expect(runs.every((r) => !r.closed)).toBe(true);
-    for (const r of runs) {
-      for (let k = 0; k < r.points.length; k += 3) expect(deepInHouse(r.points[k], r.points[k + 2])).toBe(false);
-    }
-    // No point of any run lies behind the station (where the bull wheel's arc ran) ...
-    let behind = 0;
-    for (const r of runs) for (let k = 0; k < r.points.length; k += 3) behind = Math.min(behind, frame(GONDOLA, 0, r.points[k], r.points[k + 2]).along);
-    expect(behind).toBeGreaterThanOrEqual(0);
-    // ... while the open top station keeps its arc: points beyond the top station's support.
+    expectRopesIntoBuilding(GONDOLA, 0, fits, block);
+    // The open top station keeps its wheel: points beyond its support.
     let beyond = 0;
     for (const r of runs) for (let k = 0; k < r.points.length; k += 3) beyond = Math.min(beyond, frame(GONDOLA, 1, r.points[k], r.points[k + 2]).along);
     expect(beyond).toBeLessThan(-TRACK_HALF_GAUGE.gondola + 0.1);
-    // Carriers drawn (not hidden) are never inside the building, over a whole turn of the loop.
-    let shown = 0;
-    let hidden = 0;
-    for (let t = 0; t < 600; t += 1.7) {
-      forEachCarrier(drawn, t, (_i, x, _y, z) => {
-        if (hiddenBy(fits, x, z)) hidden++;
-        else {
-          shown++;
-          expect(inHouse(x, z)).toBe(false);
-        }
-      });
-    }
+  });
+
+  test('a carrier is hidden exactly while its box overlaps the building', () => {
+    const { hidden, shown } = expectCarriersHiddenOnlyInBlock(GONDOLA, fits, block, 600, 1.7);
     expect(hidden).toBeGreaterThan(0);
     expect(shown).toBeGreaterThan(20 * hidden);
   });
 
-  test('where it comes in, the cable is no higher than the building, unless the carriers would touch the ground', () => {
-    // 8 m station height over a 7 m ridge: brought down to where it enters the building.
+  test('a cable that comes in through the roof is left on its line; one that would pass over it is brought under it', () => {
     expect(fits[0].entryY).toBeLessThanOrEqual(shape.topY);
-    // The carriers still clear the ground there.
-    expect(fits[0].entryY - HANGER.cabin - DEPTH).toBeGreaterThanOrEqual(GONDOLA.supports[0].groundY);
-    // The drawn lift's other supports are the real ones.
-    expect(drawn.supports.slice(1)).toEqual(GONDOLA.supports.slice(1));
-    // A building taller than the cable leaves it where it is.
-    const tall = housesOf(house(-8, 8, -6, 10, 1000, 9, 12), [3]).get(3)!;
-    const fit = fitStation(GONDOLA, 0, tall, minCableHeight(GONDOLA, DEPTH));
+    expect(drawn.supports).toEqual(GONDOLA.supports);
+    // A flat-roofed hall 7.5 m high, lower than the cable at the point: the station's cable height comes down under its
+    // roof, the rope turning little at the pylon before, its carriers still off the ground outside.
+    const low = housesOf(prism([[[-8, -6], [8, -6], [8, 10], [-8, 10]]], 1000, 7.5), [3]).get(3)!;
+    const fit = fitStation(GONDOLA, 0, low, minCableHeight(GONDOLA, DEPTH));
+    const f: StationFit[] = [fit, fits[1]];
     expect(fit.inside).toBe(true);
-    expect(fittedLift(GONDOLA, [fit, fits[1]]).supports[0].topY).toBe(GONDOLA.supports[0].topY);
+    expect(fit.topY).toBeLessThan(GONDOLA.supports[0].topY);
+    expect(fit.entryY).toBeLessThanOrEqual(1007.5);
+    expect(fit.turn).toBeLessThanOrEqual(MAX_TURN_DEG);
+    expectRopesIntoBuilding(GONDOLA, 0, f, flat(-8, 8, -6, 10, 1007.5));
+    expectCarriersHiddenOnlyInBlock(GONDOLA, f, flat(-8, 8, -6, 10, 1007.5), 600, 1.7);
   });
 
-  test('shuttling cars are hidden while they wait inside their station', () => {
+  test('shuttling cars are hidden while they wait inside their station, and drawn at the open one', () => {
     const cc = housesOf(house(-12, 12, -10, 15, 1000, 10, 16), [3]).get(3)!;
     const f: [StationFit, StationFit] = [fitStation(CABLE_CAR, 0, cc, 0), fitStation(CABLE_CAR, 1, null, 0)];
-    let first: boolean | null = null;
-    forEachCarrier(fittedLift(CABLE_CAR, f), 10, (i, x, _y, z) => {
-      if (i === 0) first = hiddenBy(f, x, z);
-    });
-    expect(first).toBe(true);
-    // Half a period on, the first car waits at the top, in the open.
-    forEachCarrier(fittedLift(CABLE_CAR, f), shuttlePeriod(CABLE_CAR) / 2 + 10, (i, x, _y, z) => {
-      if (i === 0) first = hiddenBy(f, x, z);
-    });
-    expect(first).toBe(false);
-    // A station whose building stands right behind its point (its face 1 m behind it): a car waiting there, half out
-    // of it, is not drawn either when its reach is given.
-    const behind = housesOf(house(-12, 12, 1, 25, 1000, 10, 16), [3]).get(3)!;
-    const b: [StationFit, StationFit] = [fitStation(CABLE_CAR, 0, behind, 0), fitStation(CABLE_CAR, 1, null, 0)];
-    expect(b[0].inside).toBe(true);
-    expect(b[0].face).toBeCloseTo(-1, 5);
-    forEachCarrier(fittedLift(CABLE_CAR, b), 10, (i, x, _y, z) => {
-      if (i === 0) first = hiddenBy(b, x, z, 3.6);
-    });
-    expect(first).toBe(true);
+    const at = (t: number) => {
+      let first: boolean | null = null;
+      forEachCarrier(fittedLift(CABLE_CAR, f), t, (i, x, y, z, yaw, kind) => {
+        if (i === 0) first = hiddenBy(f, x, y, z, yaw, modelBounds(carrierModel(carrierVariant(kind, null, 'cable_car'), HANGER[kind])));
+      });
+      return first;
+    };
+    expect(at(10)).toBe(true);
+    expect(at(shuttlePeriod(CABLE_CAR) / 2 + 10)).toBe(false);
+    expectCarriersHiddenOnlyInBlock(CABLE_CAR, f, gable(-12, 12, -10, 15, 1000, 10, 16), shuttlePeriod(CABLE_CAR), 0.5);
   });
 
-  test('a station whose building stands beside it keeps its wheel, and gets a station model without a hut', () => {
+  test('a station whose building stands beside it keeps its wheel and gets its bare terminal, clear of the building', () => {
     // The lift's operator hut, 6 m off to the side.
     const hut = housesOf(house(6, 10, -2, 2, 1000, 2.5, 3.5), [3]).get(3)!;
     const fit = fitStation(GONDOLA, 0, hut, 0);
     expect(fit.inside).toBe(false);
+    expect(fit.beside).toBe(true);
     const runs = cableRuns(GONDOLA, [fit, fitStation(GONDOLA, 1, null, 0)]);
     expect(runs).toHaveLength(1);
     expect(runs[0].closed).toBe(true);
-    for (const type of ['chair_lift', 't-bar', 'drag_lift'] as const) {
+    // The gondola's hall would reach into the hut: its bare terminal is drawn.
+    expect(stationDrawn(GONDOLA, 0, fit, true, false)).toBe('bare');
+    const far = fitStation(GONDOLA, 0, housesOf(house(9, 13, -2, 2, 1000, 2.5, 3.5), [3]).get(3)!, 0);
+    expect(stationDrawn(GONDOLA, 0, far, true, false)).toBe('full');
+    for (const type of ['chair_lift', 't-bar', 'drag_lift', 'gondola', 'cable_car'] as const) {
       const full = stationModel(type, 6);
       const bare = stationModel(type, 6, true);
-      expect(bare.triangles).toBeLessThan(full.triangles);
-      // Nothing of the hut (beside the wheel, on its +x side) is left: nothing reaches 2 m past the gauge.
+      expect(bare.triangles, type).toBeLessThan(full.triangles);
+      // Nothing of a hut or hall beside the wheel is left: nothing reaches 2 m past the gauge.
       const reach = (m: typeof bare) => Math.max(...m.position.filter((_, k) => k % 3 === 0));
-      expect(reach(full)).toBeGreaterThan(TRACK_HALF_GAUGE[type] + 2);
-      expect(reach(bare)).toBeLessThanOrEqual(TRACK_HALF_GAUGE[type] + 2);
+      expect(reach(full), type).toBeGreaterThan(TRACK_HALF_GAUGE[type] + 2);
+      expect(reach(bare), type).toBeLessThanOrEqual(TRACK_HALF_GAUGE[type] + 2);
     }
+  });
+});
+
+describe('cables into a building', () => {
+  // The gondola runs north (−z) from its valley station at the origin: along the line is −z, across it is +x.
+  test('where the building stands behind the station\'s point, the station moves back into it along its line', () => {
+    const behind = housesOf(house(-8, 8, 1, 12, 1000, 7, 9.5), [3]).get(3)!;
+    const fits: [StationFit, StationFit] = [fitStation(GONDOLA, 0, behind, minCableHeight(GONDOLA, DEPTH)), fitStation(GONDOLA, 1, null, 0)];
+    expect(fits[0].moved.along).toBeLessThan(0);
+    expect(fits[0].moved.across).toBe(0);
+    expectRopesIntoBuilding(GONDOLA, 0, fits, gable(-8, 8, 1, 12, 1000, 7, 9.5));
+    expectCarriersHiddenOnlyInBlock(GONDOLA, fits, gable(-8, 8, 1, 12, 1000, 7, 9.5), 600, 1.7);
+  });
+
+  test('a slanted front: each rope ends where its own line meets the wall', () => {
+    const slanted = housesOf(prism([[[-8, -4], [8, 2], [8, 12], [-8, 12]]], 1000, 9), [3]).get(3)!;
+    const fits: [StationFit, StationFit] = [fitStation(GONDOLA, 0, slanted, minCableHeight(GONDOLA, DEPTH)), fitStation(GONDOLA, 1, null, 0)];
+    const runs = cableRuns(fittedLift(GONDOLA, fits), fits);
+    // The wall: z = −1 + 0.375 x. Each end just behind it.
+    const ends = endsNear(GONDOLA, 0, runs, 30);
+    expect(ends).toHaveLength(2);
+    for (const e of ends) {
+      const wall = -1 + 0.375 * e.x;
+      expect(e.z, `end at ${e.x.toFixed(2)}, ${e.z.toFixed(2)}`).toBeGreaterThan(wall);
+      expect(e.z).toBeLessThan(wall + 0.5);
+    }
+    expect(fits[0].inside).toBe(true);
+    expect(fits[0].turn).toBeLessThanOrEqual(MAX_TURN_DEG);
+  });
+
+  test('a building narrower than the gauge on the line\'s one side: the station moves across into it, turning little', () => {
+    // A narrow station house behind the point, over the centre line and the east cable's (x −1..8) but not the west
+    // one's (x −3).
+    const narrow = housesOf(house(-1, 8, 1, 6, 1000, 9, 11), [3]).get(3)!;
+    const fits: [StationFit, StationFit] = [fitStation(GONDOLA, 0, narrow, minCableHeight(GONDOLA, DEPTH)), fitStation(GONDOLA, 1, null, 0)];
+    expect(Math.abs(fits[0].moved.across)).toBeGreaterThan(1.5);
+    expectRopesIntoBuilding(GONDOLA, 0, fits, gable(-1, 8, 1, 6, 1000, 9, 11));
+  });
+
+  test('a shuttle lift\'s cables, too, run on into a building standing behind its point', () => {
+    const cc = housesOf(house(-12, 12, 2, 25, 1000, 10, 16), [3]).get(3)!;
+    const fits: [StationFit, StationFit] = [fitStation(CABLE_CAR, 0, cc, 0), fitStation(CABLE_CAR, 1, null, 0)];
+    expectRopesIntoBuilding(CABLE_CAR, 0, fits, gable(-12, 12, 2, 25, 1000, 10, 16));
+  });
+
+  test('a station hall set back far behind its point and to the side: the station moves into it, and no hall is drawn', () => {
+    // As at the Schneefernerhaus: a building 5.4 m and more to the side of the line, reaching across it only 20 to 34
+    // m behind the station's point.
+    const parts: [number, number][][] = [[[5.4, -5], [30, -5], [30, 34], [5.4, 34]], [[-10, 20], [5.4, 20], [5.4, 34], [-10, 34]]];
+    const big = housesOf(prism(parts, 990, 30), [3]).get(3)!;
+    const fits: [StationFit, StationFit] = [fitStation(CABLE_CAR, 0, big, 0), fitStation(CABLE_CAR, 1, null, 0)];
+    expect(fits[0].inside).toBe(true);
+    expect(fits[0].moved.along).toBeLessThanOrEqual(-20);
+    expect(stationDrawn(fittedLift(CABLE_CAR, fits), 0, fits[0], true, false)).toBeNull();
+    const ends = endsNear(CABLE_CAR, 0, cableRuns(fittedLift(CABLE_CAR, fits), fits), 60);
+    expect(ends).toHaveLength(2);
+    for (const e of ends) expect(inBuilding(big, e.x, e.y, e.z)).toBe(true);
+  });
+
+  test('a station whose terminal would stand into a small hut by it moves back just clear of it, and gets the bare one', () => {
+    // A T-bar's drive hut, 2 by 2 m (narrower than its cables are apart), just into the line in front of the wheel.
+    const TBAR = lift('t-bar', [[0, 0, 1000, 3], [0, -150, 1040, 6], [0, -300, 1080, 3]]);
+    const hut = housesOf(house(-1, 1, -3, -1, 1000, 2.6, 3.4), [3]).get(3)!;
+    const fit = fitStation(TBAR, 0, hut, minCableHeight(TBAR, 0.3));
+    expect(fit.inside).toBe(false);
+    expect(fit.moved.along).toBeLessThan(0);
+    const fits = [fit, fitStation(TBAR, 1, null, 0)];
+    const drawn = fittedLift(TBAR, fits);
+    expect(stationDrawn(drawn, 0, fit, true, false)).toBe('bare');
+    const s = drawn.supports[0];
+    const m = modelBounds(stationModel('t-bar', s.topY - s.groundY, true));
+    expect(boxInBlock(gable(-1, 1, -3, -1, 1000, 2.6, 3.4), m, s.x, s.groundY, s.z, Math.atan2(fit.ux, fit.uz), 0)).toBe(false);
+    const runs = cableRuns(drawn, fits);
+    expect(runs).toHaveLength(1);
+    expect(runs[0].closed).toBe(true);
+  });
+});
+
+describe('carriers by a building', () => {
+  // A chair lift running north (−z) out of its valley station's hall (x −6..6, its front 2 m into the line), and a wing
+  // of the building beside the line on the east, from 1.3 m past the east cable (x 2.5) out to x 9 and 8 m into the
+  // line: chairs pass right beside it.
+  const CHAIR: Lift = { ...lift('chair_lift', [[0, 0, 1000, 6], [0, -200, 1050, 10], [0, -400, 1100, 10], [0, -600, 1150, 6]]), occupancy: 4 };
+  const parts: [number, number][][] = [[[-6, -2], [6, -2], [6, 10], [-6, 10]], [[3.8, -8], [9, -8], [9, -2], [3.8, -2]]];
+  const shape = housesOf(prism(parts, 1000, 6), [3]).get(3)!;
+  const fits: [StationFit, StationFit] = [fitStation(CHAIR, 0, shape, minCableHeight(CHAIR, 2)), fitStation(CHAIR, 1, null, 0)];
+
+  test('a chair is drawn wholly outside the building, or not at all, and never hidden in the open', () => {
+    expect(fits[0].inside).toBe(true);
+    // The two parts as one block test: in either.
+    const hall = flat(-6, 6, -2, 10, 1006);
+    const wing = flat(3.8, 9, -8, -2, 1006);
+    const either: Block = { x0: -6, x1: 9, z0: -8, z1: 10, roof: (x, z) => (inBlock(hall, x, 0, z) || inBlock(wing, x, 0, z) ? 1006 : -Infinity) };
+    const { shown } = expectCarriersHiddenOnlyInBlock(CHAIR, fits, either, 900, 0.9);
+    expect(shown).toBeGreaterThan(100);
+  });
+
+  test('a carrier passing high over a low building under the line is drawn all the way', () => {
+    // A 3 m shed under the cable car's line, 18 to 39 m up it from the valley station (which has no building of its own
+    // nearer): matched to that station, as at the Graseckbahn.
+    const shed = housesOf(house(-4, 4, -39, -18, 1000, 2.5, 3), [3]).get(3)!;
+    const f: [StationFit, StationFit] = [fitStation(CABLE_CAR, 0, shed, minCableHeight(CABLE_CAR, DEPTH)), fitStation(CABLE_CAR, 1, null, 0)];
+    expect(f[0].inside).toBe(false);
+    const { hidden } = expectCarriersHiddenOnlyInBlock(CABLE_CAR, f, gable(-4, 4, -39, -18, 1000, 2.5, 3), shuttlePeriod(CABLE_CAR), 0.5);
+    expect(hidden).toBe(0);
   });
 });
 
@@ -196,153 +394,34 @@ function prism(parts: [number, number][][], ground: number, height: number) {
   };
 }
 
-/** Whether two convex polygons (x, z corners) overlap, by their separating axes. */
-function overlaps(a: [number, number][], b: [number, number][]): boolean {
-  for (const poly of [a, b]) {
-    for (let k = 0; k < poly.length; k++) {
-      const [x0, z0] = poly[k];
-      const [x1, z1] = poly[(k + 1) % poly.length];
-      const nx = z1 - z0;
-      const nz = x0 - x1;
-      const range = (p: [number, number][]) => p.map(([x, z]) => x * nx + z * nz);
-      const ra = range(a);
-      const rb = range(b);
-      if (Math.max(...ra) <= Math.min(...rb) + 1e-9 || Math.max(...rb) <= Math.min(...ra) + 1e-9) return false;
-    }
-  }
-  return true;
+/** Buildings of one chunk together: each given its own building index. */
+function chunkOf(...parts: [ReturnType<typeof house>, number][]) {
+  const position = parts.flatMap(([b]) => [...b.position]);
+  const part = parts.flatMap(([b]) => [...b.part]);
+  const building = parts.flatMap(([b, id]) => Array.from(b.building, () => id));
+  return {
+    position: Float32Array.from(position), part: Uint8Array.from(part), building: Uint16Array.from(building),
+    index: Uint32Array.from({ length: position.length / 3 }, (_, i) => i),
+  };
 }
 
-/** The cable runs' segments with both ends within `near` m of station end `end`: along, across of each end. */
-function segmentsNear(l: Lift, end: 0 | 1, runs: { points: number[] }[], near: number) {
-  const out: [number, number, number, number][] = [];
-  for (const r of runs) {
-    for (let k = 0; k + 5 < r.points.length; k += 3) {
-      const p = frame(l, end, r.points[k], r.points[k + 2]);
-      const q = frame(l, end, r.points[k + 3], r.points[k + 5]);
-      if (Math.abs(p.along) < near && Math.abs(q.along) < near) out.push([p.along, p.across, q.along, q.across]);
-    }
-  }
-  return out;
-}
+describe('a station matched to a part of a building', () => {
+  // The map's station building is a strip 1.5 m wide on the ridge of the hall (another building of the map), from 8 m
+  // behind the point to 8 m into the line; a shed stands against the hall's side wall.
+  const lod = chunkOf([prism([[[-0.75, -8], [0.75, -8], [0.75, 8], [-0.75, 8]]], 1000, 11), 3],
+    [house(-8, 8, -8, 8, 1000, 8, 10.5), 4], [house(8, 14, -8, 0, 1000, 3, 4), 5]);
+  const shape = housesOf(lod, [3]).get(3)!;
 
-/** The runs' ends within `near` m of station end `end`, as along and across. */
-function endsNear(l: Lift, end: 0 | 1, runs: { points: number[] }[], near: number) {
-  const out: { along: number; across: number }[] = [];
-  for (const r of runs) {
-    for (const k of [0, r.points.length - 3]) {
-      const p = frame(l, end, r.points[k], r.points[k + 2]);
-      if (Math.abs(p.along) < near) out.push(p);
-    }
-  }
-  return out;
-}
+  test('it is read with the building it stands on, but not with one beside it', () => {
+    expect(roofAt(shape, -6, 0)).toBeGreaterThan(1008);
+    expect(roofAt(shape, 11, -4)).toBe(-Infinity);
+    expect([...shape.box]).toEqual([-8, -8, 8, 8]);
+  });
 
-describe('cables into a building', () => {
-  const g = TRACK_HALF_GAUGE.gondola;
-  // The gondola runs north (−z) from its valley station at the origin: along the line is −z, across it is +x.
-  // A hall standing 1 m behind the station's point (its face is behind it), and a hall whose front is slanted: 2.1 m
-  // into the line on the west cable's line, 0.1 m behind the point on the east one's.
-  const behind = housesOf(house(-8, 8, 1, 12, 1000, 4.5, 7), [3]).get(3)!;
-  const slanted = housesOf(prism([[[-8, -4], [8, 2], [8, 12], [-8, 12]]], 1000, 6), [3]).get(3)!;
-  const wallAt = { behind: () => -1, slanted: (across: number) => 1 - 0.375 * across };
-
-  for (const [name, shape] of [['behind', behind], ['slanted', slanted]] as const) {
+  test('the station is in the hall: its ropes end in it', () => {
     const fits: [StationFit, StationFit] = [fitStation(GONDOLA, 0, shape, minCableHeight(GONDOLA, DEPTH)), fitStation(GONDOLA, 1, null, 0)];
-    const runs = cableRuns(fittedLift(GONDOLA, fits), fits);
-
-    test(`no cable crosses the track at a station in its building (${name})`, () => {
-      expect(fits[0].inside).toBe(true);
-      // Within 8 m of the station no piece of cable goes from one side of the line to the other: the up and down
-      // cables end in the building, apart.
-      for (const [, c0, , c1] of segmentsNear(GONDOLA, 0, runs, 8)) expect(c0 * c1, `${c0} → ${c1}`).toBeGreaterThan(0);
-      // The top station, open, keeps its wheel: there the loop goes round.
-      expect(segmentsNear(GONDOLA, 1, runs, 8).some(([, c0, , c1]) => c0 * c1 < 0)).toBe(true);
-    });
-
-    test(`each cable runs into the building's wall, and no further than half a metre in (${name})`, () => {
-      const ends = endsNear(GONDOLA, 0, runs, 20);
-      // One end for each of the two cables, one on each side.
-      expect(ends).toHaveLength(2);
-      expect(ends.map((e) => Math.sign(e.across)).sort()).toEqual([-1, 1]);
-      for (const e of ends) {
-        expect(Math.abs(Math.abs(e.across) - g)).toBeLessThan(0.05);
-        const wall = name === 'behind' ? wallAt.behind() : wallAt.slanted(e.across);
-        expect(e.along, `across ${e.across.toFixed(2)}: wall at ${wall.toFixed(2)}`).toBeLessThanOrEqual(wall);
-        expect(e.along).toBeGreaterThanOrEqual(wall - 0.5);
-      }
-    });
-  }
-
-  test('a shuttle lift\'s cables, too, run into the wall where its building stands behind its point', () => {
-    const cc = housesOf(house(-12, 12, 2, 25, 1000, 10, 16), [3]).get(3)!;
-    const fits: [StationFit, StationFit] = [fitStation(CABLE_CAR, 0, cc, 0), fitStation(CABLE_CAR, 1, null, 0)];
-    const ends = endsNear(CABLE_CAR, 0, cableRuns(fittedLift(CABLE_CAR, fits), fits), 20);
-    expect(ends).toHaveLength(2);
-    for (const e of ends) {
-      expect(e.along).toBeLessThanOrEqual(-2);
-      expect(e.along).toBeGreaterThanOrEqual(-2.5);
-    }
-  });
-
-  test('a cable whose own line misses the building still ends in its wall, turning into it, never across the track', () => {
-    // A narrow station house behind the point, over the centre line and the east cable's (x −1..8) but not the west
-    // one's (x −3).
-    const narrow = housesOf(house(-1, 8, 1, 6, 1000, 9, 11), [3]).get(3)!;
-    const fits: [StationFit, StationFit] = [fitStation(GONDOLA, 0, narrow, minCableHeight(GONDOLA, DEPTH)), fitStation(GONDOLA, 1, null, 0)];
     expect(fits[0].inside).toBe(true);
-    const runs = cableRuns(fittedLift(GONDOLA, fits), fits);
-    const ends = endsNear(GONDOLA, 0, runs, 20);
-    expect(ends).toHaveLength(2);
-    for (const e of ends) {
-      // In the footprint (x −1..8, along −1..−6), and within half a metre of its wall.
-      expect(e.across, `end at ${e.along.toFixed(2)}, ${e.across.toFixed(2)}`).toBeGreaterThanOrEqual(-1);
-      expect(e.along).toBeLessThanOrEqual(-1);
-      expect(Math.min(e.across + 1, -1 - e.along)).toBeLessThanOrEqual(0.5);
-    }
-    for (const [, c0, , c1] of segmentsNear(GONDOLA, 0, runs, 8)) expect(c0 * c1, `${c0} → ${c1}`).toBeGreaterThan(0);
-  });
-});
-
-describe('carriers by a building', () => {
-  // A chair lift running north (−z) out of its valley station's hall (x −6..6, its front 2 m into the line), and a wing
-  // of the building beside the line on the east, from 1.3 m past the east cable (x 2.5) out to x 9 and 8 m into the
-  // line: chairs pass right beside it.
-  const CHAIR: Lift = { ...lift('chair_lift', [[0, 0, 1000, 6], [0, -200, 1050, 10], [0, -400, 1100, 10], [0, -600, 1150, 6]]), occupancy: 4 };
-  const parts: [number, number][][] = [[[-6, -2], [6, -2], [6, 10], [-6, 10]], [[3.8, -8], [9, -8], [9, -2], [3.8, -2]]];
-  const shape = housesOf(prism(parts, 1000, 6), [3]).get(3)!;
-  const model = carrierModel(carrierVariant('chair', 4, 'chair_lift'), HANGER.chair);
-  const fits: [StationFit, StationFit] = [fitStation(CHAIR, 0, shape, minCableHeight(CHAIR, 2)), fitStation(CHAIR, 1, null, 0)];
-  const drawn = fittedLift(CHAIR, fits);
-
-  test('a carrier is wholly outside a station\'s building, or not drawn', () => {
-    expect(fits[0].inside).toBe(true);
-    // The model's plan: its bounds in its own frame.
-    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-    for (let k = 0; k < model.position.length; k += 3) {
-      x0 = Math.min(x0, model.position[k]); x1 = Math.max(x1, model.position[k]);
-      z0 = Math.min(z0, model.position[k + 2]); z1 = Math.max(z1, model.position[k + 2]);
-    }
-    const m = new Matrix4();
-    const v = new Vector3();
-    let shown = 0;
-    let pastWing = 0;
-    for (let t = 0; t < 900; t += 0.9) {
-      forEachCarrier(drawn, t, (_i, x, _y, z, yaw) => {
-        if (hiddenBy(fits, x, z, planRadius(model))) return;
-        shown++;
-        m.makeRotationY(yaw).setPosition(x, 0, z);
-        const box = ([[x0, z0], [x1, z0], [x1, z1], [x0, z1]] as const).map(([px, pz]) => {
-          v.set(px, 0, pz).applyMatrix4(m);
-          return [v.x, v.z] as [number, number];
-        });
-        for (const p of parts) expect(overlaps(box, p), `a chair at (${x.toFixed(1)}, ${z.toFixed(1)}) in the building`).toBe(false);
-        if (z < -8 && z > -14 && x > 0) pastWing++;
-      });
-    }
-    expect(shown).toBeGreaterThan(100);
-    // Chairs are drawn up the line once clear of the wing.
-    expect(pastWing).toBeGreaterThan(0);
+    expectRopesIntoBuilding(GONDOLA, 0, fits, gable(-8, 8, -8, 8, 1000, 8, 10.5));
   });
 });
 

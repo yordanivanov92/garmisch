@@ -7,9 +7,10 @@
  * - Cables (liftMaterial.ts cableMaterial): both cables of each lift, round the bull wheels of circulating lifts, as
  *   screen-aligned antialiased ribbons at least MIN_CABLE_PX wide; each lift's fade out between CABLE_FADE's distances.
  * - Stations with a building of their own (BuildingIndex.matches, loaded here, and the matched buildings' shapes from
- *   their chunks): where the station is in its building, no cable, no bull wheel's arc and no carrier is drawn inside
- *   it, and the cable comes in under its top where the carriers allow (stations.ts); where the building stands beside
- *   the station, the station is drawn bare (its wheel, without a hut of its own).
+ *   their chunks), by one rule (stations.ts): where the station's terminal fits in its building (its drawn point moved
+ *   into it where its last span turns little for it), its ropes run on along their own line into the building and end
+ *   there, and its carriers are hidden while they overlap it; where the building stands beside the station, the
+ *   station's bare terminal is drawn where it clears the building. No station model is drawn into its building.
  * - Static models: one instance each, its own geometry where its size is its own (models.ts). Stations and chalets are
  *   drawn only where the station or the hut has no building match, and chalets only where no building of the map
  *   stands within their radius and CROWD_M (the match missed it); a station so crowded is drawn bare. A funicular's
@@ -43,12 +44,12 @@ import { RAIL_M, supportAxis } from './cable';
 import { forEachCarrier, funicularPath, HANGER, liftClock, liftsRunning, type CarrierKind } from './carriers';
 import { BODY_COLOURS, createCableMaterial, createLiftCasterMaterial, createLiftMaterial, createLiftUniforms, type LiftUniforms } from './liftMaterial';
 import {
-  beltModel, CARRIER_VARIANTS, carrierModel, carrierVariant, chaletFootprint, chaletModel, planRadius, pylonModel, pylonStyle,
+  beltModel, CARRIER_VARIANTS, carrierModel, carrierVariant, chaletFootprint, chaletModel, modelBounds, pylonModel, pylonStyle,
   stationModel, trackModel, variantKind, type HutKind, type ModelData,
 } from './models';
 import {
-  boxesOf, cableRuns, CROWD_M, crowded, fitStation, fittedLift, hiddenBy, housesOf, minCableHeight, type HouseShape,
-  type StationFit,
+  boxesOf, cableRuns, CROWD_M, crowded, fitStation, fittedLift, hiddenBy, housesOf, minCableHeight, stationDrawn,
+  type HouseShape, type StationFit,
 } from './stations';
 
 /**
@@ -216,8 +217,8 @@ export class LiftView {
   private statics: BatchedMesh | null = null;
   private items: StaticItem[] = [];
   private readonly carriers: BatchedMesh;
-  /** Carrier variant name → its geometry id and triangles, its model's size across and its reach in plan (m). */
-  private readonly variants = new Map<string, { id: number; triangles: number; size: number; reach: number }>();
+  /** Carrier variant name → its geometry id and triangles, its model's size across (m) and its bounds (modelBounds). */
+  private readonly variants = new Map<string, { id: number; triangles: number; size: number; box: Float32Array }>();
   /** Per pool instance: which lift's carrier it shows this frame (index into the lift's carriers), or null. */
   private owners: ({ liftId: string; index: number } | null)[] = [];
   /** Per pool instance: its geometry id (to skip unchanged ones) and whether it is shown. */
@@ -258,7 +259,7 @@ export class LiftView {
       const g = geometryOf(m);
       let low = 0;
       for (let k = 1; k < m.position.length; k += 3) low = Math.min(low, m.position[k]);
-      this.variants.set(v, { id: this.carriers.addGeometry(g), triangles: m.triangles, size: 2 * m.width, reach: planRadius(m) });
+      this.variants.set(v, { id: this.carriers.addGeometry(g), triangles: m.triangles, size: 2 * m.width, box: modelBounds(m) });
       this.depth.set(v, -low);
       g.dispose();
     }
@@ -390,12 +391,8 @@ export class LiftView {
         const id = lift.stationIds[end];
         return fitStation(lift, end, matched.has(id) ? houses.get(id) ?? null : null, minCableHeight(lift, depth));
       });
-      // A matched station whose building's shape is not known: the lane round its point is hidden all the same.
+      // (A matched station whose building's shape is not known, its chunk not loaded, is drawn as one without.)
       fits.forEach((f, end) => {
-        if (matched.has(lift.stationIds[end]) && !houses.has(lift.stationIds[end])) {
-          f.inside = true;
-          f.face = f.lane;
-        }
         if (matched.has(lift.stationIds[end])) {
           fitList.push({ station: lift.stationIds[end], inside: f.inside, beside: f.beside, overTop: f.entryY - f.houseTopY });
         }
@@ -407,9 +404,17 @@ export class LiftView {
       const i = this.features!.lifts.indexOf(r.lift);
       r.fits = fitsOf.get(r.lift.id)!;
       r.lift = drawn[i];
+      // Its bounds, round its stations as drawn.
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+      for (const s of r.lift.supports) {
+        x0 = Math.min(x0, s.x); x1 = Math.max(x1, s.x); z0 = Math.min(z0, s.z); z1 = Math.max(z1, s.z);
+        y0 = Math.min(y0, s.groundY); y1 = Math.max(y1, s.topY);
+      }
+      r.cx = (x0 + x1) / 2; r.cy = (y0 + y1) / 2; r.cz = (z0 + z1) / 2;
+      r.r = Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + 10;
     }
     this.buildCables(drawn, fitsOf);
-    this.buildStatics(matched, fitsOf, boxes);
+    this.buildStatics(drawn, matched, fitsOf, boxes);
     this.lists.fits = fitList;
   }
 
@@ -465,10 +470,11 @@ export class LiftView {
   }
 
   /**
-   * Pylons, the stations and chalets without a building (matched: the ids that have one; a station beside its building,
-   * or crowded by one, bare; a chalet crowded by one not at all), belts and tracks: one mesh.
+   * Pylons, the stations and chalets without a building (matched: the ids that have one; a station beside its building
+   * bare, where that clears it; one crowded by one bare; a chalet crowded by one not at all), belts and tracks: one
+   * mesh. lifts: as drawn (fittedLift).
    */
-  private buildStatics(matched: Set<string>, fitsOf: Map<string, StationFit[]>, boxes: Float32Array[] | null): void {
+  private buildStatics(lifts: Lift[], matched: Set<string>, fitsOf: Map<string, StationFit[]>, boxes: Float32Array[] | null): void {
     const features = this.features!;
     const crowdedAt = (x: number, z: number, r: number, margin: number) => boxes !== null && boxes.some((b) => crowded(x, z, r, b, margin));
     const crowdedIds: string[] = [];
@@ -480,7 +486,7 @@ export class LiftView {
     };
     const items: (Omit<StaticItem, 'instance' | 'sphere' | 'triangles' | 'alpha' | 'sink' | 'shown'> & { key: string; m: ModelData })[] = [];
     const yawOf = (dx: number, dz: number) => Math.atan2(dx, dz);
-    for (const lift of features.lifts) {
+    for (const lift of lifts) {
       const s = lift.supports;
       const last = s.length - 1;
       for (let i = 0; i <= last; i++) {
@@ -495,15 +501,14 @@ export class LiftView {
           continue;
         }
         const stationId = lift.stationIds[i === 0 ? 0 : 1];
-        const fit = fitsOf.get(lift.id)![i === 0 ? 0 : 1];
-        if (matched.has(stationId) && !fit.beside) continue;
-        // A station hall is never left out (its cars would turn in the air); the others go bare where a building is near.
-        const hall = lift.type === 'cable_car' || lift.type === 'gondola' || lift.type === 'mixed_lift' || lift.type === 'funicular';
-        let bare = fit.beside && !hall;
-        if (!matched.has(stationId) && !hall && crowdedAt(p.x, p.z, stationModel(lift.type, h).width, CROWD_M.station)) {
-          bare = true;
-          crowdedIds.push(stationId);
-        }
+        const end = i === 0 ? 0 : 1;
+        const fit = fitsOf.get(lift.id)![end];
+        const own = matched.has(stationId) && fit.house !== null;
+        const crowdedHere = !own && crowdedAt(p.x, p.z, stationModel(lift.type, h).width, CROWD_M.station);
+        const drawn = stationDrawn(lift, end, fit, own, crowdedHere);
+        if (!drawn) continue;
+        const bare = drawn === 'bare';
+        if (!own && bare) crowdedIds.push(stationId);
         // +z into the line: uphill at the bottom station, downhill at the top one.
         const into = i === 0 ? 1 : -1;
         const { key, m } = shape(`station:${lift.type}:${h.toFixed(1)}:${bare ? 'bare' : 'full'}`, () => stationModel(lift.type, h, bare));
@@ -701,8 +706,8 @@ export class LiftView {
       if (!view.intersectsSphere(_s)) continue;
       forEachCarrier(r.lift, clock, (index, x, y, z, yaw, kind) => {
         const variant = this.variants.get(r.variant[kind]!)!;
-        // Into or by a station's building: not drawn.
-        if (hiddenBy(r.fits, x, z, variant.reach)) return;
+        // While it overlaps a station's building: not drawn.
+        if (hiddenBy(r.fits, x, y, z, yaw, variant.box)) return;
         // A funicular's car on its track, on the true ground.
         if (kind === 'car') {
           const g = this.groundAt(x, z);

@@ -226,7 +226,9 @@ export function pylonModel(type: LiftType, h: number): ModelData {
  * (of radius gauge) inside for circulating lifts; chairlifts: the bull wheel open under a canopy on its column, over a
  * boarding deck a chair's seat height under the cable, with the operator's hut beside it; drag lifts and rope tows: the
  * wheel on a post with a small hut; magic carpets: a drive housing at the end of the belt. At most 80 triangles.
- * `bare`: without the operator's hut (a building of the map beside the station is that), where the station has one.
+ * `bare`: without the operator's hut (a building of the map beside the station is that), where the station has one; for
+ * a hall, without the hall: the bare terminal, the bull wheel on its column under a canopy, or a shuttle's rope anchor
+ * (a beam on two posts).
  */
 export function stationModel(type: LiftType, h: number, bare = false): ModelData {
   const g = TRACK_HALF_GAUGE[type];
@@ -248,6 +250,18 @@ export function stationModel(type: LiftType, h: number, bare = false): ModelData
   switch (type) {
     case 'cable_car': case 'gondola': case 'mixed_lift': case 'funicular': {
       const shuttle = type === 'cable_car' || type === 'funicular';
+      if (bare) {
+        // The terminal: the ropes' anchor beam on two posts; or the wheel on its column under a canopy.
+        if (shuttle) {
+          for (const s of [1, -1]) b.box(s * (g + 0.5) - 0.25, s * (g + 0.5) + 0.25, -1, h + 0.6, -0.25, 0.25, '+x -x +z -z', dark);
+          b.box(-(g + 0.75), g + 0.75, h - 0.3, h + 0.6, -0.4, 0.4, '+y -y +z -z', dark);
+          return b.build(g + 0.75);
+        }
+        b.wheel(h, g + 0.15, 0.4, dark);
+        b.column(0, 0, -1, h + 1.3, 0.45, 0.35, 6, { part: PART.steel });
+        b.box(-(g + 1), g + 1, h + 1.3, h + 1.6, -(g + 1), 1, '+x -x +y -y +z -z', roof);
+        return b.build(g + 1);
+      }
       const halfW = shuttle ? g + 3.2 : g + 2.6;
       const z0 = shuttle ? -5.5 : -(g + 3.5);
       const z1 = shuttle ? 5.5 : 5;
@@ -464,6 +478,18 @@ export function planRadius(m: ModelData): number {
   let r = 0;
   for (let k = 0; k < m.position.length; k += 3) r = Math.max(r, Math.hypot(m.position[k], m.position[k + 2]));
   return r;
+}
+
+/** A model's bounds in its own frame: x0, y0, z0, x1, y1, z1 (m). */
+export function modelBounds(m: ModelData): Float32Array {
+  const b = Float32Array.from([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+  for (let k = 0; k < m.position.length; k += 3) {
+    for (let c = 0; c < 3; c++) {
+      b[c] = Math.min(b[c], m.position[k + c]);
+      b[c + 3] = Math.max(b[c + 3], m.position[k + c]);
+    }
+  }
+  return b;
 }
 
 /** A variant's kind (HANGER's key). */

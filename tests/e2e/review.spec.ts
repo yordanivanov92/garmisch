@@ -654,6 +654,7 @@ test.describe('lifts', () => {
   const KREUZECK_MID: View = { tx: -600, tz: 1100, distance: 600, azimuthDeg: 95, tiltDeg: 22 };
   const ALPSPITZ: View = { tx: -1250, tz: 2000, distance: 1000, azimuthDeg: 280, tiltDeg: 20 };
   const HUT: View = { tx: 533, tz: 9928, distance: 250, azimuthDeg: 160, tiltDeg: 25 };   // the Rotmoosalm
+  const GRASECK: View = { tx: 3366, tz: 203, distance: 150, azimuthDeg: 228.5, tiltDeg: 35 };
   const VIEWS: Record<string, View> = {
     'lifts-zugspitze-pylon-800m': { tx: -6202, tz: 3124, distance: 800, azimuthDeg: 290, tiltDeg: 14 },
     'lifts-zugspitze-span-eibsee': { tx: -6350, tz: 4000, distance: 3200, azimuthDeg: 160, tiltDeg: 12 },
@@ -697,6 +698,13 @@ test.describe('lifts', () => {
     // (the J-bar obliquely across its line, looking north; the platter, in a steep gully, obliquely from 250 m).
     'lifts-platter-250m': { tx: -828, tz: 4122, distance: 250, azimuthDeg: 165, tiltDeg: 20 },
     'lifts-jbar-150m': { tx: 8247, tz: -12662, distance: 250, azimuthDeg: 0, tiltDeg: 15 },
+    // Fix round 3: the 127 m tower from 1.0 and 1.2 km; the Graseckbahn's valley car passing over the outbuilding by its
+    // station (16, 24 and 32 m out), side-on.
+    'lifts-tower-1000m': { tx: -6202, tz: 3124, distance: 1000, azimuthDeg: 290, tiltDeg: 14 },
+    'lifts-tower-1200m': { tx: -6202, tz: 3124, distance: 1200, azimuthDeg: 290, tiltDeg: 14 },
+    'lifts-graseck-pass-1': { ...GRASECK, time: '2026-12-21T11:00:23Z' },
+    'lifts-graseck-pass-2': { ...GRASECK, time: '2026-12-21T11:00:24Z' },
+    'lifts-graseck-pass-3': { ...GRASECK, time: '2026-12-21T11:00:25Z' },
   };
   const ONLY = process.env.LIFT_VIEWS?.split(',') ?? null;
   const state = (v: View) => ({ tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG });
@@ -745,6 +753,8 @@ test.describe('lifts', () => {
         const vz = ux * sn + uz * c;
         const cam = { tx: p.x, tz: p.z, distance: 250, azimuth: (Math.atan2(vx, -vz) + 2 * Math.PI) % (2 * Math.PI), tilt: tilt * DEG };
         await page.evaluate((v) => { window.__garmisch.setCamera(v); return window.__garmisch.settle(); }, cam);
+        // LIFTS_HIDDEN=1: the same picture without the lifts, to tell their pixels from the buildings'.
+        if (process.env.LIFTS_HIDDEN) await page.evaluate(() => window.__garmisch.showLifts(false).then(() => window.__garmisch.settle()));
         await page.screenshot({ path: `${dir}/lifts-station-${id.replace(/[^a-z0-9]/gi, '_')}-${info.project.name}.png` });
       }
     }
