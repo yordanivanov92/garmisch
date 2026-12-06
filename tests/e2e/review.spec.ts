@@ -633,3 +633,73 @@ test.describe('task 5b at phone density', () => {
     }
   }
 });
+
+// Lifts (task 8) at twice the pixel density, as on a phone, portrait and landscape: the Seilbahn Zugspitze (its 127 m
+// pylon from 800 m, the whole span from the Eibsee's north shore, the top station from the summit), the Alpspitzbahn, the
+// Hausberg and Kreuzeck gondolas at their valley stations and over the pistes, the Kandahar-Express chairlift from 400 m
+// and 150 m, a T-bar on the Zugspitzplatt from 300 m, a magic carpet, a hut without a building by day and at night and
+// one with a building, the presets, a low sun and the night, the three qualities, a running gondola 10 s apart, a cable
+// car's cable from 1, 3 and 8 km, and a slow orbit round a chairlift pylon (four frames 1.5° apart).
+test.describe('lifts', () => {
+  test.use({ deviceScaleFactor: 2 });
+  const NOON = '2026-12-21T11:00:00Z';
+  const LOW_SUN = '2026-12-21T14:15:00Z';
+  const NIGHT = '2026-12-21T21:00:00Z';
+  type View = { tx: number; tz: number; distance: number; azimuthDeg: number; tiltDeg: number; time?: string;
+    quality?: 'low' | 'medium' | 'high' };
+  const CHAIR: View = { tx: 246, tz: 1455, distance: 400, azimuthDeg: 73, tiltDeg: 20 };
+  const KREUZECK_MID: View = { tx: -600, tz: 1100, distance: 600, azimuthDeg: 95, tiltDeg: 22 };
+  const ALPSPITZ: View = { tx: -1250, tz: 2000, distance: 1000, azimuthDeg: 280, tiltDeg: 20 };
+  const HUT: View = { tx: 533, tz: 9928, distance: 250, azimuthDeg: 160, tiltDeg: 25 };   // the Rotmoosalm
+  const VIEWS: Record<string, View> = {
+    'lifts-zugspitze-pylon-800m': { tx: -6202, tz: 3124, distance: 800, azimuthDeg: 290, tiltDeg: 14 },
+    'lifts-zugspitze-span-eibsee': { tx: -6350, tz: 4000, distance: 3200, azimuthDeg: 160, tiltDeg: 12 },
+    'lifts-zugspitze-top-station': { tx: -6487, tz: 5903, distance: 350, azimuthDeg: 30, tiltDeg: 20 },
+    'lifts-alpspitzbahn': ALPSPITZ,
+    'lifts-hausberg-valley': { tx: 1569, tz: -1032, distance: 350, azimuthDeg: 160, tiltDeg: 25 },
+    'lifts-kreuzeck-valley': { tx: -736, tz: 171, distance: 350, azimuthDeg: 160, tiltDeg: 25 },
+    'lifts-hausberg-mid': { tx: 1600, tz: -100, distance: 600, azimuthDeg: 270, tiltDeg: 22 },
+    'lifts-kreuzeck-mid': KREUZECK_MID,
+    'lifts-kreuzeck-mid-10s': { ...KREUZECK_MID, time: '2026-12-21T11:00:10Z' },
+    'lifts-chair-400m': CHAIR,
+    'lifts-chair-400m-low-sun': { ...CHAIR, time: LOW_SUN },
+    'lifts-chair-400m-night': { ...CHAIR, time: NIGHT },
+    'lifts-chair-400m-low': { ...CHAIR, quality: 'low' },
+    'lifts-chair-400m-high': { ...CHAIR, quality: 'high' },
+    // 150 m from the line: the target 100 m beyond it.
+    'lifts-chair-150m': { tx: 342, tz: 1426, distance: 250, azimuthDeg: 73, tiltDeg: 15 },
+    'lifts-tbar-platt-300m': { tx: -5400, tz: 7380, distance: 300, azimuthDeg: 17, tiltDeg: 20 },
+    'lifts-magic-carpet': { tx: 1474, tz: 1012, distance: 250, azimuthDeg: 270, tiltDeg: 25 },
+    'lifts-hut-unmatched': HUT,
+    'lifts-hut-unmatched-night': { ...HUT, time: NIGHT },
+    'lifts-hut-matched': { tx: -51, tz: 2290, distance: 250, azimuthDeg: 160, tiltDeg: 25 },
+    'lifts-cable-1km': ALPSPITZ,
+    'lifts-cable-3km': { ...ALPSPITZ, distance: 3000 },
+    'lifts-cable-8km': { ...ALPSPITZ, distance: 8000 },
+    'lifts-orbit-0': { tx: 202, tz: 1313, distance: 300, azimuthDeg: 73, tiltDeg: 18 },
+    'lifts-orbit-1': { tx: 202, tz: 1313, distance: 300, azimuthDeg: 74.5, tiltDeg: 18 },
+    'lifts-orbit-2': { tx: 202, tz: 1313, distance: 300, azimuthDeg: 76, tiltDeg: 18 },
+    'lifts-orbit-3': { tx: 202, tz: 1313, distance: 300, azimuthDeg: 77.5, tiltDeg: 18 },
+  };
+  const ONLY = process.env.LIFT_VIEWS?.split(',') ?? null;
+  const state = (v: View) => ({ tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG });
+  for (const [name, v] of Object.entries(VIEWS)) {
+    test(`review screenshot ${name}`, async ({ page }, info) => {
+      test.skip(ONLY !== null && !ONLY.includes(name), 'not asked for');
+      test.skip(info.project.name === 'landscape' && /-(10s|low|high|night|low-sun|[123])$|cable-[38]km/.test(name), 'portrait only');
+      await open(page, { still: '1', quality: v.quality ?? 'medium', time: v.time ?? NOON });
+      await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, state(v));
+      await page.screenshot({ path: `${dir}/${name}-${info.project.name}.png` });
+      const s = await page.evaluate(() => ({ f: window.__garmisch.stats(), l: window.__garmisch.liftStats() }));
+      console.log(`${name}-${info.project.name}: frame ${s.f.triangles} triangles ${s.f.calls} calls; lifts ${s.f.parts.lifts} triangles, `
+        + `${s.l.modelsDrawn} models, ${s.l.carriersInView} carriers in view (${s.l.carriers} drawn)`);
+    });
+  }
+  for (const view of ['overview', 'classic', 'zugspitze', 'farchant']) {
+    test(`review screenshot lifts-preset-${view}`, async ({ page }, info) => {
+      test.skip(ONLY !== null && !ONLY.includes(`lifts-preset-${view}`), 'not asked for');
+      await open(page, { still: '1', quality: 'medium', time: NOON, view });
+      await page.screenshot({ path: `${dir}/lifts-preset-${view}-${info.project.name}.png` });
+    });
+  }
+});

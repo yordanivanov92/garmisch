@@ -138,8 +138,15 @@ test('the last frame drawn after a flick and its glide is the settled picture', 
 // them (so eviction runs), the graphics chip holds no more textures after the pan nor after a
 // quality round trip (no arrays left behind), and nothing is drawn at rest.
 test('after a pan over the whole map, the terrain holds the preset\'s layers and no more textures, and nothing is drawn at rest', async ({ page }) => {
-  test.setTimeout(300_000);
+  // The look at a chairlift first adds a settle or two.
+  test.setTimeout(420_000);
   await open(page, { quality: 'medium', view: 'classic', time: TIME });
+  // The lifts' carriers hold their few textures on the graphics chip once they draw one (the pan below passes some):
+  // a look at a chairlift first, so that they are counted from the start.
+  await page.evaluate(() => window.__garmisch.setCamera({ tx: 246, tz: 1455, distance: 400, azimuth: 1.27, tilt: 0.35 }));
+  await settle(page);
+  expect((await page.evaluate(() => window.__garmisch.liftStats())).carriersInView).toBeGreaterThan(0);
+  await page.evaluate(() => window.__garmisch.flyTo('classic', false));
   await settle(page);
   const start = await page.evaluate(() => ({ s: window.__garmisch.stats(), t: window.__garmisch.terrainStats() }));
   expect(start.t.layersCap).toBe(QUALITY.medium.terrainLayers);
@@ -268,4 +275,71 @@ test('building loads, uploads and fades keep the loop drawing until they are don
   await page.evaluate(() => window.__garmisch.frame());
   expect(changed(shown, await canvasShot(page))).toBe(0);
   expect(consoleErrors(page)).toEqual([]);
+});
+
+// The lifts run from 08:00 to 17:00 in Garmisch (carriers.ts OPERATING_HOURS); while the clock runs and a carrier is on
+// screen they keep the loop going, at most 30 frames a second. The page's clock is set (Garmisch is an hour ahead of UTC
+// in December), and the app follows it ("Now", no time given).
+const DAY = '2026-12-21T10:00:00Z';         // 11:00 in Garmisch
+const NIGHT = '2026-12-21T20:00:00Z';       // 21:00
+const DEG = Math.PI / 180;
+/** The Kandahar-Express chairlift's middle, seen across it from 400 m. */
+const CHAIRLIFT = { tx: 246, tz: 1455, distance: 400, azimuth: 73 * DEG, tilt: 20 * DEG };
+
+test.describe('lifts', () => {
+  test('by day the overview, with no carrier on screen, draws nothing at rest', async ({ page }) => {
+    await page.clock.install({ time: DAY });
+    await open(page, { quality: 'low', view: 'overview' });
+    await settle(page);
+    expect(await rendersOver(page, 60)).toBe(0);
+    const s = await page.evaluate(() => window.__garmisch.liftStats());
+    expect(s.carriers).toBe(0);
+    expect(s.animating).toBe(false);
+  });
+
+  test('by day, 400 m from a running chairlift, frames keep coming at up to 30 a second', async ({ page }) => {
+    await page.clock.install({ time: DAY });
+    await open(page, { quality: 'low' });
+    await page.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.settle(); }, CHAIRLIFT);
+    const s = await page.evaluate(() => window.__garmisch.liftStats());
+    expect(s.carriersInView).toBeGreaterThan(0);
+    expect(s.animating).toBe(true);
+    // A second's worth of animation frames, timed by the page: renders keep coming, at most one per 1/30 s (and one
+    // early by up to the pacing's slack).
+    const { renders, ms } = await page.evaluate(async () => {
+      const before = window.__garmisch.stats().renders;
+      const t0 = performance.now();
+      for (let k = 0; k < 60; k++) await new Promise((r) => requestAnimationFrame(r));
+      return { renders: window.__garmisch.stats().renders - before, ms: performance.now() - t0 };
+    });
+    console.log(`chairlift by day: ${renders} renders in ${ms.toFixed(0)} ms`);
+    expect(renders).toBeGreaterThanOrEqual(5);
+    expect(renders).toBeLessThanOrEqual(Math.ceil((ms / 1000) * 30) + 2);
+    expect(consoleErrors(page)).toEqual([]);
+  });
+
+  test('at night, 400 m from the same chairlift, the lifts stand still and nothing is drawn at rest', async ({ page }) => {
+    await page.clock.install({ time: NIGHT });
+    await open(page, { quality: 'low' });
+    await page.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.settle(); }, CHAIRLIFT);
+    await settle(page);
+    expect(await rendersOver(page, 60)).toBe(0);
+    const s = await page.evaluate(() => window.__garmisch.liftStats());
+    expect(s.carriersInView).toBeGreaterThan(0);
+    expect(s.animating).toBe(false);
+  });
+
+  test('in still mode, by day by the chairlift, one final frame is drawn and then nothing', async ({ page }) => {
+    await page.clock.install({ time: DAY });
+    await open(page, { quality: 'low', still: '1' });
+    await page.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.settle(); }, CHAIRLIFT);
+    const before = await page.evaluate(() => window.__garmisch.stats().renders);
+    await settle(page);
+    expect(await rendersOver(page, 60)).toBe(0);
+    const s = await page.evaluate(() => window.__garmisch.liftStats());
+    expect(s.carriersInView).toBeGreaterThan(0);
+    expect(s.animating).toBe(false);
+    // settle() above resolved on the final, complete frame; nothing came after it.
+    expect(await page.evaluate(() => window.__garmisch.stats().renders)).toBe(before);
+  });
 });

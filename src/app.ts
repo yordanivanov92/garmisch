@@ -13,6 +13,7 @@ import { ForestView, treesWithin } from './forest/forestView';
 import { buildDensityMap } from './forest/placement';
 import { halfResolution } from './forest/tiles';
 import { Heightfield } from './geo/heightfield';
+import { LiftView } from './lifts/liftView';
 import type { LiveClient } from './live/client';
 import { lateLive, type LiveContext } from './live/late';
 import type { Overlays } from './overlays/hooks';
@@ -47,6 +48,13 @@ export interface AppOptions {
 
 /** Share of the triangle budget kept for everything but terrain and trees (sky dome, base block). */
 const OTHER_TRIANGLES_SHARE = 0.03;
+
+/**
+ * Frames a second the lifts' carriers are drawn at, when their motion is all that changes; animation frames come a little
+ * irregularly, so one comes up to this many milliseconds early.
+ */
+const LIFT_FPS = 30;
+const LIFT_FPS_SLACK_MS = 4;
 
 /** Near plane as a share of the camera distance, and of the camera's height above the ground. */
 const NEAR_PER_DISTANCE = 0.04;
@@ -99,8 +107,16 @@ export class App {
   private readonly terrain: TerrainRenderer;
   private readonly forest: ForestView;
   private readonly buildings: BuildingView;
+  private readonly lifts: LiftView;
   /** Triangles of the last frame's parts, both passes. */
-  private parts = { terrain: 0, trees: 0, buildings: 0 };
+  private parts = { terrain: 0, trees: 0, buildings: 0, lifts: 0 };
+  /**
+   * Something other than the lifts' carriers asked for a frame since the last one (invalidate); and whether the next
+   * frame is wanted for the carriers' motion alone, which is drawn at most LIFT_FPS times a second.
+   */
+  private dirty = true;
+  private paced = false;
+  private lastDrawMs = 0;
   private readonly debug: 'cracks' | null;
   /** Post-processing, while the quality has it on; null draws straight to the screen. */
   private post: PostPipeline | null = null;
@@ -132,6 +148,7 @@ export class App {
   /** The drawing buffer was resized (which clears it) and nothing has been drawn into it since. */
   private cleared = false;
   private readonly cssSize = new Vector2();
+  private readonly bufferSize = new Vector2();
   /** Trees drawn in the last frame (an upper bound, see ForestFrame). */
   private lastTrees = 0;
   /** Set once the level-0 terrain tiles are in: until then nothing schedules a frame (see create). */
@@ -193,9 +210,11 @@ export class App {
       { forest: { density, fade: this.forest.fade, share: this.forest.share }, paint });
     this.buildings = new BuildingView(core.meta, this.level, this.still,
       { multiDraw: this.renderer.extensions.has('WEBGL_multi_draw') });
-    this.scene.add(this.terrain.object, this.forest.object, this.buildings.object);
+    this.lifts = new LiftView(features, this.level, { groundAt: (x, z) => hf.heightAt(x, z) });
+    this.scene.add(this.terrain.object, this.forest.object, this.buildings.object, this.lifts.object);
     if (this.debug === 'cracks') {
       this.buildings.object.visible = false;
+      this.lifts.object.visible = false;
       // Wherever the terrain leaves a gap, the clear colour shows: nothing else is drawn behind it.
       this.scene.background = new Color('#ff00ff');
       this.scene.fog = null;
@@ -260,6 +279,7 @@ export class App {
     this.terrain.setQuality(q);
     this.forest.setQuality(q);
     this.buildings.setQuality(q);
+    this.lifts.setQuality(q);
     this.sky.setShadowMapSize(QUALITY[q].shadowMap);
     this.setPost(QUALITY[q].post);
     this.resize();
@@ -296,7 +316,7 @@ export class App {
 
   /**
    * Whole-frame figures for the last frame, shadow pass and post-processing included; parts: the triangles each part of
-   * the scene asked for, both passes (lifts are not drawn yet). renders: frames drawn so far; loop: whether
+   * the scene asked for, both passes. renders: frames drawn so far; loop: whether
    * every animation frame is drawn (diagnostics shown) or only those something asks for; textures: those held on the
    * graphics chip.
    */
@@ -307,7 +327,7 @@ export class App {
     const c = this.renderer.domElement;
     return { triangles: render.triangles, calls: render.calls, pixels: c.width * c.height, fps: this.frameTimes.length,
       gpu: this.gpu, quality: this.level, post: this.post?.path ?? null,
-      parts: { terrain: this.parts.terrain, trees: this.parts.trees, buildings: this.parts.buildings, lifts: 0 },
+      parts: { ...this.parts },
       trees: this.lastTrees, renders: this.renders, loop: this.continuous ? 'continuous' : 'on demand',
       textures: this.renderer.info.memory.textures };
   }
@@ -329,6 +349,11 @@ export class App {
   /** The buildings as drawn: their statistics, and their scene object (tests hide it to count what it adds). */
   get buildingView(): Pick<BuildingView, 'stats' | 'resetWorst' | 'object'> {
     return this.buildings;
+  }
+
+  /** The lifts as drawn: their statistics, their per-lift and per-hut instances, and their scene object. */
+  get liftView(): Pick<LiftView, 'stats' | 'lifts' | 'huts' | 'carrierOwner' | 'object'> {
+    return this.lifts;
   }
 
   /** Where world point (x, y, z) appears in the view, in CSS pixels; visible: in front of the camera and on screen. */
@@ -384,6 +409,7 @@ export class App {
 
   /** Something changed: draw a frame. */
   private invalidate(): void {
+    this.dirty = true;
     this.schedule();
   }
 
@@ -393,6 +419,14 @@ export class App {
 
   private tick(nowMs: number): void {
     this.rafId = 0;
+    // A frame wanted for the lifts' carriers alone waits until 1/LIFT_FPS s after the last one drawn (animation frames in
+    // between are skipped: the battery's sake); anything else asking for a frame draws it at once.
+    if (this.paced && !this.dirty && this.waiters.length === 0 && nowMs - this.lastDrawMs < 1000 / LIFT_FPS - LIFT_FPS_SLACK_MS) {
+      this.schedule();
+      return;
+    }
+    this.dirty = false;
+    this.lastDrawMs = nowMs;
     // After a rest (lastFrameMs reset), the first frame steps nothing: a motion starting now must
     // not jump by the time the map stood still.
     const dt = this.lastFrameMs === 0 ? 0 : (nowMs - this.lastFrameMs) / 1000;
@@ -401,10 +435,11 @@ export class App {
     while (this.frameTimes[0] <= nowMs - 1000) this.frameTimes.shift();
     let settled = true;
     let busy = false;
+    let animating = false;
     try {
       // A copy: a callback may stop its own calls.
       for (const cb of [...this.frameCallbacks]) cb(dt);
-      ({ settled, busy } = this.render(dt));
+      ({ settled, busy, animating } = this.render(dt));
     } catch (e) {
       // The loop stops here: a frame that failed would most likely fail again, every frame.
       // Whoever waits for this frame learns how it went; with nobody waiting, the failure is
@@ -420,7 +455,9 @@ export class App {
     // Another frame follows while anything is still on its way: tile work, the forest fading, a
     // flight or glide; or always, while diagnostics are shown. Otherwise the loop rests until
     // something changes (invalidate) or a frame is asked for.
-    if (wantsNextFrame({ continuous: this.continuous, settled, busy, moving: isMoving(this) })) this.schedule();
+    const wanted = wantsNextFrame({ continuous: this.continuous, settled, busy, moving: isMoving(this) });
+    this.paced = !wanted && animating;
+    if (wanted || animating) this.schedule();
     // At rest: the next frame, whenever something asks for it, starts a motion from where it stands.
     if (this.rafId === 0) this.lastFrameMs = 0;
     // A frame counts as done once the scene is complete: while tile work is pending, waiters wait.
@@ -435,8 +472,8 @@ export class App {
    * once it is complete, and shows its final state (no fade in progress). busy is true while the
    * trees or the terrain are still fading or loading, so the next frame must be drawn too.
    */
-  private render(dt: number): { settled: boolean; busy: boolean } {
-    if (this.contextLost) return { settled: true, busy: false };
+  private render(dt: number): { settled: boolean; busy: boolean; animating: boolean } {
+    if (this.contextLost) return { settled: true, busy: false, animating: false };
     const hf = this.hf;
     const { target, domeRadius } = placeCamera(this.view, this.state, hf);
     const date = this.time ?? new Date();
@@ -456,13 +493,22 @@ export class App {
     const metresPerPixel = (2 * Math.tan((FOV_DEG * Math.PI) / 360) * this.state.distance) / this.renderer.getSize(this.cssSize).y;
     const trees = this.forest.update(target, metresPerPixel, () => 0,
       treesWithin(budget * (1 - OTHER_TRIANGLES_SHARE), ground.triangles + houses.triangles), this.still ? Infinity : dt);
-    this.parts = { terrain: ground.triangles, trees: trees.triangles + trees.shadowTriangles, buildings: houses.triangles };
+    // The lifts stand on the terrain as drawn; their carriers move with the time of day while the clock runs.
+    const size = this.renderer.getDrawingBufferSize(this.bufferSize);
+    const lifts = this.lifts.update(this.view, this.sky.shadowCamera, {
+      timeMs: date.getTime(), clockRuns: this.time === null && !this.still, windows: windowLight(sun.elevationRad),
+      pxPerRad: size.y / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), width: size.x, height: size.y,
+      heightAt: (x, z) => this.terrain.heightAt(x, z),
+    });
+    this.parts = { terrain: ground.triangles, trees: trees.triangles + trees.shadowTriangles, buildings: houses.triangles,
+      lifts: lifts.triangles };
     // The terrain is unsettled while a tile it asked for is loading or a level is fading or morphing in; the buildings
-    // while a chunk or cell they need is on its way, or a cell that arrived in view fades in.
-    const complete = !trees.pending && this.terrain.isSettled && !houses.pending;
-    const busy = trees.fading || !this.terrain.isSettled || houses.pending || houses.changing;
+    // while a chunk or cell they need is on its way, or a cell that arrived in view fades in; the lifts until they know
+    // which stations and huts have buildings.
+    const complete = !trees.pending && this.terrain.isSettled && !houses.pending && !lifts.pending;
+    const busy = trees.fading || !this.terrain.isSettled || houses.pending || houses.changing || lifts.pending;
     // Still mode draws only complete pictures, except right after a resize: a cleared canvas would show black.
-    if (this.still && !complete && !this.cleared) return { settled: false, busy: true };
+    if (this.still && !complete && !this.cleared) return { settled: false, busy: true, animating: false };
     this.cleared = false;
     this.lastTrees = trees.trees;
 
@@ -470,7 +516,7 @@ export class App {
     if (this.post) this.post.render(this.state.distance, lighting.isNight, this.state.tilt);
     else this.renderer.render(this.scene, this.view);
     this.renders++;
-    return { settled: complete, busy };
+    return { settled: complete, busy, animating: lifts.animating };
   }
 }
 

@@ -119,6 +119,8 @@ test('snow lies over infrastructure: the piste hides the road it crosses', async
   await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
   // The minor road (z = 1150) crosses the Kandahar's last segment, (0, 800) to (−250, 1300), at x = −175.
   await look(page, { tx: -150, tz: 1150, distance: 350, azimuth: 180 * DEG, tilt: 45 * DEG });
+  // The fixture gondola's bottom station stands at (−200, 1200), its shadow by the crossing: the lifts hidden.
+  await page.evaluate(() => window.__garmisch.showLifts(false));
   // The crossing is as bright as the piste 20 m up it; the road beside the piste is darker.
   const [crossing, piste, road] = await coloursAt(page, [[-175, 1150], [-165, 1130], [-110, 1150]], 1);
   expect(Math.abs(luma(crossing) - luma(piste))).toBeLessThan(8);
@@ -162,7 +164,8 @@ test('paint adds no draw calls', async ({ page }) => {
     await page.goto(`/?still=1&quality=medium&snow=baked&time=${NOON}`);
     await page.evaluate(() => window.__garmisch.ready);
     await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, FIXTURE_VIEWS.kandaharTop);
-    await page.evaluate(() => window.__garmisch.frame());
+    // The lifts come from features.json too (they are not paint): hidden, and a frame drawn without them.
+    await page.evaluate(() => window.__garmisch.showLifts(false));
     expect(errors).toEqual([]);
     return { ...(await page.evaluate(() => window.__garmisch.stats())), warnings };
   };
