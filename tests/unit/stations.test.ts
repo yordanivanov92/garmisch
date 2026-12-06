@@ -15,7 +15,8 @@ const CABLE_CAR = lift('cable_car', [[0, 0, 1000, 12], [0, -900, 1400, 40], [0, 
 
 /**
  * A building as the chunks give it (non-indexed here): walls round [x0, x1] × [z0, z1] from the ground to the eave, and a
- * gable roof along z up to the ridge; part 0 walls, 1 roof.
+ * gable roof along z up to the ridge; part 0 walls, 1 roof. Its triangles face out (counter-clockwise seen from outside),
+ * as the bake writes them: open underneath, its walls standing on the ground.
  */
 function house(x0: number, x1: number, z0: number, z1: number, ground: number, eave: number, ridge: number) {
   const pos: number[] = [];
@@ -38,7 +39,7 @@ function house(x0: number, x1: number, z0: number, z1: number, ground: number, e
   quad([x1, g, z0], [x1, g, z1], [x1, e, z1], [x1, e, z0], 0);
   tri([x0, e, z0], [x1, e, z0], [xm, r, z0], 0);
   tri([x0, e, z1], [x1, e, z1], [xm, r, z1], 0);
-  quad([x0, e, z0], [xm, r, z0], [xm, r, z1], [x0, e, z1], 1);
+  quad([x0, e, z1], [xm, r, z1], [xm, r, z0], [x0, e, z0], 1);
   quad([x1, e, z0], [xm, r, z0], [xm, r, z1], [x1, e, z1], 1);
   const n = pos.length / 3;
   return {
@@ -63,14 +64,15 @@ const DEPTH = Math.max(...CARRIER_VARIANTS.filter((v) => v.startsWith('cabin-'))
  * A building's volume, as the test sees it: an axis-aligned footprint [x0, x1] × [z0, z1] standing from the ground up
  * to `roof(x, z)`.
  */
-interface Block { x0: number; x1: number; z0: number; z1: number; roof: (x: number, z: number) => number }
+interface Block { x0: number; x1: number; z0: number; z1: number; roof: (x: number, z: number) => number; under?: number }
 
 const gable = (x0: number, x1: number, z0: number, z1: number, ground: number, eave: number, ridge: number): Block => ({
   x0, x1, z0, z1, roof: (x) => ground + eave + ((ridge - eave) * (1 - Math.abs(x - (x0 + x1) / 2) / ((x1 - x0) / 2))),
 });
 const flat = (x0: number, x1: number, z0: number, z1: number, top: number): Block => ({ x0, x1, z0, z1, roof: () => top });
 
-const inBlock = (b: Block, x: number, y: number, z: number) => x > b.x0 && x < b.x1 && z > b.z0 && z < b.z1 && y < b.roof(x, z);
+const inBlock = (b: Block, x: number, y: number, z: number) =>
+  x > b.x0 && x < b.x1 && z > b.z0 && z < b.z1 && y < b.roof(x, z) && y > (b.under ?? -Infinity);
 
 /** Whether a model (bounds) at (x, y, z) turned by yaw reaches into a block: its plan sampled every 0.1 m, shrunk by `in`. */
 function boxInBlock(b: Block, box: ArrayLike<number>, x: number, y: number, z: number, yaw: number, shrink: number): boolean {
@@ -78,7 +80,8 @@ function boxInBlock(b: Block, box: ArrayLike<number>, x: number, y: number, z: n
   const s = Math.sin(yaw);
   for (let lx = box[0] + shrink; lx <= box[3] - shrink + 1e-9; lx += 0.1) {
     for (let lz = box[2] + shrink; lz <= box[5] - shrink + 1e-9; lz += 0.1) {
-      if (inBlock(b, x + lx * c + lz * s, y + box[1] + 0.05, z - lx * s + lz * c)) return true;
+      // Its bottom and its top: a block with an underside can have a box under it, or reaching up into it.
+      for (const h of [box[1] + 0.05, box[4] - 0.05]) if (inBlock(b, x + lx * c + lz * s, y + h, z - lx * s + lz * c)) return true;
     }
   }
   return false;
@@ -335,6 +338,68 @@ describe('cables into a building', () => {
   });
 });
 
+describe('a building over the line, and the ground before it', () => {
+  // The cable car's top station (z −1600, ground 1900, cable 12 m up) under a hall cantilevered out over the slope it
+  // comes up, as at the Zugspitze: x −12..12, from 25 m behind the point to 16 m in front of it, closed underneath 10.3
+  // m over the station's ground, its roof 26.5 m up. The cable comes in 0.67 m up for each metre.
+  const block: Block = { ...flat(-12, 12, -1625, -1584, 1926.5), under: 1910.3 };
+  const hall = housesOf(prism([[[-12, -1625], [12, -1625], [12, -1584], [-12, -1584]]], 1900, 26.5, 10.3), [3]).get(3)!;
+  const depth = -modelBounds(carrierModel(carrierVariant('cabin_large', null, 'cable_car'), HANGER.cabin_large))[1];
+
+  test('its underside is part of its volume: under it is open air', () => {
+    expect(inBuilding(hall, 0, 1915, -1600)).toBe(true);
+    expect(inBuilding(hall, 0, 1905, -1600)).toBe(false);
+    expect(inBuilding(hall, 0, 1905, -1590)).toBe(false);
+  });
+
+  test('the ropes end where their line comes into the hall over its underside; no car is hidden under it', () => {
+    const fits: [StationFit, StationFit] = [fitStation(CABLE_CAR, 0, null, 0), fitStation(CABLE_CAR, 1, hall, minCableHeight(CABLE_CAR, depth))];
+    const drawn = fittedLift(CABLE_CAR, fits);
+    const ends = endsNear(CABLE_CAR, 1, cableRuns(drawn, fits), 60);
+    expect(ends.length).toBeGreaterThan(0);
+    if (fits[1].inside) {
+      for (const e of ends) expect(inBlock(block, e.x, e.y, e.z), `end at ${e.x.toFixed(1)}, ${e.y.toFixed(1)}, ${e.z.toFixed(1)}`).toBe(true);
+    } else {
+      // Else at a terminal of its own, drawn clear of the hall.
+      expect(stationDrawn(drawn, 1, fits[1], true, false)).not.toBeNull();
+    }
+    expectCarriersHiddenOnlyInBlock(CABLE_CAR, fits, block, shuttlePeriod(CABLE_CAR), 0.5);
+  });
+
+  test('a station is not moved back to where its line runs into the slope before it reaches the building', () => {
+    // As at the Forschungsbahn's top station: a cable car's line coming up at 0.2 m a metre to its top station (z −320,
+    // ground 2645.7), the slope behind the station's point rising at 0.85 m a metre; the Schneefernerhaus from 21.5 to
+    // 35 m behind it, buried in the slope (its roof 2666.5, the ground 2664 at its face).
+    const FORSCH = lift('cable_car', [[0, 0, 2580.9, 12], [0, -320, 2645.7, 12]]);
+    const slope = (_x: number, z: number) => (z < -320 ? 2645.7 + 0.85 * (-320 - z) : 2580.9 + (-z / 320) * 64.8);
+    const buried = housesOf(prism([[[-15, -355], [15, -355], [15, -341.5], [-15, -341.5]]], 2663, 3.5), [3]).get(3)!;
+    const fits: [StationFit, StationFit] = [fitStation(FORSCH, 0, null, 0), fitStation(FORSCH, 1, buried, minCableHeight(FORSCH, depth), slope)];
+    const drawn = fittedLift(FORSCH, fits);
+    // Every drawn rope over the ground, every metre near the station.
+    for (const r of cableRuns(drawn, fits)) {
+      const p = r.points;
+      for (let k = 0; k + 5 < p.length; k += 3) {
+        const n = Math.max(1, Math.ceil(Math.hypot(p[k + 3] - p[k], p[k + 5] - p[k + 2])));
+        for (let u = 0; u <= n; u++) {
+          const x = p[k] + ((p[k + 3] - p[k]) * u) / n;
+          const z = p[k + 2] + ((p[k + 5] - p[k + 2]) * u) / n;
+          if (z > -280) continue;
+          expect(p[k + 1] + ((p[k + 4] - p[k + 1]) * u) / n, `rope at z ${z.toFixed(1)}`).toBeGreaterThanOrEqual(slope(x, z));
+        }
+      }
+    }
+    // And no car drawn into it at the station, nor behind its point (farther out the lift's heights are the profile's
+    // business: profile.test.ts).
+    const box = modelBounds(carrierModel(carrierVariant('cabin_large', null, 'cable_car'), HANGER.cabin_large));
+    for (let t = 0; t < shuttlePeriod(FORSCH); t += 0.5) {
+      forEachCarrier(drawn, t, (_i, x, y, z, yaw) => {
+        if (z > -310 || hiddenBy(fits, x, y, z, yaw, box)) return;
+        expect(y + box[1], `car at z ${z.toFixed(1)}`).toBeGreaterThanOrEqual(slope(x, z));
+      });
+    }
+  });
+});
+
 describe('carriers by a building', () => {
   // A chair lift running north (−z) out of its valley station's hall (x −6..6, its front 2 m into the line), and a wing
   // of the building beside the line on the east, from 1.3 m past the east cable (x 2.5) out to x 9 and 8 m into the
@@ -367,24 +432,34 @@ describe('carriers by a building', () => {
 
 /**
  * A building of flat walls and a flat roof over a convex footprint (x, z corners in order), or several such parts (one
- * building): part 0 walls, 1 roof.
+ * building): part 0 walls, 1 roof, facing out (its roof up). under: its underside's height over the ground (a building
+ * cantilevered out over a slope, closed underneath; undefined: open underneath, standing on the ground).
  */
-function prism(parts: [number, number][][], ground: number, height: number) {
+function prism(parts: [number, number][][], ground: number, height: number, under?: number) {
   const pos: number[] = [];
   const part: number[] = [];
   const tri = (a: number[], b: number[], c: number[], p: number) => {
     pos.push(...a, ...b, ...c);
     part.push(p, p, p);
   };
+  const foot = ground + (under ?? 0);
   for (const poly of parts) {
     for (let k = 0; k < poly.length; k++) {
       const [x0, z0] = poly[k];
       const [x1, z1] = poly[(k + 1) % poly.length];
-      tri([x0, ground, z0], [x1, ground, z1], [x1, ground + height, z1], 0);
-      tri([x0, ground, z0], [x1, ground + height, z1], [x0, ground + height, z0], 0);
+      tri([x0, foot, z0], [x1, foot, z1], [x1, ground + height, z1], 0);
+      tri([x0, foot, z0], [x1, ground + height, z1], [x0, ground + height, z0], 0);
     }
-    for (let k = 1; k + 1 < poly.length; k++) {
-      tri([poly[0][0], ground + height, poly[0][1]], [poly[k][0], ground + height, poly[k][1]], [poly[k + 1][0], ground + height, poly[k + 1][1]], 1);
+    // Facing up: clockwise in (x, z) (twice the signed plan area negative).
+    const a2 = (poly[1][0] - poly[0][0]) * (poly[2][1] - poly[0][1]) - (poly[2][0] - poly[0][0]) * (poly[1][1] - poly[0][1]);
+    const up = a2 < 0 ? poly : [...poly].reverse();
+    for (let k = 1; k + 1 < up.length; k++) {
+      tri([up[0][0], ground + height, up[0][1]], [up[k][0], ground + height, up[k][1]], [up[k + 1][0], ground + height, up[k + 1][1]], 1);
+    }
+    if (under !== undefined) {
+      for (let k = 1; k + 1 < up.length; k++) {
+        tri([up[0][0], ground + under, up[0][1]], [up[k + 1][0], ground + under, up[k + 1][1]], [up[k][0], ground + under, up[k][1]], 0);
+      }
     }
   }
   const n = pos.length / 3;

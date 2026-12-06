@@ -127,6 +127,8 @@ export class App {
    * something changed, while something moves or fades, or when one is asked for.
    */
   readonly still: boolean;
+  /** In still mode without a time, the time of its first frame: every later frame keeps it (the sun, the carriers). */
+  private stillAt: Date | null = null;
   /** Draw every animation frame regardless (while diagnostics measure the frame rate). */
   private continuous = false;
   /** Frames drawn so far. */
@@ -476,7 +478,7 @@ export class App {
     if (this.contextLost) return { settled: true, busy: false, animating: false };
     const hf = this.hf;
     const { target, domeRadius } = placeCamera(this.view, this.state, hf);
-    const date = this.time ?? new Date();
+    const date = this.time ?? (this.still ? (this.stillAt ??= new Date()) : new Date());
     const sun = sunPosition(date, GARMISCH.lat, GARMISCH.lon);
     const lighting = lightingFor(sun.azimuthRad, sun.elevationRad);
     this.sky.update(lighting, direction(sun.azimuthRad, sun.elevationRad), {

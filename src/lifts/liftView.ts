@@ -48,9 +48,9 @@ import {
   stationModel, trackModel, variantKind, type HutKind, type ModelData,
 } from './models';
 import {
-  boxesOf, cableRuns, CROWD_M, crowded, fitStation, fittedLift, hiddenBy, housesOf, minCableHeight, stationDrawn,
-  type HouseShape, type StationFit,
+  boxesOf, cableRuns, CROWD_M, crowded, hiddenBy, housesOf, neighboursOf, stationDrawn, type HouseShape, type StationFit,
 } from './stations';
+import { drawnLift, type CarrierShape } from './profile';
 
 /**
  * On-screen sizes, device pixels, over which things fade out: fully drawn above the upper bound, not drawn below the
@@ -71,6 +71,8 @@ const TRACK_HALF_WIDTH = 0.8;
 const TRACK_PIECE = 50;
 /** Building chunks within this of a building's chunk may hold part of it, m (crowded: how far round to look). */
 const CHUNK_REACH_M = 100;
+/** Buildings this near a matched station's point (other than its own) are kept out of its terminal beside it, m. */
+const NEIGHBOUR_M = 60;
 /** Carrier instances the pool starts with (it doubles as needed). */
 const POOL_START = 256;
 /** A carrier this far outside the view's frustum may still cast its shadow into it: it is drawn (both passes). */
@@ -225,13 +227,11 @@ export class LiftView {
   private poolGeometry: number[] = [];
   private poolShown: boolean[] = [];
   /**
-   * Per lift with carriers: the lift as drawn (stations.ts fittedLift), its stations' fits, its bounds (centre and
+   * Per lift with carriers: the lift as drawn (profile.ts drawnLift), its stations' fits, its bounds (centre and
    * radius, m), its carriers' variants and body colour.
    */
   private readonly reach: { lift: Lift; fits: StationFit[]; cx: number; cy: number; cz: number; r: number; body: number; seed: number;
     variant: Partial<Record<CarrierKind, string>> }[] = [];
-  /** Per carrier variant: how far its model reaches below its origin, m. */
-  private readonly depth = new Map<string, number>();
   private indexState: 'loading' | 'ready' | 'failed' = 'loading';
   /** What the stats list, made once the statics are built. */
   private lists: Pick<LiftStats, 'chalets' | 'stations' | 'crowded' | 'fits'> = { chalets: [], stations: [], crowded: [], fits: [] };
@@ -257,10 +257,7 @@ export class LiftView {
     this.carriers.customDepthMaterial = this.casterMaterial;
     for (const { v, m } of models) {
       const g = geometryOf(m);
-      let low = 0;
-      for (let k = 1; k < m.position.length; k += 3) low = Math.min(low, m.position[k]);
       this.variants.set(v, { id: this.carriers.addGeometry(g), triangles: m.triangles, size: 2 * m.width, box: modelBounds(m) });
-      this.depth.set(v, -low);
       g.dispose();
     }
     this.object.add(this.carriers);
@@ -287,12 +284,12 @@ export class LiftView {
     }
     for (const poi of features.pois) this.huts.set(poi.id, { poi, instance: null });
     (opts.loadIndex ?? (() => loadBuildingIndex()))().then(async (index) => {
-      const { houses, boxes } = await this.survey(index, opts);
-      this.build(new Set(Object.keys(index.matches)), houses, boxes);
+      const { houses, neighbours, boxes } = await this.survey(index, opts);
+      this.build(new Set(Object.keys(index.matches)), houses, neighbours, boxes);
       this.indexState = 'ready';
     }, (e: unknown) => {
       console.warn(`Lift stations and huts are drawn without their buildings' matches: ${(e as Error).message}`);
-      this.build(new Set(), new Map(), null);
+      this.build(new Set(), new Map(), new Map(), null);
       this.indexState = 'failed';
     });
   }
@@ -317,7 +314,8 @@ export class LiftView {
    * every building near a station or hut without a match (null without the map's size). A chunk that fails to load
    * leaves its buildings out.
    */
-  private async survey(index: BuildingIndex, opts: LiftViewOptions): Promise<{ houses: Map<string, HouseShape>; boxes: Float32Array[] | null }> {
+  private async survey(index: BuildingIndex, opts: LiftViewOptions): Promise<{ houses: Map<string, HouseShape>;
+    neighbours: Map<string, HouseShape[]>; boxes: Float32Array[] | null }> {
     const features = this.features!;
     const want = new Map<string, Map<number, string[]>>();
     for (const lift of features.lifts) {
@@ -359,38 +357,47 @@ export class LiftView {
       return null;
     })));
     const houses = new Map<string, HouseShape>();
+    const neighbours = new Map<string, HouseShape[]>();
+    const points = new Map<string, { x: number; z: number }>();
+    for (const lift of features.lifts) lift.stationIds.forEach((id, end) => points.set(id, lift.supports[end === 0 ? 0 : lift.supports.length - 1]));
     const boxes: Float32Array[] = [];
     [...keys].forEach((key, k) => {
       const chunk = chunks[k];
       if (!chunk) return;
       const byBuilding = want.get(key);
       if (byBuilding) {
-        for (const [b, shape] of housesOf(chunk.near, byBuilding.keys())) for (const id of byBuilding.get(b)!) houses.set(id, shape);
+        for (const [b, shape] of housesOf(chunk.near, byBuilding.keys())) {
+          for (const id of byBuilding.get(b)!) {
+            houses.set(id, shape);
+            const p = points.get(id)!;
+            neighbours.set(id, neighboursOf(chunk.near, b, p.x, p.z, NEIGHBOUR_M));
+          }
+        }
       }
       if (near.has(key)) boxes.push(boxesOf(chunk.near));
     });
-    return { houses, boxes: opts.meta ? boxes : null };
+    return { houses, neighbours, boxes: opts.meta ? boxes : null };
   }
 
   /**
    * Everything placed once the matches are in: each lift fitted to its stations' buildings (houses, by station id), its
    * cables, and the static models (matched: the ids with a building; boxes: the buildings round the unmatched ones).
    */
-  private build(matched: Set<string>, houses: Map<string, HouseShape>, boxes: Float32Array[] | null): void {
+  private build(matched: Set<string>, houses: Map<string, HouseShape>, neighbours: Map<string, HouseShape[]>,
+    boxes: Float32Array[] | null): void {
     const fitsOf = new Map<string, StationFit[]>();
     const drawn: Lift[] = [];
     const fitList: LiftStats['fits'] = [];
     for (const lift of this.features!.lifts) {
-      // Lowest its cable may come in: its deepest carrier's.
-      let depth = 0;
+      // Its carriers' shapes; its stations fitted to their buildings and its default heights corrected (profile.ts).
+      const shapes: CarrierShape[] = [];
       for (const r of this.reach) {
         if (r.lift !== lift) continue;
-        for (const v of Object.values(r.variant)) depth = Math.max(depth, this.depth.get(v!) ?? 0);
+        for (const [k, v] of Object.entries(r.variant)) shapes.push({ kind: k as CarrierKind, hanger: HANGER[k as CarrierKind], box: this.variants.get(v!)!.box });
       }
-      const fits = ([0, 1] as const).map((end) => {
-        const id = lift.stationIds[end];
-        return fitStation(lift, end, matched.has(id) ? houses.get(id) ?? null : null, minCableHeight(lift, depth));
-      });
+      const own = lift.stationIds.map((id) => (matched.has(id) ? houses.get(id) ?? null : null));
+      const near = lift.stationIds.map((id) => neighbours.get(id) ?? []);
+      const { lift: shown, fits } = drawnLift(lift, own, this.groundAt, shapes, near);
       // (A matched station whose building's shape is not known, its chunk not loaded, is drawn as one without.)
       fits.forEach((f, end) => {
         if (matched.has(lift.stationIds[end])) {
@@ -398,7 +405,7 @@ export class LiftView {
         }
       });
       fitsOf.set(lift.id, fits);
-      drawn.push(fittedLift(lift, fits));
+      drawn.push(shown);
     }
     for (const r of this.reach) {
       const i = this.features!.lifts.indexOf(r.lift);

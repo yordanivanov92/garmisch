@@ -1,31 +1,37 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { CHUNK_SIZE, type BuildingIndex, type Lift, type MapFeatures, type MapMeta } from '../../src/data/formats';
 import { parseBuildingChunk } from '../../src/data/load';
-import { cableLine, spanOf, supportAxis, TRACK_HALF_GAUGE } from '../../src/lifts/cable';
+import { Heightfield } from '../../src/geo/heightfield';
+import { cableLine, cableTop, spanOf, supportAxis, TRACK_HALF_GAUGE } from '../../src/lifts/cable';
 import { forEachCarrier, HANGER, shuttlePeriod, shuttles, SPACING, SPEED, type CarrierKind } from '../../src/lifts/carriers';
 import { carrierModel, carrierVariant, stationModel, type ModelData } from '../../src/lifts/models';
-import {
-  boxesOf, cableRuns, CROWD_M, crowded, fitStation, fittedLift, housesOf, minCableHeight, type HouseShape, type StationFit,
-} from '../../src/lifts/stations';
+import { boxesOf, cableRuns, CROWD_M, crowded, housesOf, neighboursOf, type HouseShape, type StationFit } from '../../src/lifts/stations';
 
-// An audit of how every station of every lift on the real map meets the buildings: what the drawn ropes, station models
-// and carriers do there. It reads the drawn lift through stations.ts (fitStation, fittedLift, cableRuns); whether a
-// carrier is hidden and which station model is drawn come from `impl`, as the view decides them. Everything it measures
-// against a building it measures on its own: a point is in a building where it lies over the building's roof triangles
-// in plan and under the roof there (the building stands on the ground below its roof).
+// An audit of every lift on the real map as drawn: how each station meets its building (what the drawn ropes, station
+// models and carriers do there), how near the ground its ropes and carriers come along the whole line, and how much its
+// rope breaks at every support. It reads the drawn lift and its stations' fits from `impl` (the view's pipeline), and
+// whether a carrier is hidden and which station model is drawn, as the view decides them. Everything it measures, it
+// measures on its own:
+// - A building's volume is the solid its triangles close (they face out): a point is in it where, of the triangles over
+//   it in plan and above it, more face up than down. Its underside counts: under a cantilever is open air.
+// - The ground is the terrain's logic grid (what the app gives the lifts as the ground), and at a support its own height
+//   from the map (the supports' 1 m values).
 
-/** How the view hides carriers and picks station models (liftView.ts, through stations.ts). */
+/** The view's pipeline: the lift as drawn and its stations' fits; how it hides carriers and picks station models. */
 export interface AuditImpl {
+  drawn(lift: Lift, houses: (HouseShape | null)[], ground: (x: number, z: number) => number,
+    carriers: { kind: CarrierKind; hanger: number; box: ArrayLike<number> }[], others: HouseShape[][]): { lift: Lift; fits: StationFit[] };
   hidden(fits: StationFit[], x: number, y: number, z: number, yaw: number, model: ModelData): boolean;
   model(lift: Lift, end: 0 | 1, fit: StationFit, matched: boolean, crowded: boolean): 'full' | 'bare' | null;
 }
 
 export interface AuditRow {
-  station: string; lift: string; type: string; end: 'bot' | 'top';
+  station: string; lift: string; liftId: string; type: string; end: 'bot' | 'top';
   cls: 'inside' | 'beside' | 'none';
   /** How far the drawn station point is from the map's, m. */
   moved: number;
-  /** The turn the fitting makes at the support before the station (drawn last span against the map's), degrees. */
+  /** The turn the fitting makes at the support before the station (drawn last span against the one to the map's
+   *  station point), degrees. */
   turn: number;
   /** The largest bend between neighbouring pieces of rope from that support to the rope's end (not round a wheel), °. */
   bend: number;
@@ -49,58 +55,104 @@ export interface AuditRow {
   chords: number;
   /** Rope points in a building away from a rope end (over half a metre). */
   ropeInside: number;
+  /** The rope's break at the support next to the station (pieces either side of it, as drawn), °; NaN with none. */
+  supportBend: number;
+  /** Over the half of the line nearer this end: the lowest drawn carrier's lowest point over the ground (and where, m
+   *  from the station), and the rope's lowest point over the ground, m. */
+  carrierLow: number; carrierLowAt: number; ropeLow: number;
+  /** How far that carrier comes nearer the ground than the rule's room (GROUND_ROOM), m (≤ 0: it keeps it). */
+  carrierShort: number;
+  /** The kind of carrier that came lowest ('' with none). */
+  carrierKind: string;
 }
 
-/**
- * A building's volume, independently of stations.ts: its roof triangles (plan area over 1 cm²), bucketed on a 2 m grid
- * over its bounds, and its bounds.
- */
-interface Vol { roofs: number[][]; cells: number[][]; nx: number; nz: number; x0: number; z0: number; x1: number; z1: number; top: number }
+/** A support's rope break as drawn: the largest angle between the pieces of rope either side of its top. */
+export interface BendRow {
+  lift: string; liftId: string; type: string; support: number; last: number;
+  /** The break, °; the turn of the line in plan there (the map's corner), °. */
+  bend: number; plan: number;
+  /** Its height is the map's own (not the bake's default), and so is the station's next to it. */
+  mapHeight: boolean;
+  /** The drawn rope runs through the support's top (on each cable). */
+  onTop: boolean;
+}
+
+// --------------------------------------------------------------------------- buildings
+
+/** A building's volume: its triangles with a footprint, each one's facing (+1 up, −1 down), on a 2 m grid in plan. */
+interface Vol { faces: number[][]; sign: number[]; cells: number[][]; nx: number; nz: number; x0: number; z0: number; x1: number; z1: number; top: number }
 
 const CELL = 2;
 
 function volume(h: HouseShape): Vol {
-  const roofs: number[][] = [];
+  const faces: number[][] = [];
+  const sign: number[] = [];
   const t = h.tris;
   for (let k = 0; k < t.length; k += 9) {
-    const area = Math.abs((t[k + 3] - t[k]) * (t[k + 8] - t[k + 2]) - (t[k + 6] - t[k]) * (t[k + 5] - t[k + 2])) / 2;
-    if (area > 1e-4) roofs.push(Array.from(t.subarray(k, k + 9)));
+    // Twice the signed plan area; the normal's y is minus that (x east, z south, counter-clockwise seen from outside).
+    const a2 = (t[k + 3] - t[k]) * (t[k + 8] - t[k + 2]) - (t[k + 6] - t[k]) * (t[k + 5] - t[k + 2]);
+    if (Math.abs(a2) <= 2e-4) continue;
+    faces.push(Array.from(t.subarray(k, k + 9)));
+    sign.push(a2 < 0 ? 1 : -1);
   }
   const [x0, z0, x1, z1] = h.box;
   const nx = Math.max(1, Math.ceil((x1 - x0) / CELL));
   const nz = Math.max(1, Math.ceil((z1 - z0) / CELL));
   const cells: number[][] = Array.from({ length: nx * nz }, () => []);
   const cell = (x: number, n: number, o: number) => Math.min(n - 1, Math.max(0, Math.floor((x - o) / CELL)));
-  roofs.forEach((r, i) => {
+  faces.forEach((r, i) => {
     const ia = cell(Math.min(r[0], r[3], r[6]), nx, x0);
     const ib = cell(Math.max(r[0], r[3], r[6]), nx, x0);
     const ka = cell(Math.min(r[2], r[5], r[8]), nz, z0);
     const kb = cell(Math.max(r[2], r[5], r[8]), nz, z0);
     for (let a = ia; a <= ib; a++) for (let b = ka; b <= kb; b++) cells[b * nx + a].push(i);
   });
-  return { roofs, cells, nx, nz, x0, z0, x1, z1, top: h.topY };
+  return { faces, sign, cells, nx, nz, x0, z0, x1, z1, top: h.topY };
 }
 
-/** The building's roof over (x, z): −∞ outside its footprint. */
-function roof(v: Vol, x: number, z: number): number {
-  if (x < v.x0 - 1e-6 || x > v.x1 + 1e-6 || z < v.z0 - 1e-6 || z > v.z1 + 1e-6) return -Infinity;
+/** The faces over (x, z): their heights there and facings, highest first. */
+function crossings(v: Vol, x: number, z: number): [number, number][] {
+  if (x < v.x0 - 1e-6 || x > v.x1 + 1e-6 || z < v.z0 - 1e-6 || z > v.z1 + 1e-6) return [];
   const i = Math.min(v.nx - 1, Math.max(0, Math.floor((x - v.x0) / CELL)));
   const k = Math.min(v.nz - 1, Math.max(0, Math.floor((z - v.z0) / CELL)));
-  let best = -Infinity;
+  const out: [number, number][] = [];
   for (const n of v.cells[k * v.nx + i]) {
-    const [ax, ay, az, bx, by, bz, cx, cy, cz] = v.roofs[n];
+    const [ax, ay, az, bx, by, bz, cx, cy, cz] = v.faces[n];
     const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
     if (Math.abs(d) < 1e-12) continue;
     const l0 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d;
     const l1 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d;
     const l2 = 1 - l0 - l1;
     if (l0 < -1e-9 || l1 < -1e-9 || l2 < -1e-9) continue;
-    best = Math.max(best, l0 * ay + l1 * by + l2 * cy);
+    out.push([l0 * ay + l1 * by + l2 * cy, v.sign[n]]);
   }
-  return best;
+  return out.sort((p, q) => q[0] - p[0]);
 }
 
-const inside = (v: Vol, x: number, y: number, z: number) => y < roof(v, x, z);
+/** The stretches of height at (x, z) in the building, top down: [hi, lo] pairs (lo −∞ where open underneath). */
+function column(v: Vol, x: number, z: number): number[] {
+  const out: number[] = [];
+  let w = 0;
+  for (const [y, s] of crossings(v, x, z)) {
+    const was = w > 0;
+    w += s;
+    if (was !== w > 0) out.push(y);
+  }
+  if (out.length % 2 === 1) out.push(-Infinity);
+  return out;
+}
+
+const inside = (v: Vol, x: number, y: number, z: number) => {
+  const c = column(v, x, z);
+  for (let k = 0; k + 1 < c.length; k += 2) if (y < c[k] && y > c[k + 1]) return true;
+  return false;
+};
+
+/** The building's roof over (x, z) (its highest point there): −∞ off its footprint. */
+function roof(v: Vol, x: number, z: number): number {
+  const c = column(v, x, z);
+  return c.length ? c[0] : -Infinity;
+}
 
 /** A model's bounds in its own frame: x0, y0, z0, x1, y1, z1. */
 function bounds(m: ModelData): number[] {
@@ -115,12 +167,14 @@ function bounds(m: ModelData): number[] {
 }
 
 /**
- * Whether a model's box (bounds, grown by `grow` m in plan: negative shrinks it), placed at (x, y, z) turned by yaw as
- * three.js turns it (makeRotationY), meets the building: some point of its plan, on a `step` m grid, lies under a roof
- * higher than the box's bottom.
+ * Whether a model's box (bounds, grown by `grow` m every way: negative shrinks it), placed at (x, y, z) turned by yaw
+ * as three.js turns it (makeRotationY), meets the building: at some point of its plan, on a `step` m grid, a stretch
+ * of the building's column overlaps the box's heights.
  */
 function boxIn(v: Vol, b: number[], x: number, y: number, z: number, yaw: number, grow: number, step: number): boolean {
-  if (y + b[1] >= v.top) return false;
+  const y0 = y + b[1] - grow;
+  const y1 = y + b[4] + grow;
+  if (y0 >= v.top || y1 <= y0) return false;
   const c = Math.cos(yaw);
   const s = Math.sin(yaw);
   const x0 = b[0] - grow, x1 = b[3] + grow, z0 = b[2] - grow, z1 = b[5] + grow;
@@ -133,11 +187,14 @@ function boxIn(v: Vol, b: number[], x: number, y: number, z: number, yaw: number
     for (let k = 0; k <= nz; k++) {
       const lx = x0 + ((x1 - x0) * i) / nx;
       const lz = z0 + ((z1 - z0) * k) / nz;
-      if (roof(v, x + lx * c + lz * s, z - lx * s + lz * c) > y + b[1]) return true;
+      const col = column(v, x + lx * c + lz * s, z - lx * s + lz * c);
+      for (let j = 0; j + 1 < col.length; j += 2) if (col[j] > y0 && col[j + 1] < y1) return true;
     }
   }
   return false;
 }
+
+// --------------------------------------------------------------------------- geometry
 
 const DEG = 180 / Math.PI;
 
@@ -151,15 +208,24 @@ function angle(a: number[], b: number[]): number {
 const pt = (p: number[], i: number) => [p[3 * i], p[3 * i + 1], p[3 * i + 2]];
 const sub = (a: number[], b: number[]) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 
+// --------------------------------------------------------------------------- the map
+
 /** The map's data, or null where it is not baked into public/data. */
-export function realMap(): { features: MapFeatures; index: BuildingIndex; meta: MapMeta; chunk(key: string): ReturnType<typeof parseBuildingChunk> } | null {
+export function realMap(): {
+  features: MapFeatures; index: BuildingIndex; meta: MapMeta; ground(x: number, z: number): number;
+  chunk(key: string): ReturnType<typeof parseBuildingChunk>;
+} | null {
   const url = (p: string) => new URL(`../../public/data/${p}`, import.meta.url);
-  if (!existsSync(url('features.json')) || !existsSync(url('buildings/index.json'))) return null;
+  for (const p of ['features.json', 'buildings/index.json', 'map.json', 'terrain/logic.bin']) if (!existsSync(url(p))) return null;
   const cache = new Map<string, ReturnType<typeof parseBuildingChunk>>();
+  const meta = JSON.parse(readFileSync(url('map.json'), 'utf8')) as MapMeta;
+  const bytes = readFileSync(url('terrain/logic.bin'));
+  const hf = new Heightfield(meta, new Uint16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length)));
   return {
     features: JSON.parse(readFileSync(url('features.json'), 'utf8')) as MapFeatures,
     index: JSON.parse(readFileSync(url('buildings/index.json'), 'utf8')) as BuildingIndex,
-    meta: JSON.parse(readFileSync(url('map.json'), 'utf8')) as MapMeta,
+    meta,
+    ground: (x, z) => hf.heightAt(x, z),
     chunk(key: string) {
       let c = cache.get(key);
       if (!c) {
@@ -178,9 +244,21 @@ function variantsOf(lift: Lift): Map<CarrierKind, string> {
   return new Map([...kinds].map((k) => [k, carrierVariant(k, lift.occupancy, lift.type)]));
 }
 
-/** Audits every station of every lift on the map. */
-export function auditLifts(map: NonNullable<ReturnType<typeof realMap>>, impl: AuditImpl): AuditRow[] {
-  const { features, index, meta } = map;
+/**
+ * The room the rule keeps under a drawn carrier's lowest point, m: a cabin's floor or a chair's seat, along the line
+ * and, within BOARDING_M of a station (its point, or where its rope ends in its building), where they come down to be
+ * boarded; a drag lift's bar may come down to the ground, never into it. A funicular's car stands on its rail.
+ */
+export const GROUND_ROOM: Record<CarrierKind, number> = { cabin_large: 1, cabin: 1, chair: 1, tbar: 0, car: -Infinity };
+export const BOARDING_ROOM: Record<CarrierKind, number> = { cabin_large: 0.3, cabin: 0.3, chair: 0.3, tbar: 0, car: -Infinity };
+export const BOARDING_M = 8;
+
+/** Whether the lift's line is a rope in the air (not a funicular's rail, nor a carpet on the ground). */
+const roped = (lift: Lift) => lift.type !== 'funicular' && lift.type !== 'magic_carpet';
+
+/** Audits every lift on the map: each station's row (both ends of every lift), and every support's break. */
+export function auditLifts(map: NonNullable<ReturnType<typeof realMap>>, impl: AuditImpl): { rows: AuditRow[]; bends: BendRow[] } {
+  const { features, index, meta, ground } = map;
   const models = new Map<string, { m: ModelData; b: number[] }>();
   const carrier = (v: string, k: CarrierKind) => {
     let m = models.get(v);
@@ -190,7 +268,7 @@ export function auditLifts(map: NonNullable<ReturnType<typeof realMap>>, impl: A
     }
     return m;
   };
-  // Every building in the chunks round a station without a match (for its model), and their bounds (crowded).
+  // Every building in the chunks round a station (for its model), and their bounds (crowded).
   const ox = -(meta.W * meta.mPerPx) / 2;
   const oz = -(meta.H * meta.mPerPx) / 2;
   const have = new Set(index.chunks.map((c) => c.key));
@@ -215,43 +293,147 @@ export function auditLifts(map: NonNullable<ReturnType<typeof realMap>>, impl: A
   };
 
   const rows: AuditRow[] = [];
+  const bends: BendRow[] = [];
   for (const lift of features.lifts) {
     const variants = variantsOf(lift);
-    let depth = 0;
-    for (const [k, v] of variants) depth = Math.max(depth, -carrier(v, k).b[1]);
     const houses = lift.stationIds.map((id) => {
       const m = index.matches[id];
       return m ? housesOf(map.chunk(m.chunk).near, [m.index]).get(m.index) ?? null : null;
     });
-    const fits = ([0, 1] as const).map((end) => fitStation(lift, end, houses[end], minCableHeight(lift, depth)));
-    const drawn = fittedLift(lift, fits);
+    const shapes = [...variants].map(([k, v]) => ({ kind: k, hanger: HANGER[k], box: carrier(v, k).b }));
+    // The other buildings near each matched station (the view's NEIGHBOUR_M).
+    const others = lift.stationIds.map((id, end) => {
+      const m = index.matches[id];
+      const s = lift.supports[end === 0 ? 0 : lift.supports.length - 1];
+      return m ? neighboursOf(map.chunk(m.chunk).near, m.index, s.x, s.z, 60) : [];
+    });
+    const { lift: drawn, fits } = impl.drawn(lift, houses, ground, shapes, others);
     const runs = cableRuns(drawn, fits);
     const vols = houses.map((h) => (h ? volume(h) : null));
     const last = lift.supports.length - 1;
     const g = TRACK_HALF_GAUGE[lift.type];
+    // The nearer station of a point.
+    const endOf = (x: number, z: number) => {
+      const d = (i: number) => Math.hypot(x - drawn.supports[i].x, z - drawn.supports[i].z);
+      return d(0) <= d(last) ? 0 : 1;
+    };
+    // The ground: the logic grid, and at a support (within a metre) its own height from the map.
+    const groundAt = (x: number, z: number) => {
+      let y = ground(x, z);
+      for (const s of drawn.supports) if (Math.abs(s.x - x) < 1 && Math.abs(s.z - z) < 1 && Math.hypot(s.x - x, s.z - z) < 1) y = Math.max(y, s.groundY);
+      return y;
+    };
 
-    // Carriers over a whole loop (or a whole shuttle period): hidden while clear of the buildings, drawn while in one.
+    // Where the carriers are boarded: round each rope end in a building, and each station point without one.
+    const anchors: number[][] = [];
+    for (const r of runs) {
+      if (r.closed) continue;
+      const n = r.points.length / 3;
+      for (const k of [0, n - 1]) {
+        const e = pt(r.points, k);
+        if (vols.some((v) => v && inside(v, e[0], e[1], e[2]))) anchors.push(e);
+      }
+    }
+    for (const i of [0, last]) {
+      const s = drawn.supports[i];
+      if (!anchors.some((a) => Math.hypot(a[0] - s.x, a[2] - s.z) < 60)) anchors.push([s.x, s.topY, s.z]);
+    }
+    const boarding = (x: number, z: number) => anchors.some((a) => Math.hypot(a[0] - x, a[2] - z) < BOARDING_M);
+    // Carriers over a whole loop (or a whole shuttle period): hidden while clear of the buildings, drawn while in one;
+    // and, drawn, how near the ground they come (their box's lowest point over the ground under its corners and middle).
     const hiddenClear = [0, 0];
     const over: number[][] = [[], []];
     const shownInside = [0, 0];
-    if (variants.size > 0 && vols.some((v) => v)) {
-      const dt = shuttles(lift) ? 0.1 : 0.2 / SPEED[lift.type];
+    const low = [Infinity, Infinity];
+    const lowClear = [Infinity, Infinity];
+    const lowAt = [NaN, NaN];
+    const lowKind = ['', ''];
+    if (variants.size > 0) {
+      const fine = vols.some((v) => v);
+      const dt = shuttles(lift) ? (fine ? 0.1 : 0.5) : (fine ? 0.2 : 1) / SPEED[lift.type];
       const until = shuttles(lift) ? shuttlePeriod(lift) : SPACING[lift.type] / SPEED[lift.type];
       for (let t = 0; t < until; t += dt) {
         forEachCarrier(drawn, t, (_i, x, y, z, yaw, k) => {
           const { m, b } = carrier(variants.get(k)!, k);
           const hid = impl.hidden(fits, x, y, z, yaw, m);
-          // Charged to the nearer station.
-          const d = (e: number) => Math.hypot(x - lift.supports[e === 0 ? 0 : last].x, z - lift.supports[e === 0 ? 0 : last].z);
-          const end = d(0) <= d(1) ? 0 : 1;
+          const end = endOf(x, z);
           if (hid) {
-            // Clear: not even its box grown by 0.15 m reaches under a roof.
+            // Clear: not even its box grown by 0.15 m meets a building.
             if (vols.every((v) => !v || !boxIn(v, b, x, y, z, yaw, 0.15, 0.1))) {
               hiddenClear[end]++;
               const h = houses[end] ?? houses[1 - end]!;
               if (over[end].length < 6) over[end].push(Math.round((y + b[1] - h.topY) * 10) / 10);
             }
-          } else if (vols.some((v) => v && boxIn(v, b, x, y, z, yaw, -0.15, 0.1))) shownInside[end]++;
+            return;
+          }
+          if (vols.some((v) => v && boxIn(v, b, x, y, z, yaw, -0.15, 0.1))) shownInside[end]++;
+          if (GROUND_ROOM[k] === -Infinity) return;
+          const c = Math.cos(yaw);
+          const s = Math.sin(yaw);
+          let top = -Infinity;
+          for (const [lx, lz] of [[0, 0], [b[0], b[2]], [b[3], b[2]], [b[0], b[5]], [b[3], b[5]]]) top = Math.max(top, groundAt(x + lx * c + lz * s, z - lx * s + lz * c));
+          const clear = y + b[1] - top;
+          const room = (boarding(x, z) ? BOARDING_ROOM : GROUND_ROOM)[k];
+          if (clear - room < low[end]) {
+            low[end] = clear - room;
+            lowClear[end] = clear;
+            lowKind[end] = k;
+            const st = drawn.supports[end === 0 ? 0 : last];
+            lowAt[end] = Math.round(Math.hypot(x - st.x, z - st.z));
+          }
+        });
+      }
+    }
+    // The ropes' lowest points over the ground, every metre, by nearer station.
+    const ropeLow = [Infinity, Infinity];
+    if (roped(lift)) {
+      for (const r of runs) {
+        const p = r.points;
+        for (let k = 0; k + 1 < p.length / 3; k++) {
+          const a = pt(p, k);
+          const b = pt(p, k + 1);
+          const m = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[2] - a[2])));
+          for (let u = 0; u <= m; u++) {
+            const f = u / m;
+            const x = a[0] + f * (b[0] - a[0]);
+            const z = a[2] + f * (b[2] - a[2]);
+            const e = endOf(x, z);
+            ropeLow[e] = Math.min(ropeLow[e], a[1] + f * (b[1] - a[1]) - groundAt(x, z));
+          }
+        }
+      }
+    }
+
+    // Every support's break, as drawn: the pieces either side of its top, on each cable.
+    const bendAt: number[] = [];
+    if (roped(lift)) {
+      for (let i = 1; i < last; i++) {
+        let bend = 0;
+        let onTop = true;
+        for (const side of g > 0 ? [1, -1] as const : [1] as const) {
+          const top = cableTop(drawn, i, side);
+          let found = false;
+          for (const r of runs) {
+            const p = r.points;
+            const n = p.length / 3;
+            for (let k = 0; k < n; k++) {
+              const q = pt(p, k);
+              if (Math.hypot(q[0] - top.x, q[1] - top.y, q[2] - top.z) > 0.05) continue;
+              found = true;
+              const prev = r.closed ? (k + n - 1) % n : k - 1;
+              const next = r.closed ? (k + 1) % n : k + 1;
+              if (prev >= 0 && next < n) bend = Math.max(bend, angle(sub(q, pt(p, prev)), sub(pt(p, next), q)));
+            }
+          }
+          if (!found) onTop = false;
+        }
+        const s = lift.supports;
+        const ax = s[i].x - s[i - 1].x, az = s[i].z - s[i - 1].z, bx = s[i + 1].x - s[i].x, bz = s[i + 1].z - s[i].z;
+        const plan = Math.acos(Math.max(-1, Math.min(1, (ax * bx + az * bz) / (Math.hypot(ax, az) * Math.hypot(bx, bz))))) * DEG;
+        bendAt[i] = bend;
+        bends.push({
+          lift: lift.name, liftId: lift.id, type: lift.type, support: i, last, bend: Math.round(bend * 10) / 10,
+          plan: Math.round(plan * 10) / 10, mapHeight: mapHeight(lift, i), onTop,
         });
       }
     }
@@ -266,12 +448,15 @@ export function auditLifts(map: NonNullable<ReturnType<typeof realMap>>, impl: A
       const sd = drawn.supports[i];
       const v = vols[end];
       const cls: AuditRow['cls'] = !matched ? 'none' : fit.inside ? 'inside' : 'beside';
-      // The turn at the support before: the drawn last span's chord against the map's.
-      const chord = (l: Lift) => [l.supports[i].x - l.supports[j].x, l.supports[i].topY - l.supports[j].topY, l.supports[i].z - l.supports[j].z];
-      const turn = lift.type === 'funicular' || lift.type === 'magic_carpet' ? 0 : angle(chord(lift), chord(drawn));
+      // The turn the fitting makes at the support before: the drawn last span's chord against the chord from the drawn
+      // support before to the map's station point (at the map's height where the station is in its building, else at
+      // the drawn one: the heights the lift's profile corrects are no turn of the fitting's).
+      const dj = drawn.supports[j];
+      const mapChord = [sm.x - dj.x, (cls === 'inside' ? sm.topY : sd.topY) - dj.topY, sm.z - dj.z];
+      const turn = roped(lift) ? angle(mapChord, [sd.x - dj.x, sd.topY - dj.topY, sd.z - dj.z]) : 0;
       // The whole rope's own angles over the last span (its sag in straight pieces).
       let natural = 0;
-      if (lift.type !== 'funicular' && lift.type !== 'magic_carpet') {
+      if (roped(lift)) {
         for (const side of [1, -1] as const) {
           const p = cableLine(drawn, side);
           for (let k = 1; k + 1 < p.length / 3; k++) {
@@ -388,30 +573,65 @@ export function auditLifts(map: NonNullable<ReturnType<typeof realMap>>, impl: A
         const yaw = Math.atan2(into * ax.dx, into * ax.dz);
         for (const w of v ? [v, ...others] : others) if (boxIn(w, b, sd.x, sd.groundY, sd.z, yaw, -0.15, 0.25)) modelHits = true;
       }
+      const r1 = (x: number) => Math.round(x * 10) / 10;
       rows.push({
-        station: id, lift: lift.name, type: lift.type, end: end === 0 ? 'bot' : 'top', cls,
-        moved: Math.round(Math.hypot(sd.x - sm.x, sd.z - sm.z) * 10) / 10, turn: Math.round(turn * 10) / 10,
-        bend: Math.round(bend * 10) / 10, kinks, natural: Math.round(natural * 10) / 10, ends: [...new Set(ends)].sort(), model, housed, modelHits,
+        station: id, lift: lift.name, liftId: lift.id, type: lift.type, end: end === 0 ? 'bot' : 'top', cls,
+        moved: r1(Math.hypot(sd.x - sm.x, sd.z - sm.z)), turn: r1(turn),
+        bend: r1(bend), kinks, natural: r1(natural), ends: [...new Set(ends)].sort(), model, housed, modelHits,
         hiddenClear: hiddenClear[end], hiddenClearOver: over[end], shownInside: shownInside[end], chords, ropeInside,
+        supportBend: j > 0 && j < last && bendAt[j] !== undefined ? r1(bendAt[j]) : NaN,
+        carrierLow: r1(lowClear[end]), carrierShort: r1(-low[end]), carrierLowAt: lowAt[end], ropeLow: r1(ropeLow[end]), carrierKind: lowKind[end],
       });
     }
   }
-  return rows;
+  return { rows, bends };
+}
+
+/** The bake's default heights (tools/bake/features/lifts.ts): a support of exactly this height had none from the map. */
+const DEFAULTS = {
+  pylon: { cable_car: 40, gondola: 18, mixed_lift: 15, chair_lift: 11, drag_lift: 6, 't-bar': 6, 'j-bar': 6, platter: 6, rope_tow: 2 } as Record<string, number>,
+  station: { cable_car: 12, gondola: 8, mixed_lift: 8, chair_lift: 6, drag_lift: 3, 't-bar': 3, 'j-bar': 3, platter: 3, rope_tow: 3 } as Record<string, number>,
+};
+
+/** Whether support i of the lift has its height from the map, and so has the station next to it (if it is next to one). */
+function mapHeight(lift: Lift, i: number): boolean {
+  const last = lift.supports.length - 1;
+  const own = (k: number) => {
+    const d = (k === 0 || k === last ? DEFAULTS.station : DEFAULTS.pylon)[lift.type];
+    const s = lift.supports[k];
+    return d === undefined || Math.abs(s.topY - s.groundY - d) >= 0.05;
+  };
+  return own(i) && (i !== 1 || own(0)) && (i !== last - 1 || own(last));
 }
 
 /**
- * Limits of the rule, degrees: the largest turn or bend; and the most a rope's end may bend beyond the angle between
- * the straight pieces its sag is drawn in.
+ * Limits of the rule, degrees: the largest turn or bend at a station's fitting; the most a rope's end may bend beyond
+ * the angle between the straight pieces its sag is drawn in; the most a rope breaks at a support next to a station,
+ * and at any support.
  */
-export const AUDIT_LIMITS = { bend: 10, kink: 0.5 } as const;
+export const AUDIT_LIMITS = { bend: 10, kink: 0.5, stationBend: 20, supportBend: 30 } as const;
 
-/** The audit's failures, by rule: one line per station that breaks it. */
-export function auditFailures(rows: AuditRow[]): Record<string, string[]> {
+/**
+ * Breaks next to a station over AUDIT_LIMITS.stationBend that the terrain makes (no correction of the default heights
+ * there keeps the carriers clear of the ground), by lift id and support: each bounded by what it is now.
+ */
+export const TERRAIN_BENDS: Record<string, { support: number; max: number; why: string }> = {
+  'lift:w23943074': { support: 1, max: 36, why: 'Graseckbahn: one tower on a ridge between two stations; within the default heights\' range the least break is 21°' },
+  'lift:w23948605': { support: 1, max: 24.5, why: 'Hochalmbahn: one tower, both stations in their buildings; the tower low enough for 20° puts the cabins within 1.5 m of the slope' },
+  'lift:w24952444': { support: 12, max: 30.5, why: 'Hausbergbahn: the top station\'s building is 6.7 m high, its cable comes in 2–3 m under the bake\'s height; lowering the pylon breaks the rope over 25° at the one before' },
+  'lift:w30100450': { support: 6, max: 31.5, why: 'Sonnenkar: a 29° slope meets the flat top station in its building; 20° needs both pylons at the ends of their range, where the chairs come within 1.5 m of the slope' },
+  'lift:w51036445': { support: 8, max: 31, why: 'Gaistal: a crest; its pylon is raised 5 m for the chairs to clear the ground, raising the one before instead breaks the rope at 38° there' },
+};
+
+/** The audit's failures, by rule: one line per station (or support) that breaks it. */
+export function auditFailures({ rows, bends }: { rows: AuditRow[]; bends: BendRow[] }): Record<string, string[]> {
   const name = (r: AuditRow) => `${r.lift} ${r.end} (${r.station}, ${r.cls})`;
   const out: Record<string, string[]> = {
     'a bend over 10°': [], 'a slope change at an end': [], 'a rope end in open air without a terminal': [],
     'a model volume intersecting a building volume': [], 'a carrier hidden while clear of every building': [],
     'a carrier drawn in a building': [], 'a straight piece across the track': [], 'rope through a building': [],
+    'a rope in the ground': [], 'a carrier too near the ground': [], 'a break over 20° next to a station': [],
+    'a break over 30° at a support': [], 'a corner not on a support': [],
   };
   for (const r of rows) {
     if (r.turn > AUDIT_LIMITS.bend || r.bend > AUDIT_LIMITS.bend) out['a bend over 10°'].push(`${name(r)}: turn ${r.turn}°, bend ${r.bend}°`);
@@ -423,13 +643,34 @@ export function auditFailures(rows: AuditRow[]): Record<string, string[]> {
     if (r.shownInside > 0) out['a carrier drawn in a building'].push(`${name(r)}: ${r.shownInside} samples`);
     if (r.chords > 0) out['a straight piece across the track'].push(`${name(r)}: ${r.chords}`);
     if (r.ropeInside > 0) out['rope through a building'].push(`${name(r)}: ${r.ropeInside} points`);
+    if (r.ropeLow < 0) out['a rope in the ground'].push(`${name(r)}: ${r.ropeLow} m`);
+    if (r.carrierShort > 0) out['a carrier too near the ground'].push(`${name(r)}: ${r.carrierKind} ${r.carrierLow} m over the ground, ${r.carrierLowAt} m from the station`);
+  }
+  for (const b of bends) {
+    const tag = `${b.lift} support ${b.support} of ${b.last} (${b.liftId})`;
+    const next = b.support === 1 || b.support === b.last - 1;
+    const known = TERRAIN_BENDS[b.liftId];
+    const allowed = known && known.support === b.support ? known.max : AUDIT_LIMITS.stationBend;
+    const bounded = allowed > AUDIT_LIMITS.stationBend ? ` (bounded at ${allowed}°)` : '';
+    if (next && !b.mapHeight && b.plan < 1 && b.bend > allowed) out['a break over 20° next to a station'].push(`${tag}: ${b.bend}°${bounded}`);
+    if (b.bend > Math.max(AUDIT_LIMITS.supportBend, allowed)) out['a break over 30° at a support'].push(`${tag}: ${b.bend}°${b.mapHeight ? ', map heights' : ''}${b.plan >= 1 ? `, a corner of ${b.plan}° in plan` : ''}`);
+    if (b.plan >= 1 && !b.onTop) out['a corner not on a support'].push(`${tag}: ${b.plan}° in plan`);
   }
   return out;
 }
 
+const num = (x: number) => (Number.isFinite(x) ? String(x) : '–');
+
 /** The audit as a table, one station a line. */
 export function auditTable(rows: AuditRow[]): string {
-  const head = '| Station | Lift | End | Class | Moved m | Turn ° | Bend ° | End kink ° (the rope\'s own) | Ends | Model | Model in building | Carriers hidden in air | Carriers drawn in building |';
-  const lines = rows.map((r) => `| ${r.station} | ${r.lift} | ${r.end} | ${r.cls} | ${r.moved} | ${r.turn} | ${r.bend} | ${r.kinks.length ? `${r.kinks.join(', ')} (${r.natural})` : '–'} | ${r.ends.join(', ') || '–'} | ${r.model ?? (r.housed ? 'none (housed)' : 'none')} | ${r.modelHits ? 'YES' : 'no'} | ${r.hiddenClear} | ${r.shownInside} |`);
-  return [head, `|${' --- |'.repeat(13)}`, ...lines].join('\n');
+  const head = '| Lift | Station | End | Class | Ends | Moved m | Turn ° | Bend ° | Break at the support next ° | Lowest carrier over the ground m (kind; m from the station) | Lowest rope over the ground m | End kink ° (the rope\'s own) | Model | Model in building | Carriers hidden in air | Carriers drawn in building |';
+  const lines = rows.map((r) => `| ${r.lift} | ${r.station} | ${r.end} | ${r.cls} | ${r.ends.join(', ') || '–'} | ${r.moved} | ${r.turn} | ${r.bend} | ${num(r.supportBend)} | ${r.carrierKind ? `${num(r.carrierLow)} ${r.carrierKind} (${r.carrierLowAt})` : '–'} | ${num(r.ropeLow)} | ${r.kinks.length ? `${r.kinks.join(', ')} (${r.natural})` : '–'} | ${r.model ?? (r.housed ? 'none (housed)' : 'none')} | ${r.modelHits ? 'YES' : 'no'} | ${r.hiddenClear} | ${r.shownInside} |`);
+  return [head, `|${' --- |'.repeat(16)}`, ...lines].join('\n');
+}
+
+/** Every support's break over `from` degrees, as a table. */
+export function bendTable(bends: BendRow[], from = 15): string {
+  const head = '| Lift | Support | Break ° | Corner in plan ° | Heights | Rope on its top |';
+  const lines = bends.filter((b) => b.bend > from || b.plan >= 1).map((b) => `| ${b.lift} (${b.liftId}) | ${b.support} of ${b.last} | ${b.bend} | ${b.plan} | ${b.mapHeight ? 'map' : 'default'} | ${b.onTop ? 'yes' : 'NO'} |`);
+  return [head, `|${' --- |'.repeat(6)}`, ...lines].join('\n');
 }

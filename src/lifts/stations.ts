@@ -34,6 +34,8 @@ const NEAR_M = 6;
 /** How far a station's drawn point may move: back beyond its point, forward into the line, across it, and the step, m. */
 const BACK_M = 36;
 const AHEAD_M = 3;
+/** How far forward a station's drawn point may yet move into a building that reaches out over its line, m. */
+const OUT_M = 20;
 const SIDE_M = 6;
 const STEP_M = 0.5;
 /** How far into the building a station's cable ends are at least, from its front wall, m. */
@@ -41,16 +43,24 @@ const IN_M = 0.5;
 /** How far a station beside its building may move, back and across, for its terminal to clear the building, m; and how
  * far out from it its ropes must clear the building. */
 const BESIDE_BACK_M = 6;
-const BESIDE_SIDE_M = 2;
+const BESIDE_SIDE_M = 6;
 const BESIDE_ROPE_M = 40;
 /** The most a fitted station turns its last span at the support before it (heading and slope), degrees. */
 export const MAX_TURN_DEG = 8;
-/** Room left under a building's top, and between a carrier and the ground, m. */
-const CLEAR_M = 0.5;
-/** Room left under a building's roof over a station's cable ends, m. */
+/** Room left under a building's top, and between a carrier and the ground at a station, m. */
+export const CLEAR_M = 0.5;
+/** How far out from a station (its point, or where its rope comes into its building) its carriers come down to be
+ *  boarded: there they keep CLEAR_M over the ground, beyond it the lift's whole rule (profile.ts GROUND_CLEAR_M), m. */
+export const APPROACH_M = 8;
+/** Room left under a building's roof over a station's cable ends, and over its underside under its carriers, m. */
 const END_CLEAR_M = 0.3;
-/** How near a wall must be to a point for its foot to give the ground there, m. */
-const BASE_M = 1.5;
+/** An underside this far over the ground has open air under it (lower: the bake's cut of a wall at the ground), m. */
+const UNDERSIDE_M = 1;
+/** How far under the ground a carrier's floor may come where it comes into a building too low for it, where there is no
+ *  room for its station beside the building either, m. */
+const LAST_DIP_M = 0.5;
+/** Steps in which a fitted station's cable height is tried, m. */
+const Y_STEP_M = 0.25;
 /** How far into its building a rope runs, m. */
 export const INTO_M = 0.2;
 /** Segments of the drawn cable round half a bull wheel. */
@@ -152,6 +162,25 @@ function footprintsOverlap(a: ArrayLike<number>, b: ArrayLike<number>): boolean 
 }
 
 /** Every building's footprint bounds in a chunk: [building, x0, z0, x1, z1] each. */
+/**
+ * The other buildings standing within r m (in plan) of (x, z): their shapes (housesOf), but the building `own` and those
+ * standing on or under it. A station beside its building keeps its terminal out of these too.
+ */
+export function neighboursOf(lod: HouseLod, own: number, x: number, z: number, r: number): HouseShape[] {
+  const boxes = boxesOf(lod);
+  const near: number[] = [];
+  for (let k = 0; k + 4 < boxes.length; k += 5) {
+    const dx = Math.max(boxes[k + 1] - x, 0, x - boxes[k + 3]);
+    const dz = Math.max(boxes[k + 2] - z, 0, z - boxes[k + 4]);
+    if (boxes[k] !== own && dx * dx + dz * dz < r * r) near.push(boxes[k]);
+  }
+  const mine = housesOf(lod, [own]).get(own);
+  return [...housesOf(lod, near).values()].filter((h) => !mine || !sameHouse(h, mine));
+}
+
+/** Whether two shapes are the same building (one merged with the other: the same triangles). */
+const sameHouse = (a: HouseShape, b: HouseShape) => a.tris.length === b.tris.length && a.box.every((v, k) => v === b.box[k]);
+
 export function boxesOf(lod: Pick<HouseLod, 'position' | 'building'>): Float32Array {
   const boxes = new Map<number, number[]>();
   for (let v = 0; v < lod.building.length; v++) {
@@ -179,9 +208,25 @@ export function crowded(x: number, z: number, r: number, boxes: Float32Array, ma
 }
 
 // ---------------------------------------------------------------- a building's volume
+//
+// A building's volume is the solid its triangles close: over its footprint, under its roof and above its underside. The
+// chunks' triangles face out (counter-clockwise seen from outside), so a point is in the building where, of the
+// triangles over it in plan and above it, more face up than down (each roof over it counts +1, each underside over it
+// −1). A building open underneath (its walls reaching down into the ground) has no underside: there the ground is its
+// floor, and what lies under it is the ground's business, not the building's (see the lifts' ground clearance). A
+// building cantilevered out over a slope, or closed underneath where the bake cut it, has its underside: a point under
+// that is in the open air.
 
-/** A building's roof triangles (those with a footprint), each one's highest point, and its bounding circle in plan. */
-interface Volume { roofs: Float32Array; high: Float32Array; cx: number; cz: number; r: number; top: number }
+/**
+ * A building's triangles with a footprint (roofs, undersides, sloping walls), the sign of each one's facing (+1 up, −1
+ * down), each one's highest and lowest point, all its triangles (for boxes), and its bounding circle in plan and heights.
+ */
+interface Volume {
+  faces: Float32Array; sign: Int8Array; high: Float32Array; low: Float32Array; tris: Float32Array;
+  cx: number; cz: number; r: number; top: number; bottom: number;
+  /** Its faces by the cells of a grid over its bounds that their plan bounds touch: cell c's are at[start[c]..start[c + 1]). */
+  cell: number; cols: number; rows: number; start: Int32Array; at: Int32Array;
+}
 
 const VOLUMES = new WeakMap<HouseShape, Volume>();
 
@@ -189,82 +234,133 @@ function volumeOf(h: HouseShape): Volume {
   let v = VOLUMES.get(h);
   if (v) return v;
   const t = h.tris;
-  const roofs: number[] = [];
+  const faces: number[] = [];
+  const sign: number[] = [];
   const high: number[] = [];
+  const low: number[] = [];
+  let bottom = Infinity;
   for (let k = 0; k < t.length; k += 9) {
-    const area = Math.abs((t[k + 3] - t[k]) * (t[k + 8] - t[k + 2]) - (t[k + 6] - t[k]) * (t[k + 5] - t[k + 2])) / 2;
-    if (area <= 1e-4) continue;
-    for (let c = 0; c < 9; c++) roofs.push(t[k + c]);
+    bottom = Math.min(bottom, t[k + 1], t[k + 4], t[k + 7]);
+    // Twice the plan area, signed: the normal's y is −area2 (x east, z south).
+    const area2 = planArea2(t, k);
+    if (Math.abs(area2) <= 2e-4) continue;
+    for (let c = 0; c < 9; c++) faces.push(t[k + c]);
+    sign.push(area2 < 0 ? 1 : -1);
     high.push(Math.max(t[k + 1], t[k + 4], t[k + 7]));
+    low.push(Math.min(t[k + 1], t[k + 4], t[k + 7]));
   }
   const b = h.box;
+  const cell = Math.max(1, Math.max(b[2] - b[0], b[3] - b[1]) / 32);
+  const cols = Math.max(1, Math.ceil((b[2] - b[0]) / cell));
+  const rows = Math.max(1, Math.ceil((b[3] - b[1]) / cell));
+  const lists: number[][] = Array.from({ length: cols * rows }, () => []);
+  const cl = (v: number, n: number) => Math.min(n - 1, Math.max(0, v));
+  for (let k = 0, n = 0; k < faces.length; k += 9, n++) {
+    const c0 = cl(Math.floor((Math.min(faces[k], faces[k + 3], faces[k + 6]) - b[0]) / cell), cols);
+    const c1 = cl(Math.floor((Math.max(faces[k], faces[k + 3], faces[k + 6]) - b[0]) / cell), cols);
+    const r0 = cl(Math.floor((Math.min(faces[k + 2], faces[k + 5], faces[k + 8]) - b[1]) / cell), rows);
+    const r1 = cl(Math.floor((Math.max(faces[k + 2], faces[k + 5], faces[k + 8]) - b[1]) / cell), rows);
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) lists[r * cols + c].push(n);
+  }
+  const start = new Int32Array(cols * rows + 1);
+  for (let c = 0; c < lists.length; c++) start[c + 1] = start[c] + lists[c].length;
   v = {
-    roofs: Float32Array.from(roofs), high: Float32Array.from(high), cx: (b[0] + b[2]) / 2, cz: (b[1] + b[3]) / 2,
-    r: Math.hypot(b[2] - b[0], b[3] - b[1]) / 2, top: h.topY,
+    faces: Float32Array.from(faces), sign: Int8Array.from(sign), high: Float32Array.from(high), low: Float32Array.from(low),
+    tris: t, cx: (b[0] + b[2]) / 2, cz: (b[1] + b[3]) / 2, r: Math.hypot(b[2] - b[0], b[3] - b[1]) / 2, top: h.topY, bottom,
+    cell, cols, rows, start, at: Int32Array.from(lists.flat()),
   };
   VOLUMES.set(h, v);
   return v;
 }
 
-/** The building's roof over (x, z), m: −∞ off its footprint. */
+/** The range of v.at holding the faces whose plan bounds may hold (x, z) (a point in the building's bounds). */
+function cellOf(v: Volume, h: HouseShape, x: number, z: number): [number, number] {
+  const b = h.box;
+  const c = Math.min(v.cols - 1, Math.max(0, Math.floor((x - b[0]) / v.cell)));
+  const r = Math.min(v.rows - 1, Math.max(0, Math.floor((z - b[1]) / v.cell)));
+  return [v.start[r * v.cols + c], v.start[r * v.cols + c + 1]];
+}
+
+/** The height at (x, z) of face k (an index into faces' nine numbers each) of t, or NaN off it in plan. */
+function faceAt(t: ArrayLike<number>, k: number, x: number, z: number): number {
+  const ax = t[k], az = t[k + 2], bx = t[k + 3], bz = t[k + 5], cx = t[k + 6], cz = t[k + 8];
+  if ((x < ax && x < bx && x < cx) || (x > ax && x > bx && x > cx) || (z < az && z < bz && z < cz) || (z > az && z > bz && z > cz)) return NaN;
+  const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+  if (Math.abs(d) < 1e-12) return NaN;
+  const l0 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d;
+  const l1 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d;
+  const l2 = 1 - l0 - l1;
+  if (l0 < -1e-9 || l1 < -1e-9 || l2 < -1e-9) return NaN;
+  return l0 * t[k + 1] + l1 * t[k + 4] + l2 * t[k + 7];
+}
+
+/** The building's roof over (x, z) (its highest upward face there), m: −∞ off its footprint. */
 export function roofAt(h: HouseShape, x: number, z: number): number {
   const b = h.box;
   if (x < b[0] - 1e-6 || x > b[2] + 1e-6 || z < b[1] - 1e-6 || z > b[3] + 1e-6) return -Infinity;
-  const t = volumeOf(h).roofs;
+  const v = volumeOf(h);
   let best = -Infinity;
-  for (let k = 0; k < t.length; k += 9) {
-    const ax = t[k], az = t[k + 2], bx = t[k + 3], bz = t[k + 5], cx = t[k + 6], cz = t[k + 8];
-    if ((x < ax && x < bx && x < cx) || (x > ax && x > bx && x > cx) || (z < az && z < bz && z < cz) || (z > az && z > bz && z > cz)) continue;
-    const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
-    if (Math.abs(d) < 1e-12) continue;
-    const l0 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d;
-    const l1 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d;
-    const l2 = 1 - l0 - l1;
-    if (l0 < -1e-9 || l1 < -1e-9 || l2 < -1e-9) continue;
-    best = Math.max(best, l0 * t[k + 1] + l1 * t[k + 4] + l2 * t[k + 7]);
+  const [i0, i1] = cellOf(v, h, x, z);
+  for (let i = i0; i < i1; i++) {
+    const n = v.at[i];
+    if (v.sign[n] < 0 || v.high[n] <= best) continue;
+    const y = faceAt(v.faces, 9 * n, x, z);
+    if (y > best) best = y;
   }
   return best;
 }
 
 /**
- * The ground at the building's wall by (x, z): the lowest foot of its walls (triangles with no footprint) within BASE_M
- * of it in plan, but no higher than `or` (the station's ground); `or` where no wall is near.
+ * The stretches of height at (x, z) that are in the building, from the top down: [hi, lo] pairs (lo −∞ where it is open
+ * underneath there). None off its footprint.
  */
-function baseAt(h: HouseShape, x: number, z: number, or: number): number {
-  const t = h.tris;
-  let low = or;
-  for (let k = 0; k < t.length; k += 9) {
-    const area = Math.abs((t[k + 3] - t[k]) * (t[k + 8] - t[k + 2]) - (t[k + 6] - t[k]) * (t[k + 5] - t[k + 2]));
-    if (area > 2e-4) continue;
-    const foot = Math.min(t[k + 1], t[k + 4], t[k + 7]);
-    if (foot >= low) continue;
-    // The wall's line in plan: its two farthest-apart corners.
-    let ax = t[k], az = t[k + 2], bx = t[k + 3], bz = t[k + 5];
-    for (const [p, q] of [[0, 6], [3, 6]]) {
-      if (Math.hypot(t[k + q] - t[k + p], t[k + q + 2] - t[k + p + 2]) > Math.hypot(bx - ax, bz - az)) {
-        ax = t[k + p]; az = t[k + p + 2]; bx = t[k + q]; bz = t[k + q + 2];
-      }
-    }
-    const dx = bx - ax;
-    const dz = bz - az;
-    const l = dx * dx + dz * dz;
-    const f = l > 0 ? Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / l)) : 0;
-    if (Math.hypot(x - ax - f * dx, z - az - f * dz) <= BASE_M) low = foot;
+export function columnAt(h: HouseShape, x: number, z: number): number[] {
+  const b = h.box;
+  if (x < b[0] - 1e-6 || x > b[2] + 1e-6 || z < b[1] - 1e-6 || z > b[3] + 1e-6) return [];
+  const v = volumeOf(h);
+  const hits: [number, number][] = [];
+  const [i0, i1] = cellOf(v, h, x, z);
+  for (let i = i0; i < i1; i++) {
+    const n = v.at[i];
+    const y = faceAt(v.faces, 9 * n, x, z);
+    if (!Number.isNaN(y)) hits.push([y, v.sign[n]]);
   }
-  return low;
+  hits.sort((p, q) => q[0] - p[0]);
+  const out: number[] = [];
+  let w = 0;
+  for (const [y, s] of hits) {
+    const was = w > 0;
+    w += s;
+    if (!was && w > 0) out.push(y);
+    else if (was && w <= 0) out.push(y);
+  }
+  if (out.length % 2 === 1) out.push(-Infinity);
+  return out;
 }
 
 /** Whether a point is in the building's volume. */
 export function inBuilding(h: HouseShape, x: number, y: number, z: number): boolean {
-  return y < roofAt(h, x, z);
+  const b = h.box;
+  if (x < b[0] - 1e-6 || x > b[2] + 1e-6 || z < b[1] - 1e-6 || z > b[3] + 1e-6) return false;
+  const v = volumeOf(h);
+  if (y >= v.top) return false;
+  let w = 0;
+  const [i0, i1] = cellOf(v, h, x, z);
+  for (let i = i0; i < i1; i++) {
+    const n = v.at[i];
+    if (v.high[n] <= y) continue;
+    const f = faceAt(v.faces, 9 * n, x, z);
+    if (f > y) w += v.sign[n];
+  }
+  return w > 0;
 }
 
-// Scratch polygons for boxInBuilding's clipping: up to 16 points of (x, z, y).
-const _a = new Float64Array(48);
-const _b = new Float64Array(48);
+// Scratch polygons for boxInBuilding's clipping: up to 24 points of (x, z, y).
+const _a = new Float64Array(72);
+const _b = new Float64Array(72);
 
-/** Clips the polygon src (n points of x, z, y) to the side of `axis` (0: x, 1: z) where sign × value ≤ sign × bound. */
-function clip(src: Float64Array, n: number, dst: Float64Array, axis: 0 | 1, sign: 1 | -1, bound: number): number {
+/** Clips the polygon src (n points of x, z, y) to the side of `axis` (0: x, 1: z, 2: y) where sign × value ≤ sign × bound. */
+function clip(src: Float64Array, n: number, dst: Float64Array, axis: 0 | 1 | 2, sign: 1 | -1, bound: number): number {
   let m = 0;
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n;
@@ -285,20 +381,23 @@ function clip(src: Float64Array, n: number, dst: Float64Array, axis: 0 | 1, sign
 
 /**
  * Whether a box (b: its bounds in its own frame, x0, y0, z0, x1, y1, z1) placed at (x, y, z) and turned by yaw as
- * three.js turns it (Matrix4.makeRotationY) overlaps the building's volume: some roof triangle over its plan stands
- * higher there than its bottom.
+ * three.js turns it (Matrix4.makeRotationY) overlaps the building's volume: some triangle of the building (roof, wall or
+ * underside) passes through the box, or the box lies wholly within the building.
  */
 export function boxInBuilding(h: HouseShape, x: number, y: number, z: number, yaw: number, b: ArrayLike<number>): boolean {
   const v = volumeOf(h);
   const bottom = y + b[1];
-  if (bottom >= v.top) return false;
+  const top = y + b[4];
+  if (bottom >= v.top || top <= v.bottom) return false;
   const reach = Math.hypot(Math.max(-b[0], b[3]), Math.max(-b[2], b[5]));
   if (Math.hypot(x - v.cx, z - v.cz) > v.r + reach) return false;
   const c = Math.cos(yaw);
   const s = Math.sin(yaw);
-  const t = v.roofs;
-  for (let k = 0, n = 0; k < t.length; k += 9, n++) {
-    if (v.high[n] <= bottom) continue;
+  const t = v.tris;
+  for (let k = 0; k < t.length; k += 9) {
+    if (Math.max(t[k + 1], t[k + 4], t[k + 7]) <= bottom || Math.min(t[k + 1], t[k + 4], t[k + 7]) >= top) continue;
+    if (Math.min(t[k], t[k + 3], t[k + 6]) > x + reach || Math.max(t[k], t[k + 3], t[k + 6]) < x - reach) continue;
+    if (Math.min(t[k + 2], t[k + 5], t[k + 8]) > z + reach || Math.max(t[k + 2], t[k + 5], t[k + 8]) < z - reach) continue;
     // Into the box's frame: world = (lx c + lz s, −lx s + lz c).
     for (let p = 0; p < 3; p++) {
       const dx = t[k + 3 * p] - x;
@@ -311,9 +410,14 @@ export function boxInBuilding(h: HouseShape, x: number, y: number, z: number, ya
     m = clip(_b, m, _a, 0, 1, b[3]);
     m = clip(_a, m, _b, 1, -1, b[2]);
     m = clip(_b, m, _a, 1, 1, b[5]);
-    for (let p = 0; p < m; p++) if (_a[3 * p + 2] > bottom) return true;
+    m = clip(_a, m, _b, 2, -1, bottom);
+    m = clip(_b, m, _a, 2, 1, top);
+    if (m > 0) return true;
   }
-  return false;
+  // No triangle passes through it: it is wholly in the building or wholly out of it.
+  const lx = (b[0] + b[3]) / 2;
+  const lz = (b[2] + b[5]) / 2;
+  return inBuilding(h, x + lx * c + lz * s, (bottom + top) / 2, z - lx * s + lz * c);
 }
 
 // ---------------------------------------------------------------- stations
@@ -333,12 +437,15 @@ export interface StationFit {
   turn: number;
   /** The lines the cables run on, across the line (m), and the centre line. */
   lines: number[];
-  /** Its building, if it has one (inside or beside). */
+  /** Its building, if it has one (inside or beside); and beside it, whether that holds the ends of its cables. */
   house: HouseShape | null;
-  /** The cable's height at the station as drawn, m. */
-  topY: number;
-  /** Where the centre line enters the building, its height as drawn, and the building's top, m (NaN unless inside). */
-  entryY: number; houseTopY: number;
+  housed: boolean;
+  /** The cable's height at the station as drawn, and the ground there (the map's, moved with the station by the
+   *  ground's change), m. */
+  topY: number; groundY: number;
+  /** Where the centre line enters the building (in plan and its height as drawn), and the building's top, m (NaN
+   *  unless inside). */
+  entryX: number; entryZ: number; entryY: number; houseTopY: number;
 }
 
 /** Lowest a lift's cable may come in at its station's ground and still let its carriers clear it, m (depth: theirs). */
@@ -347,7 +454,37 @@ export function minCableHeight(lift: Lift, depth: number): number {
   return kind ? HANGER[kind] + depth + CLEAR_M : 0;
 }
 
+/**
+ * How much too near the ground the carriers hanging from a cable at (x, y, z), facing yaw, come, m (≤ 0: clear of it as
+ * the lift's rule asks; profile.ts carrierDeficit).
+ */
+export type Clearance = (x: number, y: number, z: number, yaw: number) => number;
+
 const stationIndex = (lift: Lift, end: 0 | 1) => (end === 0 ? 0 : lift.supports.length - 1);
+
+/**
+ * The ground as the lift's own supports give it: at a point, the ground of the span nearest it in plan, interpolated
+ * between its two supports. The stand-in where nothing better is known (the app passes the terrain's logic grid).
+ */
+export function groundUnder(lift: Lift): (x: number, z: number) => number {
+  const s = lift.supports;
+  return (x, z) => {
+    let best = Infinity;
+    let y = s[0].groundY;
+    for (let i = 0; i + 1 < s.length; i++) {
+      const dx = s[i + 1].x - s[i].x;
+      const dz = s[i + 1].z - s[i].z;
+      const l = dx * dx + dz * dz;
+      const t = l > 0 ? Math.min(1, Math.max(0, ((x - s[i].x) * dx + (z - s[i].z) * dz) / l)) : 0;
+      const d = Math.hypot(x - s[i].x - t * dx, z - s[i].z - t * dz);
+      if (d < best) {
+        best = d;
+        y = s[i].groundY + t * (s[i + 1].groundY - s[i].groundY);
+      }
+    }
+    return y;
+  };
+}
 
 /** A 2D point's distance to a triangle (the house's, projected on the ground). */
 function distanceToTriangle(px: number, pz: number, t: Float32Array, k: number): number {
@@ -367,20 +504,33 @@ function distanceToTriangle(px: number, pz: number, t: Float32Array, k: number):
   return Math.min(seg(ax, az, bx, bz), seg(bx, bz, cx, cz), seg(cx, cz, ax, az));
 }
 
-/** Where a station's drawn point may go, along and across (m), nearest first (across counts double). */
+/**
+ * Where a station's drawn point may go, along and across (m), nearest first (across counts double); then on forward
+ * into the line, up to OUT_M, nearest first.
+ */
 const CANDIDATES: [number, number][] = (() => {
+  const near: [number, number][] = [];
   const out: [number, number][] = [];
-  for (let a = -BACK_M; a <= AHEAD_M + 1e-9; a += STEP_M) for (let c = -SIDE_M; c <= SIDE_M + 1e-9; c += STEP_M) out.push([a, c]);
-  return out.sort((p, q) => Math.abs(p[0]) + 2 * Math.abs(p[1]) - (Math.abs(q[0]) + 2 * Math.abs(q[1])));
+  for (let a = -BACK_M; a <= OUT_M + 1e-9; a += STEP_M) {
+    for (let c = -SIDE_M; c <= SIDE_M + 1e-9; c += STEP_M) (a <= AHEAD_M + 1e-9 ? near : out).push([a, c]);
+  }
+  const by = (p: [number, number], q: [number, number]) => Math.abs(p[0]) + 2 * Math.abs(p[1]) - (Math.abs(q[0]) + 2 * Math.abs(q[1]));
+  return [...near.sort(by), ...out.sort(by)];
 })();
 
 const DEG = 180 / Math.PI;
 
 /**
  * How station end `end` of the lift meets its building (house; null: it has none). minCable: the lowest its cable may
- * come in over the station's ground (minCableHeight).
+ * come in over the station's ground (minCableHeight); ground: the ground (the app gives the terrain's logic grid);
+ * clearance: how much too near the ground its carriers come, hanging at a point (profile.ts; else CLEAR_M under their
+ * reach); others: the other buildings near it (neighboursOf), which its terminal beside its building keeps out of.
  */
-export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, minCable: number): StationFit {
+export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, minCable: number,
+  ground: (x: number, z: number) => number = groundUnder(lift), clearance?: Clearance, others: readonly HouseShape[] = []): StationFit {
+  // How far its carriers reach below the cable; and how much too near the ground they come, hanging at a point.
+  const reach = Math.max(0, minCable - CLEAR_M);
+  const short = clearance ?? ((x: number, y: number, z: number) => ground(x, z) + CLEAR_M - (y - reach));
   const i = stationIndex(lift, end);
   const s = lift.supports[i];
   const { dx, dz } = supportAxis(lift, i);
@@ -389,7 +539,7 @@ export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, min
   const lines = g > 0 ? [-g, 0, g] : [0];
   const fit: StationFit = {
     end, inside: false, beside: house !== null, x: s.x, z: s.z, ux: into * dx, uz: into * dz, moved: { along: 0, across: 0 },
-    turn: 0, lines, house, topY: s.topY, entryY: NaN, houseTopY: NaN,
+    turn: 0, lines, house, housed: false, topY: s.topY, groundY: s.groundY, entryX: NaN, entryZ: NaN, entryY: NaN, houseTopY: NaN,
   };
   if (!house || lift.supports.length < 2) return fit;
   // Near it: within NEAR_M of it, or within its bounds (a courtyard, the inside of an L).
@@ -410,100 +560,234 @@ export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, min
   // A funicular's track is laid where the map has it: its station stays put.
   const candidates: [number, number][] = lift.type === 'funicular' ? [[0, 0]] : CANDIDATES;
   const circulating = g > 0 && !shuttles(lift);
-  for (const [a, c] of candidates) {
-    const qx = s.x + a * ux - c * uz;
-    const qz = s.z + a * uz + c * ux;
-    // The drawn last span's heading, into the line.
-    const hx = o.x - qx;
-    const hz = o.z - qz;
-    const len = Math.hypot(hx, hz);
-    if (len < 1) continue;
-    const nx = hx / len;
-    const nz = hz / len;
-    if (Math.acos(Math.min(1, nx * ux + nz * uz)) * DEG > MAX_TURN_DEG) continue;
-    // The terminal's points: the cables' ends (and IN_M on into the line from them) and the back of the wheel, all over
-    // the building's footprint.
-    const pts = lines.flatMap((l) => [[qx - l * nz, qz + l * nx], [qx - l * nz + IN_M * nx, qz + l * nx + IN_M * nz]]);
-    if (circulating) pts.push([qx - g * nx, qz - g * nz]);
-    const roofs = pts.map(([px, pz]) => roofAt(house, px, pz));
-    if (roofs.some((r) => r === -Infinity)) continue;
-    const low = Math.min(...roofs);
-    // The rope's line run on to there; or, where that does not come into the building, brought under its roof.
-    const run = ys + slope * (len - span);
-    const lowered = Math.min(run, low - END_CLEAR_M, house.topY - CLEAR_M);
-    const ropeAt = (y: number) => {
-      const q = { ...s, x: qx, z: qz, topY: y };
-      return (d: number) => (end === 0 ? cableY(lift.type, q, o, d / len) : cableY(lift.type, o, q, 1 - d / len));
-    };
-    // Each cable comes into the building on its way from the support before; the carriers at the terminal are in it
-    // (their bottoms under its roof).
-    const fits = (y: number) => {
-      const rope = ropeAt(y);
-      const bottom = y - Math.max(0, minCable - CLEAR_M);
-      if (roofs.some((r) => bottom >= r)) return false;
-      return lines.every((l) => {
-        for (let d = 0; d < len; d += 0.25) if (inBuilding(house, qx - l * nz + d * nx, rope(d), qz + l * nx + d * nz)) return true;
-        return false;
-      });
-    };
-    // Brought down, its carriers still do not touch the ground where they come out of the building: from 2 to 8 m out
-    // from where each cable leaves it, over the ground from the walls' foot there down (or up) to the support before's.
-    const clears = (y: number) => {
-      const rope = ropeAt(y);
-      return lines.every((l) => {
-        let d = 0;
-        while (d + 0.25 < len && inBuilding(house, qx - l * nz + (d + 0.25) * nx, rope(d + 0.25), qz + l * nx + (d + 0.25) * nz)) d += 0.25;
-        const foot = baseAt(house, qx - l * nz + d * nx, qz + l * nx + d * nz, s.groundY);
-        for (let e = d + 2; e <= Math.min(len, d + 8); e += 0.5) {
-          if (rope(e) < foot + ((o.groundY - foot) * (e - d)) / (len - d) + minCable - CLEAR_M) return false;
+  /**
+   * In it: the first candidate place (nearest first) where its terminal fits in the building and its carriers come in,
+   * with their floor `entryRoom` over the ground (or the underside) where they come in. Sets the fit; false where none.
+   */
+  const inside = (entryRoom: number): boolean => {
+    for (const [a, c] of candidates) {
+      const qx = s.x + a * ux - c * uz;
+      const qz = s.z + a * uz + c * ux;
+      // The drawn last span's heading, into the line.
+      const hx = o.x - qx;
+      const hz = o.z - qz;
+      const len = Math.hypot(hx, hz);
+      if (len < 1) continue;
+      const nx = hx / len;
+      const nz = hz / len;
+      if (Math.acos(Math.min(1, nx * ux + nz * uz)) * DEG > MAX_TURN_DEG) continue;
+      // The terminal's points: the cables' ends (and IN_M on into the line from them) and the back of the wheel, all over
+      // the building's footprint.
+      const pts = lines.flatMap((l) => [[qx - l * nz, qz + l * nx], [qx - l * nz + IN_M * nx, qz + l * nx + IN_M * nz]]);
+      if (circulating) pts.push([qx - g * nx, qz - g * nz]);
+      // The room at the terminal: under the roof over every one of its points; over the ground under every one, and
+      // where the building has an underside clear of the ground (open air under it), high enough over that for the
+      // carriers turning there to stay in it whole.
+      let roomTop = Infinity;
+      let roomBottom = -Infinity;
+      for (const [px, pz] of pts) {
+        const col = columnAt(house, px, pz);
+        if (col.length === 0) {
+          roomTop = -Infinity;
+          break;
         }
-        return true;
-      });
-    };
-    let y: number;
-    if (lift.type === 'funicular') {
-      if (!fits(ys)) continue;
-      y = ys;
-    } else if (fits(run)) y = run;
-    else if (lowered < run - 1e-6 && fits(lowered) && clears(lowered)) y = lowered;
-    else continue;
-    const rope = ropeAt(y);
-    const now = [qx - o.x, y - yo, qz - o.z];
-    const cos = (old[0] * now[0] + old[1] * now[1] + old[2] * now[2]) / (oldLen * Math.hypot(now[0], now[1], now[2]));
-    const turn = Math.acos(Math.min(1, cos)) * DEG;
-    if (turn > MAX_TURN_DEG) continue;
-    fit.inside = true;
-    fit.beside = false;
-    fit.x = qx;
-    fit.z = qz;
-    fit.ux = nx;
-    fit.uz = nz;
-    fit.moved = { along: a, across: c };
-    fit.turn = turn;
-    fit.houseTopY = house.topY;
-    if (lift.type !== 'funicular') fit.topY = y;
-    // Where the centre line comes into the building, from the support before.
-    fit.entryY = lineY(lift.type, { ...s, topY: y });
-    for (let d = len; d >= 0; d -= 0.25) {
-      if (inBuilding(house, qx + d * nx, rope(d), qz + d * nz)) {
-        fit.entryY = rope(d);
-        break;
+        roomTop = Math.min(roomTop, col[0]);
+        const gy = ground(px, pz);
+        roomBottom = Math.max(roomBottom, gy + CLEAR_M, col[1] > gy + UNDERSIDE_M ? col[1] + reach + END_CLEAR_M : -Infinity);
       }
+      if (roomTop === -Infinity) continue;
+      // Carriers face into the line. Each cable's line leaves the building's bounds at reachOf (by line), m from here.
+      const yaw = Math.atan2(nx, nz);
+      const reachOf = lines.map((l) => {
+        const x0 = qx - l * nz;
+        const z0 = qz + l * nx;
+        let d1 = Infinity;
+        for (const [o0, dir, lo, hi] of [[x0, nx, b[0] - 1, b[2] + 1], [z0, nz, b[1] - 1, b[3] + 1]]) {
+          if (Math.abs(dir) > 1e-9) d1 = Math.min(d1, Math.max((lo - o0) / dir, (hi - o0) / dir));
+          else if (o0 < lo || o0 > hi) d1 = -Infinity;
+        }
+        return Math.max(0, Math.min(len - Y_STEP_M, d1));
+      });
+      const ropeAt = (y: number) => {
+        const q = { ...s, x: qx, z: qz, topY: y };
+        return (d: number) => (end === 0 ? cableY(lift.type, q, o, d / len) : cableY(lift.type, o, q, 1 - d / len));
+      };
+      /**
+       * With the cable at height y at the terminal: each cable, on its way from the support before, comes into the
+       * building before it would meet the ground, through a wall where the carriers fit under it (between the building's
+       * underside, or the ground, and its roof there: they go in whole, none vanishing under it or over it), and the
+       * carriers clear the ground for 8 m out from there.
+       */
+      const share = (d: number) => (lift.type === 'funicular' ? 0 : 1 - d / len);
+      const at0 = ropeAt(0);
+      // Along each cable's line, in Y_STEP_M steps back from the building's reach (k: the step), as they are needed: the
+      // building's column there, the ground, and how much too near the ground the carriers come with the cable at 0 there.
+      interface Spot { col: number[]; ground: number; over0: number; rope0: number; share: number }
+      const spots = lines.map(() => new Map<number, Spot>());
+      const spotAt = (li: number, k: number): Spot => {
+        let p = spots[li].get(k);
+        if (!p) {
+          const d = reachOf[li] - k * Y_STEP_M;
+          const px = qx - lines[li] * nz + d * nx;
+          const pz = qz + lines[li] * nx + d * nz;
+          const rope0 = at0(d);
+          const gy = ground(px, pz);
+          p = { col: columnAt(house, px, pz), ground: gy, over0: rope0 - reach - gy, rope0, share: share(d) };
+          spots[li].set(k, p);
+        }
+        return p;
+      };
+      // Where each cable last came into the building, m from here (comesIn's).
+      const entered = lines.map(() => 0);
+      const comesIn = (y: number) => {
+        const near = lines.every((_, li) => {
+          // Within the building's reach: where the rope enters it, over the ground till then.
+          let entry = -1;
+          let floor = -Infinity;
+          for (let k = 0, d = reachOf[li]; d >= 0 && entry < 0; k++, d = reachOf[li] - k * Y_STEP_M) {
+            const p = spotAt(li, k);
+            const yd = p.rope0 + y * p.share;
+            for (let j = 0; j + 1 < p.col.length && entry < 0; j += 2) {
+              if (yd < p.col[j] && yd > p.col[j + 1]) {
+                entry = k;
+                floor = p.col[j + 1];
+              }
+            }
+            if (entry < 0 && yd < p.ground) return false;
+          }
+          if (entry < 0) return false;
+          if (lift.type === 'funicular') return true;
+          const de = reachOf[li] - entry * Y_STEP_M;
+          entered[li] = de;
+          const pe = spotAt(li, entry);
+          if (pe.rope0 + y * pe.share - reach < Math.max(floor, pe.ground) + entryRoom) return false;
+          // Its carriers clear the ground by CLEAR_M as they come in, APPROACH_M out from there.
+          for (let k = entry - 2; reachOf[li] - k * Y_STEP_M <= Math.min(len, de + APPROACH_M); k -= 2) {
+            const p = spotAt(li, k);
+            if (p.over0 + y * p.share < CLEAR_M + entryRoom - END_CLEAR_M - 1e-3) return false;
+          }
+          return true;
+        });
+        // Out of its reach the rope only has to stay over the ground.
+        return near && (lift.type === 'funicular' || y >= farLowest());
+      };
+      // The rope's height at a point of the span is linear in the terminal's cable height y (the support before's weight
+      // stays): its height there with the cable at 0, and the terminal's share of it (by line, then every 2 m back).
+      /** The lowest cable height at the terminal at which the rope stays over the ground out of the building's reach. */
+      let far = NaN;
+      const farLowest = () => {
+        if (Number.isNaN(far)) {
+          far = -Infinity;
+          for (let li = 0; li < lines.length; li++) {
+            const l = lines[li];
+            for (let d = len - Y_STEP_M; d > reachOf[li]; d -= 2) {
+              far = Math.max(far, (ground(qx - l * nz + d * nx, qz + l * nx + d * nz) - at0(d)) / share(d));
+            }
+          }
+        }
+        return far;
+      };
+      /** With the cable at height y at the terminal: how much too near the ground its carriers come on the last span. */
+      let shortAt0: number[] | null = null;
+      const worst = (y: number) => {
+        if (!shortAt0) {
+          shortAt0 = [];
+          for (const l of lines) for (let d = 0; d <= len; d += 2) shortAt0.push(short(qx - l * nz + d * nx, at0(d), qz + l * nx + d * nz, yaw));
+        }
+        // Beyond APPROACH_M out from where each cable comes into the building (comesIn(y) just said it does).
+        let w = -Infinity;
+        const n = Math.floor(len / 2) + 1;
+        for (let li = 0; li < lines.length; li++) {
+          for (let k = Math.ceil((entered[li] + APPROACH_M) / 2); k < n; k++) w = Math.max(w, shortAt0[li * n + k] - y * share(2 * k));
+        }
+        return w;
+      };
+      // The rope's line run on to there, if that lets it in; else as near to that as does, from where its carriers stand
+      // clear of the underside (or the ground) at the terminal up to just under the roof.
+      const run = ys + slope * (len - span);
+      let y = NaN;
+      if (lift.type === 'funicular') {
+        if (comesIn(ys)) y = ys;
+      } else {
+        const lo = roomBottom;
+        const hi = Math.min(roomTop - END_CLEAR_M, house.topY - CLEAR_M);
+        if (lo > hi + 1e-9) continue;
+        const first = Math.min(hi, Math.max(lo, run));
+        const tries = [first];
+        for (let k = 1; k * Y_STEP_M <= hi - lo + Y_STEP_M; k++) {
+          if (first + k * Y_STEP_M <= hi + 1e-9) tries.push(first + k * Y_STEP_M);
+          if (first - k * Y_STEP_M >= lo - 1e-9) tries.push(first - k * Y_STEP_M);
+        }
+        // Of the heights that let it in, the nearest to the line run on whose carriers clear the ground the whole span;
+        // where none does, the one whose come nearest to it.
+        tries.sort((p, q) => Math.abs(p - run) - Math.abs(q - run));
+        let best = Infinity;
+        for (const t of tries) {
+          if (!comesIn(t)) continue;
+          const w = clearance ? worst(t) : 0;
+          if (w < best - 1e-3) {
+            best = w;
+            y = t;
+          }
+          if (w <= 1e-3) break;
+        }
+      }
+      if (Number.isNaN(y)) continue;
+      const rope = ropeAt(y);
+      const now = [qx - o.x, y - yo, qz - o.z];
+      const cos = (old[0] * now[0] + old[1] * now[1] + old[2] * now[2]) / (oldLen * Math.hypot(now[0], now[1], now[2]));
+      const turn = Math.acos(Math.min(1, cos)) * DEG;
+      if (turn > MAX_TURN_DEG) continue;
+      fit.inside = true;
+      fit.beside = false;
+      fit.x = qx;
+      fit.z = qz;
+      fit.ux = nx;
+      fit.uz = nz;
+      fit.moved = { along: a, across: c };
+      fit.turn = turn;
+      fit.groundY = s.groundY + ground(qx, qz) - ground(s.x, s.z);
+      fit.houseTopY = house.topY;
+      if (lift.type !== 'funicular') fit.topY = y;
+      // Where the centre line comes into the building, from the support before.
+      fit.entryX = qx;
+      fit.entryZ = qz;
+      fit.entryY = lineY(lift.type, { ...s, topY: y });
+      for (let d = len; d >= 0; d -= 0.25) {
+        if (inBuilding(house, qx + d * nx, rope(d), qz + d * nz)) {
+          fit.entryX = qx + d * nx;
+          fit.entryZ = qz + d * nz;
+          fit.entryY = rope(d);
+          break;
+        }
+      }
+      return true;
     }
-    return fit;
-  }
+    return false;
+  };
+  if (inside(END_CLEAR_M)) return fit;
   // Beside it: its bare terminal at its point, where that clears the building; where the building stands over the
-  // point, it houses the wheel; else as near behind the point (or to its side) as the terminal clears it, its ropes
-  // and its wheel's arc clear of the building on their way.
+  // point and holds the ends of its cables (the whole of its wheel's arc), it houses them; else as near its point,
+  // behind it, to its side or forward in front of the building, as the terminal clears it, its ropes and its wheel's
+  // arc clear of the building on their way.
   const yawOf = (nx: number, nz: number) => Math.atan2(nx, nz);
-  const terminal = (qx: number, qz: number, nx: number, nz: number, y: number) =>
-    !boxInBuilding(house, qx, s.groundY, qz, yawOf(nx, nz), modelBounds(stationModel(lift.type, Math.max(1, y - s.groundY), true)));
-  const over = roofAt(house, s.x, s.z) > -Infinity;
+  const terminal = (qx: number, qz: number, nx: number, nz: number, y: number) => {
+    const gy = s.groundY + ground(qx, qz) - ground(s.x, s.z);
+    const box = modelBounds(stationModel(lift.type, Math.max(1, y - gy), true));
+    return [house, ...others].every((h) => !boxInBuilding(h, qx, gy, qz, yawOf(nx, nz), box));
+  };
   // The cables (a circulating lift's two; a shuttle's or a drag lift's as they run).
   const cables = circulating ? [-g, g] : lines;
-  if (lift.type === 'funicular' || over || terminal(s.x, s.z, ux, uz, s.topY)) return fit;
+  const held: [number, number][] = circulating
+    ? Array.from({ length: WHEEL_SEGMENTS + 1 }, (_, k) => {
+      const t = (Math.PI * k) / WHEEL_SEGMENTS;
+      return [s.x - g * Math.cos(t) * uz - g * Math.sin(t) * ux, s.z + g * Math.cos(t) * ux - g * Math.sin(t) * uz];
+    })
+    : cables.map((l) => [s.x - l * uz, s.z + l * ux]);
+  fit.housed = roofAt(house, s.x, s.z) > -Infinity && held.every(([x, z]) => inBuilding(house, x, s.topY, z));
+  if (lift.type === 'funicular' || fit.housed || terminal(s.x, s.z, ux, uz, s.topY)) return fit;
   for (const [a, c] of CANDIDATES) {
-    if (a > 0 || a < -BESIDE_BACK_M || Math.abs(c) > BESIDE_SIDE_M) continue;
+    if (a > OUT_M || a < -BESIDE_BACK_M || Math.abs(c) > BESIDE_SIDE_M) continue;
     const qx = s.x + a * ux - c * uz;
     const qz = s.z + a * uz + c * ux;
     const hx = o.x - qx;
@@ -520,7 +804,11 @@ export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, min
     const rope = (d: number) => (end === 0 ? cableY(lift.type, q, o, d / len) : cableY(lift.type, o, q, 1 - d / len));
     let clear = true;
     for (let d = 0; d < Math.min(len, BESIDE_ROPE_M) && clear; d += 0.5) {
-      for (const l of cables) if (inBuilding(house, qx - l * nz + d * nx, rope(d), qz + l * nx + d * nz)) clear = false;
+      for (const l of cables) {
+        const px = qx - l * nz + d * nx;
+        const pz = qz + l * nx + d * nz;
+        if (inBuilding(house, px, rope(d), pz) || rope(d) < ground(px, pz)) clear = false;
+      }
     }
     for (let k = 1; k < WHEEL_SEGMENTS && clear; k++) {
       const t = (Math.PI * k) / WHEEL_SEGMENTS;
@@ -534,8 +822,12 @@ export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, min
     fit.moved = { along: a, across: c };
     fit.turn = turn;
     fit.topY = y;
+    fit.groundY = s.groundY + ground(qx, qz) - ground(s.x, s.z);
     return fit;
   }
+  // Nowhere beside it either (its building, or one next to it, stands where a terminal would): in it after all, where
+  // its carriers come in nearest whole, their floor no more than LAST_DIP_M under the ground where they come in.
+  inside(-LAST_DIP_M);
   return fit;
 }
 
@@ -543,13 +835,13 @@ export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, min
 export function fittedLift(lift: Lift, fits: readonly StationFit[]): Lift {
   const changed = fits.filter((f) => {
     const s = lift.supports[stationIndex(lift, f.end)];
-    return f.topY !== s.topY || f.x !== s.x || f.z !== s.z;
+    return f.topY !== s.topY || f.x !== s.x || f.z !== s.z || f.groundY !== s.groundY;
   });
   if (changed.length === 0) return lift;
   const supports = lift.supports.slice();
   for (const f of changed) {
     const i = stationIndex(lift, f.end);
-    supports[i] = { ...supports[i], x: f.x, z: f.z, topY: f.topY };
+    supports[i] = { ...supports[i], x: f.x, z: f.z, topY: f.topY, groundY: f.groundY };
   }
   return { ...lift, supports };
 }

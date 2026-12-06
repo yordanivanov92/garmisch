@@ -655,6 +655,11 @@ test.describe('lifts', () => {
   const ALPSPITZ: View = { tx: -1250, tz: 2000, distance: 1000, azimuthDeg: 280, tiltDeg: 20 };
   const HUT: View = { tx: 533, tz: 9928, distance: 250, azimuthDeg: 160, tiltDeg: 25 };   // the Rotmoosalm
   const GRASECK: View = { tx: 3366, tz: 203, distance: 150, azimuthDeg: 228.5, tiltDeg: 35 };
+  // A cabin coming in at the top station, about 60, 30 and 10 m out (carriers.ts timing on the line as drawn).
+  const ZUGSPITZE_IN = ['2026-12-21T11:03:44Z', '2026-12-21T11:03:52Z', '2026-12-21T11:04:02Z'];
+  const FORSCHUNG_IN = ['2026-12-21T11:00:47Z', '2026-12-21T11:00:50Z', '2026-12-21T11:00:53Z'];
+  const frames = (name: string, v: View, times: string[]) =>
+    Object.fromEntries(times.map((time, k) => [`${name}-${k + 1}`, { ...v, time }]));
   const VIEWS: Record<string, View> = {
     'lifts-zugspitze-pylon-800m': { tx: -6202, tz: 3124, distance: 800, azimuthDeg: 290, tiltDeg: 14 },
     'lifts-zugspitze-span-eibsee': { tx: -6350, tz: 4000, distance: 3200, azimuthDeg: 160, tiltDeg: 12 },
@@ -705,13 +710,28 @@ test.describe('lifts', () => {
     'lifts-graseck-pass-1': { ...GRASECK, time: '2026-12-21T11:00:23Z' },
     'lifts-graseck-pass-2': { ...GRASECK, time: '2026-12-21T11:00:24Z' },
     'lifts-graseck-pass-3': { ...GRASECK, time: '2026-12-21T11:00:25Z' },
+    // Fix round 4: the Seilbahn Zugspitze's top station from the south and from the east, and the Forschungsbahn's from
+    // either side of its line, each at three moments of a cabin coming in (about 60, 30 and 10 m out); the Wankbahn's
+    // dips either side of its middle station, the Laber-Bergbahn's below its top station, the Hausbergbahn's top
+    // station, the Ehrwalder Almbahn's stations (their first and last pylons), all side-on; the Adamswiesenlift's
+    // corner at its pylon 7, from above.
+    ...frames('lifts-f4-zugspitze-top-south', { tx: -6486, tz: 5900, distance: 400, azimuthDeg: 10, tiltDeg: 25 }, ZUGSPITZE_IN),
+    ...frames('lifts-f4-zugspitze-top-east', { tx: -6486, tz: 5900, distance: 400, azimuthDeg: 270, tiltDeg: 12 }, ZUGSPITZE_IN),
+    ...frames('lifts-f4-forschungsbahn-top-west', { tx: -6955, tz: 6480, distance: 200, azimuthDeg: 78, tiltDeg: 10 }, FORSCHUNG_IN),
+    ...frames('lifts-f4-forschungsbahn-top-east', { tx: -6955, tz: 6480, distance: 200, azimuthDeg: 258, tiltDeg: 10 }, FORSCHUNG_IN),
+    'lifts-f4-wankbahn-dips': { tx: 4065, tz: -3320, distance: 260, azimuthDeg: 0, tiltDeg: 12 },
+    'lifts-f4-laber-dip': { tx: 1860, tz: -12655, distance: 250, azimuthDeg: 43, tiltDeg: 6 },
+    'lifts-f4-hausbergbahn-top': { tx: 1642, tz: 900, distance: 220, azimuthDeg: 268, tiltDeg: 28 },
+    'lifts-f4-ehrwalder-bottom': { tx: -9935, tz: 9770, distance: 150, azimuthDeg: 0, tiltDeg: 10 },
+    'lifts-f4-ehrwalder-top': { tx: -7735, tz: 9942, distance: 150, azimuthDeg: 0, tiltDeg: 10 },
+    'lifts-f4-adamswiesen-corner': { tx: 2022, tz: 889, distance: 120, azimuthDeg: 0, tiltDeg: 40 },
   };
   const ONLY = process.env.LIFT_VIEWS?.split(',') ?? null;
   const state = (v: View) => ({ tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG });
   for (const [name, v] of Object.entries(VIEWS)) {
     test(`review screenshot ${name}`, async ({ page }, info) => {
       test.skip(ONLY !== null && !ONLY.includes(name), 'not asked for');
-      test.skip(info.project.name === 'landscape' && /-(10s|low|high|night|low-sun|[123])$|cable-[38]km/.test(name), 'portrait only');
+      test.skip(info.project.name === 'landscape' && /-(10s|low|high|night|low-sun|[123])$|cable-[38]km|-f4-/.test(name), 'portrait only');
       await open(page, { still: '1', quality: v.quality ?? 'medium', time: v.time ?? NOON });
       await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, state(v));
       await page.screenshot({ path: `${dir}/${name}-${info.project.name}.png` });
@@ -744,18 +764,22 @@ test.describe('lifts', () => {
         const i = end === 0 ? 0 : lift.supports.length - 1;
         const p = lift.supports[i];
         const { dx, dz } = supportAxis(lift, i);
-        // Looking back at the station from its line, `off` degrees off it.
+        // Looking back at the station from its line, `off` degrees off it; fix round 4: and from the opposite side
+        // (-far), so that what its building hides from the one side shows from the other.
         const ux = (end === 0 ? -dx : dx);
         const uz = (end === 0 ? -dz : dz);
-        const c = Math.cos(off * DEG);
-        const sn = Math.sin(off * DEG);
-        const vx = ux * c - uz * sn;
-        const vz = ux * sn + uz * c;
-        const cam = { tx: p.x, tz: p.z, distance: 250, azimuth: (Math.atan2(vx, -vz) + 2 * Math.PI) % (2 * Math.PI), tilt: tilt * DEG };
-        await page.evaluate((v) => { window.__garmisch.setCamera(v); return window.__garmisch.settle(); }, cam);
-        // LIFTS_HIDDEN=1: the same picture without the lifts, to tell their pixels from the buildings'.
-        if (process.env.LIFTS_HIDDEN) await page.evaluate(() => window.__garmisch.showLifts(false).then(() => window.__garmisch.settle()));
-        await page.screenshot({ path: `${dir}/lifts-station-${id.replace(/[^a-z0-9]/gi, '_')}-${info.project.name}.png` });
+        for (const [side, turn] of [['', 0], ['-far', 180]] as const) {
+          if (side && process.env.LIFTS_HIDDEN) continue;
+          const c = Math.cos((off + turn) * DEG);
+          const sn = Math.sin((off + turn) * DEG);
+          const vx = ux * c - uz * sn;
+          const vz = ux * sn + uz * c;
+          const cam = { tx: p.x, tz: p.z, distance: 250, azimuth: (Math.atan2(vx, -vz) + 2 * Math.PI) % (2 * Math.PI), tilt: tilt * DEG };
+          await page.evaluate((v) => { window.__garmisch.setCamera(v); return window.__garmisch.settle(); }, cam);
+          // LIFTS_HIDDEN=1: the same picture without the lifts, to tell their pixels from the buildings'.
+          if (process.env.LIFTS_HIDDEN) await page.evaluate(() => window.__garmisch.showLifts(false).then(() => window.__garmisch.settle()));
+          await page.screenshot({ path: `${dir}/lifts-station-${id.replace(/[^a-z0-9]/gi, '_')}${side}-${info.project.name}.png` });
+        }
       }
     }
   });

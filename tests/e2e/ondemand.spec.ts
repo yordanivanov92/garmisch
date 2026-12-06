@@ -342,4 +342,21 @@ test.describe('lifts', () => {
     // settle() above resolved on the final, complete frame; nothing came after it.
     expect(await page.evaluate(() => window.__garmisch.stats().renders)).toBe(before);
   });
+
+  test('in still mode the carriers keep the time they were first drawn at: a frame a minute later shows them where they were', async ({ page }) => {
+    await page.clock.install({ time: DAY });
+    await open(page, { quality: 'low', still: '1' });
+    await page.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.settle(); }, CHAIRLIFT);
+    const first = await page.evaluate(() => window.__garmisch.liftStats());
+    expect(first.carriersInView).toBeGreaterThan(0);
+    // A minute on, the camera moves and comes back: two more frames, drawn at the page's later time.
+    await page.clock.runFor(60_000);
+    for (const azimuth of [CHAIRLIFT.azimuth + 2 * DEG, CHAIRLIFT.azimuth]) {
+      await page.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.settle(); }, { ...CHAIRLIFT, azimuth });
+    }
+    const later = await page.evaluate(() => window.__garmisch.liftStats());
+    expect(later.clock).toBe(first.clock);
+    expect(later.carriersInView).toBe(first.carriersInView);
+    expect(later.triangles).toBe(first.triangles);
+  });
 });
