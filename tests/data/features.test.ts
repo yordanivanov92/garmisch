@@ -9,9 +9,9 @@ import { describe, expect, test } from 'vitest';
 import { CABLE_SAG, type Lift, type MapFeatures, type PisteSegment, type Station } from '../../src/data/formats';
 import { lakeLevels } from '../../tools/bake/features';
 import { bavarianDataAt } from '../../tools/bake/features/bavaria';
-import { DROP_REASONS, clipLine, clipRing, distanceAlong, insideRing, length3, pointAt2, pointLineDistance, xzOf } from '../../tools/bake/features/common';
+import { DROP_REASONS, clipLine, clipRing, distanceAlong, insideRing, length2, length3, pointAt2, pointLineDistance, xzOf } from '../../tools/bake/features/common';
 import { bakeLifts } from '../../tools/bake/features/lifts';
-import { MAX_SNOW_ID, bakePaint, footprintPieces, selectInfrastructure } from '../../tools/bake/features/paint';
+import { MAX_SNOW_ID, bakePaint, footprintPieces, outsideRings, selectInfrastructure } from '../../tools/bake/features/paint';
 import { bakeNordic, longestRunChain } from '../../tools/bake/features/pistes';
 import { bakeCarParks, bakePeaks, bakePois, bakeWaters } from '../../tools/bake/features/points';
 import { DATA_DIR, TERRAIN_REPORTS_DIR } from '../../tools/bake/lib/dataDir';
@@ -122,6 +122,7 @@ describe('rules on synthetic input', () => {
         way(73, { natural: 'water', water: 'river' }, square(1000, 0, 100))],
       waterways: [way(81, { waterway: 'river' }, [[950, 0], [1050, 0]]), way(82, { waterway: 'river' }, [[2000, 0], [2100, 0]])],
       parking: [way(91, { amenity: 'parking' }, square(0, 300, 20)), node(0, 400, { amenity: 'parking' }, 92)],
+      streets: [way(111, { highway: 'residential' }, [[0, 50], [100, 50]])],
     };
     const { paint, segmentBase, nordicBase, verdicts } = bakePaint(2, ['nordic:w5'], infra);
     expect([segmentBase, nordicBase]).toEqual([1, 3]);
@@ -137,13 +138,13 @@ describe('rules on synthetic input', () => {
     const { painted } = selectInfrastructure(infra);
     expect(painted.map((p) => [p.kind, osmId(p.element), p.polygon])).toEqual([['road_major', 'w51', false], ['road_major', 'w54', false],
       ['road_minor', 'w52', false], ['railway', 'w62', false], ['lake', 'w71', true], ['river', 'w73', true], ['river', 'w81', false], ['river', 'w82', false],
-      ['parking', 'w91', true]]);
+      ['parking', 'w91', true], ['road_street', 'w111', false]]);
     expect(() => bakePaint(MAX_SNOW_ID - 1, ['a', 'b'], infra)).toThrow(/at most 4095/);
     expect(bakePaint(MAX_SNOW_ID - 1, ['a'], infra).paint).toHaveLength(MAX_SNOW_ID + 1);
   });
 
   test('a river polygon knows its river: the names of the centre lines inside it', () => {
-    const infra = { roads: [], railways: [], parking: [],
+    const infra = { roads: [], railways: [], parking: [], streets: [],
       water: [way(74, { natural: 'water', water: 'river' }, square(3000, 0, 100))],
       waterways: [way(83, { waterway: 'river', name: 'Loisach' }, [[2950, 0], [3050, 0]]), way(84, { waterway: 'river', name: 'Bach' }, [[3080, 0], [3300, 0]])] };
     const { painted } = selectInfrastructure(infra);
@@ -162,10 +163,87 @@ describe('rules on synthetic input', () => {
     expect(footprintPieces([sq(0.5, 0.5, 30, 30), sq(50.5, 0.5, 60, 10)], [])).toEqual([900, 100]);
   });
 
+  test('streets: town streets and access roads are painted, driveways and parking aisles are not', () => {
+    const L: [number, number][] = [[0, 0], [100, 0]];
+    const streets = [
+      way(201, { highway: 'residential' }, L), way(202, { highway: 'living_street' }, L), way(203, { highway: 'unclassified', bridge: 'yes' }, L),
+      way(204, { highway: 'pedestrian' }, L), way(205, { highway: 'pedestrian', area: 'yes' }, square(0, 0, 20)),
+      way(206, { highway: 'service' }, L), way(207, { highway: 'service', service: 'alley' }, L),
+      way(208, { highway: 'service', service: 'driveway' }, L), way(209, { highway: 'service', service: 'parking_aisle' }, L),
+      way(210, { highway: 'service', access: 'private' }, L), way(211, { highway: 'residential', tunnel: 'building_passage' }, L),
+      way(212, { highway: 'service', service: 'drive-through' }, L), way(213, { highway: 'residential', covered: 'yes' }, L),
+    ];
+    const { painted, verdicts } = selectInfrastructure({ roads: [], railways: [], water: [], waterways: [], parking: [], streets });
+    expect(painted.map((p) => [p.kind, osmId(p.element)])).toEqual(['w201', 'w202', 'w203', 'w204', 'w206', 'w207'].map((id) => ['road_street', id]));
+    expect(verdicts.streets.get('w205')).toEqual({ reason: 'unsupported_type', note: 'area=yes' });
+    expect(verdicts.streets.get('w208')).toEqual({ reason: 'unsupported_type', note: 'service=driveway' });
+    expect(verdicts.streets.get('w209')).toEqual({ reason: 'unsupported_type', note: 'service=parking_aisle' });
+    expect(verdicts.streets.get('w210')).toEqual({ reason: 'private', note: 'access=private' });
+    expect(verdicts.streets.get('w211')).toEqual({ reason: 'tunnel' });
+    expect(verdicts.streets.get('w212')).toMatchObject({ reason: 'unsupported_type' });
+    expect(verdicts.streets.get('w213')).toEqual({ reason: 'tunnel' });
+  });
+
+  test("streets: a painted car park's access road is painted outside the car park, from the road it joins", () => {
+    // Car park 60 m square at the origin; a street along z = 100 with nodes at x = -200, -100, 0, 100, 200.
+    const street = way(301, { highway: 'residential' }, [[-200, 100], [-100, 100], [0, 100], [100, 100], [200, 100]], [1001, 1002, 1003, 1004, 1005]);
+    const park = way(302, { amenity: 'parking' }, square(0, 0, 30));
+    const aisle = way(303, { highway: 'service', service: 'parking_aisle' }, [[0, 0], [0, 100]], [2001, 1003]);        // joins: painted 30..100
+    const lane = way(304, { highway: 'service', service: 'driveway', access: 'private' }, [[100, 100], [100, 200]], [1004, 2002]); // no car park
+    const inner = way(305, { highway: 'service', service: 'parking_aisle' }, [[-10, -10], [10, -10]], [2003, 2004]);  // inside only
+    const drive = way(306, { highway: 'service', service: 'driveway' }, [[-100, 100], [-100, 60]], [1002, 2005]);     // no car park
+    const loose = way(307, { highway: 'service', service: 'parking_aisle' }, [[-100, 60], [-20, 0]], [2005, 2006]);   // joins only w306
+    const entry = way(308, { highway: 'service', service: 'driveway', access: 'private' }, [[25, 0], [60, 0]], [2007, 2008]); // joins nothing
+    // From the street down to 1.5 m beside the car park's east edge and along it: painted down to where it comes within
+    // ACCESS_CLEAR_M (1.75 m) of the outline, z = 30 + √(1.75² − 1.5²); not along the edge (a sliver beside the car park).
+    const hug = way(309, { highway: 'service', service: 'parking_aisle' }, [[100, 100], [31.5, 40], [31.5, -20]], [1004, 2009, 2010]);
+    // From the street into the car park, then out past its south-west corner and back in: only the piece from the street
+    // is painted; the loop round the corner, joining nothing outside the car park, would be a stray stub.
+    const corner = way(310, { highway: 'service', service: 'parking_aisle' }, [[200, 100], [20, 25], [20, -25], [-40, -40], [-20, -20]],
+      [1005, 2011, 2012, 2013, 2014]);
+    const { painted, verdicts } = selectInfrastructure({ roads: [], railways: [], water: [], waterways: [], parking: [park],
+      streets: [street, aisle, lane, inner, drive, loose, entry, hug, corner] });
+    const streets = painted.filter((p) => p.kind === 'road_street');
+    expect(streets.map((p) => osmId(p.element))).toEqual(['w301', 'w303', 'w309', 'w310']);
+    expect(streets[3].lines!.length).toBe(1);
+    expect(streets[3].lines![0][0]).toEqual(latLonToWorld(at(200, 100).lat, at(200, 100).lon));
+    const pieces = streets[1].lines!;
+    expect(pieces.length).toBe(1);
+    expect(length2(pieces[0])).toBeCloseTo(100 - 30 - 1.75, 1);   // from the street to 1.75 m before the car park
+    expect(streets[2].lines!.length).toBe(1);
+    // Painted from the street down the diagonal and along the edge until 1.75 m from the outline: every vertex at least
+    // that far from it, the last one at it, and the piece longer than the diagonal alone.
+    const hugged = streets[2].lines![0];
+    const outline = square(0, 0, 30).map(([x, z]) => latLonToWorld(at(x, z).lat, at(x, z).lon));
+    expect(Math.min(...hugged.map((p) => pointLineDistance(p, outline)))).toBeGreaterThan(1.75 - 1e-3);
+    expect(pointLineDistance(hugged[hugged.length - 1], outline)).toBeCloseTo(1.75, 2);
+    expect(length2(hugged)).toBeGreaterThan(length2([hugged[0], latLonToWorld(at(31.5, 40).lat, at(31.5, 40).lon)]));
+    expect(streets[0].lines).toBeUndefined();
+    for (const id of ['w304', 'w305', 'w306', 'w307', 'w308']) expect(verdicts.streets.get(id)).not.toBe(true);
+    expect(outsideRings([{ x: -50, z: 0 }, { x: 50, z: 0 }], [[{ x: -10, z: -10 }, { x: 10, z: -10 }, { x: 10, z: 10 }, { x: -10, z: 10 }, { x: -10, z: -10 }]]))
+      .toEqual([[{ x: -50, z: 0 }, { x: -10, z: 0 }], [{ x: 10, z: 0 }, { x: 50, z: 0 }]]);
+  });
+
+  test('streets: a short street that joins no painted road, street or car park is not painted (no dash on its own)', () => {
+    const park = way(402, { amenity: 'parking' }, square(0, 0, 30));
+    const streets = [
+      way(401, { highway: 'service' }, [[500, 0], [530, 0]]),                                    // 30 m alone: dropped
+      way(403, { highway: 'residential' }, [[500, 200], [700, 200]]),                            // 200 m alone: kept
+      way(404, { highway: 'service' }, [[500, 400], [530, 400]], [4001, 4002]),                  // 30 m + 30 m joined: 60 m, kept
+      way(405, { highway: 'service' }, [[530, 400], [560, 400]], [4002, 4003]),
+      way(406, { highway: 'service' }, [[29, 0], [49, 0]]),                                      // 20 m touching the car park: kept
+      way(407, { highway: 'service' }, [[500, 600], [520, 600]], [4004, 4005]),                  // 20 m joining a road: kept
+    ];
+    const road = way(408, { highway: 'tertiary' }, [[520, 600], [800, 600]], [4005, 4006]);
+    const { painted, verdicts } = selectInfrastructure({ roads: [road], railways: [], water: [], waterways: [], parking: [park], streets });
+    expect(painted.filter((p) => p.kind === 'road_street').map((p) => osmId(p.element))).toEqual(['w403', 'w404', 'w405', 'w406', 'w407']);
+    expect(verdicts.streets.get('w401')).toEqual({ reason: 'too_small', note: 'a street joining nothing painted, 30 m' });
+  });
+
   test('parking under 500 m² is not painted', () => {
     // 400 m² (20 m square) and 600 m² (24.49 m square); the car-park markers (features.json carParks) are not affected.
     const half600 = Math.sqrt(600) / 2;
-    const infra = { roads: [], railways: [], water: [], waterways: [],
+    const infra = { roads: [], railways: [], water: [], waterways: [], streets: [],
       parking: [way(95, { amenity: 'parking', name: 'Klein' }, square(0, 0, 10)), way(96, { amenity: 'parking', name: 'Groß' }, square(200, 0, half600))] };
     const { painted, verdicts } = selectInfrastructure(infra);
     expect(painted.map((p) => osmId(p.element))).toEqual(['w96']);
@@ -345,7 +423,7 @@ interface Report {
 /** Category -> the queries it is made from. */
 const SOURCES: Record<string, OsmQueryName[]> = { pistes: ['pistes'], nordic: ['nordic'], aerialways: ['aerialways'], pylons: ['aerialwayNodes'],
   stations: ['aerialways', 'aerialwayNodes'], huts: ['huts'], peaks: ['peaks'], places: ['places'], parking: ['parking'], water: ['water'],
-  waterways: ['waterways'], roads: ['roads'], railways: ['railways'] };
+  waterways: ['waterways'], roads: ['roads'], railways: ['railways'], streets: ['streets'] };
 // Category names equal query names where a category is made from one query of the same name.
 const CHOICE = extractChoice();
 
@@ -379,7 +457,7 @@ describe('baked features', () => {
     }
     const count = (q: OsmQueryName) => elements(q).length;
     // Categories made from one query take all of it ...
-    for (const q of ['pistes', 'nordic', 'railways', 'huts', 'peaks', 'places', 'parking', 'water', 'waterways', 'roads'] as OsmQueryName[]) {
+    for (const q of ['pistes', 'nordic', 'railways', 'huts', 'peaks', 'places', 'parking', 'water', 'waterways', 'roads', 'streets'] as OsmQueryName[]) {
       expect((r.categories[q] as CategoryReport).extracted, q).toBe(count(q));
     }
     // ... aerialways (lift ways), pylons (other aerialway nodes) and stations (station nodes and ways) share two.

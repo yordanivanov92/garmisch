@@ -3,6 +3,7 @@
   "bbox": "47.353,10.931,47.593,11.217",
   "provisional": true,
   "missing": [
+    "streets",
     "water",
     "waterways",
     "parking",

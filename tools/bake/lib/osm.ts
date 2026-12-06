@@ -12,7 +12,7 @@ import { gunzipSync } from 'node:zlib';
 import { QUERY_NAMES } from '../osmQueries';
 import { latLonToWorld } from './world';
 
-export type OsmQueryName = 'pistes' | 'nordic' | 'aerialways' | 'aerialwayNodes' | 'railways' | 'roads' | 'huts'
+export type OsmQueryName = 'pistes' | 'nordic' | 'aerialways' | 'aerialwayNodes' | 'railways' | 'roads' | 'streets' | 'huts'
   | 'forest' | 'water' | 'waterways' | 'parking' | 'peaks' | 'places' | 'buildingCount';
 
 export interface LatLon { lat: number; lon: number }
@@ -104,7 +104,7 @@ export const OSM_TAG_KEYS: readonly string[] = [
   'capacity', 'covered', 'disused', 'ele', 'height', 'highway', 'landuse', 'name', 'natural',
   'nodes',   // with 'ways' and 'relations': the counts of an `out count` answer (buildingCount), read by probe.ts's report
   'piste:difficulty', 'piste:grooming', 'piste:name', 'piste:ref', 'piste:snowmaking', 'piste:type', 'place',
-  'railway', 'ref', 'relations', 'snowmaking', 'tourism', 'tunnel', 'type', 'water', 'waterway', 'ways', 'width',
+  'railway', 'ref', 'relations', 'service', 'snowmaking', 'tourism', 'tunnel', 'type', 'water', 'waterway', 'ways', 'width',
 ];
 const KEEP = new Set(OSM_TAG_KEYS);
 

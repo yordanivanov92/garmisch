@@ -44,6 +44,13 @@
       "bytes": 84624,
       "sha256": "8de14987e35b29f4d142a1a8ca462706a329dda0b831c435c8db6056c1935ed4"
     },
+    "streets": {
+      "file": "streets.json.gz",
+      "query": "[out:json][timeout:300][bbox:47.353,10.931,47.593,11.217];way[\"highway\"~\"^(residential|living_street|unclassified|pedestrian|service)$\"];out body geom;",
+      "timestamp": "2026-06-01T08:52:28Z",
+      "bytes": 413062,
+      "sha256": "f41b40aecaab7f4d0c560c3d122cd2cab3e64183261fe6a9e00401fc4c7fd7a9"
+    },
     "huts": {
       "file": "huts.json.gz",
       "query": "[out:json][timeout:300][bbox:47.353,10.931,47.593,11.217];nwr[\"tourism\"~\"^(alpine_hut|wilderness_hut)$\"];out body center;nwr[\"amenity\"~\"^(restaurant|cafe|bar|biergarten|fast_food)$\"];out body center;",

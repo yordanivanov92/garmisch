@@ -44,6 +44,24 @@ const L2_PIXEL_M2 = levelSpacing(2) ** 2;
  *  paints the width the app's drawing threshold assumes. */
 export const PAINT_WIDTH_M: Partial<Record<PaintKind, number>> = Object.fromEntries((['nordic', 'road_major', 'road_minor', 'railway', 'river'] as const)
   .map((k) => [k, PAINT_MIN_WIDTH_M[k]]));
+/** A street's width by highway=* where it has no usable width tag, in metres: a town street's carriageway, the median
+ *  of the extract's 36 tagged residential widths (4 m; 5 m painted a lane between houses onto their walls); an
+ *  access road's single lane; the rest, with few tags, as a town street with its kerbs. */
+export const STREET_WIDTH_M: Record<string, number> = { residential: 4, living_street: 4.5, unclassified: 5,
+  pedestrian: 5, service: 3.5 };
+/** The widest street width tag taken at its word, in metres: a road_major's width (PAINT_MIN_WIDTH_M), so no street is
+ *  painted wider than a main road; wider tags count as this. */
+export const STREET_MAX_WIDTH_M = 9;
+/**
+ * A street's painted width: its width tag (metres) when it has one, between PAINT_MIN_WIDTH_M.road_street (the width
+ * the app's drawing threshold assumes) and STREET_MAX_WIDTH_M; otherwise STREET_WIDTH_M by highway.
+ */
+export function streetWidthM(tags: Record<string, string>): number {
+  const tagged = Number.parseFloat((tags.width ?? '').replace(',', '.'));
+  const w = Number.isFinite(tagged) && tagged > 0 ? Math.min(tagged, STREET_MAX_WIDTH_M) : STREET_WIDTH_M[tags.highway];
+  if (w === undefined) throw new Error(`street: highway=${tags.highway} has no width`);
+  return Math.max(PAINT_MIN_WIDTH_M.road_street, w);
+}
 
 const sha256 = (data: Buffer | Uint8Array): string => createHash('sha256').update(data).digest('hex');
 function log(msg: string): void {
@@ -87,7 +105,7 @@ export function paintShapes(features: MapFeatures, infra: InfraElement[]): Paint
   });
   const riverPolygons: RiverPolygon[] = infra.filter((e) => e.kind === 'river' && e.polygon)
     .map((e) => ({ ...ringsOf(e.element), rivers: e.rivers }));
-  infra.forEach(({ kind, element, polygon }, k) => {
+  infra.forEach(({ kind, element, polygon, lines }, k) => {
     const id = features.paint.length + k;
     if (kind === 'none' || kind === 'piste' || kind === 'nordic') throw new Error(`infrastructure ${k}: kind ${kind}`);
     if (polygon) {
@@ -95,6 +113,8 @@ export function paintShapes(features: MapFeatures, infra: InfraElement[]): Paint
       shapes.push({ id, kind, rings: [...outer, ...inner] });
     } else if (kind === 'river') {
       shapes.push(...riverShapes(id, element, riverPolygons));
+    } else if (kind === 'road_street') {
+      shapes.push({ id, kind, lines: lines ?? linesOf(element), halfWidth: streetWidthM(element.tags) / 2 });
     } else {
       shapes.push({ id, kind, lines: linesOf(element), halfWidth: PAINT_WIDTH_M[kind]! / 2 });
     }
@@ -138,6 +158,7 @@ function riverShapes(id: number, element: OsmElement, polys: RiverPolygon[]): Pa
 const at = (c: number, r: number): number => 4 * ((r + 1) * N + c + 1);
 /** The code of channel 0 (snow id) or 1 (infrastructure kind) at byte offset k. */
 const codeAt = (m: Uint8Array, k: number, channel: number): number => (channel === 0 ? maskSnowId(m[k], m[k + 1]) : maskInfraKind(m[k + 1]));
+const STREET_CODE = INFRA_KINDS.indexOf('road_street');
 
 /** Core pixels inside the channel's paint whose code none of their eight neighbours shares. */
 function lonePixels(m: Uint8Array, channel: number): number {
@@ -160,7 +181,8 @@ function lonePixels(m: Uint8Array, channel: number): number {
 const DIFFICULTY_RGB: Record<Difficulty, [number, number, number]> = { novice: [60, 170, 70], easy: [40, 100, 210], intermediate: [215, 45, 45],
   advanced: [30, 30, 30], expert: [30, 30, 30], freeride: [240, 140, 20], unknown: [150, 60, 170] };
 const KIND_RGB: Partial<Record<PaintKind, [number, number, number]>> = { nordic: [0, 165, 180], road_major: [105, 105, 105],
-  road_minor: [140, 140, 140], railway: [80, 70, 60], parking: [170, 170, 170], river: [60, 140, 220], lake: [60, 140, 220] };
+  road_minor: [140, 140, 140], railway: [80, 70, 60], parking: [170, 170, 170], river: [60, 140, 220], lake: [60, 140, 220],
+  road_street: [195, 195, 195] };
 
 export interface RenderWindow { level: number; x0: number; z0: number; widthM: number; heightM: number; scale: number; contoursM?: number;
   /** Colour snow by paint id (a hue per id) rather than by difficulty. */
@@ -277,7 +299,7 @@ export function bakeMasks(): void {
 
   const elements = (q: OsmQueryName) => readExtract(q, choice.dir).elements;
   const infra = selectInfrastructure({ roads: elements('roads'), railways: elements('railways'), water: elements('water'),
-    waterways: elements('waterways'), parking: elements('parking') }).painted;
+    waterways: elements('waterways'), parking: elements('parking'), streets: elements('streets') }).painted;
   const shapes = paintShapes(features, infra);
   const painter = new MaskPainter(shapes, PARKING_PAINT_M2);
   const [snowEdges, infraEdges] = painter.edgeCounts;
@@ -292,13 +314,13 @@ export function bakeMasks(): void {
 
   type Channels = { snow: number; infrastructure: number };
   const levels: { level: number; tiles: number; masks: number; bytes: number; speckleCleaned: Channels; lonePixels: Channels;
-    thinParking: { dropped: string[]; cut: string[] } }[] = [];
+    thinParking: { dropped: string[]; cut: string[] }; streetPixels: number }[] = [];
   const osmOf = (id: number) => osmId(infra[id - features.paint.length].element);
   const shaOut: Record<string, string> = {};
   for (let level = 0; level < MASK_LEVELS; level++) {
     const s = levelSpacing(level);
     const entries = index.tiles.filter((t) => t[0] === level);
-    let masks = 0, bytes = 0;
+    let masks = 0, bytes = 0, streetPixels = 0, seams = 0, seamLone = 0;
     const lone = { snow: 0, infrastructure: 0 }, cleaned = { snow: 0, infrastructure: 0 };
     for (const entry of entries) {
       const [, tx, tz] = entry;
@@ -316,6 +338,8 @@ export function bakeMasks(): void {
       const m = painter.paint(x0, z0, s, listen);
       cleaned.snow += painter.cleaned;
       cleaned.infrastructure += painter.cleanedInfra;
+      seams += painter.seams;
+      seamLone += painter.seamLone;
       for (const [k, ids] of covers) {
         if (ids.length < 2) continue;
         const segs = ids.map((id) => pisteOf.get(id)!);
@@ -353,6 +377,7 @@ export function bakeMasks(): void {
         bytes += z.length;
         lone.snow += lonePixels(m, 0);
         lone.infrastructure += lonePixels(m, 1);
+        for (let r = 0; r < TILE_CELLS; r++) for (let c = 0; c < TILE_CELLS; c++) if (codeAt(m, at(c, r), 1) === STREET_CODE) streetPixels++;
         entry[5] = 1;
       } else {
         entry[5] = 0;
@@ -360,8 +385,8 @@ export function bakeMasks(): void {
     }
     const thin = painter.thinParking(s);
     const thinParking = { dropped: thin.dropped.map(osmOf), cut: thin.cut.map(osmOf) };
-    levels.push({ level, tiles: entries.length, masks, bytes, speckleCleaned: cleaned, lonePixels: lone, thinParking });
-    log(`level ${level}: ${masks} of ${entries.length} tiles have a mask, ${bytes} bytes; speckle pixels cleaned ${JSON.stringify(cleaned)}, lone pixels left ${JSON.stringify(lone)}; car parks thinner than 1.5 px dropped ${thinParking.dropped.length}, cut ${thinParking.cut.length}`);
+    levels.push({ level, tiles: entries.length, masks, bytes, speckleCleaned: cleaned, lonePixels: lone, thinParking, streetPixels });
+    log(`level ${level}: ${masks} of ${entries.length} tiles have a mask, ${bytes} bytes; speckle pixels cleaned ${JSON.stringify(cleaned)}, lone pixels left ${JSON.stringify(lone)}; car parks thinner than 1.5 px dropped ${thinParking.dropped.length}, cut ${thinParking.cut.length}; street pixels ${streetPixels}; filled-gap pixels given a line at a seam ${seams}, then left alone ${seamLone}`);
   }
   for (const entry of index.tiles) if (entry[0] >= MASK_LEVELS) entry[5] = 0;
   // Mask files of an earlier bake that this one did not write (stale, or beside a tile no longer in the index).

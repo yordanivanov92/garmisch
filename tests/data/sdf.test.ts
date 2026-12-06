@@ -1,7 +1,7 @@
 // The ground-paint geometry (tools/bake/lib/sdf.ts) on synthetic shapes: exact distances, the union of overlapping
 // shapes, and which code each channel of a pixel gets (snow: paint id; infrastructure: INFRA_KINDS code).
 import { describe, expect, test } from 'vitest';
-import { INFRA_KINDS, MASK_SAMPLES, PAINT_MIN_WIDTH_M, SDF_UNIT, SDF_ZERO, maskInfraKind, maskSnowId, paintThresholdM } from '../../src/data/formats';
+import { INFRA_KINDS, MASK_SAMPLES, PAINT_MIN_WIDTH_M, SDF_UNIT, SDF_ZERO, maskInfraKind, maskSnowId, paintThresholdM, paintedAt } from '../../src/data/formats';
 import { MaskPainter, idReachM, polygonDistance, polylineDistance, sdfByte, type PaintShape, type Pt } from '../../tools/bake/lib/sdf';
 
 const P = (x: number, z: number): Pt => ({ x, z });
@@ -12,8 +12,33 @@ const pixel = (mask: Uint8Array, c: number, r: number): [number, number, number,
   return [maskSnowId(mask[k], mask[k + 1]), maskInfraKind(mask[k + 1]), mask[k + 2], mask[k + 3]];
 };
 const code = (kind: (typeof INFRA_KINDS)[number]): number => INFRA_KINDS.indexOf(kind);
-const [ROAD_MAJOR, ROAD_MINOR, RAILWAY, RIVER, LAKE, PARKING] = [1, 2, 3, 4, 5, 6];
+const [ROAD_MAJOR, ROAD_MINOR, RAILWAY, RIVER, LAKE, PARKING, STREET] = [1, 2, 3, 4, 5, 6, 7];
 const S = 5;   // level-2 pixel size
+
+/**
+ * Samples (3 x 3 a pixel over the core) the drawing rule leaves undrawn although all 8 samples around are drawn, in pixel
+ * coordinates: the nearest pixel's infrastructure code, drawn where the bilinear sdfInfra exceeds its kind's threshold.
+ */
+function enclosedUndrawn(m: Uint8Array, s: number): string[] {
+  const K = 3;
+  const v = (c: number, r: number) => (pixel(m, Math.max(-1, Math.min(256, c)), Math.max(-1, Math.min(256, r)))[3] - SDF_ZERO) * SDF_UNIT;
+  const drawn = (a: number, b: number): boolean => {
+    const u = a / K, w = b / K, i = Math.floor(u), j = Math.floor(w), fu = u - i, fv = w - j;
+    const k = pixel(m, Math.round(u), Math.round(w))[1];
+    const f = (v(i, j) * (1 - fu) + v(i + 1, j) * fu) * (1 - fv) + (v(i, j + 1) * (1 - fu) + v(i + 1, j + 1) * fu) * fv;
+    return k !== 0 && f > paintThresholdM(INFRA_KINDS[k], s);
+  };
+  const out: string[] = [];
+  for (let b = 0; b < 256 * K; b++) {
+    for (let a = 0; a < 256 * K; a++) {
+      if (drawn(a, b)) continue;
+      let enclosed = true;
+      for (let db = -1; db <= 1 && enclosed; db++) for (let da = -1; da <= 1; da++) if ((da || db) && !drawn(a + da, b + db)) { enclosed = false; break; }
+      if (enclosed) out.push(`(${(a / K).toFixed(2)}, ${(b / K).toFixed(2)})`);
+    }
+  }
+  return out;
+}
 
 describe('distances', () => {
   test('polygon with a hole', () => {
@@ -52,9 +77,10 @@ describe('painting a tile', () => {
   const ribbon = (id: number, kind: PaintShape['kind'], line: Pt[], widthM: number): PaintShape => ({ id, kind, lines: [line], halfWidth: widthM / 2 });
 
   test('the code table and accessors', () => {
-    expect(INFRA_KINDS).toEqual(['none', 'road_major', 'road_minor', 'railway', 'river', 'lake', 'parking']);
-    expect([code('road_major'), code('road_minor'), code('railway'), code('river'), code('lake'), code('parking')])
-      .toEqual([ROAD_MAJOR, ROAD_MINOR, RAILWAY, RIVER, LAKE, PARKING]);
+    // Codes never change: road_street was appended as 7.
+    expect(INFRA_KINDS).toEqual(['none', 'road_major', 'road_minor', 'railway', 'river', 'lake', 'parking', 'road_street']);
+    expect([code('road_major'), code('road_minor'), code('railway'), code('river'), code('lake'), code('parking'), code('road_street')])
+      .toEqual([ROAD_MAJOR, ROAD_MINOR, RAILWAY, RIVER, LAKE, PARKING, STREET]);
     expect(maskSnowId(0xa0, 0x5f)).toBe(0xfa0);
     expect(maskInfraKind(0x5f)).toBe(5);
   });
@@ -336,6 +362,106 @@ describe('closing gaps in the infrastructure union', () => {
     for (let r = 0; r < 140; r++) expect(pixel(far, 5, r)[3], `row ${r}`).toBe(sdfByte(-(27.5 - 2)));
   });
 
+  test('a line beside an area does not swell: the filled gap between them takes the area', () => {
+    // Level 2: a railway along z = 50 (4 m: edges 48 and 52, drawn to 53) and a car park z ∈ [58, 400]: drawn 5 m apart,
+    // under 2 rho (7.5 m), so the gap is filled. Row r of a tile at z0 = 1 is centred at z = 5r + 3.5: row 9 (48.5) is
+    // drawn by the railway, row 10 (53.5) lies in the gap, row 11 (58.5) in the car park.
+    const m = new MaskPainter([ribbon(1, 'railway', [P(-100, 50), P(3000, 50)], 4), area(2, 'parking', [square(-100, 58, 3000, 400)])]).paint(0, 1, S);
+    for (let c = 0; c < 256; c++) {
+      expect(pixel(m, c, 9)[1], `column ${c}`).toBe(RAILWAY);
+      expect(metres(pixel(m, c, 10)[3]), `column ${c}`).toBeGreaterThan(0);
+      expect(pixel(m, c, 10)[1], `column ${c}`).toBe(PARKING);
+      expect(pixel(m, c, 11)[1], `column ${c}`).toBe(PARKING);
+      // On its other side the railway keeps its code as far as its ids reach (row 8, z = 43.5, 2.5 m outside its edge).
+      expect(pixel(m, c, 8)[1], `column ${c}`).toBe(RAILWAY);
+    }
+    // Level 1 (10 m pixels, rho 7.5 m): the railway is drawn 4 m beyond its edges (to 56); a car park z ∈ [66, 400] lies
+    // 10 m from that, under 2 rho: filled. Row r of a tile at z0 = −2 is centred at z = 10r + 3: row 5 (53) is drawn by
+    // the railway, row 6 (63) lies in the gap and takes the car park.
+    const coarse = new MaskPainter([ribbon(1, 'railway', [P(-100, 50), P(3000, 50)], 4), area(2, 'parking', [square(-100, 66, 3000, 400)])]).paint(0, -2, 10);
+    for (let c = 0; c < 256; c++) {
+      expect(pixel(coarse, c, 5)[1], `column ${c}`).toBe(RAILWAY);
+      expect(metres(pixel(coarse, c, 6)[3]), `column ${c}`).toBeGreaterThan(0);
+      expect(pixel(coarse, c, 6)[1], `column ${c}`).toBe(PARKING);
+    }
+  });
+
+  test('a car park behind a nearer line does not take the gap beyond that line', () => {
+    // Level 2: a railway along z = 48 (drawn to 51), a 5 m street along z = 60 (drawn from 56.25) and a car park from
+    // z = 58 over the street's far half. Row 10 (53.5) lies in the filled gap between railway and street, 2.5 m from the
+    // railway as drawn, 2.75 m from the street and 4.5 m from the car park: the two shapes beside the gap are the
+    // railway and the street, so the nearer, the railway, takes it; the car park would reach over the street.
+    const m = new MaskPainter([ribbon(1, 'railway', [P(-100, 48), P(3000, 48)], 4), ribbon(2, 'road_street', [P(-100, 60), P(3000, 60)], 5),
+      area(3, 'parking', [square(-100, 58, 3000, 400)])]).paint(0, 1, S);
+    for (let c = 0; c < 256; c++) {
+      expect(metres(pixel(m, c, 10)[3]), `column ${c}`).toBeGreaterThan(paintThresholdM('railway', S));
+      expect(pixel(m, c, 10)[1], `column ${c}`).toBe(RAILWAY);
+      expect(pixel(m, c, 11)[1], `column ${c}`).toBe(PARKING);
+    }
+  });
+
+  test('between two lines a filled gap goes to the nearer as drawn, not to the one on top', () => {
+    // Level 2: a railway along z = 50 (edge 52, drawn to 53) and a road along z = 62 (6.5 m: edge 58.75, drawn there):
+    // drawn 5.75 m apart, filled. Row r of a tile at z0 = 1: row 10 (53.5) lies 0.5 m from the railway as drawn, 5.25 m
+    // from the road; row 11 (58.5) 0.25 m from the road, 5.5 m from the railway.
+    const m = new MaskPainter([ribbon(1, 'railway', [P(-100, 50), P(3000, 50)], 4), ribbon(2, 'road_minor', [P(-100, 62), P(3000, 62)], 6.5)]).paint(0, 1, S);
+    for (let c = 0; c < 256; c++) {
+      for (const r of [10, 11]) expect(metres(pixel(m, c, r)[3]), `column ${c}, row ${r}`).toBeGreaterThan(0);
+      expect(pixel(m, c, 10)[1], `column ${c}`).toBe(RAILWAY);
+      expect(pixel(m, c, 11)[1], `column ${c}`).toBe(ROAD_MINOR);
+    }
+    // A river ribbon is a line too: a 14 m brook along z = 40 (edge 47) and a 5 m street along z = 58 (edge 55.5, drawn to
+    // 54.25), drawn 7.25 m apart: row 9 (48.5) is 1.5 m from the brook, row 10 (53.5) 0.75 m from the street as drawn.
+    // Neither swells into the gap beyond its half.
+    const bank = new MaskPainter([ribbon(1, 'river', [P(-100, 40), P(3000, 40)], 14), ribbon(2, 'road_street', [P(-100, 58), P(3000, 58)], 5)]).paint(0, 1, S);
+    for (let c = 0; c < 256; c++) {
+      for (const r of [9, 10]) expect(metres(pixel(bank, c, r)[3]), `column ${c}, row ${r}`).toBeGreaterThan(paintThresholdM('road_street', S));
+      expect(pixel(bank, c, 9)[1], `column ${c}`).toBe(RIVER);
+      expect(pixel(bank, c, 10)[1], `column ${c}`).toBe(STREET);
+    }
+  });
+
+  test('where a filled gap takes a car park beside a line, no undrawn sample is left enclosed by paint', () => {
+    // Two corners from the map, where a filled gap pixel next to a line's drawn edge took the car park (threshold 0): the
+    // line's pixels beside it hold distances below 0 that its own threshold draws, so a sample on the car park's side of
+    // the seam, read with the car park's threshold, was left undrawn inside paint. Level 0: a road meeting two car parks
+    // (the hole at pixel (247.33, 102.33)); level 1: a railway past four car parks (at (80.33, 135.67)).
+    const road = [
+      ribbon(1, 'road_minor', [P(4912.8, 2084.3), P(4928.3, 2077), P(4940.2, 2070.9), P(4955.7, 2061.2), P(4977.2, 2044.8), P(4979.9, 2042.8), P(4994.8, 2031.7), P(5011.5, 2020)], 6.5),
+      area(2, 'parking', [[P(5008.1, 2013.5), P(4996, 2001.7), P(4975, 1987.4), P(4956.1, 2012.1), P(4957.4, 2019), P(4954.1, 2022.5), P(4940.1, 2018.5), P(4929.1, 2034.1), P(4939.4, 2045.2), P(4944.9, 2051.2), P(5001.2, 2017.6), P(5008.1, 2013.5)]]),
+      area(3, 'parking', [[P(4896.5, 2075.8), P(4902.9, 2075.4), P(4899.4, 2070.6), P(4893.6, 2058.6), P(4853, 2065.2), P(4857.1, 2071.4), P(4834.6, 2078.7), P(4835.5, 2084.6), P(4854.4, 2086.1), P(4896.5, 2075.8)]]),
+    ];
+    const railway = [
+      ribbon(1, 'railway', [P(709.5, 1352), P(831.3, 1359.3), P(857.7, 1359.1)], 4),
+      area(2, 'parking', [[P(806.4, 1418.6), P(766.4, 1403.4), P(751, 1398.9), P(742.8, 1400.1), P(735, 1400), P(732.7, 1399.9), P(726.2, 1391.8), P(722.3, 1389.4), P(716.8, 1387.6), P(703.8, 1383.5), P(700.1, 1396.5), P(695.5, 1397.7), P(685.7, 1391.2), P(673.6, 1413.7), P(685.4, 1421.8), P(693.7, 1422.4), P(711.3, 1417.9), P(724.7, 1418), P(732.6, 1419.3), P(740.6, 1421.7), P(757.4, 1428.1), P(766.1, 1434.4), P(813.9, 1486.1), P(846.1, 1465.6), P(858, 1478.1), P(884.9, 1460.3), P(885.7, 1456.7), P(909.1, 1442.3), P(918.6, 1440.8), P(936, 1430.1), P(915.3, 1410.6), P(906.8, 1414.8), P(897.5, 1420.2), P(887.5, 1423.1), P(868.1, 1422.5), P(851.1, 1420.3), P(814.3, 1421), P(806.4, 1418.6)]]),
+      area(3, 'parking', [[P(781.2, 1273.2), P(811.9, 1247.8), P(793.8, 1224.9), P(791.7, 1226.7), P(787, 1230.5), P(793.3, 1238.9), P(770.7, 1253.6), P(780.4, 1265.9), P(777.7, 1268.1), P(781.2, 1273.2)]]),
+      area(4, 'parking', [[P(759.7, 1365.9), P(758.2, 1371.3), P(752.2, 1392), P(757.1, 1393.7), P(790.6, 1404.2), P(790.5, 1392), P(792.2, 1391.9), P(805.3, 1391.4), P(804.8, 1367.1), P(772.1, 1364), P(759.7, 1365.9)]]),
+      area(5, 'parking', [[P(752.2, 1392), P(758.2, 1371.3), P(759.7, 1365.9), P(716.1, 1362.3), P(709.6, 1374.6), P(717.1, 1379.6), P(731.2, 1384.6), P(752.2, 1392)]]),
+      area(6, 'parking', [[P(643, 1476.1), P(637.6, 1487.1), P(634.7, 1499), P(635.1, 1507.5), P(642.5, 1528.2), P(654, 1525.4), P(654.2, 1521.5), P(648.6, 1508.4), P(645.4, 1497.3), P(646.1, 1477.8), P(643, 1476.1)]]),
+    ];
+    for (const [shapes, s] of [[road, 20], [railway, 10]] as const) {
+      const m = new MaskPainter([...shapes]).paint(0, 0, s);
+      expect(enclosedUndrawn(m, s), `s ${s}`).toEqual([]);
+    }
+  });
+
+  test('outside every shape and every filled gap, a pixel takes the shape whose drawn edge is nearest', () => {
+    // The Garmisch station yard at level 1 (10 m pixels): two tracks (drawn 4 m beyond their edges) end beside a car
+    // park's corner. Pixel (172, 58), at (1725, 585), lies outside both and outside the closed union, within reach of
+    // both; the tracks as drawn are nearer than the car park. A car park's code there (threshold 0) would paint the
+    // tracks' distances, which reach above 0 across the cell, as a sliver of parking along the tracks.
+    const yard = [
+      ribbon(1, 'railway', [P(1720.6, 562.2), P(1732.2, 581.3), P(1738.4, 590.8), P(1745, 599.5)], 4),
+      ribbon(2, 'railway', [P(1730, 557.1), P(1742.5, 578), P(1749.8, 589.8)], 4),
+      area(3, 'parking', [[P(1634.3, 572.7), P(1659.5, 626.6), P(1683.7, 615.4), P(1658.4, 561.4), P(1650.4, 565.2), P(1634.3, 572.7)]]),
+      area(4, 'parking', [[P(1674.1, 474.5), P(1655, 482.8), P(1682.6, 543.9), P(1692, 574.6), P(1706.3, 578.7), P(1722.6, 583.3), P(1674.1, 474.5)]]),
+      area(5, 'parking', [[P(1705.5, 624.3), P(1736.2, 686.3), P(1761.2, 674.1), P(1728, 613.2), P(1711.3, 614.1), P(1705.5, 624.3)]]),
+    ];
+    const m = new MaskPainter(yard).paint(0, 0, 10);
+    expect(pixel(m, 172, 58)[1]).toBe(RAILWAY);
+    expect(pixel(m, 171, 58)[1]).toBe(PARKING);
+  });
+
   test('thin shapes alone keep their exact distances at every level (both channels)', () => {
     for (const s of [5, 10, 20]) {
       const m = new MaskPainter([ribbon(1, 'railway', [P(-100, 251.7), P(5000, 251.7)], 4), ribbon(2, 'nordic', [P(-100, 951.7), P(5000, 951.7)], 4),
@@ -347,6 +473,126 @@ describe('closing gaps in the infrastructure union', () => {
         expect(pixel(m, c, r)[2], `s ${s}, snow row ${r}`).toBe(sdfByte(2 - Math.abs(z - 951.7)));
       }
     }
+  });
+});
+
+describe('streets', () => {
+  const area = (id: number, kind: PaintShape['kind'], rings: Pt[][]): PaintShape => ({ id, kind, rings });
+  const ribbon = (id: number, kind: PaintShape['kind'], line: Pt[], widthM: number): PaintShape => ({ id, kind, lines: [line], halfWidth: widthM / 2 });
+  const metres = (b: number) => (b - SDF_ZERO) * SDF_UNIT;
+
+  test('painted at level 2 with exact distances; not at all at levels 1 and 0', () => {
+    expect([5, 10, 20].map((s) => paintedAt('road_street', s))).toEqual([true, false, false]);
+    expect([5, 10, 20].every((s) => paintedAt('railway', s) && paintedAt('parking', s))).toBe(true);
+    // A 5 m street along z = 251.7 alone.
+    const street = [ribbon(1, 'road_street', [P(-100, 251.7), P(5000, 251.7)], 5)];
+    const m = new MaskPainter(street).paint(0, 0, S);
+    const c = Math.round(1000 / S);
+    for (let r = 0; r < 256; r++) {
+      const z = (r + 0.5) * S;
+      expect(pixel(m, c, r)[3], `row ${r}`).toBe(sdfByte(2.5 - Math.abs(z - 251.7)));
+      if (Math.abs(z - 251.7) < 2.5) expect(pixel(m, c, r)[1], `row ${r}`).toBe(STREET);
+    }
+    for (const s of [10, 20]) {
+      const coarse = new MaskPainter(street).paint(0, 0, s);
+      for (let r = -1; r <= 256; r++) for (let c = -1; c <= 256; c++) expect(pixel(coarse, c, r), `s ${s}`).toEqual([0, 0, 0, 0]);
+      // Beside a road, levels 1 and 0 hold the road alone, to the byte: the street closes no gap there and moves no distance.
+      const pair = [ribbon(2, 'road_major', [P(-100, 100), P(5000, 100)], 9), ribbon(3, 'road_street', [P(-100, 130), P(5000, 130)], 5)];
+      const roadAlone = new MaskPainter([pair[0]]).paint(0, 0, s);
+      const both = new MaskPainter(pair).paint(0, 0, s);
+      expect(Buffer.from(both).equals(Buffer.from(roadAlone)), `s ${s}`).toBe(true);
+    }
+  });
+
+  test('a street beside a car park keeps its width; through a car park the car park lies on top', () => {
+    // Level 2: a 4 m street along z = 50 (edge 52, drawn less than 1.5 m beyond it) and a car park z ∈ [57, 400], drawn
+    // under 5 m apart: filled, and the gap takes the car park. Row r of a tile at z0 = 1 is centred at z = 5r + 3.5: row 9
+    // (48.5) on the street, row 10 (53.5) in the gap, row 11 (58.5) in the car park.
+    expect(paintThresholdM('road_street', S)).toBeGreaterThan(-1.5);
+    const m = new MaskPainter([ribbon(1, 'road_street', [P(-100, 50), P(3000, 50)], 4), area(2, 'parking', [square(-100, 57, 3000, 400)])]).paint(0, 1, S);
+    for (let c = 0; c < 256; c++) {
+      expect(pixel(m, c, 9)[1], `column ${c}`).toBe(STREET);
+      expect(metres(pixel(m, c, 10)[3]), `column ${c}`).toBeGreaterThan(0);
+      expect(pixel(m, c, 10)[1], `column ${c}`).toBe(PARKING);
+    }
+    // A street across a car park: the car park is painted whole over it (its aisles and through roads cut it into no
+    // pieces), the street keeps its code outside it up to its edge; a railway over the car park keeps its code.
+    const across = new MaskPainter([area(1, 'parking', [square(0, 0, 400, 400)]), ribbon(2, 'road_street', [P(-100, 200), P(500, 200)], 5),
+      ribbon(3, 'railway', [P(300, -100), P(300, 500)], 4)]).paint(-2.5, -2.5, S);   // pixel (c, r) centred at (5c, 5r)
+    expect(pixel(across, 20, 40)[1]).toBe(PARKING);   // (100, 200): on the street, inside the car park
+    expect(pixel(across, 79, 40)[1]).toBe(PARKING);   // (395, 200): on the street, 5 m inside the car park's edge
+    expect(pixel(across, 81, 40)[1]).toBe(STREET);    // (405, 200): on the street, 5 m outside it
+    expect(pixel(across, 60, 40)[1]).toBe(RAILWAY);   // (300, 200): the crossing
+  });
+
+  test('a filled gap pixel that seams leave alone with a car park\'s code takes the line as well', () => {
+    // A small road loop beside car parks at level 1 (10 m pixels). The closing fills the loop; its gap pixels take the
+    // car park beside it (a kind before lines in a gap), and where that would leave a speck against the road's pixels
+    // they take the road (the seam pass). Pixel (150, 190), at (1505, 1905), would be left the one car park pixel among
+    // the road's.
+    const loop = [
+      ribbon(1, 'road_minor', [P(1491.5, 1895.9), P(1488.2, 1897.1), P(1486.3, 1898.2), P(1484.3, 1900), P(1482.9, 1901.9)], 6.5),
+      ribbon(2, 'road_minor', [P(1521.4, 1889.5), P(1548, 1884.3)], 6.5),
+      ribbon(3, 'road_minor', [P(1480.9, 1910.1), P(1481.5, 1912.6), P(1482.5, 1915.2), P(1483.9, 1917.1), P(1485.8, 1919), P(1488.1, 1920.4), P(1490.7, 1921.3), P(1493.4, 1921.7), P(1496.2, 1921.6), P(1499.3, 1921), P(1502.2, 1919.6), P(1504.6, 1918), P(1506.4, 1916.5), P(1508.5, 1914), P(1510, 1911.4), P(1521.4, 1889.5)], 6.5),
+      ribbon(4, 'road_minor', [P(1482.9, 1901.9), P(1481.6, 1904.6), P(1481, 1907.4), P(1480.9, 1910.1)], 6.5),
+      ribbon(5, 'road_minor', [P(1511.5, 1891.5), P(1507.5, 1892.3), P(1491.5, 1895.9)], 6.5),
+      ribbon(6, 'road_minor', [P(1521.4, 1889.5), P(1511.5, 1891.5)], 6.5),
+      area(7, 'parking', [[P(1558.1, 1865.6), P(1548.6, 1827), P(1507.3, 1835.3), P(1510, 1847.4), P(1481.5, 1854.2), P(1480.7, 1852), P(1457.7, 1857), P(1462.8, 1872.1), P(1464.6, 1878), P(1466.4, 1883.6), P(1469.3, 1883), P(1558.1, 1865.6)]]),
+      area(8, 'parking', [[P(1567.1, 1978.7), P(1567.7, 1976.7), P(1567.7, 1965.9), P(1568.9, 1954.2), P(1568.3, 1918), P(1578.4, 1921.8), P(1582.1, 1936.7), P(1612.5, 1940.2), P(1636.7, 1941.6), P(1654.8, 1936.4), P(1674.1, 1922.3), P(1677.9, 1909), P(1664.4, 1892.2), P(1654.4, 1885.2), P(1653.4, 1881.2), P(1717.9, 1872), P(1715.9, 1857.9), P(1649, 1869.7), P(1529.4, 1892.7), P(1533.7, 1901.8), P(1527.5, 1905.8), P(1522.7, 1899.8), P(1519.1, 1905.7), P(1521.2, 1918.7), P(1525.4, 1927.3), P(1529.5, 1932.1), P(1533.3, 1943.5), P(1529.5, 1946.9), P(1529.4, 1950), P(1525.7, 1953.6), P(1531.5, 1977.6), P(1536.7, 1997.7), P(1543.8, 1996.1), P(1547.5, 1993.6), P(1549.8, 1990.7), P(1551.3, 1987.5), P(1553.2, 1985.1), P(1558, 1982.2), P(1561, 1981.2), P(1564.6, 1981.1), P(1566.4, 1980.2), P(1567.1, 1978.7)]]),
+      area(9, 'parking', [[P(1466.6, 1901), P(1444.6, 1905), P(1454.4, 1930.5), P(1460.4, 1943.8), P(1476.8, 1969.8), P(1480.6, 1969), P(1477.7, 1947.6), P(1480.1, 1942.9), P(1468.6, 1906.9), P(1466.6, 1901)]]),
+      area(10, 'parking', [[P(1558.1, 1865.6), P(1558.4, 1866.7), P(1559.7, 1873.8), P(1609.1, 1864), P(1599.3, 1828.9), P(1596.4, 1826.2), P(1548.6, 1827), P(1558.1, 1865.6)]]),
+      area(11, 'parking', [[P(1444.6, 1905), P(1420.6, 1922.6), P(1420.8, 1930.2), P(1434.2, 1943.4), P(1454.4, 1930.5), P(1444.6, 1905)]]),
+    ];
+    const m = new MaskPainter(loop).paint(0, 0, 10);
+    expect(pixel(m, 150, 190)[1]).toBe(ROAD_MINOR);
+    const lone: string[] = [];
+    for (let r = 180; r <= 200; r++) {
+      for (let c = 140; c <= 160; c++) {
+        const k = pixel(m, c, r)[1];
+        let shared = false;
+        for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) if ((dr || dc) && pixel(m, c + dc, r + dr)[1] === k) shared = true;
+        if (k !== 0 && !shared) lone.push(`(${c}, ${r}) ${k}`);
+      }
+    }
+    expect(lone).toEqual([]);
+  });
+
+  test('a pixel the rule draws by its true distance is drawn by its stored byte: the code is chosen as the byte reads back', () => {
+    // A street ending on a road in Garmisch at level 2. Pixel (110, 235), at (552.5, 1177.5), lies 0.1 m inside the
+    // road's edge (threshold 0) and 0.3 m inside the street as drawn (threshold −1.25 m). The road on top took it, but
+    // its distance stores as 0, which does not exceed the road's threshold: a pixel undrawn between road and street.
+    const junction = [
+      ribbon(1, 'road_minor', [P(555.7, 1178.8), P(500.8, 1231.1)], 6.5),
+      ribbon(2, 'road_minor', [P(604.1, 1122.9), P(587.4, 1141.9)], 6.5),
+      ribbon(3, 'road_minor', [P(587.4, 1141.9), P(567, 1166.9), P(555.7, 1178.8)], 6.5),
+      ribbon(4, 'road_street', [P(520.4, 1124.8), P(515.6, 1130.4), P(507.2, 1140.3)], 5.0),
+      ribbon(5, 'road_street', [P(596, 1225.6), P(592.7, 1220.8), P(588.8, 1216.7), P(576.1, 1209.7), P(555.7, 1178.8)], 5.0),
+      ribbon(6, 'road_street', [P(582, 1186.8), P(567, 1166.9)], 3.5),
+    ];
+    const m = new MaskPainter(junction).paint(0, 0, S);
+    const [, k, , d] = pixel(m, 110, 235);
+    expect(k).not.toBe(0);
+    expect(metres(d)).toBeGreaterThan(paintThresholdM(INFRA_KINDS[k], S));
+  });
+
+  test('a street stub alone in a pixel between a road and a car park leaves no single-pixel code', () => {
+    // Level 2, pixel (c, r) centred at (5c, 5r): a road along z = 0 (edge 3.25), a car park from z = 7, and a 3.5 m access
+    // road at x = 500 from the road into the car park. Pixel (100, 1) at (500, 5) lies in the 3.75 m gap the closing
+    // fills, on the street, which alone is drawn at its centre: none of its neighbours is a street pixel. The union's
+    // distance there (1.75 m) exceeds the car park's threshold (0), so the car park, which most neighbours carry, takes it
+    // and the rule still draws it.
+    const m = new MaskPainter([ribbon(1, 'road_minor', [P(-100, 0), P(3000, 0)], 6.5), area(2, 'parking', [square(-100, 7, 3000, 400)]),
+      ribbon(3, 'road_street', [P(500, 0), P(500, 9)], 3.5)]).paint(-2.5, -2.5, S);
+    expect([pixel(m, 100, 0)[1], pixel(m, 99, 1)[1], pixel(m, 101, 1)[1], pixel(m, 100, 2)[1]]).toEqual([ROAD_MINOR, PARKING, PARKING, PARKING]);
+    expect(pixel(m, 100, 1)[1]).toBe(PARKING);
+    expect(metres(pixel(m, 100, 1)[3])).toBeGreaterThan(paintThresholdM('parking', S));
+    // The street 1.5 m off the pixel centre, towards pixel (101, 1): there the street as drawn (0.5 m away) is nearer than
+    // the road and the car park, the two shapes beside that gap pixel are the street and the road, and the street takes
+    // it. The street keeps two pixels across the gap, neither alone; the closing draws both whatever their code.
+    const off = new MaskPainter([ribbon(1, 'road_minor', [P(-100, 0), P(3000, 0)], 6.5), area(2, 'parking', [square(-100, 7, 3000, 400)]),
+      ribbon(3, 'road_street', [P(501.5, 0), P(501.5, 9)], 3.5)]).paint(-2.5, -2.5, S);
+    expect([99, 100, 101, 102].map((c) => pixel(off, c, 1)[1])).toEqual([PARKING, STREET, STREET, PARKING]);
+    for (const c of [100, 101]) expect(metres(pixel(off, c, 1)[3])).toBeGreaterThan(paintThresholdM('road_street', S));
   });
 });
 

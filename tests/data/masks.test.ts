@@ -8,16 +8,16 @@ import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { describe, expect, test } from 'vitest';
 import {
-  INFRA_KINDS, MASK_LEVELS, MASK_SAMPLES, SDF_UNIT, SDF_ZERO, TILE_CELLS, levelSpacing, maskInfraKind, maskSnowId, paintThresholdM, tileKey, tileSize,
+  INFRA_KINDS, MASK_LEVELS, MASK_SAMPLES, SDF_UNIT, SDF_ZERO, TILE_CELLS, levelSpacing, maskInfraKind, maskSnowId, paintThresholdM, paintedAt, tileKey, tileSize,
   type MapFeatures, type PaintKind, type TerrainIndex,
 } from '../../src/data/formats';
 import { selectInfrastructure, type InfraElement } from '../../tools/bake/features/paint';
 import { DATA_DIR, TERRAIN_REPORTS_DIR } from '../../tools/bake/lib/dataDir';
 import { extractChoice, linesOf, osmId, readExtract, ringsOf, type OsmElement, type OsmQueryName, type XZ } from '../../tools/bake/lib/osm';
-import { idReachM, openedArea, polygonDistance, polylineDistance, type PaintShape } from '../../tools/bake/lib/sdf';
+import { PAINT_ORDER, idReachM, openedArea, polygonDistance, polylineDistance, type PaintShape } from '../../tools/bake/lib/sdf';
 import { EASE_M, riverRibbons, type RiverPolygon } from '../../tools/bake/features/riverWidth';
 import { PARKING_PAINT_M2 } from '../../tools/bake/features/paint';
-import { paintShapes, riverWidthM } from '../../tools/bake/masks';
+import { paintShapes, riverWidthM, streetWidthM } from '../../tools/bake/masks';
 import { LOGIC, insideMap } from '../../tools/bake/lib/world';
 
 const HALF_W = (LOGIC.W * LOGIC.mPerPx) / 2;
@@ -44,7 +44,7 @@ const elements = (q: OsmQueryName): OsmElement[] => readExtract(q, CHOICE.dir).e
 let infraCache: InfraElement[] | null = null;
 /** The infrastructure the masks bake paints (features/paint.ts selectInfrastructure on the extract). */
 const infrastructure = (): InfraElement[] => (infraCache ??= selectInfrastructure({ roads: elements('roads'), railways: elements('railways'),
-  water: elements('water'), waterways: elements('waterways'), parking: elements('parking') }).painted);
+  water: elements('water'), waterways: elements('waterways'), parking: elements('parking'), streets: elements('streets') }).painted);
 const code = (kind: PaintKind): number => INFRA_KINDS.indexOf(kind);
 
 // ------------------------------------------------------------------------------------------------ reading masks
@@ -209,7 +209,7 @@ const geometryCache = new Map<string, ChannelGeometry>();
 function channelGeometry(ch: 0 | 1, s: number): ChannelGeometry {
   const cached = geometryCache.get(`${ch}:${s}`);
   if (cached) return cached;
-  const all = paintShapes(features(), infrastructure()).filter((sh) => SNOW.includes(sh.kind) === (ch === 0));
+  const all = paintShapes(features(), infrastructure()).filter((sh) => SNOW.includes(sh.kind) === (ch === 0) && paintedAt(sh.kind, s));
   const codeOf = (sh: PaintShape): number => (ch === 0 ? sh.id : INFRA_KINDS.indexOf(sh.kind));
   // Each area at this level: its edges [ax, az, bx, bz, ...] and inside (null: a car park dropped here).
   const edgesOf = all.map((sh): { e: Float64Array; inside: (p: { x: number; z: number }) => boolean } | null => {
@@ -313,7 +313,9 @@ const W_SAMPLES = (TILE_CELLS + 1) * K_SAMPLES + 1;
 function drawnSamples(m: Uint8Array, ch: 0 | 1, s: number): Int32Array {
   const K = K_SAMPLES, W = W_SAMPLES;
   const drawn = new Int32Array(W * W);
-  const val = (c: number, r: number) => (m[offset(c, r) + 2 + ch] - SDF_ZERO) * SDF_UNIT;
+  // The last sample row and column lie on the apron's centres (u, v = 256): their bilinear weight on pixel 257, which no
+  // mask stores, is 0, so read pixel 256 there rather than past the array (NaN, drawn as nothing).
+  const val = (c: number, r: number) => (m[offset(Math.min(c, TILE_CELLS), Math.min(r, TILE_CELLS)) + 2 + ch] - SDF_ZERO) * SDF_UNIT;
   for (let b = 0; b < W; b++) {
     const v = b / K - 1;
     const j = Math.floor(v), fv = v - j;
@@ -658,6 +660,156 @@ describe('ground-paint masks', () => {
     expect(low, shares).toEqual([]);
   });
 
+  test('an untagged street is painted no wider than the median width tagged on its highway kind', () => {
+    // masks.ts STREET_WIDTH_M against the frozen extract: for every highway value with at least 10 width-tagged streets
+    // (service ways counted by highway alone), the default width does not exceed their median, so an untagged lane
+    // between houses is not painted onto their walls.
+    const tagged = new Map<string, number[]>();
+    for (const e of elements('streets')) {
+      const w = Number.parseFloat((e.tags.width ?? '').replace(',', '.'));
+      if (!(Number.isFinite(w) && w > 0) || e.tags.service) continue;
+      tagged.set(e.tags.highway, [...(tagged.get(e.tags.highway) ?? []), w]);
+    }
+    const checked: string[] = [];
+    for (const [highway, ws] of tagged) {
+      if (ws.length < 10) continue;
+      ws.sort((a, b) => a - b);
+      const median = ws.length % 2 ? ws[ws.length >> 1] : (ws[ws.length / 2 - 1] + ws[ws.length / 2]) / 2;
+      checked.push(`${highway}: ${ws.length} tagged, median ${median} m, default ${streetWidthM({ highway })} m`);
+      expect(streetWidthM({ highway }), checked.at(-1)).toBeLessThanOrEqual(median);
+    }
+    console.log(`street widths: ${checked.join('; ')}`);
+    expect(checked.length).toBeGreaterThan(0);
+  });
+
+  test('streets are painted at level 2, under nothing but the kinds on top of them', () => {
+    // formats.ts paintedAt: streets at level 2. Centreline points of every painted street (a car park's access
+    // road: its pieces outside car parks) every half pixel, with the app's rule: drawn (bilinear sdf above the street's
+    // threshold) at >= 95 %; the code at the nearest pixel is road_street or a kind painted over streets (railway, roads,
+    // car parks: PAINT_ORDER) at >= 99 %, so no street is lost to a river or to nothing; road_street itself at >= 85 %
+    // (a street's ends lie inside the roads it joins, and streets run into and through car parks).
+    const tally = new Map<number, { all: number; drawn: number; own: number; onTop: number }>();
+    const above = new Set(PAINT_ORDER.slice(0, PAINT_ORDER.indexOf('road_street') + 1).map(String));
+    const lost: string[] = [];
+    for (const { kind, element, lines } of infrastructure()) {
+      if (kind !== 'road_street') continue;
+      for (const level of [2]) {
+        const lv = levels[level];
+        const t = tally.get(level) ?? { all: 0, drawn: 0, own: 0, onTop: 0 };
+        const threshold = paintThresholdM('road_street', lv.s);
+        for (const line of lines ?? linesOf(element)) {
+          for (const p of along(line, lv.s / 2)) {
+            t.all++;
+            if (lv.sdf(p.x, p.z, 3) > threshold) t.drawn++;
+            const got = INFRA_KINDS[lv.at(p.x, p.z)[1]];
+            if (got === 'road_street') t.own++;
+            if (above.has(got)) t.onTop++;
+            else if (lost.length < 10) lost.push(`L${level} ${osmId(element)} (${p.x.toFixed(1)}, ${p.z.toFixed(1)}): ${got}`);
+          }
+        }
+        tally.set(level, t);
+      }
+    }
+    const pct = (n: number, all: number) => `${(100 * n / all).toFixed(2)} %`;
+    const shares = [...tally].map(([l, t]) => `L${l}: drawn ${pct(t.drawn, t.all)}, on top ${pct(t.onTop, t.all)}, own ${pct(t.own, t.all)} of ${t.all}`).join('; ');
+    console.log(`streets: ${shares}`);
+    expect(tally.size).toBe(1);
+    for (const [l, t] of tally) {
+      expect(t.all, `L${l}`).toBeGreaterThan(10_000);
+      expect(t.drawn / t.all, `L${l} drawn; ${shares}`).toBeGreaterThanOrEqual(0.95);
+      expect(t.onTop / t.all, `L${l} on top; ${shares}; ${lost.join('; ')}`).toBeGreaterThanOrEqual(0.99);
+      expect(t.own / t.all, `L${l} own; ${shares}`).toBeGreaterThanOrEqual(0.85);
+    }
+  });
+
+  test('levels 1 and 0 hold no street: no code, and nothing drawn where only a street lies', () => {
+    const street = code('road_street');
+    for (const level of [0, 1]) {
+      const lv = levels[level];
+      let pixels = 0;
+      forEachPixel(level, (m, _x, _z, c, r) => { if (codes(m, offset(c, r))[1] === street) pixels++; });
+      expect(pixels, `level-${level} pixels with the street code`).toBe(0);
+      // Street centre lines farther than 3 pixels from every other painted shape: the level draws nothing there.
+      const geo = channelGeometry(1, lv.s);
+      let checked = 0;
+      const drawn: string[] = [];
+      for (const { kind, element, lines } of infrastructure()) {
+        if (kind !== 'road_street') continue;
+        for (const p of (lines ?? linesOf(element)).flatMap((line) => along(line, 20))) {
+          if (geo.drawnDistance(p.x, p.z, lv.s) < 3 * lv.s) continue;
+          checked++;
+          const [, k] = lv.at(p.x, p.z);
+          if (k !== 0 && lv.sdf(p.x, p.z, 3) > paintThresholdM(INFRA_KINDS[k], lv.s)) drawn.push(`(${p.x.toFixed(0)}, ${p.z.toFixed(0)})`);
+        }
+      }
+      expect(checked, `level ${level}`).toBeGreaterThan(100);
+      expect(drawn.slice(0, 10), `level ${level}: ${drawn.length} of ${checked}`).toEqual([]);
+    }
+  });
+
+  test('no street the app draws breaks into beads (level 2)', () => {
+    // Per tile, the app's drawing (drawnSamples, 3 x 3 samples a pixel, the code of the nearest pixel): 8-connected
+    // components of samples drawn as road_street that touch no sample drawn as another kind and no sampled border, of
+    // at most two pixels' samples, with no other paint within a pixel (a speck of a third of a pixel in the ragged edge
+    // where a street meets a river or a car park is no dot on bare ground; counted), are beads (a street broken into
+    // dots). None.
+    const STREET = code('road_street');
+    const K = K_SAMPLES, W = W_SAMPLES;
+    const beads: string[] = [];
+    const counts: string[] = [];
+    let edgeSpecks = 0;
+    for (const level of [2]) {
+      const s = levelSpacing(level);
+      let components = 0;
+      for (const [l, tx, tz, , , hasMask] of index().tiles) {
+        if (l !== level || !hasMask) continue;
+        const drawn = drawnSamples(mask(level, tx, tz)!, 1, s);
+        const seen = new Uint8Array(W * W);
+        for (let start = 0; start < W * W; start++) {
+          if (drawn[start] !== STREET || seen[start]) continue;
+          components++;
+          const comp: number[] = [];
+          let touches = false;
+          const stack = [start];
+          seen[start] = 1;
+          while (stack.length) {
+            const p = stack.pop()!;
+            comp.push(p);
+            const pa = p % W, pb = (p - pa) / W;
+            if (pa === 0 || pb === 0 || pa === W - 1 || pb === W - 1) touches = true;
+            for (let db = -1; db <= 1; db++) {
+              for (let da = -1; da <= 1; da++) {
+                const qa = pa + da, qb = pb + db;
+                if (qa < 0 || qb < 0 || qa >= W || qb >= W) continue;
+                const q = qb * W + qa;
+                if (drawn[q] !== 0 && drawn[q] !== STREET) touches = true;
+                if (drawn[q] !== STREET || seen[q]) continue;
+                seen[q] = 1;
+                stack.push(q);
+              }
+            }
+          }
+          if (touches || comp.length > 2 * K * K) continue;
+          const own = new Set(comp);
+          const nearPaint = comp.some((p) => {
+            const pa = p % W, pb = (p - pa) / W;
+            for (let db = -K; db <= K; db++) for (let da = -K; da <= K; da++) {
+              const qa = pa + da, qb = pb + db;
+              if (qa >= 0 && qb >= 0 && qa < W && qb < W && drawn[qb * W + qa] !== 0 && !own.has(qb * W + qa)) return true;
+            }
+            return false;
+          });
+          if (nearPaint) { edgeSpecks++; continue; }
+          const ma = comp.reduce((t, p) => t + (p % W), 0) / comp.length, mb = comp.reduce((t, p) => t + Math.floor(p / W), 0) / comp.length;
+          beads.push(`level ${level} (${(-HALF_W + tx * tileSize(level) + (ma / K - 0.5) * s).toFixed(1)}, ${(-HALF_H + tz * tileSize(level) + (mb / K - 0.5) * s).toFixed(1)}) ${comp.length} samples`);
+        }
+      }
+      counts.push(`L${level} ${components} street components`);
+    }
+    console.log(`street beads: ${beads.length}; specks within a pixel of other paint: ${edgeSpecks}; ${counts.join(', ')}`);
+    expect(beads.slice(0, 20), `${beads.length} beads; ${counts.join(', ')}`).toEqual([]);
+  });
+
   test('every fragment the drawing rule paints finds a code at its nearest pixel', () => {
     const shapes = paintShapes(features(), infrastructure());
     const shapesOf = (ch: number): PaintShape[] => shapes.filter((sh) => SNOW.includes(sh.kind) === (ch === 0));
@@ -671,7 +823,15 @@ describe('ground-paint masks', () => {
     // have a code of that channel. That bound mixes kinds: beside an area (threshold 0) a thin line's code in a
     // neighbouring pixel (threshold down to -10 m at level 0) lends its threshold to a bilinear value the area raised.
     // So a point found without a code is checked against the shapes themselves: it fails only if some shape of the
-    // channel has its own signed distance there above its kind's threshold (paint belongs there and would be missing).
+    // channel has its own signed distance there above its kind's threshold (paint belongs there and would be missing);
+    // a car park by its part painted at the level (thin parts dropped: openedArea).
+    const opened = new Map<string, ReturnType<typeof openedArea>>();
+    const owes = (sh: PaintShape, p: XZ, s: number): boolean => {
+      if (sh.kind !== 'parking') return ownSd(sh, p) > paintThresholdM(sh.kind, s);
+      const key = `${sh.id}:${s}`;
+      if (!opened.has(key)) opened.set(key, openedArea(sh.rings!, s, PARKING_PAINT_M2));
+      return opened.get(key)?.inside(p) ?? false;
+    };
     const paint = features().paint;
     const summary: string[] = [];
     const short: string[] = [];
@@ -710,7 +870,7 @@ describe('ground-paint masks', () => {
                   if (!(val > t)) continue;
                   if (!nearCoded) {
                     const at = { x: -HALF_W + tx * tileSize(level) + (c + (a + 0.5) / 4) * s, z: -HALF_H + tz * tileSize(level) + (r + (b + 0.5) / 4) * s };
-                    const owed = shapesOf(ch).find((sh) => ownSd(sh, at) > threshold(sh.kind));
+                    const owed = shapesOf(ch).find((sh) => paintedAt(sh.kind, s) && owes(sh, at, s));
                     // A gap the closing filled owes paint too: outside every shape as drawn, inside the closed union.
                     const geo = channelGeometry(ch as 0 | 1, s);
                     const gap = !owed && geo.drawnDistance(at.x, at.z, s) >= 0 && !geo.clearDisc(at.x, at.z, s);
@@ -957,10 +1117,11 @@ describe('ground-paint masks', () => {
   test('no painted river is interrupted', () => {
     // Every waterway=river centre line on the map (painted lines and those dropped inside river polygons, but not the
     // tunnels and culverts the bake drops on purpose): at every 10 m, level 2 draws there (bilinear infrastructure
-    // distance > 0) with river or lake paint, or with a road or railway drawn over it at a crossing (one kind per pixel:
-    // the crossing is on top, the water is not interrupted by a gap).
-    const verdicts = selectInfrastructure({ roads: [], railways: [], water: elements('water'), waterways: elements('waterways'), parking: [] }).verdicts.waterways;
-    const over = new Set([code('road_major'), code('road_minor'), code('railway')]);
+    // distance > 0) with river or lake paint, or with a road, street or railway drawn over it at a crossing (one kind per
+    // pixel: the crossing is on top, the water is not interrupted by a gap).
+    const verdicts = selectInfrastructure({ roads: [], railways: [], water: elements('water'), waterways: elements('waterways'), parking: [], streets: [] })
+      .verdicts.waterways;
+    const over = new Set([code('road_major'), code('road_minor'), code('road_street'), code('railway')]);
     const ok = new Set([code('river'), code('lake')]);
     const bad: string[] = [];
     let samples = 0, crossings = 0;
@@ -996,10 +1157,22 @@ describe('ground-paint masks', () => {
     const own = riverWidthM(e.element.tags);
     const polys = riverPolygons();
     const widths: (number | null)[] = [];
-    for (let d = 20; d <= 400; d += 20) if (end - d >= 0 && end - d <= length) widths.push(riverWidthAcross(line, end - d, { polys, lines: [] }));
-    console.log(`Lahnenwiesgraben, last 400 m: ${widths.map((w) => (w === null ? '-' : w.toFixed(1))).join(' ')}`);
+    // Streets run along its banks in Garmisch: a sample whose walk across meets one (a painted street's edge within the
+    // brook's half width and the closing's 1.5 pixels of the sample) is excused like a road on the bank, and counted with
+    // the measured ones.
+    const streets = channelGeometry(1, L2.s);
+    let besideStreet = 0;
+    for (let d = 20; d <= 400; d += 20) {
+      if (end - d < 0 || end - d > length) continue;
+      const w = riverWidthAcross(line, end - d, { polys, lines: [] });
+      widths.push(w);
+      const p = lineAt(line).at(end - d);
+      if (w === null && streets.codeDistance(p.x, p.z, code('road_street')) < own / 2 + 1.5 * L2.s) besideStreet++;
+    }
+    console.log(`Lahnenwiesgraben, last 400 m: ${widths.map((w) => (w === null ? '-' : w.toFixed(1))).join(' ')}; ${besideStreet} beside a street`);
     const ok = widths.filter((w): w is number => w !== null);
-    expect(ok.length).toBeGreaterThanOrEqual(15);
+    expect(ok.length + besideStreet).toBeGreaterThanOrEqual(15);
+    expect(ok.length).toBeGreaterThanOrEqual(3);
     for (const w of ok) expect(Math.abs(w - own)).toBeLessThanOrEqual(RIVER_STEP_M);
   });
 
@@ -1008,7 +1181,8 @@ describe('ground-paint masks', () => {
     // centre lines w157957174 and w157287573 inside it. The width follows the mapped outline (ruled to stay as mapped,
     // follow-up 2), so steps between 20 m samples are measured for the report, not asserted; the centre lines are
     // painted at their own width, so where the outline narrows the river does not.
-    const verdicts = selectInfrastructure({ roads: [], railways: [], water: elements('water'), waterways: elements('waterways'), parking: [] }).verdicts;
+    const verdicts = selectInfrastructure({ roads: [], railways: [], water: elements('water'), waterways: elements('waterways'), parking: [], streets: [] })
+      .verdicts;
     for (const id of ['w157957174', 'w157287573']) expect(verdicts.waterways.get(id)).toBe(true);
     const r574941 = ringsOf(infrastructure().find((e) => osmId(e.element) === 'r574941')!.element);
     const line = ['w157957174', 'w157287573'].flatMap((id) => linesOf(elements('waterways').find((e) => osmId(e) === id)!).flat());
@@ -1083,7 +1257,12 @@ describe('ground-paint masks', () => {
   });
 
   test('coarse levels keep wide features', () => {
+    // Streets are painted at level 2 only: where level 2's depth may come from a street (one within that depth and a
+    // pixel), the coarse levels owe nothing; counted.
     const failures: string[] = [];
+    const fineGeo = channelGeometry(1, L2.s);
+    const STREET = code('road_street');
+    let streetDepth = 0;
     for (const lv of [levels[0], levels[1]]) {
       for (let j = 0; j < lv.rows; j++) {
         for (let i = 0; i < lv.cols; i++) {
@@ -1093,11 +1272,13 @@ describe('ground-paint masks', () => {
           for (const channel of [2, 3] as const) {
             if (px[channel] > SDF_ZERO) continue;
             const fine = L2.sdf(x, z, channel);
+            if (fine > 2 * lv.s && channel === 3 && !paintedAt('road_street', lv.s) && fineGeo.codeDistance(x, z, STREET) < fine + L2.s) { streetDepth++; continue; }
             if (fine > 2 * lv.s) failures.push(`level ${lv.level} (${x}, ${z}) channel ${channel}: level 2 says ${fine.toFixed(2)} m, here ${px[channel]}`);
           }
         }
       }
     }
+    console.log(`coarse levels: ${streetDepth} pixels deep at level 2 by a street, not owed`);
     expect(failures.slice(0, 20)).toEqual([]);
   });
 

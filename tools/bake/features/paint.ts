@@ -8,12 +8,13 @@
  * narrow_gauge, light_rail, funicular), lake (water polygons of at least 500 m² except water=river), river (water=river
  * polygons, waterway=riverbank, and waterway=river lines, inside such polygons too), parking (polygons of at least 500 m²
  * whose every piece on level 2's grid is at least 500 m² too, so none paints as scattered dots; the others keep their
- * features.json marker but are not painted); each by OSM id ascending. Tunnels and covered ways are not painted;
- * neither is anything wholly off the map.
+ * features.json marker but are not painted), road_street (residential, living_street, unclassified and pedestrian
+ * streets, and service roads that are access roads or alleys, STREET_SERVICE, unless private; not pedestrian areas;
+ * and a painted car park's access roads, outside the car park only); each by OSM id ascending. Tunnels and covered ways are not painted; neither is anything wholly off the map.
  */
 import { levelSpacing, type PaintEntry, type PaintKind } from '../../../src/data/formats';
 import { linesOf, osmId, ringsOf, type OsmElement, type XZ } from '../lib/osm';
-import { MAP_BOX } from '../lib/world';
+import { MAP_BOX, latLonToWorld } from '../lib/world';
 import { clipLine, clipRing, cmpOsmId, insideRing, length2, longest, pointAt2, ringArea } from './common';
 import type { Verdicts } from './points';
 
@@ -27,8 +28,18 @@ const HALF_H = (MAP_BOX.north - MAP_BOX.south) / 2;
 const MAJOR = /^(motorway|trunk|primary)(_link)?$/;
 const MINOR = /^(secondary|tertiary)(_link)?$/;
 const RAILWAY = /^(rail|narrow_gauge|light_rail|funicular)$/;
+const STREET = /^(residential|living_street|unclassified|pedestrian|service)$/;
+/**
+ * The service=* values of the service roads painted as streets: none (an access road: to a car park, a lift station, a
+ * farm, a yard) and alley (a lane between houses). Not painted: driveway (to one house), parking_aisle (inside a car
+ * park, which is painted whole), drive-through, emergency_access and the rest.
+ */
+const STREET_SERVICE: readonly (string | undefined)[] = [undefined, 'alley'];
+/** access=* values of a service road that make it a private one, not painted (a public street keeps its access tag's say). */
+const PRIVATE_ACCESS = /^(private|no)$/;
 
-export interface Infrastructure { roads: OsmElement[]; railways: OsmElement[]; water: OsmElement[]; waterways: OsmElement[]; parking: OsmElement[] }
+export interface Infrastructure { roads: OsmElement[]; railways: OsmElement[]; water: OsmElement[]; waterways: OsmElement[]; parking: OsmElement[];
+  streets: OsmElement[] }
 
 const underground = (e: OsmElement): boolean => (e.tags.tunnel !== undefined && e.tags.tunnel !== 'no') || e.tags.covered === 'yes';
 const onMapLine = (e: OsmElement): boolean => linesOf(e).some((l) => clipLine(l).length > 0);
@@ -88,10 +99,101 @@ const firstOnly = (es: OsmElement[]): OsmElement[] => {
 /** The most snow entries a mask can address (snowId has 12 bits; 0 is none). */
 export const MAX_SNOW_ID = 4095;
 
-export type InfraVerdicts = { roads: Verdicts; railways: Verdicts; water: Verdicts; waterways: Verdicts; parking: Verdicts };
+export type InfraVerdicts = { roads: Verdicts; railways: Verdicts; water: Verdicts; waterways: Verdicts; parking: Verdicts; streets: Verdicts };
 /** A painted infrastructure element: lines (ribbons) or a polygon. */
-/** `rivers`, on river polygons only: the names of the river centre lines whose middle lies inside it, sorted. */
-export interface InfraElement { kind: PaintKind; element: OsmElement; polygon: boolean; rivers?: string[] }
+/** `rivers`, on river polygons only: the names of the river centre lines whose middle lies inside it, sorted.
+ *  `lines`, on a car park's access road only: the pieces of it that are painted (outside car parks). */
+export interface InfraElement { kind: PaintKind; element: OsmElement; polygon: boolean; rivers?: string[]; lines?: XZ[][] }
+
+/** A service road touches a car park when a vertex lies inside it or this close (m) to its outline. */
+const ACCESS_TOUCH_M = 3;
+/** Pieces of an access road outside car parks shorter than this (m) are not painted: a sliver along an edge. */
+const ACCESS_MIN_M = 3;
+/** An access road is painted where its centreline lies farther than this (m) outside every car park: half the painted
+ *  width of a service road (masks.ts STREET_WIDTH_M.service, 3.5 m). An aisle mapped along a car park's edge, just
+ *  outside it, would otherwise show beside the car park as a row of grey slivers. */
+export const ACCESS_CLEAR_M = 1.75;
+/** A group of streets joining no painted road or car park is painted only if it is at least this long (m): 10 pixels
+ *  at level 2, 5 at level 1. */
+export const ISOLATED_STREET_M = 50;
+const distToSegment = (p: XZ, a: XZ, b: XZ): number => {
+  const dx = b.x - a.x, dz = b.z - a.z, l2 = dx * dx + dz * dz;
+  const t = l2 > 0 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.z - a.z) * dz) / l2)) : 0;
+  return Math.hypot(p.x - a.x - t * dx, p.z - a.z - t * dz);
+};
+const nearRings = (p: XZ, rings: XZ[][], m: number): boolean =>
+  rings.some((r) => insideRing(p, r) || r.slice(1).some((q, i) => distToSegment(p, r[i], q) <= m));
+/**
+ * The pieces of a line outside every ring (closed rings): each segment is cut where it crosses a ring's edge. With a
+ * margin, only the parts farther than it from every ring's outline (sampled every 0.25 m, the cuts found to 1 mm).
+ */
+export function outsideRings(line: XZ[], rings: XZ[][], margin = 0): XZ[][] {
+  const outside = outsideRingsExact(line, rings);
+  if (margin <= 0) return outside;
+  const clear = (p: XZ) => !rings.some((r) => r.slice(1).some((q, i) => distToSegment(p, r[i], q) <= margin));
+  const pieces: XZ[][] = [];
+  for (const piece of outside) {
+    let cur: XZ[] = [];
+    const flush = () => { if (cur.length >= 2) pieces.push(cur); cur = []; };
+    for (let i = 1; i < piece.length; i++) {
+      const a = piece[i - 1], b = piece[i];
+      const at = (t: number): XZ => ({ x: a.x + t * (b.x - a.x), z: a.z + t * (b.z - a.z) });
+      const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 0.25));
+      // The cut between parameters t0 (clear: c0) and t1, found by bisection.
+      const cut = (t0: number, t1: number, c0: boolean): number => {
+        for (let k = 0; k < 40 && (t1 - t0) * Math.hypot(b.x - a.x, b.z - a.z) > 1e-3; k++) {
+          const m = (t0 + t1) / 2;
+          if (clear(at(m)) === c0) t0 = m; else t1 = m;
+        }
+        return (t0 + t1) / 2;
+      };
+      let prev = clear(a);
+      if (prev && cur.length === 0) cur.push(a);
+      for (let k = 1; k <= n; k++) {
+        const t = k / n, now = clear(at(t));
+        if (now !== prev) {
+          const p = at(cut((k - 1) / n, t, prev));
+          if (prev) { cur.push(p); flush(); } else cur.push(p);
+        }
+        prev = now;
+      }
+      if (prev) cur.push(b);
+    }
+    flush();
+  }
+  return pieces;
+}
+
+function outsideRingsExact(line: XZ[], rings: XZ[][]): XZ[][] {
+  const pieces: XZ[][] = [];
+  let piece: XZ[] = [];
+  const flush = () => { if (piece.length >= 2) pieces.push(piece); piece = []; };
+  for (let i = 1; i < line.length; i++) {
+    const a = line[i - 1], b = line[i];
+    const ts = [0, 1];
+    for (const r of rings) for (let k = 1; k < r.length; k++) {
+      const c = r[k - 1], d = r[k];
+      const den = (b.x - a.x) * (d.z - c.z) - (b.z - a.z) * (d.x - c.x);
+      if (den === 0) continue;
+      const t = ((c.x - a.x) * (d.z - c.z) - (c.z - a.z) * (d.x - c.x)) / den;
+      const u = ((c.x - a.x) * (b.z - a.z) - (c.z - a.z) * (b.x - a.x)) / den;
+      if (t > 0 && t < 1 && u >= 0 && u <= 1) ts.push(t);
+    }
+    ts.sort((x, y) => x - y);
+    const at = (t: number): XZ => (t === 0 ? a : t === 1 ? b : { x: a.x + t * (b.x - a.x), z: a.z + t * (b.z - a.z) });
+    for (let k = 1; k < ts.length; k++) {
+      if (ts[k] - ts[k - 1] <= 0) continue;
+      const m = (ts[k - 1] + ts[k]) / 2;
+      if (rings.some((r) => insideRing({ x: a.x + m * (b.x - a.x), z: a.z + m * (b.z - a.z) }, r))) { flush(); continue; }
+      const p = at(ts[k - 1]), q = at(ts[k]);
+      const last = piece[piece.length - 1];
+      if (!last || last.x !== p.x || last.z !== p.z) { flush(); piece.push(p); }
+      piece.push(q);
+    }
+  }
+  flush();
+  return pieces;
+}
 
 export interface PaintBake {
   paint: PaintEntry[];
@@ -113,8 +215,10 @@ export function bakePaint(segmentCount: number, nordicIds: string[], infra: Infr
 
 /** The infrastructure the masks paint, by kind in the order of the module comment, each kind by OSM id; with verdicts. */
 export function selectInfrastructure(infra: Infrastructure): { painted: InfraElement[]; verdicts: InfraVerdicts } {
-  const verdicts: InfraVerdicts = { roads: new Map(), railways: new Map(), water: new Map(), waterways: new Map(), parking: new Map() };
-  const kinds = new Map<PaintKind, InfraElement[]>([['road_major', []], ['road_minor', []], ['railway', []], ['lake', []], ['river', []], ['parking', []]]);
+  const verdicts: InfraVerdicts = { roads: new Map(), railways: new Map(), water: new Map(), waterways: new Map(), parking: new Map(),
+    streets: new Map() };
+  const kinds = new Map<PaintKind, InfraElement[]>([['road_major', []], ['road_minor', []], ['railway', []], ['lake', []], ['river', []], ['parking', []],
+    ['road_street', []]]);
   const add = (kind: PaintKind, e: OsmElement, v: Verdicts, polygon = false) => {
     kinds.get(kind)!.push({ kind, element: e, polygon });
     v.set(osmId(e), true);
@@ -176,6 +280,66 @@ export function selectInfrastructure(infra: Infrastructure): { painted: InfraEle
       } else add('parking', e, v, true);
     }
   }
+  for (const e of firstOnly(infra.streets)) {
+    const v = verdicts.streets;
+    const service = e.tags.highway === 'service';
+    if (!STREET.test(e.tags.highway)) v.set(osmId(e), { reason: 'unsupported_type', note: `highway=${e.tags.highway}` });
+    else if (e.tags.area === 'yes') v.set(osmId(e), { reason: 'unsupported_type', note: 'area=yes' });
+    else if (service && !STREET_SERVICE.includes(e.tags.service)) v.set(osmId(e), { reason: 'unsupported_type', note: `service=${e.tags.service}` });
+    else if (service && PRIVATE_ACCESS.test(e.tags.access ?? '')) v.set(osmId(e), { reason: 'private', note: `access=${e.tags.access}` });
+    else if (underground(e)) v.set(osmId(e), { reason: 'tunnel' });
+    else if (!onMapLine(e)) v.set(osmId(e), { reason: 'outside_map' });
+    else add('road_street', e, v);
+  }
+  // A painted car park's access road: a service road the filter above drops (a driveway, a parking aisle, a private one)
+  // that touches a painted car park and joins a painted road or street, or another such access road, at a shared node.
+  // It is painted outside car parks only, farther than ACCESS_CLEAR_M from them (the car park is painted whole), and only
+  // its pieces that hold a node it joins by, so the car park is reached and its aisles draw no lines over it, slivers
+  // along it or stubs round its corners.
+  const parkRings = kinds.get('parking')!.flatMap((p) => polygons(p.element).outer);
+  const joined = new Set([...kinds.get('road_major')!, ...kinds.get('road_minor')!, ...kinds.get('road_street')!]
+    .flatMap((p) => p.element.nodes ?? []));
+  const access = firstOnly(infra.streets).filter((e) => e.tags.highway === 'service' && verdicts.streets.get(osmId(e)) !== true
+    && e.tags.area !== 'yes' && !underground(e) && onMapLine(e)
+    && linesOf(e).some((l) => l.some((p) => nearRings(p, parkRings, ACCESS_TOUCH_M))));
+  for (let grown = true; grown;) {
+    grown = false;
+    for (const e of access) {
+      if (verdicts.streets.get(osmId(e)) === true || !(e.nodes ?? []).some((n) => joined.has(n))) continue;
+      // Only pieces from a node it joins by (a piece elsewhere, round a corner of the car park, would be a stray stub).
+      const joints = (e.geometry ?? []).flatMap((g, k) =>
+        (g && Number.isFinite(g.lat) && Number.isFinite(g.lon) && joined.has(e.nodes?.[k] ?? -1) ? [latLonToWorld(g.lat, g.lon)] : []));
+      const lines = linesOf(e).flatMap((l) => outsideRings(l, parkRings, ACCESS_CLEAR_M))
+        .filter((l) => length2(l) >= ACCESS_MIN_M && l.some((p) => joints.some((q) => q.x === p.x && q.z === p.z)));
+      if (lines.length === 0) continue;
+      kinds.get('road_street')!.push({ kind: 'road_street', element: e, polygon: false, lines });
+      verdicts.streets.set(osmId(e), true);
+      for (const n of e.nodes ?? []) joined.add(n);
+      grown = true;
+    }
+  }
+  // Streets that join nothing painted: a group of painted streets linked by shared nodes, none of which shares a node with
+  // a painted road or touches a painted car park, shorter in all than ISOLATED_STREET_M on the map, is not painted: it
+  // would be a dash on its own (a lone yard road whose link is a track or a private drive).
+  const streets = kinds.get('road_street')!;
+  const roadNodes = new Set([...kinds.get('road_major')!, ...kinds.get('road_minor')!].flatMap((p) => p.element.nodes ?? []));
+  const group = streets.map((_, i) => i);
+  const root = (i: number): number => (group[i] === i ? i : (group[i] = root(group[i])));
+  const byNode = new Map<number, number>();
+  streets.forEach((p, i) => { for (const n of p.element.nodes ?? []) { const j = byNode.get(n); if (j === undefined) byNode.set(n, i); else group[root(i)] = root(j); } });
+  const groups = new Map<number, { length: number; joins: boolean }>();
+  streets.forEach((p, i) => {
+    const g = groups.get(root(i)) ?? { length: 0, joins: false };
+    const lines = p.lines ?? linesOf(p.element);
+    g.length += lines.flatMap((l) => clipLine(l)).reduce((s, l) => s + length2(l), 0);
+    g.joins ||= (p.element.nodes ?? []).some((n) => roadNodes.has(n)) || lines.some((l) => l.some((q) => nearRings(q, parkRings, ACCESS_TOUCH_M)));
+    groups.set(root(i), g);
+  });
+  const lone = (i: number) => { const g = groups.get(root(i))!; return !g.joins && g.length < ISOLATED_STREET_M; };
+  streets.forEach((p, i) => {
+    if (lone(i)) verdicts.streets.set(osmId(p.element), { reason: 'too_small', note: `a street joining nothing painted, ${Math.round(groups.get(root(i))!.length)} m` });
+  });
+  kinds.set('road_street', streets.filter((_, i) => !lone(i)));
   for (const p of kinds.get('river')!) if (p.polygon && riverNames.has(p.element)) p.rivers = [...riverNames.get(p.element)!].sort();
   const painted = [...kinds.values()].flatMap((list) => list.sort((a, b) => cmpOsmId(osmId(a.element), osmId(b.element))));
   return { painted, verdicts };
