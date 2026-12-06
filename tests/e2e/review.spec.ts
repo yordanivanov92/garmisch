@@ -633,3 +633,66 @@ test.describe('task 5b at phone density', () => {
     }
   }
 });
+
+/**
+ * Task 5b part 2 (town streets): the towns from 300 m to 1.5 km, the stations' car parks and access roads, the station
+ * yard, the places where streets meet main roads, car parks and the railway, close; noon, low sun and night for
+ * Garmisch and Farchant; fly-outs over Garmisch and Farchant through the streets' hand-over from mask level 2 to 1; the
+ * presets. Portrait at the phone's density, and one landscape per place. REVIEW_PREFIX names the set (p2 by default).
+ */
+const P2 = process.env.REVIEW_PREFIX ?? 'p2';
+const P2_LANDSCAPE = ['garmisch-600m', 'ludwig-600m', 'farchant-400m', 'grainau-600m', 'hausberg-450m', 'kreuzeck-450m', 'yard-600m'];
+const at = (tx: number, tz: number, distance: number, tiltDeg = 40, azimuthDeg = 200): View5b => ({ tx, tz, distance, azimuthDeg, tiltDeg });
+const GARMISCH_P2 = at(1000, -2000, 600, 35);
+const FARCHANT_P2 = at(2786, -6502, 400, 40);
+const VIEWS_P2: Record<string, [View5b, (keyof typeof T5B)[]]> = {
+  'garmisch-300m': [{ ...GARMISCH_P2, distance: 300 }, ['noon']],
+  'garmisch-600m': [GARMISCH_P2, ['noon', 'low-sun', 'night']],
+  'garmisch-1500m': [{ ...GARMISCH_P2, distance: 1500 }, ['noon']],
+  'ludwig-300m': [at(2230, -2250, 300), ['noon']],
+  'ludwig-600m': [at(2230, -2250, 600), ['noon']],
+  'farchant-400m': [FARCHANT_P2, ['noon', 'low-sun', 'night']],
+  'farchant-1km': [{ ...FARCHANT_P2, distance: 1000, tiltDeg: 35 }, ['noon']],
+  'grainau-600m': [at(-3300, -250, 600), ['noon']],
+  'hausberg-450m': [at(1569, -1032, 450, 45), ['noon']],
+  'kreuzeck-450m': [at(-736, 171, 450, 45), ['noon']],
+  ...Object.fromEntries([300, 600, 1500].map((d) => [`yard-${d}m`, [{ ...YARD_5B, distance: d }, ['noon']]])),
+  // The places where streets meet main roads, car parks and the railway, close.
+  'c-farchant-line': [at(2911, -6329, 250, 50), ['noon']],
+  'c-rail-south-farchant': [at(3069, -7320, 250, 50), ['noon']],
+  'c-b23-ausserfernbahn': [at(-6400, -905, 250, 50), ['noon']],
+  'c-b23-tooth': [at(-9252, -587, 250, 50), ['noon']],
+  'c-hausberg-stop': [at(1588, -1313, 250, 50), ['noon']],
+  'c-hammersbach': [at(-3728, 208, 250, 50), ['noon']],
+  'c-junction-2203': [at(2203, -2343, 250, 50), ['noon']],
+  'c-junction-1278': [at(1278, -2033, 250, 50), ['noon']],
+  'c-ludwigstrasse': [at(2230, -2250, 250, 50), ['noon']],
+  'c-rack-fork': [at(1690, -1930, 500, 50), ['noon']],
+  // A railway crossing a mask tile's edge (z = -6400), 300 m.
+  'c-tile-edge': [at(2905, -6400, 300, 50), ['noon']],
+  // Fly-outs through the streets' hand-over (level 2 into level 1).
+  ...Object.fromEntries([1500, 3000, 4500, 6000, 7500, 9000].flatMap((d) => [
+    [`flyout-garmisch-${d}m`, [{ ...GARMISCH_P2, distance: d }, ['noon']]],
+    [`flyout-farchant-${d}m`, [{ ...FARCHANT_P2, distance: d, tiltDeg: 35 }, ['noon']]]])),
+};
+test.describe('task 5b part 2 at phone density', () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  for (const view of ['classic', 'farchant', 'zugspitze']) {
+    test(`review screenshot p2 preset ${view}`, async ({ page }, info) => {
+      test.skip(info.project.name !== 'portrait', 'the phone held upright');
+      await open(page, { still: '1', quality: 'medium', time: T5B.noon, view });
+      await page.screenshot({ path: `${dir}/${P2}-preset-${view}-${info.project.name}.png` });
+    });
+  }
+  for (const [name, [v, times]] of Object.entries(VIEWS_P2)) {
+    for (const when of times) {
+      test(`review screenshot p2 ${name} ${when}`, async ({ page }, info) => {
+        test.skip(info.project.name !== 'portrait' && !(when === 'noon' && P2_LANDSCAPE.includes(name)), 'portrait, and one landscape per place');
+        await open(page, { still: '1', quality: process.env.REVIEW_QUALITY ?? 'medium', time: T5B[when] });
+        const s = { tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG };
+        await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, s);
+        await page.screenshot({ path: `${dir}/${P2}-${name}-${when}-${info.project.name}.png` });
+      });
+    }
+  }
+});

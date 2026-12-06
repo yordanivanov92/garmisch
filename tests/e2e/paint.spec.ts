@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { expect, test, type Page } from '@playwright/test';
+import { INFRA_KINDS } from '../../src/data/formats';
 import { PNG } from 'pngjs';
 import { FIXTURE_VIEWS } from '../fixtures/makeFixtures';
 import { FIXTURE_BASE, serveFixture } from '../fixtures/serve';
@@ -200,7 +201,7 @@ test('a paint table that cannot be read leaves the ground bare and the overlays 
 
 test('a mask pixel of an infrastructure kind this build does not know draws nothing and breaks nothing', async ({ page }) => {
   // The fixture's masks with the major road (x = -2300) recoded to kinds past the shader's table, pixel by pixel in turn:
-  // 7 (the next kind a newer bake may add) and 15 (the largest code a pixel can hold).
+  // 8 (the next kind a newer bake may add: 7 is the street now) and 15 (the largest code a pixel can hold).
   await serveFixture(page);
   let recoded = 0;
   await page.route('**/data/terrain/*/*.mask.zl', async (route) => {
@@ -208,7 +209,7 @@ test('a mask pixel of an infrastructure kind this build does not know draws noth
     const bytes = inflateSync(readFileSync(`${FIXTURE_BASE}${pathname.slice(pathname.indexOf('/data/') + 6)}`));
     for (let o = 0; o < bytes.length; o += 4) {
       if (bytes[o + 1] >> 4 !== 1) continue;   // INFRA_KINDS[1]: road_major
-      bytes[o + 1] = ((o / 4) % 2 === 0 ? 7 << 4 : 15 << 4) | (bytes[o + 1] & 0x0f);
+      bytes[o + 1] = ((o / 4) % 2 === 0 ? INFRA_KINDS.length << 4 : 15 << 4) | (bytes[o + 1] & 0x0f);
       recoded++;
     }
     await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: deflateSync(bytes) });
