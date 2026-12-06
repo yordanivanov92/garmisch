@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { test, type Page } from '@playwright/test';
+import type { BuildingIndex, MapFeatures } from '../../src/data/formats';
+import { supportAxis } from '../../src/lifts/cable';
 import { hf } from '../unit/terrain';
 import { open } from './helpers';
 
@@ -680,6 +683,18 @@ test.describe('lifts', () => {
     'lifts-orbit-1': { tx: 202, tz: 1313, distance: 300, azimuthDeg: 74.5, tiltDeg: 18 },
     'lifts-orbit-2': { tx: 202, tz: 1313, distance: 300, azimuthDeg: 76, tiltDeg: 18 },
     'lifts-orbit-3': { tx: 202, tz: 1313, distance: 300, azimuthDeg: 77.5, tiltDeg: 18 },
+    // Fix round 1: the 127 m tower against the snow of the Eibsee valley (from the south, looking down it: no view within
+    // the camera's limits puts it against the sky) and at 300 m, by day and
+    // at a low sun; the Eibsee view at a low sun; a platter (the Bernadeinlift) and a J-bar (Skilift Eschenlohe) close up
+    'lifts-zugspitze-pylon-800m-low-sun': { tx: -6202, tz: 3124, distance: 800, azimuthDeg: 290, tiltDeg: 14, time: LOW_SUN },
+    'lifts-zugspitze-pylon-800m-valley': { tx: -6202, tz: 3124, distance: 800, azimuthDeg: 0, tiltDeg: 12 },
+    'lifts-zugspitze-pylon-800m-valley-low-sun': { tx: -6202, tz: 3124, distance: 800, azimuthDeg: 0, tiltDeg: 12, time: LOW_SUN },
+    'lifts-zugspitze-pylon-300m': { tx: -6202, tz: 3124, distance: 300, azimuthDeg: 290, tiltDeg: 14 },
+    'lifts-zugspitze-pylon-300m-low-sun': { tx: -6202, tz: 3124, distance: 300, azimuthDeg: 290, tiltDeg: 14, time: LOW_SUN },
+    'lifts-zugspitze-span-eibsee-low-sun': { tx: -6350, tz: 4000, distance: 3200, azimuthDeg: 160, tiltDeg: 12, time: LOW_SUN },
+    // (the J-bar obliquely across its line, looking north; the platter, in a steep gully, obliquely from 250 m).
+    'lifts-platter-250m': { tx: -828, tz: 4122, distance: 250, azimuthDeg: 165, tiltDeg: 20 },
+    'lifts-jbar-150m': { tx: 8247, tz: -12662, distance: 250, azimuthDeg: 0, tiltDeg: 15 },
   };
   const ONLY = process.env.LIFT_VIEWS?.split(',') ?? null;
   const state = (v: View) => ({ tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG });
@@ -693,6 +708,52 @@ test.describe('lifts', () => {
       const s = await page.evaluate(() => ({ f: window.__garmisch.stats(), l: window.__garmisch.liftStats() }));
       console.log(`${name}-${info.project.name}: frame ${s.f.triangles} triangles ${s.f.calls} calls; lifts ${s.f.parts.lifts} triangles, `
         + `${s.l.modelsDrawn} models, ${s.l.carriersInView} carriers in view (${s.l.carriers} drawn)`);
+    });
+  }
+  // Fix round 1: every station with a building of its own, from the side the line comes in (one picture each, portrait);
+  // a slow orbit round a gondola pylon (12 frames over 30°) and a dolly back along the Kreuzeckbahn from 300 m to 3 km
+  // (12 frames), for the cables' crawl.
+  test('review screenshots lifts-station (every matched station)', async ({ page }, info) => {
+    test.skip(ONLY !== null && !ONLY.includes('lifts-station'), 'not asked for');
+    test.skip(info.project.name !== 'portrait', 'portrait only');
+    test.setTimeout(3_600_000);
+    const features = JSON.parse(readFileSync('public/data/features.json', 'utf8')) as MapFeatures;
+    const matches = (JSON.parse(readFileSync('public/data/buildings/index.json', 'utf8')) as BuildingIndex).matches;
+    await open(page, { still: '1', quality: 'medium', time: NOON });
+    for (const lift of features.lifts) {
+      for (const end of [0, 1] as const) {
+        const id = lift.stationIds[end];
+        if (!matches[id]) continue;
+        const i = end === 0 ? 0 : lift.supports.length - 1;
+        const p = lift.supports[i];
+        const { dx, dz } = supportAxis(lift, i);
+        // Looking back at the station from its line, 35° off it.
+        const ux = (end === 0 ? -dx : dx);
+        const uz = (end === 0 ? -dz : dz);
+        const c = Math.cos(35 * DEG);
+        const sn = Math.sin(35 * DEG);
+        const vx = ux * c - uz * sn;
+        const vz = ux * sn + uz * c;
+        const cam = { tx: p.x, tz: p.z, distance: 250, azimuth: (Math.atan2(vx, -vz) + 2 * Math.PI) % (2 * Math.PI), tilt: 22 * DEG };
+        await page.evaluate((v) => { window.__garmisch.setCamera(v); return window.__garmisch.settle(); }, cam);
+        await page.screenshot({ path: `${dir}/lifts-station-${id.replace(/[^a-z0-9]/gi, '_')}-${info.project.name}.png` });
+      }
+    }
+  });
+  const series: Record<string, View[]> = {
+    'lifts-orbit30': Array.from({ length: 12 }, (_, k) => ({ tx: -638, tz: 836, distance: 400, azimuthDeg: 60 + (30 * k) / 11, tiltDeg: 18 })),
+    'lifts-dolly': Array.from({ length: 12 }, (_, k) => ({ tx: -551, tz: 1453, distance: 300 * 10 ** (k / 11), azimuthDeg: 171.6, tiltDeg: 14 })),
+  };
+  for (const [name, frames] of Object.entries(series)) {
+    test(`review screenshots ${name}`, async ({ page }, info) => {
+      test.skip(ONLY !== null && !ONLY.includes(name), 'not asked for');
+      test.skip(info.project.name !== 'portrait', 'portrait only');
+      test.setTimeout(1_800_000);
+      await open(page, { still: '1', quality: 'medium', time: NOON });
+      for (const [k, v] of frames.entries()) {
+        await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, state(v));
+        await page.screenshot({ path: `${dir}/${name}-${String(k).padStart(2, '0')}-${info.project.name}.png` });
+      }
     });
   }
   for (const view of ['overview', 'classic', 'zugspitze', 'farchant']) {

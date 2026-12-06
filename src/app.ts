@@ -210,7 +210,7 @@ export class App {
       { forest: { density, fade: this.forest.fade, share: this.forest.share }, paint });
     this.buildings = new BuildingView(core.meta, this.level, this.still,
       { multiDraw: this.renderer.extensions.has('WEBGL_multi_draw') });
-    this.lifts = new LiftView(features, this.level, { groundAt: (x, z) => hf.heightAt(x, z) });
+    this.lifts = new LiftView(features, this.level, { groundAt: (x, z) => hf.heightAt(x, z), meta: core.meta });
     this.scene.add(this.terrain.object, this.forest.object, this.buildings.object, this.lifts.object);
     if (this.debug === 'cracks') {
       this.buildings.object.visible = false;

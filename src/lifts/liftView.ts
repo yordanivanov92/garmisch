@@ -6,8 +6,14 @@
  *
  * - Cables (liftMaterial.ts cableMaterial): both cables of each lift, round the bull wheels of circulating lifts, as
  *   screen-aligned antialiased ribbons at least MIN_CABLE_PX wide; each lift's fade out between CABLE_FADE's distances.
+ * - Stations with a building of their own (BuildingIndex.matches, loaded here, and the matched buildings' shapes from
+ *   their chunks): where the station is in its building, no cable, no bull wheel's arc and no carrier is drawn inside
+ *   it, and the cable comes in under its top where the carriers allow (stations.ts); where the building stands beside
+ *   the station, the station is drawn bare (its wheel, without a hut of its own).
  * - Static models: one instance each, its own geometry where its size is its own (models.ts). Stations and chalets are
- *   drawn only where the station or the hut has no building match (BuildingIndex.matches, loaded here). Each stands on
+ *   drawn only where the station or the hut has no building match, and chalets only where no building of the map
+ *   stands within their radius and CROWD_M (the match missed it); a station so crowded is drawn bare. A funicular's
+ *   track lies on the true ground, in pieces, and its cars stand on it. Each stands on
  *   the ground as drawn: the terrain drawn farther away is coarser, lower or higher than the true ground (groundY), so
  *   every frame each visible model's foot (its vertices flagged to sink) goes down to the lowest point of the drawn
  *   terrain under it (TerrainRenderer.heightAt) whenever that is below its true ground: nothing floats; where the drawn
@@ -20,8 +26,8 @@
  * drawn), pylons and belts by their width, stations and chalets by their size. Distance alone decides, so the picture
  * changes smoothly with the camera, and a resting camera shows a resting picture.
  *
- * Render on demand: update() reports `pending` until the building matches are in (the stations and chalets wait for
- * them), and `animating` while the lifts are moving (the clock runs, the lifts run at this hour) and at least one
+ * Render on demand: update() reports `pending` until the building matches and the buildings' shapes round the
+ * stations and huts are in (the cables, stations, chalets and carriers wait for them), and `animating` while the lifts are moving (the clock runs, the lifts run at this hour) and at least one
  * carrier is drawn in the view: then the app keeps drawing frames (at most 30 a second for this alone).
  *
  * Per lift, station and hut the view keeps which instances are theirs (lifts, huts, carrierOwner), by id.
@@ -30,16 +36,20 @@ import {
   BatchedMesh, BufferAttribute, BufferGeometry, Frustum, Group, Matrix4, Mesh, Sphere, Vector2, Vector3, Vector4,
   type Camera, type OrthographicCamera, type PerspectiveCamera,
 } from 'three';
-import { CABLE_SAG, type BuildingIndex, type Lift, type LiftType, type MapFeatures, type Poi } from '../data/formats';
-import { loadBuildingIndex } from '../data/load';
+import { CHUNK_SIZE, type BuildingIndex, type Lift, type LiftType, type MapFeatures, type MapMeta, type Poi } from '../data/formats';
+import { fetchBuildingChunk, loadBuildingIndex, type BuildingChunk } from '../data/load';
 import type { Quality } from '../quality';
-import { cableTop, cableY, spanOf, supportAxis, TRACK_HALF_GAUGE } from './cable';
-import { forEachCarrier, HANGER, liftClock, liftsRunning, shuttles, type CarrierKind } from './carriers';
+import { RAIL_M, supportAxis } from './cable';
+import { forEachCarrier, funicularPath, HANGER, liftClock, liftsRunning, type CarrierKind } from './carriers';
 import { BODY_COLOURS, createCableMaterial, createLiftCasterMaterial, createLiftMaterial, createLiftUniforms, type LiftUniforms } from './liftMaterial';
 import {
   beltModel, CARRIER_VARIANTS, carrierModel, carrierVariant, chaletFootprint, chaletModel, pylonModel, pylonStyle,
-  stationModel, type HutKind, type ModelData,
+  stationModel, trackModel, variantKind, type HutKind, type ModelData,
 } from './models';
+import {
+  boxesOf, cableRuns, CROWD_M, crowded, fitStation, fittedLift, hiddenBy, housesOf, minCableHeight, type HouseShape,
+  type StationFit,
+} from './stations';
 
 /**
  * On-screen sizes, device pixels, over which things fade out: fully drawn above the upper bound, not drawn below the
@@ -55,10 +65,11 @@ const CABLE: Record<LiftType, { d: number; fade: [number, number] }> = {
   drag_lift: { d: 0.025, fade: [1500, 3000] }, 't-bar': { d: 0.025, fade: [1500, 3000] }, 'j-bar': { d: 0.025, fade: [1500, 3000] },
   platter: { d: 0.025, fade: [1500, 3000] }, rope_tow: { d: 0.025, fade: [1500, 3000] }, magic_carpet: { d: 0, fade: [0, 1] },
 };
-/** The cable's drawn polyline stays within this of the true parabola, m (carriers ride the true one). */
-const CABLE_CHORD_M = 0.03;
-/** Segments of the drawn cable round half a bull wheel. */
-const WHEEL_SEGMENTS = 12;
+/** A funicular's track: half its width, m, and the most points (2 m apart) in one piece of it. */
+const TRACK_HALF_WIDTH = 0.8;
+const TRACK_PIECE = 50;
+/** Building chunks within this of a building's chunk may hold part of it, m (crowded: how far round to look). */
+const CHUNK_REACH_M = 100;
 /** Carrier instances the pool starts with (it doubles as needed). */
 const POOL_START = 256;
 /** A carrier this far outside the view's frustum may still cast its shadow into it: it is drawn (both passes). */
@@ -70,9 +81,9 @@ const ALPHA_EPS = 0.01;
 
 /** Where a model stands, and what it is. */
 interface StaticItem {
-  /** `pylon` / `station` / `belt`: the lift's id; `chalet`: the poi's id. */
+  /** `pylon` / `station` / `belt` / `track`: the lift's id; `chalet`: the poi's id. */
   owner: string;
-  role: 'pylon' | 'station' | 'belt' | 'chalet';
+  role: 'pylon' | 'station' | 'belt' | 'track' | 'chalet';
   /** The station's id (role station). */
   stationId: string | null;
   x: number; z: number; groundY: number; yaw: number;
@@ -96,6 +107,8 @@ export interface LiftRecord {
   stations: [number | null, number | null];
   /** The magic carpet's belt instance. */
   belt: number | null;
+  /** A funicular's track's instances. */
+  track: number[];
 }
 
 export interface HutRecord { poi: Poi; /** Its chalet's static instance; null where the hut has a building. */ instance: number | null }
@@ -129,6 +142,13 @@ export interface LiftStats {
   triangles: number; cableTriangles: number; shadowTriangles: number;
   /** Ids of the huts that have a chalet and of the stations that have a station model. */
   chalets: string[]; stations: string[];
+  /** Ids of the huts without a chalet and of the stations drawn bare because a building of the map stands close. */
+  crowded: string[];
+  /**
+   * Per station with a building of its own: whether it is in it (or beside it), and where in it the drawn cable comes
+   * in, over the building's top (m; negative: under it).
+   */
+  fits: { station: string; inside: boolean; beside: boolean; overTop: number }[];
   pending: boolean; animating: boolean;
   /** The lifts' clock at the frame's time, s. */
   clock: number;
@@ -137,6 +157,10 @@ export interface LiftStats {
 export interface LiftViewOptions {
   /** Loads the building index for its matches; default from data/. */
   loadIndex?: () => Promise<BuildingIndex>;
+  /** Loads a building chunk (for the matched buildings' shapes and the buildings round huts); default from data/. */
+  loadChunk?: (key: string) => Promise<BuildingChunk>;
+  /** The map's size, for where its building chunks lie (without it, chalets are not checked for crowding). */
+  meta?: MapMeta;
   /** Height of the true ground (the logic grid) at (x, z), for belts and the chalets' orientation. */
   groundAt: (x: number, z: number) => number;
 }
@@ -166,7 +190,7 @@ function geometryOf(m: ModelData): BufferGeometry {
 const _view = new Frustum();
 const _shadow = new Frustum();
 const _m = new Matrix4();
-const _v = new Vector3();
+const _eye = new Vector3();
 const _c = new Vector4();
 const _s = new Sphere();
 
@@ -192,19 +216,27 @@ export class LiftView {
   private statics: BatchedMesh | null = null;
   private items: StaticItem[] = [];
   private readonly carriers: BatchedMesh;
-  /** Carrier variant name → its geometry id and triangles, and its model's size across (m). */
-  private readonly variants = new Map<string, { id: number; triangles: number; size: number }>();
+  /** Carrier variant name → its geometry id and triangles, its model's size across and half its length (m). */
+  private readonly variants = new Map<string, { id: number; triangles: number; size: number; half: number }>();
   /** Per pool instance: which lift's carrier it shows this frame (index into the lift's carriers), or null. */
   private owners: ({ liftId: string; index: number } | null)[] = [];
   /** Per pool instance: its geometry id (to skip unchanged ones) and whether it is shown. */
   private poolGeometry: number[] = [];
   private poolShown: boolean[] = [];
-  /** Per lift with carriers: its bounds (centre and radius, m), its carriers' variants and body colour. */
-  private readonly reach: { lift: Lift; cx: number; cy: number; cz: number; r: number; body: number; seed: number;
+  /**
+   * Per lift with carriers: the lift as drawn (stations.ts fittedLift), its stations' fits, its bounds (centre and
+   * radius, m), its carriers' variants and body colour.
+   */
+  private readonly reach: { lift: Lift; fits: StationFit[]; cx: number; cy: number; cz: number; r: number; body: number; seed: number;
     variant: Partial<Record<CarrierKind, string>> }[] = [];
+  /** Per carrier variant: how far its model reaches below its origin, m. */
+  private readonly depth = new Map<string, number>();
   private indexState: 'loading' | 'ready' | 'failed' = 'loading';
-  private last: LiftStats = { models: 0, modelsDrawn: 0, carriers: 0, carriersInView: 0, triangles: 0, cableTriangles: 0,
-    shadowTriangles: 0, chalets: [], stations: [], pending: true, animating: false, clock: 0 };
+  /** What the stats list, made once the statics are built. */
+  private lists: Pick<LiftStats, 'chalets' | 'stations' | 'crowded' | 'fits'> = { chalets: [], stations: [], crowded: [], fits: [] };
+  private readonly frame: LiftFrame = { triangles: 0, pending: true, animating: false };
+  private readonly last: LiftStats = { models: 0, modelsDrawn: 0, carriers: 0, carriersInView: 0, triangles: 0, cableTriangles: 0,
+    shadowTriangles: 0, chalets: [], stations: [], crowded: [], fits: [], pending: true, animating: false, clock: 0 };
 
   constructor(features: MapFeatures | null, quality: Quality, opts: LiftViewOptions) {
     this.features = features;
@@ -213,10 +245,7 @@ export class LiftView {
     this.object.matrixAutoUpdate = false;
 
     // Carriers: every variant's geometry, a pool of instances.
-    const models = CARRIER_VARIANTS.map((v) => {
-      const kind = (v.split('-')[0]) as CarrierKind;
-      return { v, m: carrierModel(v, HANGER[kind]) };
-    });
+    const models = CARRIER_VARIANTS.map((v) => ({ v, m: carrierModel(v, HANGER[variantKind(v)]) }));
     const vertices = models.reduce((n, { m }) => n + m.position.length / 3, 0);
     this.carriers = new BatchedMesh(POOL_START, vertices, 0, this.carrierMaterial);
     this.carriers.name = 'lift-carriers';
@@ -227,7 +256,14 @@ export class LiftView {
     this.carriers.customDepthMaterial = this.casterMaterial;
     for (const { v, m } of models) {
       const g = geometryOf(m);
-      this.variants.set(v, { id: this.carriers.addGeometry(g), triangles: m.triangles, size: 2 * m.width });
+      let low = 0;
+      let half = 0;
+      for (let k = 1; k < m.position.length; k += 3) {
+        low = Math.min(low, m.position[k]);
+        half = Math.max(half, Math.abs(m.position[k + 1]));
+      }
+      this.variants.set(v, { id: this.carriers.addGeometry(g), triangles: m.triangles, size: 2 * m.width, half });
+      this.depth.set(v, -low);
       g.dispose();
     }
     this.object.add(this.carriers);
@@ -237,7 +273,7 @@ export class LiftView {
       return;
     }
     for (const lift of features.lifts) {
-      this.lifts.set(lift.id, { lift, pylons: [], stations: [null, null], belt: null });
+      this.lifts.set(lift.id, { lift, pylons: [], stations: [null, null], belt: null, track: [] });
       const kinds = new Set<CarrierKind>();
       forEachCarrier(lift, 0, (_i, _x, _y, _z, _yaw, k) => kinds.add(k));
       if (kinds.size === 0) continue;
@@ -247,19 +283,19 @@ export class LiftView {
         y0 = Math.min(y0, s.groundY); y1 = Math.max(y1, s.topY);
       }
       const variant: Partial<Record<CarrierKind, string>> = {};
-      for (const k of kinds) variant[k] = carrierVariant(k, lift.occupancy);
+      for (const k of kinds) variant[k] = carrierVariant(k, lift.occupancy, lift.type);
       const seed = seedOf(lift.id);
-      this.reach.push({ lift, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, cz: (z0 + z1) / 2,
+      this.reach.push({ lift, fits: [], cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, cz: (z0 + z1) / 2,
         r: Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + 10, body: seed % BODY_COLOURS.length, seed, variant });
     }
     for (const poi of features.pois) this.huts.set(poi.id, { poi, instance: null });
-    this.buildCables(features.lifts);
-    (opts.loadIndex ?? (() => loadBuildingIndex()))().then((index) => {
-      this.buildStatics(new Set(Object.keys(index.matches)));
+    (opts.loadIndex ?? (() => loadBuildingIndex()))().then(async (index) => {
+      const { houses, boxes } = await this.survey(index, opts);
+      this.build(new Set(Object.keys(index.matches)), houses, boxes);
       this.indexState = 'ready';
     }, (e: unknown) => {
       console.warn(`Lift stations and huts are drawn without their buildings' matches: ${(e as Error).message}`);
-      this.buildStatics(new Set());
+      this.build(new Set(), new Map(), null);
       this.indexState = 'failed';
     });
   }
@@ -279,8 +315,110 @@ export class LiftView {
 
   // ------------------------------------------------------------------ building
 
-  /** The cables of every lift as one strip mesh. */
-  private buildCables(lifts: Lift[]): void {
+  /**
+   * The buildings the lifts need from the chunks: the matched stations' shapes (by station id), and the footprints of
+   * every building near a station or hut without a match (null without the map's size). A chunk that fails to load
+   * leaves its buildings out.
+   */
+  private async survey(index: BuildingIndex, opts: LiftViewOptions): Promise<{ houses: Map<string, HouseShape>; boxes: Float32Array[] | null }> {
+    const features = this.features!;
+    const want = new Map<string, Map<number, string[]>>();
+    for (const lift of features.lifts) {
+      for (const id of lift.stationIds) {
+        const m = index.matches[id];
+        if (!m) continue;
+        let byBuilding = want.get(m.chunk);
+        if (!byBuilding) want.set(m.chunk, (byBuilding = new Map()));
+        byBuilding.set(m.index, [...(byBuilding.get(m.index) ?? []), id]);
+      }
+    }
+    const keys = new Set(want.keys());
+    const near = new Set<string>();
+    if (opts.meta) {
+      const have = new Set(index.chunks.map((c) => c.key));
+      const cx = -(opts.meta.W * opts.meta.mPerPx) / 2;
+      const cz = -(opts.meta.H * opts.meta.mPerPx) / 2;
+      const around = (x: number, z: number) => {
+        const r = CROWD_M.chalet + 20 + CHUNK_REACH_M;
+        for (let tx = Math.floor((x - r - cx) / CHUNK_SIZE); tx <= Math.floor((x + r - cx) / CHUNK_SIZE); tx++) {
+          for (let tz = Math.floor((z - r - cz) / CHUNK_SIZE); tz <= Math.floor((z + r - cz) / CHUNK_SIZE); tz++) {
+            const key = `${tx}_${tz}`;
+            if (have.has(key)) near.add(key);
+          }
+        }
+      };
+      for (const lift of features.lifts) {
+        lift.stationIds.forEach((id, end) => {
+          const s = lift.supports[end === 0 ? 0 : lift.supports.length - 1];
+          if (!index.matches[id]) around(s.x, s.z);
+        });
+      }
+      for (const poi of features.pois) if (!index.matches[poi.id]) around(poi.x, poi.z);
+    }
+    for (const k of near) keys.add(k);
+    const load = opts.loadChunk ?? ((key: string) => fetchBuildingChunk(key));
+    const chunks = await Promise.all([...keys].map((key) => load(key).catch((e: unknown) => {
+      console.warn(`Lifts: building chunk ${key} not loaded: ${(e as Error).message}`);
+      return null;
+    })));
+    const houses = new Map<string, HouseShape>();
+    const boxes: Float32Array[] = [];
+    [...keys].forEach((key, k) => {
+      const chunk = chunks[k];
+      if (!chunk) return;
+      const byBuilding = want.get(key);
+      if (byBuilding) {
+        for (const [b, shape] of housesOf(chunk.near, byBuilding.keys())) for (const id of byBuilding.get(b)!) houses.set(id, shape);
+      }
+      if (near.has(key)) boxes.push(boxesOf(chunk.near));
+    });
+    return { houses, boxes: opts.meta ? boxes : null };
+  }
+
+  /**
+   * Everything placed once the matches are in: each lift fitted to its stations' buildings (houses, by station id), its
+   * cables, and the static models (matched: the ids with a building; boxes: the buildings round the unmatched ones).
+   */
+  private build(matched: Set<string>, houses: Map<string, HouseShape>, boxes: Float32Array[] | null): void {
+    const fitsOf = new Map<string, StationFit[]>();
+    const drawn: Lift[] = [];
+    const fitList: LiftStats['fits'] = [];
+    for (const lift of this.features!.lifts) {
+      // Lowest its cable may come in: its deepest carrier's.
+      let depth = 0;
+      for (const r of this.reach) {
+        if (r.lift !== lift) continue;
+        for (const v of Object.values(r.variant)) depth = Math.max(depth, this.depth.get(v!) ?? 0);
+      }
+      const fits = ([0, 1] as const).map((end) => {
+        const id = lift.stationIds[end];
+        return fitStation(lift, end, matched.has(id) ? houses.get(id) ?? null : null, minCableHeight(lift, depth));
+      });
+      // A matched station whose building's shape is not known: the lane round its point is hidden all the same.
+      fits.forEach((f, end) => {
+        if (matched.has(lift.stationIds[end]) && !houses.has(lift.stationIds[end])) {
+          f.inside = true;
+          f.face = f.lane;
+        }
+        if (matched.has(lift.stationIds[end])) {
+          fitList.push({ station: lift.stationIds[end], inside: f.inside, beside: f.beside, overTop: f.entryY - f.houseTopY });
+        }
+      });
+      fitsOf.set(lift.id, fits);
+      drawn.push(fittedLift(lift, fits));
+    }
+    for (const r of this.reach) {
+      const i = this.features!.lifts.indexOf(r.lift);
+      r.fits = fitsOf.get(r.lift.id)!;
+      r.lift = drawn[i];
+    }
+    this.buildCables(drawn, fitsOf);
+    this.buildStatics(matched, fitsOf, boxes);
+    this.lists.fits = fitList;
+  }
+
+  /** The cables of every lift as drawn as one strip mesh. */
+  private buildCables(lifts: Lift[], fitsOf: Map<string, StationFit[]>): void {
     const pos: number[] = [];
     const prev: number[] = [];
     const next: number[] = [];
@@ -308,23 +446,7 @@ export class LiftView {
         index.push(a, a + 1, a + 3, a, a + 3, a + 2);
       }
     };
-    for (const lift of lifts) {
-      if (lift.type === 'magic_carpet') continue;
-      const g = TRACK_HALF_GAUGE[lift.type];
-      if (g === 0) {
-        line(this.cableLine(lift, 1), false, lift.type);
-      } else if (shuttles(lift)) {
-        line(this.cableLine(lift, 1), false, lift.type);
-        line(this.cableLine(lift, -1), false, lift.type);
-      } else {
-        const up = this.cableLine(lift, 1);
-        const down = this.cableLine(lift, -1);
-        const loop = [...up, ...this.wheel(lift, lift.supports.length - 1, 1)];
-        for (let i = down.length - 3; i >= 0; i -= 3) loop.push(down[i], down[i + 1], down[i + 2]);
-        loop.push(...this.wheel(lift, 0, -1), up[0], up[1], up[2]);
-        line(loop, true, lift.type);
-      }
-    }
+    for (const lift of lifts) for (const run of cableRuns(lift, fitsOf.get(lift.id)!)) line(run.points, run.closed, lift.type);
     if (index.length === 0) return;
     const geometry = new BufferGeometry();
     geometry.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
@@ -346,46 +468,14 @@ export class LiftView {
     this.object.add(mesh);
   }
 
-  /** One side's cable, bottom to top, in as few straight pieces as keep within CABLE_CHORD_M of the parabola. */
-  private cableLine(lift: Lift, side: 1 | -1): number[] {
-    const s = lift.supports;
-    const out: number[] = [];
-    for (let i = 0; i + 1 < s.length; i++) {
-      const a = cableTop(lift, i, side);
-      const b = cableTop(lift, i + 1, side);
-      const span = spanOf(s[i], s[i + 1]);
-      const sag = CABLE_SAG[lift.type] * span;
-      // A parabola of sag S drawn in n chords strays S / n² from it at most.
-      const n = Math.max(1, Math.ceil(Math.sqrt(Math.max(sag, 0) / CABLE_CHORD_M)), Math.ceil(span / 200));
-      for (let k = 0; k < n; k++) {
-        const t = k / n;
-        out.push(a.x + t * (b.x - a.x), cableY(lift.type, s[i], s[i + 1], t), a.z + t * (b.z - a.z));
-      }
-    }
-    const end = cableTop(lift, s.length - 1, side);
-    out.push(end.x, end.y, end.z);
-    return out;
-  }
-
-  /** Half round the bull wheel at support i from side `from` to the other (inner points), as carriers.ts does. */
-  private wheel(lift: Lift, i: number, from: 1 | -1): number[] {
-    const s = lift.supports[i];
-    const g = TRACK_HALF_GAUGE[lift.type];
-    const { dx, dz } = supportAxis(lift, i);
-    const out = i === 0 ? -1 : 1;
-    const pts: number[] = [];
-    for (let k = 1; k < WHEEL_SEGMENTS; k++) {
-      const a = (Math.PI * k) / WHEEL_SEGMENTS;
-      const across = from * g * Math.cos(a);
-      const along = out * g * Math.sin(a);
-      pts.push(s.x - dz * across + dx * along, s.topY, s.z + dx * across + dz * along);
-    }
-    return pts;
-  }
-
-  /** Pylons, the stations and chalets without a building (matched: the ids that have one), belts: one mesh. */
-  private buildStatics(matched: Set<string>): void {
+  /**
+   * Pylons, the stations and chalets without a building (matched: the ids that have one; a station beside its building,
+   * or crowded by one, bare; a chalet crowded by one not at all), belts and tracks: one mesh.
+   */
+  private buildStatics(matched: Set<string>, fitsOf: Map<string, StationFit[]>, boxes: Float32Array[] | null): void {
     const features = this.features!;
+    const crowdedAt = (x: number, z: number, r: number, margin: number) => boxes !== null && boxes.some((b) => crowded(x, z, r, b, margin));
+    const crowdedIds: string[] = [];
     const shapes = new Map<string, ModelData>();
     const shape = (key: string, make: () => ModelData) => {
       let m = shapes.get(key);
@@ -409,10 +499,18 @@ export class LiftView {
           continue;
         }
         const stationId = lift.stationIds[i === 0 ? 0 : 1];
-        if (matched.has(stationId)) continue;
+        const fit = fitsOf.get(lift.id)![i === 0 ? 0 : 1];
+        if (matched.has(stationId) && !fit.beside) continue;
+        // A station hall is never left out (its cars would turn in the air); the others go bare where a building is near.
+        const hall = lift.type === 'cable_car' || lift.type === 'gondola' || lift.type === 'mixed_lift' || lift.type === 'funicular';
+        let bare = fit.beside && !hall;
+        if (!matched.has(stationId) && !hall && crowdedAt(p.x, p.z, stationModel(lift.type, h).width, CROWD_M.station)) {
+          bare = true;
+          crowdedIds.push(stationId);
+        }
         // +z into the line: uphill at the bottom station, downhill at the top one.
         const into = i === 0 ? 1 : -1;
-        const { key, m } = shape(`station:${lift.type}:${h.toFixed(1)}`, () => stationModel(lift.type, h));
+        const { key, m } = shape(`station:${lift.type}:${h.toFixed(1)}:${bare ? 'bare' : 'full'}`, () => stationModel(lift.type, h, bare));
         const r = m.width;
         const foot = [p.x, p.z];
         for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) foot.push(p.x + u * r * 0.8 * dz + v * r * 0.8 * dx, p.z - u * r * 0.8 * dx + v * r * 0.8 * dz);
@@ -436,10 +534,50 @@ export class LiftView {
         items.push({ key, m, owner: lift.id, role: 'belt', stationId: null, x: a.x, z: a.z, groundY: a.groundY,
           yaw: yawOf(b.x - a.x, b.z - a.z), foot: [a.x, a.z, b.x, b.z], size: 2 * m.width, fade: 'thin', seed: 0 });
       }
+      if (lift.type === 'funicular') {
+        // The track on the true ground, in pieces: the line of the cars on side +1, and the other car's side of the
+        // passing loop where it leaves that line.
+        const one = funicularPath(lift, 1);
+        const other = funicularPath(lift, -1);
+        const apart = (k: number) => Math.hypot(one[k] - other[k], one[k + 2] - other[k + 2]) > 0.05;
+        let first = -1;
+        let last = -1;
+        for (let k = 0; k < other.length; k += 3) {
+          if (!apart(k)) continue;
+          if (first < 0) first = k;
+          last = k;
+        }
+        const pieces: number[][] = [one];
+        if (first >= 0) pieces.push(other.slice(Math.max(first - 3, 0), Math.min(last + 6, other.length)));
+        for (const path of pieces) {
+          for (let k0 = 0; k0 + 3 < path.length; k0 += 3 * (TRACK_PIECE - 1)) {
+            const k1 = Math.min(path.length, k0 + 3 * TRACK_PIECE);
+            const ox = path[k0];
+            const oz = path[k0 + 2];
+            const g0 = this.groundAt(ox, oz);
+            const oy = Number.isFinite(g0) ? g0 : path[k0 + 1] - RAIL_M;
+            const pts: number[] = [];
+            for (let k = k0; k < k1; k += 3) {
+              const g = this.groundAt(path[k], path[k + 2]);
+              pts.push(path[k] - ox, (Number.isFinite(g) ? g : path[k + 1] - RAIL_M) - oy, path[k + 2] - oz);
+            }
+            const m = trackModel(pts, TRACK_HALF_WIDTH, RAIL_M);
+            const key = `track:${lift.id}:${items.length}`;
+            shapes.set(key, m);
+            items.push({ key, m, owner: lift.id, role: 'track', stationId: null, x: ox, z: oz, groundY: oy, yaw: 0,
+              foot: [ox, oz, path[k1 - 3], path[k1 - 1]], size: 2 * m.width, fade: 'thin', seed: 0 });
+          }
+        }
+      }
     }
     for (const poi of features.pois) {
       if (matched.has(poi.id)) continue;
       const kind = poi.kind as HutKind;
+      const { hx: fx, hz: fz } = chaletFootprint(kind);
+      if (crowdedAt(poi.x, poi.z, Math.hypot(fx, fz), CROWD_M.chalet)) {
+        crowdedIds.push(poi.id);
+        continue;
+      }
       const { key, m } = shape(`chalet:${kind}`, () => chaletModel(kind));
       // Gable downhill: +z down the fall line of the true ground.
       const e = 8;
@@ -455,6 +593,11 @@ export class LiftView {
       items.push({ key, m, owner: poi.id, role: 'chalet', stationId: null, x: poi.x, z: poi.z, groundY: poi.y, yaw, foot,
         size: 2 * Math.max(hx, hz), fade: 'building', seed });
     }
+    this.lists = {
+      chalets: items.filter((i) => i.role === 'chalet').map((i) => i.owner),
+      stations: items.filter((i) => i.role === 'station').map((i) => i.stationId!),
+      crowded: crowdedIds, fits: this.lists.fits,
+    };
     if (items.length === 0) return;
 
     let vertices = 0;
@@ -486,6 +629,7 @@ export class LiftView {
       const rec = this.lifts.get(it.owner);
       if (rec && it.role === 'pylon') rec.pylons.push(instance);
       if (rec && it.role === 'belt') rec.belt = instance;
+      if (rec && it.role === 'track') rec.track.push(instance);
       if (rec && it.role === 'station') rec.stations[it.stationId === rec.lift.stationIds[0] ? 0 : 1] = instance;
       const hut = this.huts.get(it.owner);
       if (hut && it.role === 'chalet') hut.instance = instance;
@@ -503,8 +647,7 @@ export class LiftView {
   update(camera: PerspectiveCamera, shadowCamera: OrthographicCamera | null, input: LiftInput): LiftFrame {
     this.uniforms.uWindows.value = input.windows;
     (this.cableMaterial.uniforms.uResolution.value as Vector2).set(input.width, input.height);
-    camera.getWorldPosition(_v);
-    const eye = _v.clone();
+    const eye = camera.getWorldPosition(_eye);
     const view = frustumOf(camera, _view);
     const shadow = shadowCamera ? frustumOf(shadowCamera, _shadow) : null;
     const shadowCarriers = shadow !== null && this.carriers.castShadow;
@@ -549,7 +692,8 @@ export class LiftView {
     let used = 0;
     let inViewCount = 0;
     const pool = this.carriers;
-    for (const r of this.reach) {
+    // Not before the lifts are fitted to their stations' buildings.
+    for (const r of this.indexState === 'loading' ? [] : this.reach) {
       // The farthest any of its carriers is drawn: where its biggest is FADE.carrier[0] pixels across.
       let biggest = 0;
       for (const v of Object.values(r.variant)) biggest = Math.max(biggest, this.variants.get(v!)!.size);
@@ -561,6 +705,13 @@ export class LiftView {
       if (!view.intersectsSphere(_s)) continue;
       forEachCarrier(r.lift, clock, (index, x, y, z, yaw, kind) => {
         const variant = this.variants.get(r.variant[kind]!)!;
+        // Inside a station's building: not drawn.
+        if (hiddenBy(r.fits, x, z, variant.half)) return;
+        // A funicular's car on its track, on the true ground.
+        if (kind === 'car') {
+          const g = this.groundAt(x, z);
+          if (Number.isFinite(g)) y = g + RAIL_M;
+        }
         const d = Math.max(1, Math.hypot(eye.x - x, eye.y - y, eye.z - z));
         const alpha = smooth(FADE.carrier[0], FADE.carrier[1], (variant.size / d) * input.pxPerRad);
         if (alpha <= 0) return;
@@ -593,14 +744,27 @@ export class LiftView {
 
     const pending = this.indexState === 'loading';
     const animating = moving && inViewCount > 0;
-    this.last = {
-      models: this.items.length, modelsDrawn, carriers: used, carriersInView: inViewCount, triangles,
-      cableTriangles: this.cables ? this.cableTriangles : 0, shadowTriangles,
-      chalets: this.items.filter((i) => i.role === 'chalet').map((i) => i.owner),
-      stations: this.items.filter((i) => i.role === 'station').map((i) => i.stationId!),
-      pending, animating, clock,
-    };
-    return { triangles: this.object.visible ? triangles : 0, pending, animating: this.object.visible && animating };
+    // Written in place: nothing is allocated per frame.
+    const st = this.last;
+    st.models = this.items.length;
+    st.modelsDrawn = modelsDrawn;
+    st.carriers = used;
+    st.carriersInView = inViewCount;
+    st.triangles = triangles;
+    st.cableTriangles = this.cables ? this.cableTriangles : 0;
+    st.shadowTriangles = shadowTriangles;
+    st.chalets = this.lists.chalets;
+    st.stations = this.lists.stations;
+    st.crowded = this.lists.crowded;
+    st.fits = this.lists.fits;
+    st.pending = pending;
+    st.animating = animating;
+    st.clock = clock;
+    const frame = this.frame;
+    frame.triangles = this.object.visible ? triangles : 0;
+    frame.pending = pending;
+    frame.animating = this.object.visible && animating;
+    return frame;
   }
 
   /** The pool's k-th instance, showing the given geometry; the pool grows (doubling) as needed. */

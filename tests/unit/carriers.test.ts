@@ -157,6 +157,32 @@ describe('carriers', () => {
     expect(carriersAt(lift('funicular', [[0, 0, 1000, 3], [0, -800, 1300, 3]]), 0)).toHaveLength(2);
     for (const l of real) expect(() => carriersAt(l, 40_000)).not.toThrow();
   });
+
+  test('a funicular\'s cars stand on the rail: the floor is never below the ground at a support', () => {
+    // The bake's heights: stations 3 m, pylons (here: the line's bends) 0 m.
+    const fun = lift('funicular', [[0, 0, 1000, 3], [0, -300, 1120, 0], [40, -600, 1260, 0], [60, -800, 1330, 3]]);
+    const P = shuttlePeriod(fun);
+    // Each car passes each support: compare its floor (its model's origin) there with the support's ground.
+    let checked = 0;
+    let closest = Infinity;
+    for (let t = 0; t < P; t += 0.25) {
+      const cars = carriersAt(fun, t);
+      // They pass each other halfway, side by side: never closer than a car's width.
+      closest = Math.min(closest, Math.hypot(cars[0].x - cars[1].x, cars[0].z - cars[1].z));
+      for (const c of cars) {
+        expect(c.kind).toBe('car');
+        for (const s of fun.supports) {
+          if (Math.hypot(c.x - s.x, c.z - s.z) < 1) {
+            checked++;
+            expect(c.y).toBeGreaterThanOrEqual(s.groundY);
+            expect(c.y - s.groundY).toBeLessThan(1);
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(20);
+    expect(closest).toBeGreaterThan(3);
+  });
 });
 
 describe('the lifts\' clock', () => {

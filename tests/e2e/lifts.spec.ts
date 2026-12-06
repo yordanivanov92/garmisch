@@ -131,6 +131,25 @@ test.describe('real map', () => {
     expect(changed(ten, await canvasShot(page))).toBeGreaterThan(0.0005);
     expect(consoleErrors(page)).toEqual([]);
   });
+
+  test('stations in their buildings: the cable comes in under the roof; a building near a hut takes its chalet', async ({ page }) => {
+    await open(page, { still: '1', quality: 'medium', time: TEN });
+    await look(page, VIEWS['kreuzeck-400m'] as CameraState);
+    const s = await page.evaluate(() => window.__garmisch.liftStats());
+    // Every matched station is placed: in its building (most) or beside it (an operator's hut by an open wheel).
+    expect(s.fits.length).toBe(43);
+    const inside = s.fits.filter((f) => f.inside);
+    expect(inside.length).toBeGreaterThanOrEqual(30);
+    // Where the station is in its building, the drawn cable enters it no higher than its top.
+    for (const f of inside) expect(f.overTop, f.station).toBeLessThanOrEqual(0);
+    // The Hausbergbahn's valley station and the Kreuzeckbahn's among them.
+    expect(inside.map((f) => f.station)).toEqual(expect.arrayContaining(['station:n271150601', 'station:w36781976']));
+    // The Panorama Gipfelrestaurant's point lies 30 m from the summit's buildings: no chalet; nor for a bar 18 m from a
+    // building of 34 × 25 m.
+    expect(s.crowded.sort()).toEqual(['poi:n357250496', 'poi:w726203690']);
+    expect(s.chalets).not.toContain('poi:n357250496');
+    expect(consoleErrors(page)).toEqual([]);
+  });
 });
 
 test('after 17:00 the lifts stand where 17:00 left them, until 08:00', async ({ page }) => {

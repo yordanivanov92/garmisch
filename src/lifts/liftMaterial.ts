@@ -3,10 +3,13 @@
  *
  * Models (models.ts) draw through one lit, flat-shaded material per mesh: each vertex's part picks its colour; upward
  * faces that may carry snow (pylons' cross-arms, roofs, cabin roofs) are snow where they face up more steeply than the
- * buildings' roofs carry it (ROOF_SNOW_MIN_NY), in their snow colour; a lattice tower's bracing is cut out of its faces,
- * evenly thinning to a see-through grey where the struts get thinner than a pixel; cabins have a glass band with
- * mullions; chalet walls are plastered below and timbered above, with the buildings' lit windows at night (the same
- * windows, light and colour as buildingMaterial.ts, drawn by the same rule). Nothing else gives light.
+ * buildings' roofs carry it (ROOF_SNOW_MIN_NY), in their snow colour; a lattice tower's bracing is cut out of its faces
+ * (LATTICE_GLSL), and where the struts get thinner than a pixel the face is steel in LATTICE_FILL of its pixels by a
+ * fixed screen pattern, the rest cut away: never blended, so it reads as a dark steel mesh, with its legs (the tower's
+ * edges) in darker steel; cabins have a glass band with mullions; chalet walls are plastered below and timbered above,
+ * with the buildings' lit windows at night (the same windows, light and colour as buildingMaterial.ts, drawn by the
+ * same rule; on the gables only those that fit under the roof's rake). Nothing else gives light. The shadow caster
+ * cuts the lattice the same way, at the shadow map's own scale.
  *
  * Per instance (the BatchedMesh's instance colour, written by liftView.ts): x its opacity (it fades out as it gets too
  * small to see), y its sink depth (its foot's vertices go down this far, so it reaches the ground as drawn), z its seed
@@ -19,17 +22,18 @@
  */
 import { Color, DoubleSide, FrontSide, MeshDepthMaterial, MeshStandardMaterial, ShaderMaterial, UniformsLib, UniformsUtils, Vector2 } from 'three';
 import { DARK_BUILDINGS, ROOF_SNOW_COLOUR, ROOF_SNOW_MIN_NY, WALL_COLOURS, WINDOW, WINDOW_COLOUR, WOOD_COLOUR } from '../buildings/buildingMaterial';
-import { PART, PATTERN } from './models';
+import { CHALET_PITCH, PART, PATTERN } from './models';
 
 /**
  * Colours per part, chosen by how they render after tone mapping against snow, forest and sky: steel mid grey (it
  * reads against snow and against the dark forest), dark steel for wheels, sheaves, hangers and frames, stations in a
- * light concrete with dark metal roofs, chalets in the buildings' timber and plaster.
+ * light concrete with dark metal roofs, chalets in the buildings' timber and plaster; a lattice tower's faces a darker
+ * steel than tubes (a mesh of struts against the sky and the rock), its legs dark steel.
  */
-const PART_COLOURS: Record<keyof typeof PART, string> = {
+export const PART_COLOURS: Record<keyof typeof PART, string> = {
   steel: '#7b8187', darkSteel: '#33373b', concrete: '#c7c2b6', roofMetal: '#4d5359', interior: '#232425', timber: WOOD_COLOUR,
   plaster: WALL_COLOURS[1], darkWood: '#5a4a3d', stone: '#8d8a84', belt: '#222427', body: '#ffffff', glass: '#26313b',
-  seat: '#2d3949', lattice: '#868a8e',
+  seat: '#2d3949', lattice: '#62676c',
 };
 /** Cabin and chair-seat colours, one per lift (liftView picks by the lift's id). */
 export const BODY_COLOURS = ['#a8322d', '#b9bec3', '#2f5f8f', '#c8a02c', '#3f6e4e', '#d9d6cf'] as const;
@@ -78,6 +82,49 @@ const SINK = /* glsl */ `
 #include <begin_vertex>
 transformed.y -= aInfo.y * vInst.y;`;
 
+/**
+ * A lattice tower's face, in plain floats (tests/unit/liftMaterial.test.ts runs them): at (across a, up y) metres on a
+ * face of half-width hw there, fx and fy metres per pixel across and up the face (a face seen edge-on is fine across,
+ * coarse up). Legs at its edges, at least a pixel and a half wide; horizontals every panel and an X of diagonals in each,
+ * each antialiased by its own direction's pixel. liftLatticeFar: how far the struts are from being drawn, by the pixel's
+ * mean size, from a pixel wide (0) to half a pixel (1); there the bracing becomes an even LATTICE_FILL of the face.
+ * liftLatticeAlpha turns the coverage into opacity: close up as it is (antialiased edges), far away a cut against the
+ * pixel's threshold (liftBayer): each pixel steel or nothing, never blended.
+ */
+export const LATTICE_GLSL = /* glsl */ `
+const float LATTICE_PANEL = 5.0;
+const float LATTICE_LEG = 0.6;
+const float LATTICE_STRUT = 0.32;
+const float LATTICE_FILL = 0.92;
+float liftLatticeFar(float fx, float fy) {
+  return smoothstep(1.0, 2.0, sqrt(fx * fy) / LATTICE_STRUT);
+}
+float liftLatticeLegs(float a, float hw, float fx) {
+  float dLeg = max(hw, 0.05) - abs(a) - max(0.5 * LATTICE_LEG, 0.8 * fx);
+  return clamp(0.5 - dLeg / fx, 0.0, 1.0);
+}
+float liftLatticeBracing(float a, float y, float hw, float fx, float fy) {
+  float w = max(hw, 0.05);
+  float v = fract(y / LATTICE_PANEL);
+  float slope = 2.0 * w / LATTICE_PANEL;
+  float norm = inversesqrt(1.0 + slope * slope);
+  float dH = min(v, 1.0 - v) * LATTICE_PANEL - 0.5 * LATTICE_STRUT;
+  float dD = min(abs(a - w * (2.0 * v - 1.0)), abs(a - w * (1.0 - 2.0 * v))) * norm - 0.5 * LATTICE_STRUT;
+  float bracing = max(clamp(0.5 - dH / fy, 0.0, 1.0), clamp(0.5 - dD / max(fx, fy), 0.0, 1.0));
+  return mix(bracing, LATTICE_FILL, liftLatticeFar(fx, fy));
+}
+float liftLatticeAlpha(float cover, float far, float threshold) {
+  float cut = cover > threshold ? 1.0 : 0.0;
+  return mix(cover, cut, far);
+}
+// A 4 × 4 ordered-dither threshold for the pixel at p (window coordinates), in (0, 1): fixed on the screen.
+float liftBayer(vec2 p) {
+  ivec2 q = ivec2(mod(p, 4.0));
+  int i = q.x + 4 * q.y;
+  int m[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+  return (float(m[i]) + 0.5) / 16.0;
+}`;
+
 const FRAGMENT_PARS = /* glsl */ `
 varying vec4 vInfo;
 varying vec4 vUv;
@@ -89,6 +136,7 @@ uniform vec3 uSnowColour;
 uniform float uSnowMinNy;
 uniform float uWindows;
 uniform vec3 uWindowColour;
+${LATTICE_GLSL}
 // The buildings' window rule (buildingMaterial.ts buildingHash, buildingLitShare, buildingWindows), for the chalets.
 float liftHash(uint a, uint b, uint c) {
   uint h = (a * 73856093u) ^ (b * 19349663u) ^ (c * 83492791u);
@@ -100,7 +148,9 @@ float liftLitShare(float seed, float lit) {
   float h = liftHash(uint(seed + 0.5), 4099u, 4099u);
   return h < ${f(DARK_BUILDINGS)} ? 0.0 : min(1.0, lit * 2.0 * (h - ${f(DARK_BUILDINGS)}) / ${f((1 - DARK_BUILDINGS) ** 2)});
 }
-float liftWindows(float u, float len, float h, float seed) {
+// On a chalet's gable (eave > 0: the eaves' height in h's terms) only the windows wholly under the rake are drawn, with
+// 0.6 m to spare: the roof overhangs the gable by 0.9 m and hides its top seen from above.
+float liftWindows(float u, float len, float h, float seed, float eave) {
   float lit = ${f(WINDOW.lit)} * uWindows;
   if (lit <= 0.0) return 0.0;
   float litHere = liftLitShare(seed, lit);
@@ -119,29 +169,13 @@ float liftWindows(float u, float len, float h, float seed) {
   vec2 off = abs(p - cell * CELL - vec2(0.5 * CELL.x, ${f(WINDOW.sill + WINDOW.height / 2)}));
   vec2 c = clamp((0.5 * drawn - off) / w + 0.5, 0.0, 1.0);
   float inside = cell.x >= 0.0 && cell.x < count && cell.y >= 0.0 ? c.x * c.y : 0.0;
+  if (eave > 0.0) {
+    float edge = abs((cell.x + 0.5) * CELL.x + 0.5 * (len - count * CELL.x) - 0.5 * len) + 0.5 * SIZE.x;
+    float rake = eave - 1.0 + (0.5 * len - edge) * ${f(CHALET_PITCH)};
+    if (cell.y * CELL.y + ${f(WINDOW.sill + WINDOW.height)} > rake - 0.6) inside = 0.0;
+  }
   float on = liftHash(uint(seed + 0.5), uint(max(cell.x, 0.0)), uint(max(cell.y, 0.0))) < litHere ? 1.0 : 0.0;
   return mix(inside * on * gain, even, blur);
-}
-// How much of a lattice face is steel at (across, up) metres on a face of half-width hw there: legs at its edges,
-// horizontals every panel and an X of diagonals in each. The legs stay solid, at least a pixel wide; where the bracing
-// gets thinner than a pixel it becomes an even share of the face.
-float liftLattice(vec4 uv) {
-  const float PANEL = 5.0;
-  const float LEG = 0.6;
-  const float STRUT = 0.32;
-  const float FILL = 0.75;
-  float a = uv.x;
-  float hw = max(uv.z, 0.05);
-  float v = fract(uv.y / PANEL);
-  float fw = max(max(fwidth(uv.x), fwidth(uv.y)), 1e-4);
-  float slope = 2.0 * hw / PANEL;
-  float norm = inversesqrt(1.0 + slope * slope);
-  float dLeg = hw - abs(a) - max(0.5 * LEG, 0.8 * fw);
-  float dH = min(v, 1.0 - v) * PANEL - 0.5 * STRUT;
-  float dD = min(abs(a - hw * (2.0 * v - 1.0)), abs(a - hw * (1.0 - 2.0 * v))) * norm - 0.5 * STRUT;
-  float legs = clamp(0.5 - dLeg / fw, 0.0, 1.0);
-  float bracing = clamp(0.5 - min(dH, dD) / fw, 0.0, 1.0);
-  return max(legs, mix(bracing, FILL, smoothstep(0.35, 0.9, fw / STRUT)));
 }
 // A cabin's glass band at (along the side, up from the floor), on a side of length len and a body of height bh:
 // from 38 % to 88 % of the body's height, with a mullion about every 1.1 m (and at the corners).
@@ -165,10 +199,15 @@ float lAlpha = vInst.x;
 float lGlow = 0.0;
 float lGlass = 0.0;
 if (lPattern > ${f(PATTERN.lattice - 0.5)} && lPattern < ${f(PATTERN.lattice + 0.5)}) {
-  lAlpha *= liftLattice(vUv);
+  float lFx = max(fwidth(vUv.x), 1e-4);
+  float lFy = max(fwidth(vUv.y), 1e-4);
+  float lLegs = liftLatticeLegs(vUv.x, vUv.z, lFx);
+  float lCover = max(lLegs, liftLatticeBracing(vUv.x, vUv.y, vUv.z, lFx, lFy));
+  lAlpha *= liftLatticeAlpha(lCover, liftLatticeFar(lFx, lFy), liftBayer(gl_FragCoord.xy));
+  lBase = mix(lBase, uParts[${PART.darkSteel}], lLegs);
 } else if (lPattern > ${f(PATTERN.windows - 0.5)} && lPattern < ${f(PATTERN.windows + 0.5)}) {
   if (vUv.y < vUv.w) lBase = uParts[${PART.plaster}];
-  lGlow = liftWindows(vUv.x, vUv.z, vUv.y, vInst.z);
+  lGlow = liftWindows(vUv.x, vUv.z, vUv.y, vInst.z, -vUv.w);
 } else if (lPattern > ${f(PATTERN.glass - 0.5)}) {
   lGlass = liftGlass(vUv);
   lBase = mix(lBase, uParts[${PART.glass}], lGlass);
@@ -209,16 +248,30 @@ totalEmissiveRadiance += uWindowColour * (${f(WINDOW_INTENSITY)} * lGlow);`);
   return material;
 }
 
-/** The models' shadow-caster material: their shapes, sunk as drawn (lattice towers cast whole). */
+/**
+ * The models' shadow-caster material: their shapes, sunk as drawn; lattice towers cut as the view cuts them, by the
+ * shadow map's texels (struts wider than a texel cast their own shadows; thinner, LATTICE_FILL of the face casts).
+ */
 export function createLiftCasterMaterial(): MeshDepthMaterial {
   const material = new MeshDepthMaterial();
   material.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec4 aInfo;')
+      .replace('#include <common>', '#include <common>\nattribute vec4 aInfo;\nattribute vec4 aUv;\nvarying vec4 vLUv;\nvarying float vLPattern;')
       .replace('#include <begin_vertex>', `#include <begin_vertex>
+vLUv = aUv;
+vLPattern = aInfo.w;
 #ifdef USE_BATCHING_COLOR
 transformed.y -= aInfo.y * getBatchingColor(getIndirectIndex(gl_DrawID)).y;
 #endif`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\nvarying vec4 vLUv;\nvarying float vLPattern;\n${LATTICE_GLSL}`)
+      .replace('#include <alphatest_fragment>', `#include <alphatest_fragment>
+if (vLPattern > ${f(PATTERN.lattice - 0.5)} && vLPattern < ${f(PATTERN.lattice + 0.5)}) {
+  float lFx = max(fwidth(vLUv.x), 1e-4);
+  float lFy = max(fwidth(vLUv.y), 1e-4);
+  float lCover = max(liftLatticeLegs(vLUv.x, vLUv.z, lFx), liftLatticeBracing(vLUv.x, vLUv.y, vLUv.z, lFx, lFy));
+  if (liftLatticeAlpha(lCover, liftLatticeFar(lFx, lFy), liftBayer(gl_FragCoord.xy)) < 0.5) discard;
+}`);
   };
   material.customProgramCacheKey = () => 'garmisch-lift-caster';
   return material;

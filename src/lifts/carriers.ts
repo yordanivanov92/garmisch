@@ -6,14 +6,15 @@
  * down the down track (side −1) and half round the bottom wheel, at SPEED. Cable cars and funiculars shuttle two cars,
  * one on each track: at t = 0 the first stands at the bottom station and the second at the top; each half period
  * (length / SPEED + 60 s) they wait 30 s, travel (setting off and stopping smoothly), and wait 30 s at the other end.
- * Magic carpets and rope tows carry nothing in the air.
+ * Magic carpets and rope tows carry nothing in the air. A funicular's cars run on its rail (funicularPath), passing
+ * each other halfway.
  *
  * A carrier's (x, y, z) is the foot of its hanger: HANGER[kind] straight below the cable, wherever it is (round the
- * wheels too). It stays upright; its yaw turns its model's +z towards the way the cable runs there (the way it moves on
+ * wheels too); a funicular car's is the middle of its floor, on the rail. It stays upright; its yaw turns its model's +z towards the way the cable runs there (the way it moves on
  * a loop; for shuttling cars, which never turn round, uphill on the up track and downhill on the down track), and the
  * yaw changes smoothly at bends.
  */
-import { TRACK_HALF_GAUGE, cablePoints, supportAxis } from './cable';
+import { TRACK_HALF_GAUGE, cablePoints, wheelPoints } from './cable';
 import type { Lift, LiftType } from '../data/formats';
 
 /** Cable speed, m/s. */
@@ -27,10 +28,10 @@ export const SPACING: Record<LiftType, number> = {
   rope_tow: 0, magic_carpet: 0, funicular: 0,
 };
 
-export type CarrierKind = 'cabin_large' | 'cabin' | 'chair' | 'tbar';
+export type CarrierKind = 'cabin_large' | 'cabin' | 'chair' | 'tbar' | 'car';
 export interface Carrier { x: number; y: number; z: number; yaw: number; kind: CarrierKind }
-/** How far below the cable a carrier hangs, m. */
-export const HANGER: Record<CarrierKind, number> = { cabin_large: 6, cabin: 4, chair: 3, tbar: 1.5 };
+/** How far below the cable a carrier hangs, m; a funicular's car stands on its rail. */
+export const HANGER: Record<CarrierKind, number> = { cabin_large: 6, cabin: 4, chair: 3, tbar: 1.5, car: 0 };
 
 /** Local time (Europe/Berlin) the lifts run between, hours: they move from `open` to `close` and stand still otherwise. */
 export const OPERATING_HOURS = { open: 8, close: 17 } as const;
@@ -44,10 +45,14 @@ const PATH_STEP_M = 2;
 /** Segments of each half round a bull wheel. */
 const WHEEL_SEGMENTS = 48;
 
-/** The carrier a lift type has: the first carrier's for mixed lifts (a cabin, then two chairs); null for none. */
+/**
+ * The carrier a lift type has: the first carrier's for mixed lifts (a cabin, then two chairs); drag lifts of every kind
+ * tow 'tbar' carriers (models.ts draws a T-bar, a J-bar or a platter by the lift's type); null for none.
+ */
 export function carrierKind(type: LiftType): CarrierKind | null {
   switch (type) {
-    case 'cable_car': case 'funicular': return 'cabin_large';
+    case 'cable_car': return 'cabin_large';
+    case 'funicular': return 'car';
     case 'gondola': case 'mixed_lift': return 'cabin';
     case 'chair_lift': return 'chair';
     case 'drag_lift': case 't-bar': case 'j-bar': case 'platter': return 'tbar';
@@ -110,21 +115,36 @@ function pointAt(p: Path, s: number, out: { x: number; y: number; z: number; yaw
   out.yaw = Math.atan2(p.tx[lo] + f * (p.tx[hi] - p.tx[lo]), p.tz[lo] + f * (p.tz[hi] - p.tz[lo]));
 }
 
-/** Half round the bull wheel at support i, from side `from` to the other side, through the far side of the wheel. */
-function wheelArc(lift: Lift, i: number, from: 1 | -1): number[] {
-  const s = lift.supports[i];
-  const g = TRACK_HALF_GAUGE[lift.type];
-  const { dx, dz } = supportAxis(lift, i);
-  // Beyond the top station is uphill (+d), beyond the bottom one downhill (−d); across is (−dz, dx).
-  const out = i === 0 ? -1 : 1;
-  const pts: number[] = [];
-  for (let k = 1; k < WHEEL_SEGMENTS; k++) {
-    const a = (Math.PI * k) / WHEEL_SEGMENTS;
-    const across = from * g * Math.cos(a);
-    const along = out * g * Math.sin(a);
-    pts.push(s.x - dz * across + dx * along, s.topY, s.z + dx * across + dz * along);
+/** A funicular's two cars pass each other halfway up: there each keeps this far to its own side of the line, m. */
+const PASSING_M = 1.7;
+
+/**
+ * A funicular car's way, bottom to top, on its rail (the line through each support's rail, cable.ts lineY): one line,
+ * but for the passing loop halfway up, where the car on side +1 keeps to the right and the other to the left, by
+ * PASSING_M (fully between 38 % and 62 % of the way, easing in and out over 10 % either side).
+ */
+export function funicularPath(lift: Lift, side: 1 | -1): number[] {
+  const pts = Array.from(cablePoints(lift, 1, PATH_STEP_M));
+  const n = pts.length / 3;
+  const cum = new Float64Array(n);
+  for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(pts[3 * i] - pts[3 * i - 3], pts[3 * i + 2] - pts[3 * i - 1]);
+  const total = cum[n - 1] || 1;
+  const out = pts.slice();
+  for (let i = 0; i < n; i++) {
+    const d = Math.abs(cum[i] / total - 0.5);
+    const t = Math.min(1, Math.max(0, (d - 0.12) / 0.1));
+    const w = 1 - t * t * (3 - 2 * t);
+    if (w <= 0) continue;
+    const p = Math.max(i - 1, 0);
+    const q = Math.min(i + 1, n - 1);
+    const hx = pts[3 * q] - pts[3 * p];
+    const hz = pts[3 * q + 2] - pts[3 * p + 2];
+    const h = Math.hypot(hx, hz) || 1;
+    // The right of (hx, hz) is (−hz, hx).
+    out[3 * i] += (side * PASSING_M * w * -hz) / h;
+    out[3 * i + 2] += (side * PASSING_M * w * hx) / h;
   }
-  return pts;
+  return out;
 }
 
 interface Tracks { loop: Path | null; up: Path; down: Path }
@@ -134,14 +154,15 @@ const tracks = new WeakMap<Lift, Tracks>();
 function tracksOf(lift: Lift): Tracks {
   let t = tracks.get(lift);
   if (t) return t;
-  const up = Array.from(cablePoints(lift, 1, PATH_STEP_M));
-  const down = Array.from(cablePoints(lift, -1, PATH_STEP_M));
+  const funicular = lift.type === 'funicular';
+  const up = funicular ? funicularPath(lift, 1) : Array.from(cablePoints(lift, 1, PATH_STEP_M));
+  const down = funicular ? funicularPath(lift, -1) : Array.from(cablePoints(lift, -1, PATH_STEP_M));
   let loop: Path | null = null;
   if (!shuttles(lift) && TRACK_HALF_GAUGE[lift.type] > 0) {
     const reversed: number[] = [];
     for (let i = down.length - 3; i >= 0; i -= 3) reversed.push(down[i], down[i + 1], down[i + 2]);
     const last = lift.supports.length - 1;
-    const pts = [...up, ...wheelArc(lift, last, 1), ...reversed, ...wheelArc(lift, 0, -1), up[0], up[1], up[2]];
+    const pts = [...up, ...wheelPoints(lift, last, 1, WHEEL_SEGMENTS), ...reversed, ...wheelPoints(lift, 0, -1, WHEEL_SEGMENTS), up[0], up[1], up[2]];
     loop = pathOf(pts, true);
   }
   t = { loop, up: pathOf(up, false), down: pathOf(down, false) };

@@ -1,6 +1,6 @@
 /**
- * The lift models: pylons, stations, the magic carpet's belt, chalets for the huts without a building, and the
- * carriers (large cabin, cabin, chair, T-bar). Flat-shaded triangles, each vertex carrying its own face's normal; built
+ * The lift models: pylons, stations, the magic carpet's belt and the funicular's track, chalets for the huts without a
+ * building, and the carriers (large cabin, cabin, chair, T-bar, J-bar, platter, funicular car). Flat-shaded triangles, each vertex carrying its own face's normal; built
  * here as plain arrays, which liftView.ts puts into its meshes and liftMaterial.ts draws.
  *
  * Every model is made in its own frame: y up from the ground at its foot (0), z along the line (a pylon's or a
@@ -15,8 +15,9 @@
  *   the wall's foot 1 m under the ground, the wall's length, height where plaster gives way to timber); glass (along
  *   the side, height above the body's floor, the side's length, 0).
  *
- * Triangle counts stay within the brief's caps: pylon 28, large cabin 48, cabin 40, chair 24, T-bar 8, station 80,
- * chalet 60 (liftView.test checks them).
+ * Triangle counts stay within the brief's caps (MODEL_CAPS; models.test.ts checks them): pylon 28, large cabin 48,
+ * cabin 40, chair 24, T-bar (J-bar, platter) 8, station 80, chalet 60; a funicular car, which the brief has no cap for,
+ * is held to a large cabin's.
  */
 import type { LiftType } from '../data/formats';
 import { TRACK_HALF_GAUGE } from './cable';
@@ -29,7 +30,9 @@ export const PART = {
 export const PATTERN = { none: 0, lattice: 1, windows: 2, glass: 3 } as const;
 
 /** Triangle caps of the brief, per model. */
-export const MODEL_CAPS = { pylon: 28, cabin_large: 48, cabin: 40, chair: 24, tbar: 8, station: 80, chalet: 60 } as const;
+export const MODEL_CAPS = {
+  pylon: 28, cabin_large: 48, cabin: 40, chair: 24, tbar: 8, jbar: 8, platter: 8, car: 48, station: 80, chalet: 60,
+} as const;
 
 export interface ModelData {
   position: Float32Array; normal: Float32Array; info: Float32Array; uv: Float32Array;
@@ -97,6 +100,17 @@ class Builder {
   }
 
   /**
+   * A closed beam along x from x0 to x1 of triangular section: a flat top at y1, depth d across (z), narrowing to an
+   * edge at y0 under its middle; both ends closed. 8 triangles.
+   */
+  beam(x0: number, x1: number, y0: number, y1: number, d: number, look: Look): void {
+    const h = d / 2;
+    this.quad([x0, y1, -h], [x1, y1, -h], [x1, y1, h], [x0, y1, h], look, [0, 1, 0]);
+    for (const zs of [1, -1]) this.quad([x0, y1, zs * h], [x1, y1, zs * h], [x1, y0, 0], [x0, y0, 0], look, [0, -h, zs * (y1 - y0)]);
+    for (const [x, xs] of [[x0, -1], [x1, 1]] as const) this.tri([x, y1, -h], [x, y1, h], [x, y0, 0], look, [xs, 0, 0]);
+  }
+
+  /**
    * The sides of an n-sided tapering column round the vertical axis at (cx, cz), radius r0 at y0 and r1 at y1, outward.
    */
   column(cx: number, cz: number, y0: number, y1: number, r0: number, r1: number, n: number, look: Look, turn = 0): void {
@@ -129,13 +143,16 @@ class Builder {
 
 // ---------------------------------------------------------------- pylons
 
-/** The pylon a lift type stands on: steel lattice towers for cable cars, tubes for the others; none for the belt. */
+/**
+ * The pylon a lift type stands on: steel lattice towers for cable cars, tubes for the others; none for the belt and the
+ * funicular (its track lies on the ground: trackModel).
+ */
 export type PylonStyle = 'lattice' | 'tube' | 'pole' | null;
 export function pylonStyle(type: LiftType): PylonStyle {
   switch (type) {
-    case 'cable_car': case 'funicular': return 'lattice';
+    case 'cable_car': return 'lattice';
     case 'gondola': case 'mixed_lift': case 'chair_lift': return 'tube';
-    case 'magic_carpet': return null;
+    case 'magic_carpet': case 'funicular': return null;
     default: return 'pole';
   }
 }
@@ -149,9 +166,10 @@ const TUBE = {
 
 /**
  * A pylon of height h (support top over its ground, where the cables rest on the sheaves), standing 1 m into the
- * ground: a tapering hexagonal tube (or a thin pole for drag lifts) carrying a cross-arm with a sheave train under each
- * cable; for cable cars a tapering square steel lattice tower (both sides of each face drawn, the bracing cut out by
- * the material) with a head frame and a saddle under each track. 28 triangles.
+ * ground: a tapering hexagonal tube (or a thin pole for drag lifts) carrying a cross-arm (a closed beam, deeper than the
+ * tube, which ends inside it) with a sheave train under each cable; for cable cars a tapering square steel lattice
+ * tower (both sides of each face drawn, the bracing cut out by the material) with a head frame (a closed beam) and a
+ * saddle under each track. 28 triangles.
  */
 export function pylonModel(type: LiftType, h: number): ModelData {
   const style = pylonStyle(type);
@@ -177,7 +195,7 @@ export function pylonModel(type: LiftType, h: number): ModelData {
       b.quad(q[0], q[1], q[2], q[3], look, [c, 0, s]);
       b.quad(q[0], q[1], q[2], q[3], look, [-c, 0, -s]);
     }
-    b.box(-(g + 0.5), g + 0.5, head, head + 1.0, -0.7, 0.7, '+y -y +z -z', steel);
+    b.beam(-(g + 0.5), g + 0.5, head, head + 1.0, 1.4, steel);
     for (const side of [1, -1]) {
       const x = side * g;
       b.quad([x, head + 1.0, -2.6], [x, h - 0.05, -2.6], [x, h - 0.05, 2.6], [x, head + 1.0, 2.6], dark, [side, 0, 0]);
@@ -188,8 +206,10 @@ export function pylonModel(type: LiftType, h: number): ModelData {
   const shTop = h - 0.05;
   const armTop = shTop - d.shH;
   const armBottom = armTop - d.armH;
-  b.column(0, 0, -1, armBottom + d.armH / 2, d.r0 + (d.r1 - d.r0) * (-1 / h), d.r1, 6, steel, Math.PI / 6);
-  b.box(-(g + d.over), g + d.over, armBottom, armTop, -d.armD / 2, d.armD / 2, '+y -y +z -z', steel);
+  // The beam's top is wide enough to cover the tube's top, just under it.
+  const beamD = Math.max(d.armD, 2 * d.r1 + 0.12);
+  b.column(0, 0, -1, armTop - 0.04, d.r0 + (d.r1 - d.r0) * (-1 / h), d.r1, 6, steel, Math.PI / 6);
+  b.beam(-(g + d.over), g + d.over, armBottom, armTop, beamD, steel);
   for (const x of [g, -g]) {
     for (const side of [1, -1]) {
       b.quad([x, armTop, -d.shL / 2], [x, shTop, -d.shL / 2], [x, shTop, d.shL / 2], [x, armTop, d.shL / 2], dark, [side, 0, 0]);
@@ -206,8 +226,9 @@ export function pylonModel(type: LiftType, h: number): ModelData {
  * (of radius gauge) inside for circulating lifts; chairlifts: the bull wheel open under a canopy on its column, over a
  * boarding deck a chair's seat height under the cable, with the operator's hut beside it; drag lifts and rope tows: the
  * wheel on a post with a small hut; magic carpets: a drive housing at the end of the belt. At most 80 triangles.
+ * `bare`: without the operator's hut (a building of the map beside the station is that), where the station has one.
  */
-export function stationModel(type: LiftType, h: number): ModelData {
+export function stationModel(type: LiftType, h: number, bare = false): ModelData {
   const g = TRACK_HALF_GAUGE[type];
   const b = new Builder();
   const roof: Look = { part: PART.roofMetal, snow: true };
@@ -262,8 +283,8 @@ export function stationModel(type: LiftType, h: number): ModelData {
       // The boarding deck, under the seats.
       const deck = Math.max(0.3, h - 3.45);
       b.box(-(g + 1.7), g + 1.7, -1, deck, -(g + 1.5), 6, '+x -x +y +z -z', wall);
-      hut(g + 4.2, -1.5, 2.6, 3, Math.max(deck, 0) + 2.6);
-      return b.build(g + 4);
+      if (!bare) hut(g + 4.2, -1.5, 2.6, 3, Math.max(deck, 0) + 2.6);
+      return b.build(bare ? g + 1.8 : g + 4);
     }
     case 'magic_carpet': {
       b.box(-0.8, 0.8, -1, 1.0, -1.4, 0, '+x -x +y -z +z', { part: PART.darkSteel, snow: true });
@@ -274,8 +295,8 @@ export function stationModel(type: LiftType, h: number): ModelData {
       const r = Math.max(g, 0.4);
       b.wheel(h, r + 0.08, 0.25, dark, 6);
       b.column(0, 0, -1, h - 0.12, 0.22, 0.16, 6, { part: PART.steel });
-      hut(r + 2.4, -1, 2.2, 2.2, 2.3);
-      return b.build(r + 3);
+      if (!bare) hut(r + 2.4, -1, 2.2, 2.2, 2.3);
+      return b.build(bare ? r + 0.1 : r + 3);
     }
   }
 }
@@ -300,9 +321,42 @@ export function beltModel(heights: number[], step: number): ModelData {
   return b.build(w);
 }
 
+/**
+ * A funicular's track along the ground: points (x, y, z) relative to the model's origin, every few metres along the
+ * line at the ground; a dark bed 2 × halfWidth wide on top of it at `raise` (the rail), with sides reaching 1.2 m into
+ * the ground.
+ */
+export function trackModel(points: number[], halfWidth: number, raise: number): ModelData {
+  const b = new Builder(Number.NEGATIVE_INFINITY);
+  const look: Look = { part: PART.belt };
+  const n = points.length / 3;
+  // Across the line at each point: the right of the mean of the segments' headings there.
+  const across: [number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    const p = Math.max(i - 1, 0);
+    const q = Math.min(i + 1, n - 1);
+    const hx = points[3 * q] - points[3 * p];
+    const hz = points[3 * q + 2] - points[3 * p + 2];
+    const h = Math.hypot(hx, hz) || 1;
+    across.push([-hz / h, hx / h]);
+  }
+  const at = (i: number, s: number, dy: number): V3 =>
+    [points[3 * i] + s * halfWidth * across[i][0], points[3 * i + 1] + raise + dy, points[3 * i + 2] + s * halfWidth * across[i][1]];
+  for (let i = 0; i + 1 < n; i++) {
+    b.quad(at(i, -1, 0), at(i, 1, 0), at(i + 1, 1, 0), at(i + 1, -1, 0), look, [0, 1, 0]);
+    for (const s of [1, -1]) {
+      b.quad(at(i, s, -raise - 1.2), at(i + 1, s, -raise - 1.2), at(i + 1, s, 0), at(i, s, 0), look, [s * across[i][0], 0, s * across[i][1]]);
+    }
+  }
+  return b.build(halfWidth);
+}
+
 // ---------------------------------------------------------------- chalets
 
 export type HutKind = 'alpine_hut' | 'wilderness_hut' | 'restaurant' | 'cafe' | 'bar' | 'biergarten' | 'fast_food';
+
+/** A chalet roof's pitch: rise per metre across (liftMaterial.ts keeps the gables' windows under it). */
+export const CHALET_PITCH = Math.tan((24 * Math.PI) / 180);
 
 /** Chalet sizes by kind, m: width across the ridge, depth along it, wall height, where the plaster gives way to timber. */
 const CHALET: Record<HutKind, { w: number; d: number; hw: number; split: number; balcony: boolean }> = {
@@ -332,13 +386,14 @@ export function chaletModel(kind: HutKind): ModelData {
   const hx = c.w / 2;
   const hz = c.d / 2;
   const o = 0.9;
-  const pitch = Math.tan((24 * Math.PI) / 180);
+  const pitch = CHALET_PITCH;
   const ridge = c.hw + hx * pitch;
   const plinth = 0.6;
   const stone: Look = { part: PART.stone };
   b.box(-hx - 0.12, hx + 0.12, -1, plinth, -hz - 0.12, hz + 0.12, '+x -x +z -z', stone);
   // Walls and gables, with the windows' coordinates: along the wall from its left end seen from outside, height above
-  // the wall's foot (1 m under the ground), the wall's length and the plaster's top.
+  // the wall's foot (1 m under the ground), the wall's length and the plaster's top; on a gable, all timber, instead the
+  // eaves' height negated (the material keeps its windows under the rake).
   const walls: [V3, V3, V3][] = [[[hx, 0, hz], [hx, 0, -hz], [1, 0, 0]], [[-hx, 0, -hz], [-hx, 0, hz], [-1, 0, 0]],
     [[-hx, 0, hz], [hx, 0, hz], [0, 0, 1]], [[hx, 0, -hz], [-hx, 0, -hz], [0, 0, -1]]];
   for (const [a, e, out] of walls) {
@@ -346,7 +401,8 @@ export function chaletModel(kind: HutKind): ModelData {
     const uv = (p: V3): UV => [Math.hypot(p[0] - a[0], p[2] - a[2]), p[1] + 1, len, c.split + 1];
     const look: Look = { part: PART.timber, pattern: PATTERN.windows, uv };
     b.quad([a[0], plinth, a[2]], [e[0], plinth, e[2]], [e[0], c.hw, e[2]], [a[0], c.hw, a[2]], look, out);
-    if (out[2] !== 0) b.tri([a[0], c.hw, a[2]], [e[0], c.hw, e[2]], [0, ridge, a[2]], look, out);
+    const gable: Look = { ...look, uv: (p: V3): UV => [Math.hypot(p[0] - a[0], p[2] - a[2]), p[1] + 1, len, -(c.hw + 1)] };
+    if (out[2] !== 0) b.tri([a[0], c.hw, a[2]], [e[0], c.hw, e[2]], [0, ridge, a[2]], gable, out);
   }
   // The roof: snowy top, timber underside, its edges.
   const roofTop: Look = { part: PART.darkWood, snow: true };
@@ -378,25 +434,32 @@ export function chaletModel(kind: HutKind): ModelData {
 // ---------------------------------------------------------------- carriers
 
 /** Outward offset of each carrier's hanger from the cable, m: it clears the sheaves and the cross-arms' ends. */
-const HANG_OUT: Record<CarrierKind, number> = { cabin_large: 0.7, cabin: 0.45, chair: 0.45, tbar: 0.3 };
+const HANG_OUT: Record<CarrierKind, number> = { cabin_large: 0.7, cabin: 0.45, chair: 0.45, tbar: 0.3, car: 0 };
 
 /**
- * A carrier's model variants: large cabins and cabins by the lift's occupancy, chairs by seats; T-bars one. The
- * variant's name is the key liftView uses.
+ * A carrier's model variants: large cabins and cabins by the lift's occupancy, chairs by seats; drag lifts' by the
+ * lift's type (a T-bar for two, a J-bar or a platter for one); a funicular's car. The variant's name is the key liftView
+ * uses.
  */
-export function carrierVariant(kind: CarrierKind, occupancy: number | null): string {
+export function carrierVariant(kind: CarrierKind, occupancy: number | null, type: LiftType): string {
   const occ = occupancy ?? 0;
   switch (kind) {
     case 'cabin_large': return occ >= 80 ? 'cabin_large-L' : occ >= 30 ? 'cabin_large-M' : 'cabin_large-S';
     case 'cabin': return occ >= 12 ? 'cabin-L' : occ >= 8 ? 'cabin-M' : 'cabin-S';
     case 'chair': return `chair-${occ >= 8 ? 8 : occ >= 6 ? 6 : occ >= 4 ? 4 : occ === 3 ? 3 : occ === 2 ? 2 : 4}`;
-    default: return 'tbar';
+    case 'car': return 'car';
+    default: return type === 'platter' ? 'platter' : type === 'j-bar' ? 'jbar' : 'tbar';
   }
 }
 
 /** All carrier variants. */
 export const CARRIER_VARIANTS = ['cabin_large-L', 'cabin_large-M', 'cabin_large-S', 'cabin-L', 'cabin-M', 'cabin-S',
-  'chair-2', 'chair-3', 'chair-4', 'chair-6', 'chair-8', 'tbar'] as const;
+  'chair-2', 'chair-3', 'chair-4', 'chair-6', 'chair-8', 'tbar', 'jbar', 'platter', 'car'] as const;
+
+/** A variant's kind (HANGER's key). */
+export function variantKind(variant: string): CarrierKind {
+  return variant === 'jbar' || variant === 'platter' ? 'tbar' : (variant.split('-')[0] as CarrierKind);
+}
 
 /** Body sizes of the cabins, m: width (across), length (along), body height. */
 const CABIN_SIZE: Record<string, [number, number, number]> = {
@@ -410,19 +473,54 @@ const CABIN_SIZE: Record<string, [number, number, number]> = {
  * - Cabins: a body with a glass band round it, a roof that narrows, a hanger, and a grip (large cabins: a carriage
  *   riding on the track rope, and a shallow keel). Cabins 40, large cabins 48 triangles at most.
  * - Chairs: seat, backrest, safety bar and footrest on a bent hanger; 24 at most.
- * - T-bars: a pole and its bar, each two crossed quads; 8.
+ * - T-bars: a pole and its bar across both ways, each two crossed quads; J-bars the same with the bar out to one side
+ *   (outward); platters a pole with a disc at its foot, facing along the line. 8 each.
+ * - Funicular cars (hanger 0): the origin is the middle of the floor on the rail; a chassis, a body with its glass band
+ *   and a flat-topped roof. 28.
  */
 export function carrierModel(variant: string, hanger: number): ModelData {
   const b = new Builder(Number.NEGATIVE_INFINITY);
   const dark: Look = { part: PART.darkSteel };
-  if (variant === 'tbar') {
+  if (variant === 'tbar' || variant === 'jbar' || variant === 'platter') {
     const x = -HANG_OUT.tbar;
     const r = 0.04;
-    b.quad([x - r, 0, 0], [x + r, 0, 0], [x + r, hanger, 0], [x - r, hanger, 0], dark);
-    b.quad([x, 0, -r], [x, 0, r], [x, hanger, r], [x, hanger, -r], dark);
-    b.quad([x - 0.55, -0.03, 0], [x + 0.55, -0.03, 0], [x + 0.55, 0.05, 0], [x - 0.55, 0.05, 0], dark);
-    b.quad([x - 0.55, 0, -0.06], [x + 0.55, 0, -0.06], [x + 0.55, 0, 0.06], [x - 0.55, 0, 0.06], dark);
-    return b.build(0.55);
+    const foot = variant === 'platter' ? 0.2 : 0;
+    b.quad([x - r, foot, 0], [x + r, foot, 0], [x + r, hanger, 0], [x - r, hanger, 0], dark);
+    b.quad([x, foot, -r], [x, foot, r], [x, hanger, r], [x, hanger, -r], dark);
+    if (variant === 'platter') {
+      // A disc of radius 0.2 m (a hexagon), upright across the line.
+      const p = (k: number): V3 => [x + 0.2 * Math.sin((k * Math.PI) / 3), 0.2 * Math.cos((k * Math.PI) / 3), 0];
+      for (let k = 1; k < 5; k++) b.tri(p(0), p(k), p(k + 1), dark);
+      return b.build(0.2);
+    }
+    // A T-bar's bar reaches 0.55 m both ways; a J-bar's 0.6 m outward (−x) only.
+    const x0 = variant === 'jbar' ? x - 0.6 : x - 0.55;
+    const x1 = variant === 'jbar' ? x : x + 0.55;
+    b.quad([x0, -0.03, 0], [x1, -0.03, 0], [x1, 0.05, 0], [x0, 0.05, 0], dark);
+    b.quad([x0, 0, -0.06], [x1, 0, -0.06], [x1, 0, 0.06], [x0, 0, 0.06], dark);
+    return b.build(variant === 'jbar' ? 0.6 : 0.55);
+  }
+  if (variant === 'car') {
+    const hx = 1.3;
+    const hz = 4.5;
+    const floor = 0.5;
+    const top = 3.1;
+    b.box(-hx + 0.15, hx - 0.15, 0, floor, -hz + 0.4, hz - 0.4, '+x -x -y +z -z', dark);
+    const sides: [V3, V3, V3][] = [[[hx, 0, hz], [hx, 0, -hz], [1, 0, 0]], [[-hx, 0, -hz], [-hx, 0, hz], [-1, 0, 0]],
+      [[-hx, 0, hz], [hx, 0, hz], [0, 0, 1]], [[hx, 0, -hz], [-hx, 0, -hz], [0, 0, -1]]];
+    for (const [a, e, out] of sides) {
+      const len = Math.hypot(e[0] - a[0], e[2] - a[2]);
+      const uv = (p: V3): UV => [Math.hypot(p[0] - a[0], p[2] - a[2]), p[1] - floor, len, top - floor];
+      b.quad([a[0], floor, a[2]], [e[0], floor, e[2]], [e[0], top, e[2]], [a[0], top, a[2]], { part: PART.body, pattern: PATTERN.glass, uv }, out);
+    }
+    const roof: Look = { part: PART.body, snow: true };
+    const rx = hx - 0.35;
+    const ry = top + 0.3;
+    b.quad([hx, top, hz], [hx, top, -hz], [rx, ry, -hz], [rx, ry, hz], roof, [1, 1, 0]);
+    b.quad([-hx, top, -hz], [-hx, top, hz], [-rx, ry, hz], [-rx, ry, -hz], roof, [-1, 1, 0]);
+    b.quad([-rx, ry, -hz], [rx, ry, -hz], [rx, ry, hz], [-rx, ry, hz], roof, [0, 1, 0]);
+    for (const zs of [1, -1]) b.quad([-hx, top, zs * hz], [hx, top, zs * hz], [rx, ry, zs * hz], [-rx, ry, zs * hz], roof, [0, 0, zs]);
+    return b.build(hz);
   }
   if (variant.startsWith('chair')) {
     const seats = Number(variant.split('-')[1]);

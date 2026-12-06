@@ -5,6 +5,9 @@
  * bend), and between two supports sags as a parabola, CABLE_SAG × span at mid-span below the straight line between the
  * tops (span: the horizontal distance between the supports, as the bake checks the clearance with it).
  *
+ * A funicular has no cable to speak of: its one line is the rail, RAIL_M over each support's ground (the bake's support
+ * heights are for cables), and its cars stand on it.
+ *
  * World frame: x east, y up, z south (formats.ts). Facing along (dx, dz), the right-hand side is (−dz, dx).
  */
 import { CABLE_SAG, type Lift, type LiftType, type Support } from '../data/formats';
@@ -21,6 +24,14 @@ export const TRACK_HALF_GAUGE: Record<LiftType, number> = {
   rope_tow: 0, magic_carpet: 0, funicular: 0,
 };
 
+/** Height of a funicular's rail over the ground, m: its cars' floor (liftView.ts draws the track to it). */
+export const RAIL_M = 0.35;
+
+/** Where the line passes over a support: its top, or for a funicular its rail. */
+export function lineY(type: LiftType, s: Support): number {
+  return type === 'funicular' ? s.groundY + RAIL_M : s.topY;
+}
+
 /** The horizontal distance between two supports: the span the sag is a share of. */
 export function spanOf(a: Support, b: Support): number {
   return Math.hypot(b.x - a.x, b.z - a.z);
@@ -28,7 +39,8 @@ export function spanOf(a: Support, b: Support): number {
 
 /** The cable's height at t ∈ [0, 1] of the way from support a to support b of a lift of this type. */
 export function cableY(type: LiftType, a: Support, b: Support, t: number): number {
-  return a.topY + t * (b.topY - a.topY) - 4 * CABLE_SAG[type] * spanOf(a, b) * t * (1 - t);
+  const ya = lineY(type, a);
+  return ya + t * (lineY(type, b) - ya) - 4 * CABLE_SAG[type] * spanOf(a, b) * t * (1 - t);
 }
 
 /**
@@ -56,7 +68,7 @@ export function cableTop(lift: Lift, i: number, side: 1 | -1): { x: number; y: n
   const s = lift.supports[i];
   const { dx, dz } = supportAxis(lift, i);
   const g = side * TRACK_HALF_GAUGE[lift.type];
-  return { x: s.x - dz * g, y: s.topY, z: s.z + dx * g };
+  return { x: s.x - dz * g, y: lineY(lift.type, s), z: s.z + dx * g };
 }
 
 /**
@@ -79,4 +91,49 @@ export function cablePoints(lift: Lift, side: 1 | -1, stepM = 5): Float32Array {
   const end = tops[tops.length - 1];
   out.push(end.x, end.y, end.z);
   return new Float32Array(out);
+}
+
+/** The drawn cable keeps within this of the true parabola, m (carriers ride the true one). */
+export const CABLE_CHORD_M = 0.03;
+
+/** One side's cable, bottom to top, in as few straight pieces as keep within CABLE_CHORD_M of the parabola. */
+export function cableLine(lift: Lift, side: 1 | -1): number[] {
+  const s = lift.supports;
+  const out: number[] = [];
+  for (let i = 0; i + 1 < s.length; i++) {
+    const a = cableTop(lift, i, side);
+    const b = cableTop(lift, i + 1, side);
+    const span = spanOf(s[i], s[i + 1]);
+    const sag = CABLE_SAG[lift.type] * span;
+    // A parabola of sag S drawn in n chords strays S / n² from it at most.
+    const n = Math.max(1, Math.ceil(Math.sqrt(Math.max(sag, 0) / CABLE_CHORD_M)), Math.ceil(span / 200));
+    for (let k = 0; k < n; k++) {
+      const t = k / n;
+      out.push(a.x + t * (b.x - a.x), cableY(lift.type, s[i], s[i + 1], t), a.z + t * (b.z - a.z));
+    }
+  }
+  const end = cableTop(lift, s.length - 1, side);
+  out.push(end.x, end.y, end.z);
+  return out;
+}
+
+/**
+ * Half round the bull wheel at station support i (radius TRACK_HALF_GAUGE, at its top) from side `from` to the other,
+ * through the far side of the wheel: the inner points of `segments` pieces.
+ */
+export function wheelPoints(lift: Lift, i: number, from: 1 | -1, segments: number): number[] {
+  const s = lift.supports[i];
+  const g = TRACK_HALF_GAUGE[lift.type];
+  const { dx, dz } = supportAxis(lift, i);
+  // Beyond the top station is uphill (+d), beyond the bottom one downhill (−d); across is (−dz, dx).
+  const out = i === 0 ? -1 : 1;
+  const y = lineY(lift.type, s);
+  const pts: number[] = [];
+  for (let k = 1; k < segments; k++) {
+    const a = (Math.PI * k) / segments;
+    const across = from * g * Math.cos(a);
+    const along = out * g * Math.sin(a);
+    pts.push(s.x - dz * across + dx * along, y, s.z + dx * across + dz * along);
+  }
+  return pts;
 }
