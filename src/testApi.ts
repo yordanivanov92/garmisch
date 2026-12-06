@@ -37,6 +37,8 @@ export interface TestApi {
    * frame is drawn with them, and rejects if it throws.
    */
   setTerrainLodScale(k: number): Promise<void>;
+  /** Scales the streets' reach (1: the quality's); resolves once a frame is drawn with it. */
+  setStreetReachScale(k: number): Promise<void>;
   /** Height of the terrain as drawn at world (x, z). */
   heightAt(x: number, z: number): number;
   /**
@@ -107,6 +109,11 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     setTerrainLodScale: async (k) => {
       const a = need();
       a.terrainView.lodScale = k;
+      await a.frame();
+    },
+    setStreetReachScale: async (k) => {
+      const a = need();
+      a.terrainView.streetReachScale = k;
       await a.frame();
     },
     heightAt: (x, z) => need().terrainView.heightAt(x, z),

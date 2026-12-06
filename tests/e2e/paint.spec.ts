@@ -116,6 +116,35 @@ test('ice, road and railway', async ({ page }) => {
   expect(luma(river)).toBeLessThan(luma(road) - 30);
 });
 
+test('the fixture\'s street is drawn from mask level 2 and gone where level 1 draws the ground', async ({ page }) => {
+  await open(page, { still: '1', quality: 'high', time: NOON }, { fixture: true });
+  // The street (x = -300, z 1150 to 1340, 5 m wide; mask level 2 only), looked along from 7 km with its reach stretched
+  // (testApi setStreetReachScale), so that only the terrain's level decides. High quality's ranges (cdlod.ts lodRanges):
+  // level n reaches 480·2^(7−n) m. At lodScale 1 the nodes there are level 3 (mask level 2, morphing towards level 2,
+  // still mask level 2). At lodScale 0.42 level 2 ends at 6.45 km: the nodes are level 2 morphed all the way to level 1,
+  // whose mask holds no street.
+  // The eye is the camera's distance, 7 km, from the street's middle: beyond 0.42 · 15360 = 6451 m.
+  const view = { tx: -300, tz: 1245, distance: 7000, azimuth: 180 * DEG, tilt: 40 * DEG };
+  const points: [number, number][] = [[-300, 1215], [-300, 1245], [-300, 1275], [-340, 1245], [-260, 1245]];
+  /** How much darker than the snow beside it the street's darkest point is (luma). */
+  const contrast = async (): Promise<number> => {
+    const c = (await coloursAt(page, points, 1)).map(luma);
+    return (c[3] + c[4]) / 2 - Math.min(c[0], c[1], c[2]);
+  };
+  const levels = async (): Promise<number[]> => (await page.evaluate(() => window.__garmisch.terrainStats())).perLevel;
+  await page.evaluate(() => window.__garmisch.setStreetReachScale(4));
+  await look(page, view);
+  expect((await levels()).slice(0, 3).every((n) => n === 0)).toBe(true);
+  const fine = await contrast();
+  expect(fine).toBeGreaterThan(6);
+  await page.evaluate(() => window.__garmisch.setTerrainLodScale(0.42));
+  await look(page, view);
+  expect((await levels()).slice(3).every((n) => n === 0)).toBe(true);
+  const coarse = await contrast();
+  console.log(`street darker than the snow by ${fine.toFixed(1)} (level 2), ${coarse.toFixed(1)} (level 1)`);
+  expect(Math.abs(coarse)).toBeLessThan(2.5);
+});
+
 test('snow lies over infrastructure: the piste hides the road it crosses', async ({ page }) => {
   await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
   // The minor road (z = 1150) crosses the Kandahar's last segment, (0, 800) to (−250, 1300), at x = −175.

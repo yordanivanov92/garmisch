@@ -696,3 +696,32 @@ test.describe('task 5b part 2 at phone density', () => {
     }
   }
 });
+
+/**
+ * Task 5b part 2, fix round 1 (p2f1-, with REVIEW_PREFIX=p2f1 for the p2 set above): the street surfaces far wider than
+ * a street, close; Garmisch at 6.8 and 8.2 km; a fly-out over Garmisch from 3 to 9 km in eight frames; and two slow
+ * pans at quality high and the presets' 12° tilt, eight frames each, at 10 and 15 km. Portrait at the phone's density.
+ */
+const F1_VIEWS: Record<string, View5b & { quality?: string }> = {
+  'w-rail-south-farchant': at(3097, -7363, 250, 50),
+  'w-farchant-station': at(2917, -6496, 250, 50),
+  'w-hausberg': at(1378, -1069, 250, 50),
+  'w-kurpark': at(1939, -2164, 250, 50),
+  'g-6800': { ...GARMISCH_P2, distance: 6800 },
+  'g-8200': { ...GARMISCH_P2, distance: 8200 },
+  ...Object.fromEntries([0, 1, 2, 3, 4, 5, 6, 7].map((i) => [`flyout8-garmisch-${i}`, { ...GARMISCH_P2, distance: Math.round(3000 + (6000 * i) / 7) }])),
+  ...Object.fromEntries([7000, 10000, 15000].flatMap((d) => [0, 1, 2, 3, 4, 5, 6, 7].map((i) => [
+    `pan-high-${d / 1000}km-${i}`, { ...at(1000 + 4 * i, -2000, d, 12, 200), quality: 'high' }]))),
+};
+test.describe('task 5b part 2 fix 1 at phone density', () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  for (const [name, v] of Object.entries(F1_VIEWS)) {
+    test(`review screenshot p2f1 ${name}`, async ({ page }, info) => {
+      test.skip(info.project.name !== 'portrait', 'the phone held upright');
+      await open(page, { still: '1', quality: v.quality ?? process.env.REVIEW_QUALITY ?? 'medium', time: T5B.noon });
+      const s = { tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG };
+      await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, s);
+      await page.screenshot({ path: `${dir}/${P2}-${name}-noon-${info.project.name}.png` });
+    });
+  }
+});

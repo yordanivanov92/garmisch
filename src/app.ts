@@ -322,7 +322,7 @@ export class App {
   }
 
   /** The terrain as drawn: its statistics, the height it draws at a point, and when it has settled. */
-  get terrainView(): Pick<TerrainRenderer, 'stats' | 'heightAt' | 'whenSettled' | 'lodScale'> {
+  get terrainView(): Pick<TerrainRenderer, 'stats' | 'heightAt' | 'whenSettled' | 'lodScale' | 'streetReachScale'> {
     return this.terrain;
   }
 
