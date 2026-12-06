@@ -725,13 +725,29 @@ test.describe('lifts', () => {
     'lifts-f4-ehrwalder-bottom': { tx: -9935, tz: 9770, distance: 150, azimuthDeg: 0, tiltDeg: 10 },
     'lifts-f4-ehrwalder-top': { tx: -7735, tz: 9942, distance: 150, azimuthDeg: 0, tiltDeg: 10 },
     'lifts-f4-adamswiesen-corner': { tx: 2022, tz: 889, distance: 120, azimuthDeg: 0, tiltDeg: 40 },
+    // Fix round 5: the Laber summit from either side of the line (the lift is not drawn: its building alone); the
+    // Hausbergbahn's top station as in round 4 and closer, side-on; the ends of the two lifts by Ehrwald the map's edge
+    // cuts (from inside the map, obliquely); station models on steep ground: the Tiroler Zugspitzbahn's top from either
+    // side, the Längenfelderbahn's two, the Hexenkesselbahn's top and the drag lift's (w208146099) top, side-on.
+    'lifts-f5-laber-top-a': { tx: 1879, tz: -12637, distance: 220, azimuthDeg: 43, tiltDeg: 14 },
+    'lifts-f5-laber-top-b': { tx: 1879, tz: -12637, distance: 220, azimuthDeg: 223, tiltDeg: 14 },
+    'lifts-f5-hausbergbahn-top': { tx: 1642, tz: 900, distance: 220, azimuthDeg: 268, tiltDeg: 28 },
+    'lifts-f5-hausbergbahn-top-near': { tx: 1643, tz: 915, distance: 90, azimuthDeg: 268, tiltDeg: 8 },
+    'lifts-f5-sunracer-edge': { tx: -10205, tz: 8240, distance: 160, azimuthDeg: 300, tiltDeg: 35 },
+    'lifts-f5-wettersteinbahn-edge': { tx: -10205, tz: 7586, distance: 160, azimuthDeg: 300, tiltDeg: 35 },
+    'lifts-f5-tiroler-top-a': { tx: -6592, tz: 5895, distance: 150, azimuthDeg: 189, tiltDeg: 12 },
+    'lifts-f5-tiroler-top-b': { tx: -6592, tz: 5895, distance: 150, azimuthDeg: 9, tiltDeg: 12 },
+    'lifts-f5-laengenfelder-bot': { tx: -649, tz: 2691, distance: 120, azimuthDeg: 131, tiltDeg: 12 },
+    'lifts-f5-laengenfelder-top': { tx: -1151, tz: 3272, distance: 120, azimuthDeg: 311, tiltDeg: 12 },
+    'lifts-f5-hexenkessel-top': { tx: -457, tz: 2399, distance: 120, azimuthDeg: 324, tiltDeg: 12 },
+    'lifts-f5-draglift-top': { tx: 3530, tz: -5337, distance: 80, azimuthDeg: 237, tiltDeg: 12 },
   };
   const ONLY = process.env.LIFT_VIEWS?.split(',') ?? null;
   const state = (v: View) => ({ tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG });
   for (const [name, v] of Object.entries(VIEWS)) {
     test(`review screenshot ${name}`, async ({ page }, info) => {
       test.skip(ONLY !== null && !ONLY.includes(name), 'not asked for');
-      test.skip(info.project.name === 'landscape' && /-(10s|low|high|night|low-sun|[123])$|cable-[38]km|-f4-/.test(name), 'portrait only');
+      test.skip(info.project.name === 'landscape' && /-(10s|low|high|night|low-sun|[123])$|cable-[38]km|-f[45]-/.test(name), 'portrait only');
       await open(page, { still: '1', quality: v.quality ?? 'medium', time: v.time ?? NOON });
       await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, state(v));
       await page.screenshot({ path: `${dir}/${name}-${info.project.name}.png` });
@@ -740,6 +756,26 @@ test.describe('lifts', () => {
         + `${s.l.modelsDrawn} models, ${s.l.carriersInView} carriers in view (${s.l.carriers} drawn)`);
     });
   }
+  // Fix round 5: the Classic preset as it comes up, not in still mode: when the map is ready (its first frame), and 1 s
+  // and 3 s after, with how far the lifts are.
+  test('review screenshots lifts-f5-classic-load', async ({ page }, info) => {
+    test.skip(ONLY !== null && !ONLY.includes('lifts-f5-classic-load'), 'not asked for');
+    test.skip(info.project.name !== 'portrait', 'portrait only');
+    test.setTimeout(900_000);
+    await page.goto(`/?${new URLSearchParams({ snow: 'baked', live: 'off', quality: 'medium', time: NOON, view: 'classic' })}`);
+    await page.waitForFunction(() => window.__garmisch !== undefined);
+    const tGo = Date.now();
+    await page.evaluate(() => window.__garmisch.ready);
+    const t0 = Date.now();
+    console.log(`classic: ready ${((t0 - tGo) / 1000).toFixed(1)} s after the page was asked for`);
+    for (const at of [0, 1, 3]) {
+      await page.waitForTimeout(Math.max(0, t0 + at * 1000 - Date.now()));
+      const s = await page.evaluate(() => ({ f: window.__garmisch.stats(), l: window.__garmisch.liftStats() }));
+      await page.screenshot({ path: `${dir}/lifts-f5-classic-${at}s-${info.project.name}.png` });
+      console.log(`classic ${at} s (taken at ${((Date.now() - t0) / 1000).toFixed(1)} s): ${s.f.renders} frames drawn, lifts `
+        + `${s.l.pending ? 'pending' : 'in'} (${s.l.build.lifts} of ${s.l.build.of} placed), ${s.f.parts.lifts} lift triangles`);
+    }
+  });
   // Fix round 1: every station with a building of its own, from the side the line comes in (one picture each, portrait);
   // a slow orbit round a gondola pylon (12 frames over 30°) and a dolly back along the Kreuzeckbahn from 300 m to 3 km
   // (12 frames), for the cables' crawl. Fix round 2: stations hidden by trees from there are taken from another side

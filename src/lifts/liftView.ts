@@ -27,9 +27,16 @@
  * drawn), pylons and belts by their width, stations and chalets by their size. Distance alone decides, so the picture
  * changes smoothly with the camera, and a resting camera shows a resting picture.
  *
+ * Fitting the lifts to their stations' buildings and the ground (profile.ts) is work of the order of a second in all:
+ * it runs in the lifts' worker (liftWorker.ts), or where there is none on the page in slices off the frame loop, none
+ * longer than SLICE allows (run). The lifts appear in turn as they are fitted, each whole (its cables, models and
+ * carriers together) in a task of its own that adds it to the meshes, which grow as they need.
+ *
  * Render on demand: update() reports `pending` until the building matches and the buildings' shapes round the
- * stations and huts are in (the cables, stations, chalets and carriers wait for them), and `animating` while the lifts are moving (the clock runs, the lifts run at this hour) and at least one
- * carrier is drawn in the view: then the app keeps drawing frames (at most 30 a second for this alone).
+ * stations and huts are in and every lift is fitted and placed (the frames keep coming meanwhile; a frame waits for
+ * it only in still mode, app.ts), and `animating`
+ * while the lifts are moving (the clock runs, the lifts run at this hour) and at least one carrier is drawn in the
+ * view: then the app keeps drawing frames (at most 30 a second for this alone).
  *
  * Per lift, station and hut the view keeps which instances are theirs (lifts, huts, carrierOwner), by id.
  */
@@ -48,9 +55,10 @@ import {
   stationModel, trackModel, variantKind, type HutKind, type ModelData,
 } from './models';
 import {
-  boxesOf, cableRuns, CROWD_M, crowded, hiddenBy, housesOf, neighboursOf, stationDrawn, type HouseShape, type StationFit,
+  boxesOf, cableRuns, clippedEnds, CROWD_M, crowded, hiddenBy, housesOf, neighboursOf, stationDrawn, type HouseShape, type StationFit,
 } from './stations';
-import { drawnLift, type CarrierShape } from './profile';
+import { groundWindows, type FitJob, type FitReply, type FitRequest } from './liftWorker';
+import { drawnSteps, stationOverLimits, type CarrierShape } from './profile';
 
 /**
  * On-screen sizes, device pixels, over which things fade out: fully drawn above the upper bound, not drawn below the
@@ -81,6 +89,91 @@ const CARRIER_SHADOW_REACH_M = 40;
 const SINK_EPS_M = 0.02;
 /** An opacity that changed less than this is not written again. */
 const ALPHA_EPS = 0.01;
+/**
+ * A task of the lifts' build gives the main thread back after this long (ms) or this many pieces of work (a lift's
+ * cables made, its models made, it added to the meshes; or a slice of its fit on the page), whichever comes first; a
+ * slice of the fit on the page after this many steps (each a bounded piece of work: profile.ts drawnSteps), this many
+ * reads of the ground, or this long.
+ */
+export const SLICE = { ms: 4, pieces: 8, steps: 64, reads: 4000 } as const;
+
+/** A static model to place: where it stands and its shape (by its key). */
+type Item = Omit<StaticItem, 'instance' | 'sphere' | 'triangles' | 'alpha' | 'sink' | 'shown'> & { key: string; m: ModelData };
+/** A lift's cables as strips (cablesOf): per vertex its point, the points before and after, its side and its cable. */
+interface Strips { pos: number[]; prev: number[]; next: number[]; side: number[]; cable: number[]; index: number[] }
+/** The cables' buffers, room to grow (vertices and indices used so far), and their geometry. */
+interface CableBuffers {
+  pos: Float32Array; prev: Float32Array; next: Float32Array; side: Float32Array; cable: Float32Array; index: Uint32Array;
+  vertices: number; indices: number; geometry: BufferGeometry;
+}
+
+/**
+ * Pieces of work run off the frame loop in turn, in tasks of the page's own (a message to itself), each task SLICE's
+ * pieces or time at most (stats: the tasks run, the most pieces in one and the longest, ms).
+ */
+class Tasks {
+  private readonly queue: (() => void)[] = [];
+  private readonly channel = typeof MessageChannel === 'undefined' ? null : new MessageChannel();
+  private posted = false;
+  constructor(private readonly stats: { tasks: number; maxPieces: number; maxTaskMs: number; maxPieceMs: number }) {
+    if (this.channel) this.channel.port1.onmessage = () => this.next();
+  }
+  push(task: () => void): void {
+    this.queue.push(task);
+    this.post();
+  }
+  private post(): void {
+    if (this.posted || this.queue.length === 0) return;
+    this.posted = true;
+    if (this.channel) this.channel.port2.postMessage(0);
+    else setTimeout(() => this.next(), 0);
+  }
+  private next(): void {
+    this.posted = false;
+    const start = performance.now();
+    let n = 0;
+    while (this.queue.length > 0 && n < SLICE.pieces && (n === 0 || performance.now() - start < SLICE.ms)) {
+      const t = performance.now();
+      this.queue.shift()!();
+      this.stats.maxPieceMs = Math.max(this.stats.maxPieceMs, performance.now() - t);
+      n++;
+    }
+    const st = this.stats;
+    st.tasks++;
+    st.maxPieces = Math.max(st.maxPieces, n);
+    st.maxTaskMs = Math.max(st.maxTaskMs, performance.now() - start);
+    this.post();
+  }
+}
+
+const yawOf = (dx: number, dz: number) => Math.atan2(dx, dz);
+
+/** A lift's cables as drawn (cableRuns) as screen-aligned strips. */
+function cablesOf(lift: Lift, fits: readonly StationFit[]): Strips {
+  const out: Strips = { pos: [], prev: [], next: [], side: [], cable: [], index: [] };
+  const c = CABLE[lift.type];
+  for (const { points: pts, closed } of cableRuns(lift, fits)) {
+    const n = pts.length / 3;
+    if (n < 2) continue;
+    const base = out.pos.length / 3;
+    for (let i = 0; i < n; i++) {
+      const p = i > 0 ? i - 1 : closed ? n - 2 : 0;
+      const q = i < n - 1 ? i + 1 : closed ? 1 : n - 1;
+      for (const s of [-1, 1]) {
+        out.pos.push(pts[3 * i], pts[3 * i + 1], pts[3 * i + 2]);
+        out.prev.push(pts[3 * p], pts[3 * p + 1], pts[3 * p + 2]);
+        out.next.push(pts[3 * q], pts[3 * q + 1], pts[3 * q + 2]);
+        out.side.push(s);
+        out.cable.push(c.d, c.fade[0], c.fade[1]);
+      }
+    }
+    for (let i = 0; i + 1 < n; i++) {
+      const a = base + 2 * i;
+      out.index.push(a, a + 1, a + 3, a, a + 3, a + 2);
+    }
+  }
+  return out;
+}
 
 /** Where a model stands, and what it is. */
 interface StaticItem {
@@ -152,6 +245,17 @@ export interface LiftStats {
    * in, over the building's top (m; negative: under it).
    */
   fits: { station: string; inside: boolean; beside: boolean; overTop: number }[];
+  /** Ids of the lifts the map's edge cuts (stations.ts clippedEnds); of those not drawn, and why. */
+  clipped: string[];
+  unfit: { lift: string; why: string }[];
+  /**
+   * The lifts' build: their fit in the lifts' worker or on the page; the lifts drawn so far, of all; its start (making
+   * the worker; the lifts and their ground are handed to it in a piece of work of their own), ms; the page's tasks for it (SLICE), the most pieces of work in one, the longest task and
+   * the longest piece, ms; of those, the slices of the fit on the page,
+   * their steps, the most steps and reads of the ground in one and the longest, ms; the worker's time and the whole, ms.
+   */
+  build: { mode: 'worker' | 'slices' | ''; lifts: number; of: number; startMs: number; tasks: number; maxPieces: number; maxTaskMs: number;
+    maxPieceMs: number; slices: number; steps: number; maxSteps: number; maxReads: number; maxSliceMs: number; workerMs: number; ms: number };
   pending: boolean; animating: boolean;
   /** The lifts' clock at the frame's time, s. */
   clock: number;
@@ -166,6 +270,10 @@ export interface LiftViewOptions {
   meta?: MapMeta;
   /** Height of the true ground (the logic grid) at (x, z), for belts and the chalets' orientation. */
   groundAt: (x: number, z: number) => number;
+  /** The logic grid groundAt reads (with meta): the lifts' worker fits the lifts to it. Without it, the page does. */
+  logic?: Uint16Array;
+  /** Makes the lifts' worker (liftWorker.ts); default a module worker. */
+  makeWorker?: () => Worker;
 }
 
 /** A 12-bit seed from an id. */
@@ -230,18 +338,37 @@ export class LiftView {
    * Per lift with carriers: the lift as drawn (profile.ts drawnLift), its stations' fits, its bounds (centre and
    * radius, m), its carriers' variants and body colour.
    */
-  private readonly reach: { lift: Lift; fits: StationFit[]; cx: number; cy: number; cz: number; r: number; body: number; seed: number;
-    variant: Partial<Record<CarrierKind, string>> }[] = [];
-  private indexState: 'loading' | 'ready' | 'failed' = 'loading';
-  /** What the stats list, made once the statics are built. */
-  private lists: Pick<LiftStats, 'chalets' | 'stations' | 'crowded' | 'fits'> = { chalets: [], stations: [], crowded: [], fits: [] };
+  private readonly reach: { id: string; lift: Lift; fits: StationFit[]; cx: number; cy: number; cz: number; r: number; body: number;
+    seed: number; variant: Partial<Record<CarrierKind, string>>; ready: boolean }[] = [];
+  /** Every lift is fitted and placed (or none can be). */
+  private done = false;
+  private readonly meta: MapMeta | undefined;
+  /** The static models' shapes by key, made once; their geometry ids in the mesh, and its vertices used and room. */
+  private readonly shapes = new Map<string, ModelData>();
+  private readonly staticIds = new Map<string, number>();
+  private staticVertices = { used: 0, max: 0 };
+  private cableBuffers: CableBuffers | null = null;
+  /** Reads of the ground by the lifts' fit (a slice's work), and the ground so counted. */
+  private reads = 0;
+  private readonly counted = (x: number, z: number): number => {
+    this.reads++;
+    return this.groundAt(x, z);
+  };
+  /** What the stats list, made as the lifts are placed. */
+  private lists: Pick<LiftStats, 'chalets' | 'stations' | 'crowded' | 'fits' | 'clipped' | 'unfit' | 'build'> = {
+    chalets: [], stations: [], crowded: [], fits: [], clipped: [], unfit: [],
+    build: { mode: '', lifts: 0, of: 0, startMs: 0, tasks: 0, maxPieces: 0, maxTaskMs: 0, maxPieceMs: 0, slices: 0, steps: 0, maxSteps: 0, maxReads: 0, maxSliceMs: 0,
+      workerMs: 0, ms: 0 },
+  };
   private readonly frame: LiftFrame = { triangles: 0, pending: true, animating: false };
   private readonly last: LiftStats = { models: 0, modelsDrawn: 0, carriers: 0, carriersInView: 0, triangles: 0, cableTriangles: 0,
-    shadowTriangles: 0, chalets: [], stations: [], crowded: [], fits: [], pending: true, animating: false, clock: 0 };
+    shadowTriangles: 0, chalets: [], stations: [], crowded: [], fits: [], clipped: [], unfit: [], build: this.lists.build,
+    pending: true, animating: false, clock: 0 };
 
   constructor(features: MapFeatures | null, quality: Quality, opts: LiftViewOptions) {
     this.features = features;
     this.groundAt = opts.groundAt;
+    this.meta = opts.meta;
     this.object.name = 'lifts';
     this.object.matrixAutoUpdate = false;
 
@@ -263,9 +390,10 @@ export class LiftView {
     this.object.add(this.carriers);
 
     if (!features) {
-      this.indexState = 'failed';
+      this.done = true;
       return;
     }
+    this.lists.build.of = features.lifts.length;
     for (const lift of features.lifts) {
       this.lifts.set(lift.id, { lift, pylons: [], stations: [null, null], belt: null, track: [] });
       const kinds = new Set<CarrierKind>();
@@ -279,18 +407,16 @@ export class LiftView {
       const variant: Partial<Record<CarrierKind, string>> = {};
       for (const k of kinds) variant[k] = carrierVariant(k, lift.occupancy, lift.type);
       const seed = seedOf(lift.id);
-      this.reach.push({ lift, fits: [], cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, cz: (z0 + z1) / 2,
-        r: Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + 10, body: seed % BODY_COLOURS.length, seed, variant });
+      this.reach.push({ id: lift.id, lift, fits: [], cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, cz: (z0 + z1) / 2,
+        r: Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + 10, body: seed % BODY_COLOURS.length, seed, variant, ready: false });
     }
     for (const poi of features.pois) this.huts.set(poi.id, { poi, instance: null });
     (opts.loadIndex ?? (() => loadBuildingIndex()))().then(async (index) => {
       const { houses, neighbours, boxes } = await this.survey(index, opts);
-      this.build(new Set(Object.keys(index.matches)), houses, neighbours, boxes);
-      this.indexState = 'ready';
+      this.build(new Set(Object.keys(index.matches)), houses, neighbours, boxes, opts);
     }, (e: unknown) => {
       console.warn(`Lift stations and huts are drawn without their buildings' matches: ${(e as Error).message}`);
-      this.build(new Set(), new Map(), new Map(), null);
-      this.indexState = 'failed';
+      this.build(new Set(), new Map(), new Map(), null, opts);
     });
   }
 
@@ -380,205 +506,368 @@ export class LiftView {
   }
 
   /**
-   * Everything placed once the matches are in: each lift fitted to its stations' buildings (houses, by station id), its
-   * cables, and the static models (matched: the ids with a building; boxes: the buildings round the unmatched ones).
+   * Everything placed once the matches are in (matched: the ids with a building; houses: their shapes, by station id;
+   * neighbours: the other buildings near each; boxes: the footprints round the stations and huts without one). The
+   * huts' chalets first; then each lift fitted to its stations' buildings and its heights corrected (profile.ts
+   * drawnLift): in the lifts' worker (liftWorker.ts) where there is one, else on the page in slices off the frame loop
+   * (run). As each lift comes back, a task of its own makes its cables and models and adds them to the meshes (addLift):
+   * it appears whole, cables, models and carriers. A lift whose station model cannot be drawn within its limits
+   * (profile.ts stationOverLimits) is not drawn at all; the stats list it.
    */
   private build(matched: Set<string>, houses: Map<string, HouseShape>, neighbours: Map<string, HouseShape[]>,
-    boxes: Float32Array[] | null): void {
-    const fitsOf = new Map<string, StationFit[]>();
-    const drawn: Lift[] = [];
-    const fitList: LiftStats['fits'] = [];
-    for (const lift of this.features!.lifts) {
-      // Its carriers' shapes; its stations fitted to their buildings and its default heights corrected (profile.ts).
-      const shapes: CarrierShape[] = [];
-      for (const r of this.reach) {
-        if (r.lift !== lift) continue;
-        for (const [k, v] of Object.entries(r.variant)) shapes.push({ kind: k as CarrierKind, hanger: HANGER[k as CarrierKind], box: this.variants.get(v!)!.box });
-      }
-      const own = lift.stationIds.map((id) => (matched.has(id) ? houses.get(id) ?? null : null));
-      const near = lift.stationIds.map((id) => neighbours.get(id) ?? []);
-      const { lift: shown, fits } = drawnLift(lift, own, this.groundAt, shapes, near);
-      // (A matched station whose building's shape is not known, its chunk not loaded, is drawn as one without.)
-      fits.forEach((f, end) => {
-        if (matched.has(lift.stationIds[end])) {
-          fitList.push({ station: lift.stationIds[end], inside: f.inside, beside: f.beside, overTop: f.entryY - f.houseTopY });
-        }
+    boxes: Float32Array[] | null, opts: LiftViewOptions): void {
+    const b = this.lists.build;
+    const t0 = performance.now();
+    const crowdedAt = (x: number, z: number, r: number, margin: number) => boxes !== null && boxes.some((q) => crowded(x, z, r, q, margin));
+    const tasks = new Tasks(b);
+    tasks.push(() => {
+      const huts = this.hutItems(matched, crowdedAt);
+      this.addItems(huts.items);
+      this.lists.chalets = huts.items.map((i) => i.owner);
+      this.lists.crowded.push(...huts.crowded);
+    });
+    // The lifts to fit, made in a piece of work of their own (they are read only from the pieces after it).
+    let jobs: FitJob[] = [];
+    tasks.push(() => {
+      jobs = this.features!.lifts.map((lift) => {
+        // Its carriers' shapes, its stations' buildings and their neighbours, and where the map's edge cuts it.
+        const r = this.reach.find((q) => q.id === lift.id);
+        const carriers: CarrierShape[] = [];
+        for (const [k, v] of Object.entries(r?.variant ?? {})) carriers.push({ kind: k as CarrierKind, hanger: HANGER[k as CarrierKind], box: this.variants.get(v!)!.box });
+        const edges = clippedEnds(lift, this.meta);
+        if (edges[0] || edges[1]) this.lists.clipped.push(lift.id);
+        return { lift, houses: lift.stationIds.map((id) => (matched.has(id) ? houses.get(id) ?? null : null)),
+          others: lift.stationIds.map((id) => neighbours.get(id) ?? []), carriers, edges };
       });
-      fitsOf.set(lift.id, fits);
-      drawn.push(shown);
+    });
+    const placed = new Set<number>();
+    const finish = () => {
+      b.ms = performance.now() - t0;
+      this.done = true;
+    };
+    const place = (index: number, shown: Lift, fits: StationFit[]) => {
+      placed.add(index);
+      for (const piece of this.addLift(matched, shown, fits, crowdedAt)) tasks.push(piece);
+    };
+    // On the page, in slices: what the worker has not sent back.
+    const onPage = () => {
+      b.mode = 'slices';
+      const self = this;
+      this.run(tasks, (function* (): Generator<'place' | void, void, void> {
+        for (const [index, job] of jobs.entries()) {
+          if (placed.has(index)) continue;
+          const { lift: shown, fits } = yield* drawnSteps(job.lift, job.houses, self.counted, job.carriers, job.others, job.edges);
+          yield 'place';
+          place(index, shown, fits);
+        }
+      })(), finish);
+    };
+    let worker: Worker | null = null;
+    try {
+      if (opts.logic && this.meta && typeof Worker !== 'undefined') {
+        worker = (opts.makeWorker ?? (() => new Worker(new URL('./liftWorker.ts', import.meta.url), { type: 'module' })))();
+      }
+    } catch (e) {
+      console.warn(`Lifts: no worker (${(e as Error).message}); fitting them on the page`);
     }
-    for (const r of this.reach) {
-      const i = this.features!.lifts.indexOf(r.lift);
-      r.fits = fitsOf.get(r.lift.id)!;
-      r.lift = drawn[i];
+    if (!worker) {
+      onPage();
+      b.startMs = performance.now() - t0;
+      return;
+    }
+    b.mode = 'worker';
+    const w = worker;
+    w.onmessage = (e: MessageEvent<FitReply>) => {
+      const r = e.data;
+      if ('index' in r) {
+        const job = jobs[r.index];
+        const fits: StationFit[] = r.fits.map((f) => ({ ...f, house: f.house ? job.houses[f.end] : null }));
+        place(r.index, r.lift, fits);
+      } else {
+        w.terminate();
+        if ('done' in r) {
+          b.workerMs = r.ms;
+          tasks.push(finish);
+        } else {
+          console.warn(`Lifts: the worker failed (${r.error}); fitting the rest on the page`);
+          tasks.push(onPage);
+        }
+      }
+    };
+    w.onerror = (e) => {
+      e.preventDefault();
+      w.terminate();
+      console.warn(`Lifts: the worker failed (${e.message}); fitting the rest on the page`);
+      tasks.push(onPage);
+    };
+    // The ground goes as each lift's window of the logic grid, handed over (not copied): a piece of work of its own.
+    tasks.push(() => {
+      const windows = groundWindows(this.meta!, opts.logic!, jobs.map((j) => j.lift));
+      w.postMessage({ meta: this.meta!, windows, jobs } satisfies FitRequest, windows.map((g) => g.data.buffer));
+    });
+    b.startMs = performance.now() - t0;
+  }
+
+  /**
+   * Runs the steps in slices off the frame loop (pieces of the tasks'), and then `then`. A slice ends after SLICE.ms,
+   * SLICE.steps steps or SLICE.reads reads of the ground, whichever comes first; at a 'place' (the next step queues
+   * the pieces that add a lift, ahead of the next slice).
+   */
+  private run(tasks: Tasks, steps: Generator<'place' | void, void, void>, then: () => void): void {
+    const b = this.lists.build;
+    let placeNext = false;
+    const slice = () => {
+      const start = performance.now();
+      const reads = this.reads;
+      let n = 0;
+      let done = false;
+      if (placeNext) {
+        placeNext = false;
+        done = steps.next().done === true;
+      } else {
+        for (;;) {
+          const r = steps.next();
+          if (r.done) {
+            done = true;
+            break;
+          }
+          if (r.value === 'place') {
+            placeNext = true;
+            break;
+          }
+          n++;
+          if (n >= SLICE.steps || this.reads - reads >= SLICE.reads || performance.now() - start >= SLICE.ms) break;
+        }
+        b.slices++;
+        b.steps += n;
+        b.maxSteps = Math.max(b.maxSteps, n);
+        b.maxReads = Math.max(b.maxReads, this.reads - reads);
+        b.maxSliceMs = Math.max(b.maxSliceMs, performance.now() - start);
+      }
+      tasks.push(done ? then : slice);
+    };
+    tasks.push(slice);
+  }
+
+  /**
+   * The pieces of work that add a lift to the meshes (shown: as drawn; fits: its stations' fits): its static models
+   * made, its cables made, then both added to the meshes and its carriers drawn from then on (the lift appears whole);
+   * or, where a station model of it would be over its limits, it listed as not drawn.
+   */
+  private addLift(matched: Set<string>, shown: Lift, fits: StationFit[],
+    crowdedAt: (x: number, z: number, r: number, margin: number) => boolean): (() => void)[] {
+    let made: ReturnType<LiftView['liftItems']> | null = null;
+    let strips: Strips | null = null;
+    return [
+      () => {
+        made = this.liftItems(shown, matched, fits, crowdedAt);
+      },
+      () => {
+        if (!made!.why) strips = cablesOf(shown, fits);
+      },
+      () => this.placeLift(matched, shown, fits, made!, strips),
+    ];
+  }
+
+  /** Adds a lift made (addLift) to the meshes, or lists it as not drawn. */
+  private placeLift(matched: Set<string>, shown: Lift, fits: StationFit[],
+    { items, crowded: crowdedIds, why }: ReturnType<LiftView['liftItems']>, strips: Strips | null): void {
+    if (why || !strips) {
+      this.lists.unfit.push({ lift: shown.id, why: why ?? '' });
+      console.warn(`Lifts: ${shown.name} (${shown.id}) is not drawn: ${why}`);
+      return;
+    }
+    this.appendCables(strips);
+    this.addItems(items);
+    for (const it of items) if (it.role === 'station') this.lists.stations.push(it.stationId!);
+    this.lists.crowded.push(...crowdedIds);
+    fits.forEach((f, end) => {
+      if (matched.has(shown.stationIds[end])) {
+        this.lists.fits.push({ station: shown.stationIds[end], inside: f.inside, beside: f.beside, overTop: f.entryY - f.houseTopY });
+      }
+    });
+    const r = this.reach.find((q) => q.id === shown.id);
+    if (r) {
+      r.fits = fits;
+      r.lift = shown;
       // Its bounds, round its stations as drawn.
       let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-      for (const s of r.lift.supports) {
+      for (const s of shown.supports) {
         x0 = Math.min(x0, s.x); x1 = Math.max(x1, s.x); z0 = Math.min(z0, s.z); z1 = Math.max(z1, s.z);
         y0 = Math.min(y0, s.groundY); y1 = Math.max(y1, s.topY);
       }
       r.cx = (x0 + x1) / 2; r.cy = (y0 + y1) / 2; r.cz = (z0 + z1) / 2;
       r.r = Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + 10;
+      r.ready = true;
     }
-    this.buildCables(drawn, fitsOf);
-    this.buildStatics(drawn, matched, fitsOf, boxes);
-    this.lists.fits = fitList;
+    this.lists.build.lifts++;
   }
 
-  /** The cables of every lift as drawn as one strip mesh. */
-  private buildCables(lifts: Lift[], fitsOf: Map<string, StationFit[]>): void {
-    const pos: number[] = [];
-    const prev: number[] = [];
-    const next: number[] = [];
-    const side: number[] = [];
-    const cable: number[] = [];
-    const index: number[] = [];
-    const line = (pts: number[], closed: boolean, type: LiftType) => {
-      const n = pts.length / 3;
-      if (n < 2) return;
-      const base = pos.length / 3;
-      const c = CABLE[type];
-      for (let i = 0; i < n; i++) {
-        const p = i > 0 ? i - 1 : closed ? n - 2 : 0;
-        const q = i < n - 1 ? i + 1 : closed ? 1 : n - 1;
-        for (const s of [-1, 1]) {
-          pos.push(pts[3 * i], pts[3 * i + 1], pts[3 * i + 2]);
-          prev.push(pts[3 * p], pts[3 * p + 1], pts[3 * p + 2]);
-          next.push(pts[3 * q], pts[3 * q + 1], pts[3 * q + 2]);
-          side.push(s);
-          cable.push(c.d, c.fade[0], c.fade[1]);
-        }
+  /** Appends a lift's cables to the one strip mesh (its buffers grow by doubling; only what is added is uploaded). */
+  private appendCables(c: Strips): void {
+    const add = c.pos.length / 3;
+    if (add === 0) return;
+    let buf = this.cableBuffers;
+    if (!buf || buf.vertices + add > buf.pos.length / 3 || buf.indices + c.index.length > buf.index.length) {
+      const vertices = Math.max(2 * (buf ? buf.pos.length / 3 : 0), (buf?.vertices ?? 0) + add, 4096);
+      const indices = Math.max(2 * (buf ? buf.index.length : 0), (buf?.indices ?? 0) + c.index.length, 6144);
+      const next: CableBuffers = {
+        pos: new Float32Array(3 * vertices), prev: new Float32Array(3 * vertices), next: new Float32Array(3 * vertices),
+        side: new Float32Array(vertices), cable: new Float32Array(3 * vertices), index: new Uint32Array(indices),
+        vertices: buf?.vertices ?? 0, indices: buf?.indices ?? 0, geometry: new BufferGeometry(),
+      };
+      if (buf) {
+        for (const k of ['pos', 'prev', 'next', 'side', 'cable', 'index'] as const) (next[k] as Float32Array).set(buf[k] as Float32Array);
+        buf.geometry.dispose();
       }
-      for (let i = 0; i + 1 < n; i++) {
-        const a = base + 2 * i;
-        index.push(a, a + 1, a + 3, a, a + 3, a + 2);
+      const g = next.geometry;
+      g.setAttribute('position', new BufferAttribute(next.pos, 3));
+      g.setAttribute('aPrev', new BufferAttribute(next.prev, 3));
+      g.setAttribute('aNext', new BufferAttribute(next.next, 3));
+      g.setAttribute('aSide', new BufferAttribute(next.side, 1));
+      g.setAttribute('aCable', new BufferAttribute(next.cable, 3));
+      g.setIndex(new BufferAttribute(next.index, 1));
+      if (!this.cables) {
+        const mesh = new Mesh(g, this.cableMaterial);
+        mesh.name = 'lift-cables';
+        mesh.frustumCulled = false;
+        mesh.matrixAutoUpdate = false;
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        // After the models and carriers: blended over them.
+        mesh.renderOrder = 1;
+        this.cables = mesh;
+        this.object.add(mesh);
+      } else this.cables.geometry = g;
+      this.cableBuffers = buf = next;
+    } else {
+      // Only what is added goes up to the graphics chip.
+      const g = buf.geometry;
+      for (const [name, size] of [['position', 3], ['aPrev', 3], ['aNext', 3], ['aSide', 1], ['aCable', 3]] as const) {
+        const a = g.getAttribute(name) as BufferAttribute;
+        a.clearUpdateRanges();
+        a.addUpdateRange(buf.vertices * size, add * size);
+        a.needsUpdate = true;
       }
-    };
-    for (const lift of lifts) for (const run of cableRuns(lift, fitsOf.get(lift.id)!)) line(run.points, run.closed, lift.type);
-    if (index.length === 0) return;
-    const geometry = new BufferGeometry();
-    geometry.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
-    geometry.setAttribute('aPrev', new BufferAttribute(new Float32Array(prev), 3));
-    geometry.setAttribute('aNext', new BufferAttribute(new Float32Array(next), 3));
-    geometry.setAttribute('aSide', new BufferAttribute(new Float32Array(side), 1));
-    geometry.setAttribute('aCable', new BufferAttribute(new Float32Array(cable), 3));
-    geometry.setIndex(pos.length / 3 > 65535 ? new BufferAttribute(new Uint32Array(index), 1) : new BufferAttribute(new Uint16Array(index), 1));
-    const mesh = new Mesh(geometry, this.cableMaterial);
-    mesh.name = 'lift-cables';
-    mesh.frustumCulled = false;
-    mesh.matrixAutoUpdate = false;
-    mesh.castShadow = false;
-    mesh.receiveShadow = false;
-    // After the models and carriers: blended over them.
-    mesh.renderOrder = 1;
-    this.cables = mesh;
-    this.cableTriangles = index.length / 3;
-    this.object.add(mesh);
+      const ix = g.getIndex()!;
+      ix.clearUpdateRanges();
+      ix.addUpdateRange(buf.indices, c.index.length);
+      ix.needsUpdate = true;
+    }
+    const v = buf.vertices;
+    buf.pos.set(c.pos, 3 * v);
+    buf.prev.set(c.prev, 3 * v);
+    buf.next.set(c.next, 3 * v);
+    buf.side.set(c.side, v);
+    buf.cable.set(c.cable, 3 * v);
+    for (let k = 0; k < c.index.length; k++) buf.index[buf.indices + k] = c.index[k] + v;
+    buf.vertices += add;
+    buf.indices += c.index.length;
+    buf.geometry.setDrawRange(0, buf.indices);
+    this.cableTriangles = buf.indices / 3;
   }
 
   /**
-   * Pylons, the stations and chalets without a building (matched: the ids that have one; a station beside its building
-   * bare, where that clears it; one crowded by one bare; a chalet crowded by one not at all), belts and tracks: one
-   * mesh. lifts: as drawn (fittedLift).
+   * A lift's pylons and stations (fits: its stations' fits; matched: the station ids with a building; a station beside
+   * its building bare, where that clears it; one crowded by a building of the map bare), its belt or its track: the
+   * models, the stations drawn bare for a building close by, and why it cannot be drawn (null where it can: its station
+   * models within their limits). lift: as drawn (drawnLift).
    */
-  private buildStatics(lifts: Lift[], matched: Set<string>, fitsOf: Map<string, StationFit[]>, boxes: Float32Array[] | null): void {
-    const features = this.features!;
-    const crowdedAt = (x: number, z: number, r: number, margin: number) => boxes !== null && boxes.some((b) => crowded(x, z, r, b, margin));
+  private liftItems(lift: Lift, matched: Set<string>, fits: readonly StationFit[],
+    crowdedAt: (x: number, z: number, r: number, margin: number) => boolean): { items: Item[]; crowded: string[]; why: string | null } {
+    const items: Item[] = [];
     const crowdedIds: string[] = [];
-    const shapes = new Map<string, ModelData>();
-    const shape = (key: string, make: () => ModelData) => {
-      let m = shapes.get(key);
-      if (!m) shapes.set(key, (m = make()));
-      return { key, m };
-    };
-    const items: (Omit<StaticItem, 'instance' | 'sphere' | 'triangles' | 'alpha' | 'sink' | 'shown'> & { key: string; m: ModelData })[] = [];
-    const yawOf = (dx: number, dz: number) => Math.atan2(dx, dz);
-    for (const lift of lifts) {
-      const s = lift.supports;
-      const last = s.length - 1;
-      for (let i = 0; i <= last; i++) {
-        const p = s[i];
-        const h = Math.max(1, p.topY - p.groundY);
-        const { dx, dz } = supportAxis(lift, i);
-        if (p.kind === 'pylon' || (i > 0 && i < last)) {
-          if (!pylonStyle(lift.type)) continue;
-          const { key, m } = shape(`pylon:${lift.type}:${h.toFixed(1)}`, () => pylonModel(lift.type, h));
-          items.push({ key, m, owner: lift.id, role: 'pylon', stationId: null, x: p.x, z: p.z, groundY: p.groundY,
-            yaw: yawOf(dx, dz), foot: [p.x, p.z], size: 2 * m.width, fade: 'thin', seed: 0 });
-          continue;
-        }
-        const stationId = lift.stationIds[i === 0 ? 0 : 1];
-        const end = i === 0 ? 0 : 1;
-        const fit = fitsOf.get(lift.id)![end];
-        const own = matched.has(stationId) && fit.house !== null;
-        const crowdedHere = !own && crowdedAt(p.x, p.z, stationModel(lift.type, h).width, CROWD_M.station);
-        const drawn = stationDrawn(lift, end, fit, own, crowdedHere);
-        if (!drawn) continue;
-        const bare = drawn === 'bare';
-        if (!own && bare) crowdedIds.push(stationId);
-        // +z into the line: uphill at the bottom station, downhill at the top one.
-        const into = i === 0 ? 1 : -1;
-        const { key, m } = shape(`station:${lift.type}:${h.toFixed(1)}:${bare ? 'bare' : 'full'}`, () => stationModel(lift.type, h, bare));
-        const r = m.width;
-        const foot = [p.x, p.z];
-        for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) foot.push(p.x + u * r * 0.8 * dz + v * r * 0.8 * dx, p.z - u * r * 0.8 * dx + v * r * 0.8 * dz);
-        items.push({ key, m, owner: lift.id, role: 'station', stationId, x: p.x, z: p.z, groundY: p.groundY,
-          yaw: yawOf(into * dx, into * dz), foot, size: 2 * m.width, fade: 'building', seed: seedOf(stationId) });
+    const s = lift.supports;
+    const last = s.length - 1;
+    for (let i = 0; i <= last; i++) {
+      const p = s[i];
+      const h = Math.max(1, p.topY - p.groundY);
+      const { dx, dz } = supportAxis(lift, i);
+      if (p.kind === 'pylon' || (i > 0 && i < last)) {
+        if (!pylonStyle(lift.type)) continue;
+        const { key, m } = this.shape(`pylon:${lift.type}:${h.toFixed(1)}`, () => pylonModel(lift.type, h));
+        items.push({ key, m, owner: lift.id, role: 'pylon', stationId: null, x: p.x, z: p.z, groundY: p.groundY,
+          yaw: yawOf(dx, dz), foot: [p.x, p.z], size: 2 * m.width, fade: 'thin', seed: 0 });
+        continue;
       }
-      if (lift.type === 'magic_carpet') {
-        const a = s[0];
-        const b = s[last];
-        const len = Math.hypot(b.x - a.x, b.z - a.z);
-        const n = Math.max(1, Math.ceil(len / 4));
-        const heights: number[] = [];
-        for (let k = 0; k <= n; k++) {
-          const t = k / n;
-          const g = this.groundAt(a.x + t * (b.x - a.x), a.z + t * (b.z - a.z));
-          heights.push((Number.isFinite(g) ? g : a.groundY + t * (b.groundY - a.groundY)) - a.groundY);
-        }
-        const m = beltModel(heights, len / n);
-        const key = `belt:${lift.id}`;
-        shapes.set(key, m);
-        items.push({ key, m, owner: lift.id, role: 'belt', stationId: null, x: a.x, z: a.z, groundY: a.groundY,
-          yaw: yawOf(b.x - a.x, b.z - a.z), foot: [a.x, a.z, b.x, b.z], size: 2 * m.width, fade: 'thin', seed: 0 });
+      const stationId = lift.stationIds[i === 0 ? 0 : 1];
+      const end = i === 0 ? 0 : 1;
+      const fit = fits[end];
+      const own = matched.has(stationId) && fit.house !== null;
+      const crowdedHere = !own && crowdedAt(p.x, p.z, stationModel(lift.type, h).width, CROWD_M.station);
+      const drawn = stationDrawn(lift, end, fit, own, crowdedHere);
+      if (!drawn) continue;
+      const why = stationOverLimits(lift.type, p.topY - p.groundY, drawn);
+      if (why) return { items: [], crowded: [], why: `${end === 0 ? 'bottom' : 'top'} station: ${why}` };
+      const bare = drawn === 'bare';
+      if (!own && bare) crowdedIds.push(stationId);
+      // +z into the line: uphill at the bottom station, downhill at the top one.
+      const into = i === 0 ? 1 : -1;
+      const { key, m } = this.shape(`station:${lift.type}:${h.toFixed(1)}:${bare ? 'bare' : 'full'}`, () => stationModel(lift.type, h, bare));
+      const r = m.width;
+      const foot = [p.x, p.z];
+      for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) foot.push(p.x + u * r * 0.8 * dz + v * r * 0.8 * dx, p.z - u * r * 0.8 * dx + v * r * 0.8 * dz);
+      items.push({ key, m, owner: lift.id, role: 'station', stationId, x: p.x, z: p.z, groundY: p.groundY,
+        yaw: yawOf(into * dx, into * dz), foot, size: 2 * m.width, fade: 'building', seed: seedOf(stationId) });
+    }
+    if (lift.type === 'magic_carpet') {
+      const a = s[0];
+      const b = s[last];
+      const len = Math.hypot(b.x - a.x, b.z - a.z);
+      const n = Math.max(1, Math.ceil(len / 4));
+      const heights: number[] = [];
+      for (let k = 0; k <= n; k++) {
+        const t = k / n;
+        const g = this.groundAt(a.x + t * (b.x - a.x), a.z + t * (b.z - a.z));
+        heights.push((Number.isFinite(g) ? g : a.groundY + t * (b.groundY - a.groundY)) - a.groundY);
       }
-      if (lift.type === 'funicular') {
-        // The track on the true ground, in pieces: the line of the cars on side +1, and the other car's side of the
-        // passing loop where it leaves that line.
-        const one = funicularPath(lift, 1);
-        const other = funicularPath(lift, -1);
-        const apart = (k: number) => Math.hypot(one[k] - other[k], one[k + 2] - other[k + 2]) > 0.05;
-        let first = -1;
-        let last = -1;
-        for (let k = 0; k < other.length; k += 3) {
-          if (!apart(k)) continue;
-          if (first < 0) first = k;
-          last = k;
-        }
-        const pieces: number[][] = [one];
-        if (first >= 0) pieces.push(other.slice(Math.max(first - 3, 0), Math.min(last + 6, other.length)));
-        for (const path of pieces) {
-          for (let k0 = 0; k0 + 3 < path.length; k0 += 3 * (TRACK_PIECE - 1)) {
-            const k1 = Math.min(path.length, k0 + 3 * TRACK_PIECE);
-            const ox = path[k0];
-            const oz = path[k0 + 2];
-            const g0 = this.groundAt(ox, oz);
-            const oy = Number.isFinite(g0) ? g0 : path[k0 + 1] - RAIL_M;
-            const pts: number[] = [];
-            for (let k = k0; k < k1; k += 3) {
-              const g = this.groundAt(path[k], path[k + 2]);
-              pts.push(path[k] - ox, (Number.isFinite(g) ? g : path[k + 1] - RAIL_M) - oy, path[k + 2] - oz);
-            }
-            const m = trackModel(pts, TRACK_HALF_WIDTH, RAIL_M);
-            const key = `track:${lift.id}:${items.length}`;
-            shapes.set(key, m);
-            items.push({ key, m, owner: lift.id, role: 'track', stationId: null, x: ox, z: oz, groundY: oy, yaw: 0,
-              foot: [ox, oz, path[k1 - 3], path[k1 - 1]], size: 2 * m.width, fade: 'thin', seed: 0 });
+      const key = `belt:${lift.id}`;
+      const { m } = this.shape(key, () => beltModel(heights, len / n));
+      items.push({ key, m, owner: lift.id, role: 'belt', stationId: null, x: a.x, z: a.z, groundY: a.groundY,
+        yaw: yawOf(b.x - a.x, b.z - a.z), foot: [a.x, a.z, b.x, b.z], size: 2 * m.width, fade: 'thin', seed: 0 });
+    }
+    if (lift.type === 'funicular') {
+      // The track on the true ground, in pieces: the line of the cars on side +1, and the other car's side of the
+      // passing loop where it leaves that line.
+      const one = funicularPath(lift, 1);
+      const other = funicularPath(lift, -1);
+      const apart = (k: number) => Math.hypot(one[k] - other[k], one[k + 2] - other[k + 2]) > 0.05;
+      let first = -1;
+      let lastApart = -1;
+      for (let k = 0; k < other.length; k += 3) {
+        if (!apart(k)) continue;
+        if (first < 0) first = k;
+        lastApart = k;
+      }
+      const pieces: number[][] = [one];
+      if (first >= 0) pieces.push(other.slice(Math.max(first - 3, 0), Math.min(lastApart + 6, other.length)));
+      for (const [p, path] of pieces.entries()) {
+        for (let k0 = 0; k0 + 3 < path.length; k0 += 3 * (TRACK_PIECE - 1)) {
+          const k1 = Math.min(path.length, k0 + 3 * TRACK_PIECE);
+          const ox = path[k0];
+          const oz = path[k0 + 2];
+          const g0 = this.groundAt(ox, oz);
+          const oy = Number.isFinite(g0) ? g0 : path[k0 + 1] - RAIL_M;
+          const pts: number[] = [];
+          for (let k = k0; k < k1; k += 3) {
+            const g = this.groundAt(path[k], path[k + 2]);
+            pts.push(path[k] - ox, (Number.isFinite(g) ? g : path[k + 1] - RAIL_M) - oy, path[k + 2] - oz);
           }
+          const key = `track:${lift.id}:${p}:${k0}`;
+          const { m } = this.shape(key, () => trackModel(pts, TRACK_HALF_WIDTH, RAIL_M));
+          items.push({ key, m, owner: lift.id, role: 'track', stationId: null, x: ox, z: oz, groundY: oy, yaw: 0,
+            foot: [ox, oz, path[k1 - 3], path[k1 - 1]], size: 2 * m.width, fade: 'thin', seed: 0 });
         }
       }
     }
-    for (const poi of features.pois) {
+    return { items, crowded: crowdedIds, why: null };
+  }
+
+  /** The chalets of the huts and restaurants without a building (matched), but those crowded by one (listed). */
+  private hutItems(matched: Set<string>, crowdedAt: (x: number, z: number, r: number, margin: number) => boolean): { items: Item[]; crowded: string[] } {
+    const items: Item[] = [];
+    const crowdedIds: string[] = [];
+    for (const poi of this.features!.pois) {
       if (matched.has(poi.id)) continue;
       const kind = poi.kind as HutKind;
       const { hx: fx, hz: fz } = chaletFootprint(kind);
@@ -586,7 +875,7 @@ export class LiftView {
         crowdedIds.push(poi.id);
         continue;
       }
-      const { key, m } = shape(`chalet:${kind}`, () => chaletModel(kind));
+      const { key, m } = this.shape(`chalet:${kind}`, () => chaletModel(kind));
       // Gable downhill: +z down the fall line of the true ground.
       const e = 8;
       const gx = this.groundAt(poi.x + e, poi.z) - this.groundAt(poi.x - e, poi.z);
@@ -601,39 +890,59 @@ export class LiftView {
       items.push({ key, m, owner: poi.id, role: 'chalet', stationId: null, x: poi.x, z: poi.z, groundY: poi.y, yaw, foot,
         size: 2 * Math.max(hx, hz), fade: 'building', seed });
     }
-    this.lists = {
-      chalets: items.filter((i) => i.role === 'chalet').map((i) => i.owner),
-      stations: items.filter((i) => i.role === 'station').map((i) => i.stationId!),
-      crowded: crowdedIds, fits: this.lists.fits,
-    };
-    if (items.length === 0) return;
+    return { items, crowded: crowdedIds };
+  }
 
-    let vertices = 0;
-    for (const m of shapes.values()) vertices += m.position.length / 3;
-    const mesh = new BatchedMesh(items.length, vertices, 0, this.staticMaterial);
-    mesh.name = 'lift-models';
-    mesh.matrixAutoUpdate = false;
-    mesh.frustumCulled = false;
-    mesh.receiveShadow = true;
-    mesh.castShadow = true;
-    mesh.customDepthMaterial = this.casterMaterial;
-    const ids = new Map<string, number>();
-    for (const [key, m] of shapes) {
+  /** A model by its key, made once. */
+  private shape(key: string, make: () => ModelData): { key: string; m: ModelData } {
+    let m = this.shapes.get(key);
+    if (!m) this.shapes.set(key, (m = make()));
+    return { key, m };
+  }
+
+  /** Adds static models to the one mesh (pylons, stations, belts, tracks and chalets); it grows by doubling. */
+  private addItems(items: readonly Item[]): void {
+    if (items.length === 0) return;
+    let mesh = this.statics;
+    if (!mesh) {
+      mesh = new BatchedMesh(Math.max(256, items.length), 65536, 0, this.staticMaterial);
+      mesh.name = 'lift-models';
+      mesh.matrixAutoUpdate = false;
+      mesh.frustumCulled = false;
+      mesh.receiveShadow = true;
+      mesh.castShadow = true;
+      mesh.customDepthMaterial = this.casterMaterial;
+      this.statics = mesh;
+      this.staticVertices = { used: 0, max: 65536 };
+      this.object.add(mesh);
+    }
+    for (const it of items) {
+      if (this.staticIds.has(it.key)) continue;
+      const m = this.shapes.get(it.key)!;
+      const n = m.position.length / 3;
+      const sv = this.staticVertices;
+      if (sv.used + n > sv.max) {
+        sv.max = Math.max(2 * sv.max, sv.used + n);
+        mesh.setGeometrySize(sv.max, 0);
+      }
       const g = geometryOf(m);
       // Room in its bounds for the foot sinking to the drawn ground.
       g.boundingSphere!.radius += 30;
-      ids.set(key, mesh.addGeometry(g));
+      this.staticIds.set(it.key, mesh.addGeometry(g));
       g.dispose();
+      sv.used += n;
     }
-    this.items = items.map((it) => {
-      const instance = mesh.addInstance(ids.get(it.key)!);
+    for (const it of items) {
+      if (mesh.instanceCount >= mesh.maxInstanceCount) mesh.setInstanceCount(2 * mesh.maxInstanceCount);
+      const id = this.staticIds.get(it.key)!;
+      const instance = mesh.addInstance(id);
       _m.makeRotationY(it.yaw).setPosition(it.x, it.groundY, it.z);
       mesh.setMatrixAt(instance, _m);
       mesh.setColorAt(instance, _c.set(0, 0, it.seed, it.seed % BODY_COLOURS.length));
       mesh.setVisibleAt(instance, false);
-      const sphere = mesh.getBoundingSphereAt(ids.get(it.key)!, new Sphere())!.applyMatrix4(_m);
+      const sphere = mesh.getBoundingSphereAt(id, new Sphere())!.applyMatrix4(_m);
       const { key: _k, m, ...rest } = it;
-      const item: StaticItem = { ...rest, instance, sphere, triangles: m.triangles, alpha: 0, sink: 0, shown: false };
+      this.items.push({ ...rest, instance, sphere, triangles: m.triangles, alpha: 0, sink: 0, shown: false });
       const rec = this.lifts.get(it.owner);
       if (rec && it.role === 'pylon') rec.pylons.push(instance);
       if (rec && it.role === 'belt') rec.belt = instance;
@@ -641,10 +950,7 @@ export class LiftView {
       if (rec && it.role === 'station') rec.stations[it.stationId === rec.lift.stationIds[0] ? 0 : 1] = instance;
       const hut = this.huts.get(it.owner);
       if (hut && it.role === 'chalet') hut.instance = instance;
-      return item;
-    });
-    this.statics = mesh;
-    this.object.add(mesh);
+    }
   }
 
   // ------------------------------------------------------------------ frames
@@ -700,8 +1006,9 @@ export class LiftView {
     let used = 0;
     let inViewCount = 0;
     const pool = this.carriers;
-    // Not before the lifts are fitted to their stations' buildings.
-    for (const r of this.indexState === 'loading' ? [] : this.reach) {
+    // Each lift once it is fitted to its stations' buildings and placed.
+    for (const r of this.reach) {
+      if (!r.ready) continue;
       // The farthest any of its carriers is drawn: where its biggest is FADE.carrier[0] pixels across.
       let biggest = 0;
       for (const v of Object.values(r.variant)) biggest = Math.max(biggest, this.variants.get(v!)!.size);
@@ -750,7 +1057,7 @@ export class LiftView {
       this.owners[i] = null;
     }
 
-    const pending = this.indexState === 'loading';
+    const pending = !this.done;
     const animating = moving && inViewCount > 0;
     // Written in place: nothing is allocated per frame.
     const st = this.last;
@@ -765,6 +1072,8 @@ export class LiftView {
     st.stations = this.lists.stations;
     st.crowded = this.lists.crowded;
     st.fits = this.lists.fits;
+    st.clipped = this.lists.clipped;
+    st.unfit = this.lists.unfit;
     st.pending = pending;
     st.animating = animating;
     st.clock = clock;

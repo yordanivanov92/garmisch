@@ -25,7 +25,7 @@ export interface TestApi {
   setTime(iso: string | null): void;
   stats(): ReturnType<App['stats']>;
   frame(): Promise<void>;
-  /** Draws frames until the terrain (later: every view) has nothing pending and no fade running. */
+  /** Draws frames until the terrain (later: every view) has nothing pending and no fade running, and the lifts are in. */
   settle(): Promise<void>;
   terrainStats(): ReturnType<App['terrainView']['stats']>;
   /** The buildings' ranges, cells, memory and update times; reset: start a new worst update time. */
@@ -95,6 +95,8 @@ export function createTestApi(appReady: Promise<App>): TestApi {
       // A frame resolves once the scene is complete (still mode draws only then); one more draws what settled.
       await a.frame();
       await a.terrainView.whenSettled();
+      // The lifts come in after the first frames (fitted off the frame loop): until they are all in.
+      while (a.liftView.stats().pending) await a.frame();
       await a.frame();
     },
     terrainStats: () => need().terrainView.stats(),

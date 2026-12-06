@@ -23,8 +23,12 @@
  *
  * A chalet, or a station model, is not drawn where a building of the map stands within its radius plus CROWD_M of its
  * point (crowded): that building is most likely the hut or the station the match missed.
+ *
+ * A lift cut by the map's edge (clippedEnds: an end support on the map's boundary, within EDGE_M) has no station at that
+ * end: no model is drawn there, its ropes run to the edge and end on it, and its carriers are drawn only while their
+ * middle is on the map's side of the edge (they appear and vanish at it).
  */
-import { CABLE_SAG, type Lift } from '../data/formats';
+import { CABLE_SAG, type Lift, type MapMeta } from '../data/formats';
 import { cableLine, cableY, lineY, spanOf, supportAxis, TRACK_HALF_GAUGE, wheelPoints } from './cable';
 import { carrierKind, HANGER, shuttles } from './carriers';
 import { modelBounds, stationModel } from './models';
@@ -425,6 +429,10 @@ export function boxInBuilding(h: HouseShape, x: number, y: number, z: number, ya
 /** How a lift's station end meets its building. */
 export interface StationFit {
   end: 0 | 1;
+  /** The map's edge cuts the lift here (clippedEnds): not a station; its ropes end at the edge. */
+  clipped: boolean;
+  /** There, the edge's outward normal (0, 0 elsewhere): the edge runs through the station's point across it. */
+  edgeX: number; edgeZ: number;
   /** The station is in its building: nothing of it is drawn, its ropes end in the building. */
   inside: boolean;
   /** It has a building, beside its point: its terminal is drawn bare (where it clears the building). */
@@ -520,6 +528,33 @@ const CANDIDATES: [number, number][] = (() => {
 
 const DEG = 180 / Math.PI;
 
+/** How near the map's boundary an end support stands for the map's edge to cut the lift there, m. */
+export const EDGE_M = 1;
+
+/**
+ * By end, where the map's edge cuts the lift: its end support on the map's boundary (within EDGE_M), and the edge's
+ * outward normal there; null where it does not.
+ */
+export function clippedEnds(lift: Lift, meta: Pick<MapMeta, 'W' | 'H' | 'mPerPx'> | undefined): [Edge | null, Edge | null] {
+  if (!meta) return [null, null];
+  const hx = (meta.W * meta.mPerPx) / 2;
+  const hz = (meta.H * meta.mPerPx) / 2;
+  const on = (i: number): Edge | null => {
+    const s = lift.supports[i];
+    if (Math.abs(s.x) - hx >= Math.abs(s.z) - hz) return Math.abs(s.x) >= hx - EDGE_M ? { x: Math.sign(s.x), z: 0 } : null;
+    return Math.abs(s.z) >= hz - EDGE_M ? { x: 0, z: Math.sign(s.z) } : null;
+  };
+  return [on(0), on(lift.supports.length - 1)];
+}
+
+/** The map's edge where it cuts a lift: its outward normal (along x or z). */
+export interface Edge { x: number; z: number }
+
+/** The fit of an end the map's edge cuts (clippedEnds): its point as the map has it, no station. */
+export function clippedFit(lift: Lift, end: 0 | 1, edge: Edge): StationFit {
+  return { ...finish(fitSteps(lift, end, null, 0)), clipped: true, edgeX: edge.x, edgeZ: edge.z, beside: false };
+}
+
 /**
  * How station end `end` of the lift meets its building (house; null: it has none). minCable: the lowest its cable may
  * come in over the station's ground (minCableHeight); ground: the ground (the app gives the terrain's logic grid);
@@ -528,6 +563,23 @@ const DEG = 180 / Math.PI;
  */
 export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, minCable: number,
   ground: (x: number, z: number) => number = groundUnder(lift), clearance?: Clearance, others: readonly HouseShape[] = []): StationFit {
+  return finish(fitSteps(lift, end, house, minCable, ground, clearance, others));
+}
+
+/** A generator run to its end at once: its result. */
+export function finish<T>(steps: Generator<void, T, void>): T {
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** Carrier positions checked against the ground between two steps of a station's fit. */
+const POINTS_PER_STEP = 128;
+
+/** fitStation in steps: it yields after every place tried and every POINTS_PER_STEP carrier positions checked. */
+export function* fitSteps(lift: Lift, end: 0 | 1, house: HouseShape | null, minCable: number,
+  ground: (x: number, z: number) => number = groundUnder(lift), clearance?: Clearance, others: readonly HouseShape[] = []): Generator<void, StationFit, void> {
   // How far its carriers reach below the cable; and how much too near the ground they come, hanging at a point.
   const reach = Math.max(0, minCable - CLEAR_M);
   const short = clearance ?? ((x: number, y: number, z: number) => ground(x, z) + CLEAR_M - (y - reach));
@@ -538,7 +590,7 @@ export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, min
   const g = TRACK_HALF_GAUGE[lift.type];
   const lines = g > 0 ? [-g, 0, g] : [0];
   const fit: StationFit = {
-    end, inside: false, beside: house !== null, x: s.x, z: s.z, ux: into * dx, uz: into * dz, moved: { along: 0, across: 0 },
+    end, clipped: false, edgeX: 0, edgeZ: 0, inside: false, beside: house !== null, x: s.x, z: s.z, ux: into * dx, uz: into * dz, moved: { along: 0, across: 0 },
     turn: 0, lines, house, housed: false, topY: s.topY, groundY: s.groundY, entryX: NaN, entryZ: NaN, entryY: NaN, houseTopY: NaN,
   };
   if (!house || lift.supports.length < 2) return fit;
@@ -564,8 +616,9 @@ export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, min
    * In it: the first candidate place (nearest first) where its terminal fits in the building and its carriers come in,
    * with their floor `entryRoom` over the ground (or the underside) where they come in. Sets the fit; false where none.
    */
-  const inside = (entryRoom: number): boolean => {
+  const inside = function* (entryRoom: number): Generator<void, boolean, void> {
     for (const [a, c] of candidates) {
+      yield;
       const qx = s.x + a * ux - c * uz;
       const qz = s.z + a * uz + c * ux;
       // The drawn last span's heading, into the line.
@@ -689,11 +742,18 @@ export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, min
       };
       /** With the cable at height y at the terminal: how much too near the ground its carriers come on the last span. */
       let shortAt0: number[] | null = null;
-      const worst = (y: number) => {
-        if (!shortAt0) {
-          shortAt0 = [];
-          for (const l of lines) for (let d = 0; d <= len; d += 2) shortAt0.push(short(qx - l * nz + d * nx, at0(d), qz + l * nx + d * nz, yaw));
+      const fillShort = function* (): Generator<void, void, void> {
+        const out: number[] = [];
+        for (const l of lines) {
+          for (let d = 0; d <= len; d += 2) {
+            out.push(short(qx - l * nz + d * nx, at0(d), qz + l * nx + d * nz, yaw));
+            if (out.length % POINTS_PER_STEP === 0) yield;
+          }
         }
+        shortAt0 = out;
+      };
+      const worst = (y: number) => {
+        if (!shortAt0) throw new Error('fillShort first');
         // Beyond APPROACH_M out from where each cable comes into the building (comesIn(y) just said it does).
         let w = -Infinity;
         const n = Math.floor(len / 2) + 1;
@@ -724,6 +784,7 @@ export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, min
         let best = Infinity;
         for (const t of tries) {
           if (!comesIn(t)) continue;
+          if (clearance && !shortAt0) yield* fillShort();
           const w = clearance ? worst(t) : 0;
           if (w < best - 1e-3) {
             best = w;
@@ -765,7 +826,7 @@ export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, min
     }
     return false;
   };
-  if (inside(END_CLEAR_M)) return fit;
+  if (yield* inside(END_CLEAR_M)) return fit;
   // Beside it: its bare terminal at its point, where that clears the building; where the building stands over the
   // point and holds the ends of its cables (the whole of its wheel's arc), it houses them; else as near its point,
   // behind it, to its side or forward in front of the building, as the terminal clears it, its ropes and its wheel's
@@ -788,6 +849,7 @@ export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, min
   if (lift.type === 'funicular' || fit.housed || terminal(s.x, s.z, ux, uz, s.topY)) return fit;
   for (const [a, c] of CANDIDATES) {
     if (a > OUT_M || a < -BESIDE_BACK_M || Math.abs(c) > BESIDE_SIDE_M) continue;
+    yield;
     const qx = s.x + a * ux - c * uz;
     const qz = s.z + a * uz + c * ux;
     const hx = o.x - qx;
@@ -827,7 +889,7 @@ export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, min
   }
   // Nowhere beside it either (its building, or one next to it, stands where a terminal would): in it after all, where
   // its carriers come in nearest whole, their floor no more than LAST_DIP_M under the ground where they come in.
-  inside(-LAST_DIP_M);
+  yield* inside(-LAST_DIP_M);
   return fit;
 }
 
@@ -848,10 +910,15 @@ export function fittedLift(lift: Lift, fits: readonly StationFit[]): Lift {
 
 /**
  * Whether a carrier at (x, y, z) (its model's origin), turned by yaw, is not drawn (box: its model's bounds,
- * models.ts modelBounds): while its box overlaps the building of one of the lift's stations.
+ * models.ts modelBounds): while its box overlaps the building of one of the lift's stations, and while its middle is
+ * past an end the map's edge cuts.
  */
 export function hiddenBy(fits: readonly StationFit[], x: number, y: number, z: number, yaw: number, box: ArrayLike<number>): boolean {
-  for (const f of fits) if (f.house && boxInBuilding(f.house, x, y, z, yaw, box)) return true;
+  for (const f of fits) {
+    // Past the map's edge (its middle on it or beyond it).
+    if (f.clipped && (x - f.x) * f.edgeX + (z - f.z) * f.edgeZ >= 0) return true;
+    if (f.house && boxInBuilding(f.house, x, y, z, yaw, box)) return true;
+  }
   return false;
 }
 
@@ -860,10 +927,10 @@ export function hiddenBy(fits: readonly StationFit[], x: number, y: number, z: n
  * building of the map; crowded: a building of the map stands near, crowded's): none in its building; beside it, a
  * hall where its box clears the building, else the bare terminal where that clears it, else none (the building stands
  * where the terminal would: it houses the wheel); without a building of its own, the full model, bare where crowded
- * (but a hall: its cars would turn in the air).
+ * (but a hall: its cars would turn in the air). None at an end the map's edge cuts.
  */
 export function stationDrawn(lift: Lift, end: 0 | 1, fit: StationFit, matched: boolean, crowdedNear: boolean): 'full' | 'bare' | null {
-  if (fit.inside) return null;
+  if (fit.inside || fit.clipped) return null;
   const hall = lift.type === 'cable_car' || lift.type === 'gondola' || lift.type === 'mixed_lift' || lift.type === 'funicular';
   const house = fit.house;
   if (house) {
@@ -884,13 +951,14 @@ export function stationDrawn(lift: Lift, end: 0 | 1, fit: StationFit, matched: b
 /**
  * The lift's cables as drawn (lift: fittedLift's): polylines of x, y, z, closed where a loop is drawn whole. Circulating
  * lifts' loop round the bull wheels; at a station in its building the loop is open: the up and down cables each end
- * where their line enters the building (INTO_M in). None for magic carpets and funiculars (their track is a model).
+ * where their line enters the building (INTO_M in); at an end the map's edge cuts, it is open too: the cables end at
+ * the edge. None for magic carpets and funiculars (their track is a model).
  */
 export function cableRuns(lift: Lift, fits: readonly StationFit[]): { points: number[]; closed: boolean }[] {
   if (lift.type === 'magic_carpet' || lift.type === 'funicular' || lift.supports.length < 2) return [];
-  const inside = (end: 0 | 1) => fits.find((f) => f.end === end && f.inside && f.house) ?? null;
-  const f0 = inside(0);
-  const f1 = inside(1);
+  const open = (end: 0 | 1) => fits.find((f) => f.end === end && ((f.inside && f.house) || f.clipped)) ?? null;
+  const f0 = open(0);
+  const f1 = open(1);
   const up = cableLine(lift, 1);
   const last = lift.supports.length - 1;
   let lines: number[][];
@@ -905,7 +973,7 @@ export function cableRuns(lift: Lift, fits: readonly StationFit[]): { points: nu
       loop.push(up[0], up[1], up[2]);
       return [{ points: loop, closed: true }];
     }
-    // Open at the station(s) in a building: round the other's wheel, or the two cables apart.
+    // Open at the station(s) in a building or at the edge: round the other's wheel, or the two cables apart.
     if (f0 && f1) lines = [up, down];
     else if (f0) lines = [[...up, ...wheelPoints(lift, last, 1, WHEEL_SEGMENTS), ...back]];
     else lines = [[...back, ...wheelPoints(lift, 0, -1, WHEEL_SEGMENTS), ...up]];
@@ -915,6 +983,11 @@ export function cableRuns(lift: Lift, fits: readonly StationFit[]): { points: nu
     let pts = line;
     for (const f of [f0, f1]) {
       if (!f) continue;
+      if (f.clipped) {
+        if (endsAt(pts, 0, f)) pts = toEdge(pts, f);
+        if (pts.length >= 6 && endsAt(pts, pts.length - 3, f)) pts = reversed(toEdge(reversed(pts), f));
+        continue;
+      }
       if (endsAt(pts, 0, f)) pts = intoBuilding(pts, f);
       if (pts.length >= 6 && endsAt(pts, pts.length - 3, f)) pts = reversed(intoBuilding(reversed(pts), f));
     }
@@ -929,6 +1002,23 @@ function endsAt(pts: number[], k: number, f: StationFit): boolean {
   const rz = pts[k + 2] - f.z;
   const across = -rx * f.uz + rz * f.ux;
   return Math.abs(rx * f.ux + rz * f.uz) < 1 && Math.abs(across) <= Math.max(0, ...f.lines.map(Math.abs)) + 1;
+}
+
+/**
+ * A polyline leaving the end the map's edge cuts (f) from its first point: from where it crosses the edge (run on, or
+ * cut back, along its first piece to the edge).
+ */
+function toEdge(pts: number[], f: StationFit): number[] {
+  const past = (k: number) => (pts[k] - f.x) * f.edgeX + (pts[k + 2] - f.z) * f.edgeZ;
+  let k = 0;
+  while (k + 6 < pts.length && past(k + 3) >= 0) k += 3;
+  const a = past(k);
+  const b = past(k + 3);
+  if (Math.abs(a - b) < 1e-9) return pts.slice(k);
+  // Where the piece from k to k + 3 (or its line) crosses the edge.
+  const t = a / (a - b);
+  const p = [0, 1, 2].map((c) => pts[k + c] + t * (pts[k + 3 + c] - pts[k + c]));
+  return [...p, ...pts.slice(k + 3)];
 }
 
 const reversed = (pts: number[]) => {

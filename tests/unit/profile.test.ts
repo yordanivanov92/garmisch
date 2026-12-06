@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'vitest';
 import type { Lift } from '../../src/data/formats';
 import { cableY } from '../../src/lifts/cable';
-import { HANGER } from '../../src/lifts/carriers';
-import { carrierModel, CARRIER_VARIANTS, modelBounds } from '../../src/lifts/models';
-import { bendAt, carrierDeficit, drawnLift, MAX_STATION_BEND_DEG, type CarrierShape } from '../../src/lifts/profile';
+import { forEachCarrier, HANGER, type CarrierKind } from '../../src/lifts/carriers';
+import { carrierModel, carrierVariant, CARRIER_VARIANTS, modelBounds } from '../../src/lifts/models';
+import { bendAt, carrierDeficit, drawnLift, drawnSteps, MAX_STATION_BEND_DEG, STEP_READS, type CarrierShape } from '../../src/lifts/profile';
+import { clippedEnds, housesOf } from '../../src/lifts/stations';
+import { realMap } from './liftAudit';
 import { lift } from './lifts';
 
 // The heights the view draws (profile.ts): a span whose default pylons hang its cabins into the ground is raised; a
@@ -78,4 +80,45 @@ describe('the heights as drawn', () => {
     const { lift: drawn } = drawnLift(given, [null, null], groundOf(given), CABINS);
     expect(drawn.supports.map((s) => s.topY)).toEqual(given.supports.map((s) => s.topY));
   });
+});
+
+// The fit runs in steps (drawnSteps), each a bounded piece of work, so that the view can run it in slices that never
+// hold the main thread long (liftView.ts SLICE): every lift on the real map, with its stations' buildings.
+describe.skipIf(realMap() === null)('the fit in steps', () => {
+  test('no step reads the ground more than STEP_READS times, and every lift comes out as drawnLift makes it', () => {
+    const map = realMap()!;
+    let reads = 0;
+    const ground = (x: number, z: number) => {
+      reads++;
+      return map.ground(x, z);
+    };
+    let most = 0;
+    let mostMs = 0;
+    let steps = 0;
+    const t0 = performance.now();
+    for (const l of map.features.lifts) {
+      const houses = l.stationIds.map((id) => {
+        const m = map.index.matches[id];
+        return m ? housesOf(map.chunk(m.chunk).near, [m.index]).get(m.index) ?? null : null;
+      });
+      const kinds = new Set<CarrierKind>();
+      forEachCarrier(l, 0, (_i, _x, _y, _z, _yaw, k) => kinds.add(k));
+      const shapes = [...kinds].map((k) => ({ kind: k, hanger: HANGER[k], box: modelBounds(carrierModel(carrierVariant(k, l.occupancy, l.type), HANGER[k])) }));
+      const edges = clippedEnds(l, map.meta);
+      const gen = drawnSteps(l, houses, ground, shapes, [], edges);
+      let r: IteratorResult<void, { lift: Lift }>;
+      do {
+        reads = 0;
+        const s = performance.now();
+        r = gen.next();
+        mostMs = Math.max(mostMs, performance.now() - s);
+        most = Math.max(most, reads);
+        steps++;
+      } while (!r.done);
+      expect(r.value.lift.supports.map((s) => s.topY)).toEqual(drawnLift(l, houses, map.ground, shapes, [], edges).lift.supports.map((s) => s.topY));
+    }
+    console.log(`the fit in steps: ${steps} steps over ${map.features.lifts.length} lifts in ${(performance.now() - t0).toFixed(0)} ms; `
+      + `at most ${most} reads of the ground in one, the longest ${mostMs.toFixed(1)} ms`);
+    expect(most).toBeLessThanOrEqual(STEP_READS);
+  }, 120_000);
 });

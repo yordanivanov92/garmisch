@@ -212,7 +212,7 @@ export class App {
       { forest: { density, fade: this.forest.fade, share: this.forest.share }, paint });
     this.buildings = new BuildingView(core.meta, this.level, this.still,
       { multiDraw: this.renderer.extensions.has('WEBGL_multi_draw') });
-    this.lifts = new LiftView(features, this.level, { groundAt: (x, z) => hf.heightAt(x, z), meta: core.meta });
+    this.lifts = new LiftView(features, this.level, { groundAt: (x, z) => hf.heightAt(x, z), meta: core.meta, logic: core.logic });
     this.scene.add(this.terrain.object, this.forest.object, this.buildings.object, this.lifts.object);
     if (this.debug === 'cracks') {
       this.buildings.object.visible = false;
@@ -506,8 +506,9 @@ export class App {
       lifts: lifts.triangles };
     // The terrain is unsettled while a tile it asked for is loading or a level is fading or morphing in; the buildings
     // while a chunk or cell they need is on its way, or a cell that arrived in view fades in; the lifts until they know
-    // which stations and huts have buildings.
-    const complete = !trees.pending && this.terrain.isSettled && !houses.pending && !lifts.pending;
+    // which stations and huts have buildings and are fitted. The lifts come in after the map: a frame waits for them
+    // only in still mode (complete pictures only); otherwise they keep the loop going (busy) until they are in.
+    const complete = !trees.pending && this.terrain.isSettled && !houses.pending && (!lifts.pending || !this.still);
     const busy = trees.fading || !this.terrain.isSettled || houses.pending || houses.changing || lifts.pending;
     // Still mode draws only complete pictures, except right after a resize: a cleared canvas would show black.
     if (this.still && !complete && !this.cleared) return { settled: false, busy: true, animating: false };
