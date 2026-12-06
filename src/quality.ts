@@ -30,11 +30,18 @@ export interface QualityPreset {
    */
   maskLayers: number;
   /**
-   * Most trees drawn at once; past it the forest thins out evenly. Tuned so that trees, each also
-   * drawn into the shadow map, take at most half the triangle budget.
+   * Most trees whose cards are drawn in the view at once; past it the trees' reach comes in (forestView.ts). With every
+   * one also in the shadow map, as cards (2 triangles each pass), they take at most 35 % of the triangle budget, what
+   * terrain and trees together (75 %) leave after the terrain's most (40 %). At run time the frame's own room bounds
+   * them as well.
    */
   treeCap: number;
-  /** Trees further than this many metres from the camera target are not drawn; they shrink away over the last 45%, each tree at its own distance. */
+  /**
+   * Farthest the trees reach from the eye (m): they reach to where a tree stands about 9 pixels tall (forestView.ts
+   * TREE_MIN_PX; about 6 to 7 km on a phone at every quality, since the drawing buffer's height sets it), at most this,
+   * and as far as treeCap and the frame's room allow. Beyond 0.6 of the reach they thin out, each tree at its own
+   * distance, and the terrain's crowns stand in for the rest. Bounded by the trees kept loaded (RESIDENT_TREES).
+   */
   treeDistance: number;
   /** Post-processing on or off. */
   post: boolean;
@@ -44,13 +51,13 @@ export interface QualityPreset {
 
 export const QUALITY: Record<Quality, QualityPreset> = {
   low: { maxPixels: 1_200_000, shadowMap: 1024, lodD0: 200, terrainGrid: 16, terrainLevels: 7, terrainLayers: 96, maskLayers: 64,
-    treeCap: 5800, treeDistance: 1600, post: false,
+    treeCap: 36_000, treeDistance: 8000, post: false,
     budget: { triangles: 420_000, calls: 70 } },
   medium: { maxPixels: 2_500_000, shadowMap: 2048, lodD0: 280, terrainGrid: 16, terrainLevels: 8, terrainLayers: 160, maskLayers: 96,
-    treeCap: 14_500, treeDistance: 2000, post: true,
+    treeCap: 90_000, treeDistance: 8000, post: true,
     budget: { triangles: 1_050_000, calls: 105 } },
   high: { maxPixels: 4_000_000, shadowMap: 4096, lodD0: 480, terrainGrid: 16, terrainLevels: 8, terrainLayers: 256, maskLayers: 128,
-    treeCap: 29_000, treeDistance: 3000, post: true,
+    treeCap: 180_000, treeDistance: 8000, post: true,
     budget: { triangles: 2_100_000, calls: 150 } },
 };
 

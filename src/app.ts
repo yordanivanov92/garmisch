@@ -44,6 +44,8 @@ export interface AppOptions {
 
 /** Share of the triangle budget terrain and trees may take together (buildings, lifts and huts take the rest). */
 const TERRAIN_AND_TREES_SHARE = 0.75;
+/** Draw calls kept for everything but the trees (terrain both passes, sky, table, post-processing) before a frame is drawn. */
+const OTHER_CALLS = 12;
 
 /** Near plane as a share of the camera distance, and of the camera's height above the ground. */
 const NEAR_PER_DISTANCE = 0.04;
@@ -58,12 +60,12 @@ async function loadCoreData(): Promise<CoreData> {
   }
 }
 
-/** landcover.zl, for the forest tint and the built-up speckle; without it a warning says so and the ground is not tinted. */
+/** landcover.zl, for the forest's ground; without it a warning says so and the ground is not tinted. */
 async function loadLandcoverOrNull(core: CoreData): Promise<Uint8Array | null> {
   try {
     return await loadLandcover(core.meta);
   } catch (e) {
-    console.warn(`The map's land cover (landcover.zl) could not be loaded, so forest and town are not tinted: ${(e as Error).message}`);
+    console.warn(`The map's land cover (landcover.zl) could not be loaded, so the forest's ground is not tinted: ${(e as Error).message}`);
     return null;
   }
 }
@@ -327,7 +329,7 @@ export class App {
   }
 
   /** The forest as drawn (for tests). */
-  get forestView(): Pick<ForestView, 'stats'> {
+  get forestView(): Pick<ForestView, 'stats' | 'setReachLimit'> {
     return this.forest;
   }
 
@@ -447,10 +449,16 @@ export class App {
       minY: hf.meta.minElev, maxY: hf.meta.maxElev,
     });
     const ground = this.terrain.update(this.view, this.sky.shadowCamera, performance.now() / 1000);
-    // Trees get what the frame budget leaves of the terrain's and trees' share after the terrain, at most their plan.
-    const room = QUALITY[this.level].budget.triangles * TERRAIN_AND_TREES_SHARE - ground.triangles;
+    // Trees get what the frame budget leaves of the terrain's and trees' share after the terrain, at most their plan;
+    // and the draw calls that share leaves after everything else the last frame drew (at least OTHER_CALLS).
+    const budget = QUALITY[this.level].budget;
+    const room = budget.triangles * TERRAIN_AND_TREES_SHARE - ground.triangles;
+    const callRoom = Math.floor(budget.calls * TERRAIN_AND_TREES_SHARE)
+      - Math.max(OTHER_CALLS, this.renderer.info.render.calls - this.forest.measured.calls);
+    const shadow = this.renderer.shadowMap.enabled ? { camera: this.sky.shadowCamera, mapSize: QUALITY[this.level].shadowMap } : null;
     const trees = this.forest.update({ camera: this.view, renderer: this.renderer, scene: this.scene,
-      heightPx: this.renderer.domElement.height, dt: this.still ? Infinity : dt, pitchDeg: (this.state.tilt * 180) / Math.PI, room });
+      heightPx: this.renderer.domElement.height, dt: this.still ? Infinity : dt, pitchDeg: (this.state.tilt * 180) / Math.PI,
+      room, callRoom, shadow });
     this.parts = { terrain: ground.triangles, trees: trees.triangles };
     // The terrain is unsettled while a tile it asked for is loading or a level is fading or morphing in.
     const complete = !trees.pending && this.terrain.isSettled;

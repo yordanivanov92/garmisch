@@ -30,6 +30,57 @@ export async function open(page: Page, params: Record<string, string> = {}, opts
   expect(errors).toEqual([]);
 }
 
+/**
+ * Puts the page's animation frames and clock in the test's hands (before the app loads): once `__manual()` is called,
+ * requestAnimationFrame only queues, and `__advance(ms)` moves performance.now on by ms and runs what was queued,
+ * returning how many callbacks that was (0: nobody asked for a frame, the loop sleeps). `__auto()` hands back.
+ */
+export async function virtualClock(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    let now = 0;
+    let queue: FrameRequestCallback[] = [];
+    let manual = false;
+    const realRaf = window.requestAnimationFrame.bind(window);
+    const realNow = performance.now.bind(performance);
+    performance.now = () => (manual ? now : realNow());
+    window.requestAnimationFrame = (cb) => {
+      if (!manual) return realRaf(cb);
+      queue.push(cb);
+      return queue.length;
+    };
+    const w = window as unknown as Record<string, unknown>;
+    w.__manual = () => { now = realNow(); manual = true; };
+    w.__advance = (ms: number) => {
+      now += ms;
+      const q = queue;
+      queue = [];
+      for (const cb of q) cb(now);
+      return q.length;
+    };
+    w.__auto = () => {
+      manual = false;
+      const q = queue;
+      queue = [];
+      for (const cb of q) realRaf(cb);
+    };
+  });
+}
+
+/** From now on the page's frames and clock wait for advanceClock (see virtualClock). */
+export async function takeClock(page: Page): Promise<void> {
+  await page.evaluate(() => (window as unknown as { __manual: () => void }).__manual());
+}
+
+/** Moves the page's clock on by ms and runs the frames asked for; returns how many were (0: the loop sleeps). */
+export function advanceClock(page: Page, ms: number): Promise<number> {
+  return page.evaluate((t) => (window as unknown as { __advance: (ms: number) => number }).__advance(t), ms);
+}
+
+/** Hands the page its own clock and frames back. */
+export async function handClockBack(page: Page): Promise<void> {
+  await page.evaluate(() => (window as unknown as { __auto: () => void }).__auto());
+}
+
 /** Number of distinct colours among a 5 x 5 grid of pixels sampled from a screenshot of the map canvas. */
 export async function distinctCanvasColours(page: Page): Promise<number> {
   const png = PNG.sync.read(await page.locator('canvas').screenshot());

@@ -1,9 +1,13 @@
 import { readFileSync } from 'node:fs';
-import { PerspectiveCamera, Scene } from 'three';
+import { PerspectiveCamera, Scene, type WebGLRenderer } from 'three';
 import { expect, test, vi } from 'vitest';
 import { placeCamera } from '../../src/app';
 import { clampState, FOV_DEG, PRESETS, presetState, type CameraState, type PresetName } from '../../src/camera/mapCamera';
-import type { TerrainIndex } from '../../src/data/formats';
+import type { TerrainIndex, TreeIndex } from '../../src/data/formats';
+import { parseTreeChunk } from '../../src/data/load';
+import { ForestView, type ForestSource } from '../../src/forest/forestView';
+import { ATLAS_SIDE_PX } from '../../src/forest/trees/textureMemory';
+import { loadTreeAssets } from '../../src/forest/trees/treeAssets';
 import { QUALITY, type Quality } from '../../src/quality';
 import { SkyRig } from '../../src/sky/skyRig';
 import { GARMISCH, lightingFor, sunPosition } from '../../src/sky/sun';
@@ -20,6 +24,7 @@ const exists = new Set(index.tiles.map(([l, x, z]) => `${l}/${x}/${z}`));
 const resident = (r: TileRef) => exists.has(`${r.level}/${r.tx}/${r.tz}`);
 
 const ASPECTS = { portrait: 412 / 915, landscape: 915 / 412 };
+const HEIGHT_PX = new Map([[ASPECTS.portrait, 915 * 2], [ASPECTS.landscape, 412 * 2]]);
 /** The sun at every hour of both solstices, day and night. */
 const TIMES: Date[] = [];
 for (const day of ['2026-12-21', '2026-06-21']) {
@@ -89,7 +94,69 @@ test('close up, the finest data is drawn where the camera looks', () => {
   }
 });
 
-// Terrain and trees together against 75 % of the whole-frame budget: measured from the renderer in tests/e2e/forest.spec.ts.
+// The real trees, read from disk; the tree models without their pictures, and a renderer that prepares them at once.
+const DATA = new URL('../../public/data/', import.meta.url);
+const meshBytes = readFileSync(new URL('../../src/forest/trees/assets/treeMeshes.zl', import.meta.url));
+const realTrees: ForestSource = {
+  index: async () => JSON.parse(readFileSync(new URL('trees/index.json', DATA), 'utf8')) as TreeIndex,
+  chunk: async (key) => {
+    const b = readFileSync(new URL(`trees/${key}.bin`, DATA));
+    return parseTreeChunk(key, b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer);
+  },
+  assets: (plan, hook) => loadTreeAssets(plan, { hook, worker: false,
+    fetchBytes: async () => meshBytes.buffer.slice(meshBytes.byteOffset, meshBytes.byteOffset + meshBytes.byteLength) as ArrayBuffer,
+    decodeImage: async (url: string) => {
+      const side = url.endsWith('-d.png') ? ATLAS_SIDE_PX / 2 : ATLAS_SIDE_PX;
+      return { width: side, height: side, data: new Uint8Array(side * side * 4) };
+    } }),
+};
+const fakeRenderer = {
+  initTexture() {}, getContext: () => ({ texSubImage2D() {} }), state: { bindTexture() {}, pixelStorei() {} },
+  properties: { get: () => ({ __webglTexture: {} }) }, compileAsync: () => Promise.resolve(),
+} as unknown as WebGLRenderer;
+/** As app.ts: terrain and trees take this share of the frame; the rest (sky, table, buildings, lifts) at least OTHER calls. */
+const SHARE = 0.75;
+const OTHER_CALLS = 12;
+
+test('terrain and trees together within 75 % of the frame budget: every preset, quality and orientation, all day', async () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  for (const q of QUALITIES) {
+    const sky = new SkyRig(new Scene(), QUALITY[q].shadowMap);
+    const forest = new ForestView(meta, q, true, realTrees, (x, z) => hf.heightAt(x, z));
+    const treeScene = new Scene();
+    const budget = QUALITY[q].budget;
+    for (const { name, state } of presets) {
+      for (const aspect of Object.values(ASPECTS)) {
+        for (const date of TIMES.filter((_, k) => k % 3 === 0)) {
+          const p = plan(q, sky, state, aspect, date);
+          const camera = new PerspectiveCamera(FOV_DEG, aspect, 1, 1000);
+          placeCamera(camera, state, hf);
+          const terrain = p.triangles + p.shadowTriangles;
+          const terrainCalls = p.calls + p.shadowCalls;
+          const room = budget.triangles * SHARE - terrain;
+          const callRoom = Math.floor(budget.calls * SHARE) - Math.max(OTHER_CALLS, terrainCalls + 2);
+          const label = `${q} ${name} ${aspect < 1 ? 'portrait' : 'landscape'} ${date.toISOString()}`;
+          let trees = null;
+          for (let step = 0; step < 2000; step++) {
+            await tick();
+            trees = forest.update({ camera, renderer: fakeRenderer, scene: treeScene, heightPx: HEIGHT_PX.get(aspect)!, dt: Infinity,
+              pitchDeg: (state.tilt * 180) / Math.PI, room, callRoom, shadow: { camera: sky.shadowCamera, mapSize: QUALITY[q].shadowMap } });
+            // Every frame, loading or not, within the share.
+            expect(terrain + trees.triangles, label).toBeLessThanOrEqual(budget.triangles * SHARE);
+            expect(trees.calls, label).toBeLessThanOrEqual(callRoom);
+            if (!trees.pending && !trees.changing) break;
+          }
+          expect(trees!.pending, label).toBe(false);
+          // The presets close enough for trees draw them (the overview, 26 km off, is the tint's alone).
+          // The presets close enough for trees draw them, out to where a tree is TREE_MIN_PX tall (the overview, 26 km
+          // off, is the tint's alone; so is the Zugspitze landscape, whose nearest forest is a 20 m tree under 9 px).
+          if (name !== 'overview' && !(name === 'zugspitze' && aspect > 1)) expect(trees!.trees, label).toBeGreaterThan(1000);
+        }
+      }
+    }
+    forest.dispose();
+  }
+});
 
 test('the paint masks every preset view draws fit their texture layers, both orientations', () => {
   // The drawn nodes' masks and parent masks (the shadow pass draws no paint), as distinct tiles. Views of the presets

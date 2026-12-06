@@ -4,9 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 import type { MapMeta, TreeIndex } from '../../src/data/formats';
 import type { TreeChunk } from '../../src/data/load';
 import {
-  ARRIVAL_S, bareShare, BARE_HIGH_M, BARE_LOW_M, BARE_SHARE, ForestView, MIN_PLAN_PX, TREE_SNOW, treeGirth, treeVariant,
+  ARRIVAL_S, bareShare, BARE_HIGH_M, BARE_LOW_M, BARE_SHARE, CROWN_MAX_M, CROWN_PER_HEIGHT, crownRadius, ForestView, MIN_PLAN_PX, TREE_SNOW, treeGirth, treeVariant,
   type ForestSource,
 } from '../../src/forest/forestView';
+import { FADE_S } from '../../src/forest/thinning';
 import { chunkShare, treeOpacity } from '../../src/forest/thinning';
 import { ATLAS_SIDE_PX, TREE_PLANS } from '../../src/forest/trees/textureMemory';
 import { loadTreeAssets } from '../../src/forest/trees/treeAssets';
@@ -89,7 +90,8 @@ function camera(eye: [number, number, number], target: [number, number, number],
 const flat = () => 1000;
 const scene = new Scene();
 const tick = () => new Promise((r) => setTimeout(r, 0));
-const step = (f: ForestView, cam: PerspectiveCamera, dt: number) => f.update({ camera: cam, renderer, scene, heightPx: 915, dt, pitchDeg: 30 });
+const step = (f: ForestView, cam: PerspectiveCamera, dt: number, extra: { room?: number; callRoom?: number } = {}) =>
+  f.update({ camera: cam, renderer, scene, heightPx: 915, dt, pitchDeg: 30, ...extra });
 
 /** Steps the forest a frame at a time (each after the promises before it) until its picture is complete and still. */
 async function settle(f: ForestView, cam: PerspectiveCamera, dt = Infinity, most = 600) {
@@ -101,38 +103,73 @@ async function settle(f: ForestView, cam: PerspectiveCamera, dt = Infinity, most
   throw new Error('the forest never settled');
 }
 
+/** A drawn tree's opacity as the shaders work it out: its rank's now and FADE_S ago, times its chunk's arrival. */
+function opacityOf(f: ForestView, x: number, y: number, z: number, rank: number): number {
+  const tex = f.tint.arrival.value.image;
+  const data = tex.data as Uint8Array;
+  const ch = f.tint.chunks.value;
+  const eye = f.tint.eye.value;
+  const then = f.tint.eyeThen.value;
+  const fade = f.tint.fade.value;
+  const tx = Math.floor((x - ch.x) * ch.z);
+  const tz = Math.floor((z - ch.y) * ch.z);
+  const arrival = data[tz * tex.width + tx] / 255;
+  const now = chunkShare(Math.hypot(x - eye.x, y - eye.y, z - eye.z), fade.y);
+  const before = chunkShare(Math.hypot(x - then.x, y - then.y, z - then.z), fade.w);
+  return treeOpacity(rank, now, before) * arrival;
+}
+
+/** Calls fn for each tree a set draws (a non-empty window): where it stands, its rank and its window. */
+function eachDrawn(m: InstancedMesh, fn: (x: number, y: number, z: number, rank: number, w0: number, w1: number) => void): void {
+  const mat = m.instanceMatrix.array as Float32Array;
+  const win = (m.geometry.getAttribute('treeInstance') as InstancedBufferAttribute).array as Float32Array;
+  const col = m.instanceColor!.array as Float32Array;
+  for (let i = 0; i < m.count; i++) {
+    if (!(win[i * 3 + 1] < win[i * 3 + 2])) continue;
+    fn(mat[i * 16 + 12], mat[i * 16 + 13], mat[i * 16 + 14], col[i * 3], win[i * 3 + 1], win[i * 3 + 2]);
+  }
+}
+
+/** Every set drawn this frame, by name. */
+function allSets(f: ForestView): [string, InstancedMesh][] {
+  const sets = f.drawSets;
+  if (!sets) return [];
+  const out: [string, InstancedMesh][] = sets.far.map((m) => ['far', m]);
+  if (sets.near) out.push(['near', sets.near]);
+  for (const [v, m] of sets.meshes) out.push([`mesh${v}`, m]);
+  return out;
+}
+
 /**
  * Per tree drawn (by where it stands), the sets that draw it: a non-empty window, and an opacity (its rank's at its
- * distance, times its cell's arrival, as the shaders work it out) of at least `least`.
+ * distance now and then, times its chunk's arrival, as the shaders work it out) of at least `least`.
  */
 function drawnSets(f: ForestView, least = 0.02): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>();
-  const sets = f.drawSets;
-  if (!sets) return out;
-  const alpha = f.tint.cellAlpha.value.image.data as Uint8Array;
-  const cells = f.tint.cells.value;
-  const eye = f.tint.eye.value;
-  const fade = f.tint.fade.value;
-  const add = (m: InstancedMesh, name: string) => {
-    const mat = m.instanceMatrix.array as Float32Array;
-    const win = (m.geometry.getAttribute('treeInstance') as InstancedBufferAttribute).array as Float32Array;
-    const col = m.instanceColor!.array as Float32Array;
-    for (let i = 0; i < m.count; i++) {
-      if (col[i * 3] > 1 || !(win[i * 3 + 1] < win[i * 3 + 2])) continue;
-      const x = mat[i * 16 + 12];
-      const z = mat[i * 16 + 14];
-      const cell = Math.floor((z - cells.y) * cells.z) * cells.w + Math.floor((x - cells.x) * cells.z);
-      const d = Math.hypot(x - eye.x, mat[i * 16 + 13] - eye.y, z - eye.z);
-      const opacity = treeOpacity(col[i * 3], 1, chunkShare(d, fade.y)) * (alpha[cell] / 255);
-      if (opacity < least) continue;
+  for (const [name, m] of allSets(f)) {
+    eachDrawn(m, (x, y, z, rank) => {
+      if (opacityOf(f, x, y, z, rank) < least) return;
       const key = `${x.toFixed(2)},${z.toFixed(2)}`;
       out.set(key, (out.get(key) ?? new Set()).add(name));
-    }
-  };
-  add(sets.far, 'far');
-  if (sets.near) add(sets.near, 'near');
-  for (const [v, m] of sets.meshes) add(m, `mesh${v}`);
+    });
+  }
   return out;
+}
+
+/** Trees drawn part way: a window neither empty nor whole, or an opacity strictly between 0 and 1. */
+function partway(f: ForestView): number {
+  let n = 0;
+  const windows = new Map<string, number>();
+  for (const [, m] of allSets(f)) {
+    eachDrawn(m, (x, y, z, rank, w0, w1) => {
+      const o = opacityOf(f, x, y, z, rank);
+      if (o > 1e-6 && o < 1 - 1e-6) n++;
+      const key = `${x.toFixed(2)},${z.toFixed(2)}`;
+      windows.set(key, (windows.get(key) ?? 0) + (w1 - w0));
+      if (w0 > 0 || w1 < 1) n++;
+    });
+  }
+  return n;
 }
 
 /** Trees drawn in both frames by sets that have none in common: a change of set without a cross-fade. */
@@ -166,7 +203,6 @@ describe('the forest', () => {
       }
     }
     expect(bare).toBeGreaterThan(0);
-    expect(f.drawSets!.far.count % 32).toBe(0);
     f.dispose();
   });
 
@@ -196,6 +232,15 @@ describe('the forest', () => {
     for (const h of [14, 20, 26]) expect(treeGirth(h, 0.4, 1) / treeGirth(h, 0.4, 0)).toBeCloseTo(1.12 / 0.88, 6);
   });
 
+  it('crown width by the spacing round a tree: a stand at the data\'s 7.8 m closes, a dense one does not run into one mass', () => {
+    // Crown cover of a stand of 25 m trees at spacing s (one tree per s x s): the crowns' area over the ground's.
+    const cover = (s: number) => Math.PI * crownRadius(25, s, 0.5) ** 2 / (s * s);
+    expect(cover(7.8)).toBeGreaterThan(0.9); // Kreuzeck and Hausberg: about 160 trees per forested hectare
+    for (const s of [3, 4, 5, 6]) expect(cover(s)).toBeLessThan(1.25); // never one mass
+    expect(crownRadius(25, 100, 0.5)).toBe(CROWN_MAX_M); // a lone tree: its own width, at most CROWN_MAX_M
+    expect(crownRadius(10, 100, 0.5)).toBeCloseTo(CROWN_PER_HEIGHT * 10, 6);
+  });
+
   it('never more trees than the cap: the reach comes in until they fit', async () => {
     // A dense forest over the whole map, seen from above its middle.
     const trees = stand(-1280, -1280, 1280, 1280, 4.5, flat, 7);
@@ -209,16 +254,61 @@ describe('the forest', () => {
     }
   });
 
-  it('draw calls stay the tree module\'s: 8 / 7 / 4 at high / medium / low, shadow pass included', async () => {
-    // Close over a stand low down (bare trees among the spruces): every set has trees in it.
-    const trees = stand(-700, -700, -300, -300, 6, () => 700, 3);
-    const most: Record<Quality, number> = { high: 8, medium: 7, low: 4 };
+  it("draw calls: a chunk's cards are one call a pass, the sets one each; and never more than the frame's room", async () => {
+    // Close over a stand low down (bare trees among the spruces), across four chunks: every set has trees in it.
+    const trees = stand(-300, -300, 300, 300, 6, () => 700, 3);
     for (const q of ['low', 'medium', 'high'] as Quality[]) {
       const f = new ForestView(meta, q, true, source(trees));
-      const frame = await settle(f, camera([-500, 760, -380], [-500, 700, -560]));
-      expect(frame.calls, q).toBe(most[q]);
+      const cam = camera([0, 900, 300], [0, 700, -100]);
+      const frame = await settle(f, cam);
+      const sets = f.drawSets!;
+      const expected = sets.far.length + (sets.near && sets.near.count > 0 ? 1 : 0) + [...sets.meshes.values()].filter((m) => m.count > 0).length;
+      // No shadow camera given: no chunk is drawn in a shadow pass.
+      expect(sets.far.every((m) => !m.castShadow)).toBe(true);
+      expect(frame.calls, q).toBe(expected);
+      expect(sets.far.length, q).toBe(4);
+      // With room for fewer calls, the reach comes in until the chunks fit.
+      const tight = new ForestView(meta, q, true, source(trees));
+      for (let i = 0; i < 200; i++) { await tick(); const fr = step(tight, cam, Infinity, { callRoom: expected - 2 }); if (!fr.pending && !fr.changing) break; }
+      expect(tight.frame.calls, q).toBeLessThanOrEqual(expected - 2);
+      expect(tight.frame.trees, q).toBeGreaterThan(0);
+      tight.dispose();
       f.dispose();
     }
+  });
+
+  it('never more triangles than the room: the reach comes in until they fit', async () => {
+    const trees = stand(-1280, -1280, 1280, 1280, 6, flat, 9);
+    const cam = camera([0, 1300, 900], [0, 1000, 0], 915 / 412);
+    for (const room of [400_000, 150_000]) {
+      const f = new ForestView(meta, 'medium', true, source(trees));
+      for (let i = 0; i < 300; i++) { await tick(); const fr = step(f, cam, Infinity, { room }); if (!fr.pending && !fr.changing) break; }
+      expect(f.frame.triangles).toBeLessThanOrEqual(room);
+      expect(f.frame.trees).toBeGreaterThan(0);
+      f.dispose();
+    }
+  });
+
+  it("fills a chunk's far cards past their first buffer: the buffer grows, every card finite and where its tree is", async () => {
+    // One chunk holding 40,000 trees (far past MIN_CAPACITY and its first doublings), all within reach.
+    const trees = stand(-1270, -1270, -10, -10, 6.2, flat, 21);
+    expect(trees.length).toBeGreaterThan(40_000);
+    const f = new ForestView(meta, 'high', true, source(trees));
+    await settle(f, camera([-640, 1400, -100], [-640, 1000, -640]));
+    const far = f.drawSets!.far;
+    expect(far.length).toBe(1);
+    const m = far[0];
+    expect(m.count).toBe(trees.length);
+    expect(m.instanceMatrix.count).toBeGreaterThanOrEqual(m.count);
+    const mat = m.instanceMatrix.array as Float32Array;
+    const col = m.instanceColor!.array as Float32Array;
+    const byPos = new Set(trees.map((t) => `${Math.fround(t.x)},${Math.fround(t.z)}`));
+    for (let i = 0; i < m.count; i++) {
+      for (let k = 0; k < 16; k++) expect(Number.isFinite(mat[i * 16 + k])).toBe(true);
+      expect(col[i * 3]).toBeCloseTo(i / trees.length, 6);
+      expect(byPos.has(`${mat[i * 16 + 12]},${mat[i * 16 + 14]}`)).toBe(true);
+    }
+    f.dispose();
   });
 
   it('snow on the trees is set in one place', async () => {
@@ -324,18 +414,18 @@ describe('the forest', () => {
     const f = new ForestView(meta, 'medium', true, source(trees));
     const cam = camera([-600, 1150, -100], [-600, 1000, -500]);
     await settle(f, cam);
-    const far = f.drawSets!.far;
-    const mat = far.instanceMatrix.array as Float32Array;
-    const win = (far.geometry.getAttribute('treeInstance') as InstancedBufferAttribute).array as Float32Array;
-    const col = far.instanceColor!.array as Float32Array;
     const focal = 915 / (2 * Math.tan((16 * Math.PI) / 180));
     let small = 0;
     let large = 0;
-    for (let i = 0; i < far.count; i++) {
-      if (col[i * 3] > 1) continue;
-      const d = Math.hypot(mat[i * 16 + 12] - cam.position.x, mat[i * 16 + 13] - cam.position.y, mat[i * 16 + 14] - cam.position.z);
-      const px = ((mat[i * 16 + 5] * focal) / d) * treeOpacity(col[i * 3], 1, chunkShare(d, f.reachNow.reach));
-      if (px < MIN_PLAN_PX) { small++; expect([win[i * 3 + 1], win[i * 3 + 2]]).toEqual([0, 1]); } else large++;
+    for (const far of f.drawSets!.far) {
+      const mat = far.instanceMatrix.array as Float32Array;
+      const win = (far.geometry.getAttribute('treeInstance') as InstancedBufferAttribute).array as Float32Array;
+      const col = far.instanceColor!.array as Float32Array;
+      for (let i = 0; i < far.count; i++) {
+        const d = Math.hypot(mat[i * 16 + 12] - cam.position.x, mat[i * 16 + 13] - cam.position.y, mat[i * 16 + 14] - cam.position.z);
+        const px = ((mat[i * 16 + 5] * focal) / d) * treeOpacity(col[i * 3], chunkShare(d, f.reachNow.reach));
+        if (px < MIN_PLAN_PX) { small++; expect([win[i * 3 + 1], win[i * 3 + 2]]).toEqual([0, 1]); } else large++;
+      }
     }
     expect(small).toBeGreaterThan(100);
     expect(large).toBeGreaterThan(10);
@@ -404,5 +494,61 @@ describe('the forest', () => {
     const still = new ForestView(meta, 'medium', true, source(trees));
     expect((await settle(still, cam)).trees).toBe(at.trees);
     still.dispose();
+  });
+
+  it('a camera at rest shows no tree part way: after a move and a rest every tree is wholly one level, wholly in or out', async () => {
+    const trees = stand(-1000, -1000, 0, 0, 7, flat, 23);
+    const f = new ForestView(meta, 'medium', false, source(trees));
+    const cam = camera([-500, 1080, -150], [-500, 1000, -500]);
+    const dt = 1 / 30;
+    await settle(f, cam, dt);
+    expect(partway(f)).toBe(0);
+    // Fly in over a second (trees change level and fade in and out as they pass their thresholds), then rest.
+    let sawPartway = 0;
+    let sawPartial = 0;
+    for (let i = 1; i <= 30; i++) {
+      await tick();
+      cam.position.set(-500, 1080 - 2 * i, -150 - 8 * i);
+      cam.lookAt(-500, 1000, -500);
+      cam.updateMatrixWorld();
+      step(f, cam, dt);
+      sawPartway = Math.max(sawPartway, partway(f));
+      sawPartial = Math.max(sawPartial, f.stats().partial);
+    }
+    // The case is exercised: trees were part way while the camera moved.
+    expect(sawPartway).toBeGreaterThan(0);
+    expect(sawPartial).toBeGreaterThan(0);
+    let frames = 0;
+    while (step(f, cam, dt).changing) { await tick(); frames++; expect(frames).toBeLessThan(300); }
+    // It reported changing until it was done, and no longer than the fades take (and the boundaries ease).
+    expect(frames).toBeGreaterThan(0);
+    expect(f.stats().partial).toBe(0);
+    expect(f.stats().lagging).toBe(false);
+    expect(partway(f)).toBe(0);
+    f.dispose();
+  });
+
+  it('the thinning follows the eye of FADE_S ago: a tree that crosses its threshold fades over FADE_S, the tint with it', async () => {
+    const trees = stand(-1280, -1280, 0, 0, 10, flat, 29);
+    const f = new ForestView(meta, 'medium', false, source(trees));
+    const cam = camera([-640, 1300, -100], [-640, 1000, -640]);
+    const dt = 1 / 60;
+    await settle(f, cam, dt);
+    // Bring the reach in: trees past it thin out, each over FADE_S, and nothing is part way once FADE_S has passed.
+    f.setReachLimit(600);
+    let frames = 0;
+    let sawFade = false;
+    while (step(f, cam, dt).changing) {
+      await tick();
+      frames++;
+      if (partway(f) > 0) sawFade = true;
+      expect(frames).toBeLessThan(600);
+    }
+    expect(sawFade).toBe(true);
+    expect(frames).toBeGreaterThanOrEqual(Math.floor(FADE_S / dt) - 1);
+    expect(partway(f)).toBe(0);
+    const fade = f.tint.fade.value;
+    expect([fade.x, fade.y]).toEqual([fade.z, fade.w]);
+    f.dispose();
   });
 });

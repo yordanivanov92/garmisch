@@ -360,7 +360,7 @@ export interface TerrainStats {
 export interface TerrainRendererOptions {
   /** Tints forest ground (see createTerrainMaterial). */
   forest?: ForestTint | null;
-  /** Land cover (landcover.zl: W x H x [forest, builtUp]) for the forest tint and the built-up speckle; none if null. */
+  /** Land cover (landcover.zl: W x H x [forest, builtUp]) for the forest stage; none if null. */
   landcover?: Uint8Array | null;
   /** Loads a tile's heights; the default fetches it from data/. */
   load?: (ref: TileRef) => Promise<Uint16Array>;

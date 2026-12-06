@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import { QUALITY } from '../../src/quality';
-import { centre, consoleErrors, open, setHidden, touchscreen } from './helpers';
+import { advanceClock, centre, consoleErrors, handClockBack, open, setHidden, takeClock, touchscreen, virtualClock } from './helpers';
 
 // The live loop draws only when something changed: an idle map on the table must not keep the
 // phone's graphics chip busy. These tests run the live loop (not still mode).
@@ -111,25 +111,64 @@ test('the last frame drawn after the trees fade back in is the settled picture',
   expect((await page.evaluate(() => window.__garmisch.stats())).trees).toBeGreaterThan(0);
 });
 
-test('trees streaming in and fading in keep the loop drawing until all have arrived; then it rests with none half faded', async ({ page }) => {
-  await open(page, { quality: 'medium', view: 'classic', time: TIME });
+test('trees streaming in and fading in keep the loop drawing until all have arrived; then it rests with none half faded', async ({ page }, info) => {
+  // The app's clock in steps of 0.1 s, whatever a frame of software rendering takes, so that the arrivals and fades
+  // (1 s and 0.4 s) are seen part way; the chunks load in real time between steps.
+  await virtualClock(page);
+  // From the overview (26 km out: no tree chunk is loaded) ...
+  await open(page, { quality: 'medium', view: 'overview', time: TIME });
   await settle(page);
-  // Down to 400 m over the Kreuzeck forest: chunks load, cells fade in, trees cross-fade to their meshes.
+  expect((await page.evaluate(() => window.__garmisch.forestStats())).chunks).toBe(0);
+  await takeClock(page);
+  // ... down to 400 m over the Kreuzeck forest: chunks load and arrive, trees thin and fade, and change level.
   await page.evaluate(() => window.__garmisch.setCamera({ tx: -210.9, tz: 1994.4, distance: 400, azimuth: 3.4907, tilt: 0.6109 }));
+  const advance = () => advanceClock(page, 100);
   let sawArriving = false;
-  const t0 = Date.now();
-  while (Date.now() - t0 < 120_000) {
+  let sawFade = false;
+  let sawLevelFade = false;
+  let steps = 0;
+  let idle = 0;
+  for (;;) {
+    await page.waitForTimeout(30);
+    const before = await page.evaluate(() => window.__garmisch.forestStats());
+    const asked = await advance();
+    // While the trees fade, the loop asks for every frame; it may wait without drawing only for data to come in.
+    if (before.arriving > 0 || before.lagging || before.partial > 0) expect(asked, 'a fade in progress asks for the next frame').toBeGreaterThan(0);
+    idle = asked > 0 ? 0 : idle + 1;
+    expect(idle, 'the loop sleeps for good while the forest is still changing').toBeLessThan(200);
+    steps++;
     const f = await page.evaluate(() => window.__garmisch.forestStats());
     if (f.arriving > 0) sawArriving = true;
+    if (f.lagging) sawFade = true;
+    if (f.partial > 0) sawLevelFade = true;
     if (!f.pending && !f.changing && f.trees > 0) break;
-    // Something is still changing: the loop is drawing.
-    expect(await rendersOver(page, 3)).toBeGreaterThan(0);
+    expect(steps).toBeLessThan(3000);
   }
-  console.log(`cells seen part way through fading in: ${sawArriving}`);
-  await settle(page);
+  console.log(`after ${steps} frames of 0.1 s, seen part way: chunks arriving ${sawArriving}, thinning fading ${sawFade}, trees changing level ${sawLevelFade}`);
+  // The case is exercised: an arrival and a fade were seen in progress.
+  expect(sawArriving).toBe(true);
+  expect(sawFade || sawLevelFade).toBe(true);
+  // What it rests on has nothing part way: no chunk arriving, no thinning fade, no tree between two levels ...
   const f = await page.evaluate(() => window.__garmisch.forestStats());
-  expect(f).toMatchObject({ pending: false, changing: false, arriving: 0 });
+  expect(f).toMatchObject({ pending: false, changing: false, arriving: 0, partial: 0, lagging: false });
   expect(f.trees).toBeGreaterThan(1000);
+  // (Held upright the nearest trees are large enough to be planned; turned, 412 px tall, none is.)
+  if (info.project.name === 'portrait') expect(f.planned).toBeGreaterThan(0);
+  // ... and the loop sleeps: once the rest of the map is done too (the terrain's last tiles), no frame is asked for,
+  // however long the clock runs, and the forest is still at rest.
+  for (let k = 0; ; k++) {
+    await page.waitForTimeout(30);
+    if ((await advance()) === 0) break;
+    expect(k).toBeLessThan(300);
+  }
+  const renders = await page.evaluate(() => window.__garmisch.stats().renders);
+  for (let k = 0; k < 20; k++) expect(await advance()).toBe(0);
+  expect(await page.evaluate(() => window.__garmisch.stats().renders)).toBe(renders);
+  expect(await page.evaluate(() => window.__garmisch.forestStats())).toMatchObject({ changing: false, partial: 0, arriving: 0 });
+  // Back on the real clock: a second later still nothing drawn, and the frame it rests on is the settled picture.
+  await handClockBack(page);
+  await page.waitForTimeout(1000);
+  expect(await rendersOver(page, 20)).toBe(0);
   const shown = await canvasShot(page);
   await page.evaluate(() => window.__garmisch.frame());
   expect(changed(shown, await canvasShot(page))).toBe(0);
@@ -159,7 +198,8 @@ test('the last frame drawn after a flick and its glide is the settled picture', 
 // them (so eviction runs), the graphics chip holds no more textures after the pan nor after a
 // quality round trip (no arrays left behind), and nothing is drawn at rest.
 test('after a pan over the whole map, the terrain holds the preset\'s layers and no more textures, and nothing is drawn at rest', async ({ page }) => {
-  test.setTimeout(300_000);
+  // (The forest reaches 8 km: at each of the 64 points its chunks stream in, and software rendering draws slowly.)
+  test.setTimeout(480_000);
   await open(page, { quality: 'medium', view: 'classic', time: TIME });
   await settle(page);
   const start = await page.evaluate(() => ({ s: window.__garmisch.stats(), t: window.__garmisch.terrainStats() }));

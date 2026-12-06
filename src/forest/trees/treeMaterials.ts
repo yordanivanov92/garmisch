@@ -80,8 +80,8 @@ export function createTreeUniforms(): TreeUniforms {
     uTreeSnow: { value: TREE_SNOW_DEFAULT },
     // A dark winter blue-green; the kit's needles are a saturated summer green.
     uTreeNeedle: { value: new Color('#2b4a36') },
-    // A grey-brown, nearer the app's rock than the kit's warm bark.
-    uTreeBark: { value: new Color('#544841') },
+    // A calm grey-brown, nearer the app's rock than the kit's warm bark (warmer, lit by a low sun, it read as maroon).
+    uTreeBark: { value: new Color('#57524c') },
     // The ground's snow (terrainMaterial.ts uSnowA).
     uTreeSnowColour: { value: new Color('#f6faff') },
   };
@@ -288,8 +288,10 @@ float treeShade = vTreeVertex.x * treeOcclusionShade(vTreeVertex.y);
 float treeBright = treeLeaf ? treeShade : 2.0 * texture2D(uTreeBarkTex, vTreeUv).r * treeShade;
 diffuseColor = vec4(treeAlbedo(treeBright, treeLeaf ? 1.0 : 0.0) * vTreeShade, treeLeaf ? texture2D(uTreeNeedleMask, vTreeUv).r : 1.0);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-diffuseColor.rgb = treeSnowy(diffuseColor.rgb,
-  treeSnowCatch(normalize(vTreeObjNormal) * faceDirection, vTreeObjPos, treeBright), vTreeSnowOffset);`);
+vec3 treeObjN = normalize(vTreeObjNormal) * faceDirection;
+// Snow lies along the tops of bare limbs: bark facing up catches more than its shade alone would give.
+float treeBarkTop = treeLeaf ? 0.0 : ${f(TREE_BARK_SNOW)} * smoothstep(0.35, 0.8, treeObjN.y);
+diffuseColor.rgb = treeSnowy(diffuseColor.rgb, treeSnowCatch(treeObjN, vTreeObjPos, treeBright) + treeBarkTop, vTreeSnowOffset);`);
   };
   m.customProgramCacheKey = () => `garmisch-tree-mesh${hook.key}`;
   return m;
@@ -392,6 +394,10 @@ export const TREE_TRUNK_WALK: readonly [number, number] = [0.2, 0.32];
 
 /** A bare tree's card coverage is multiplied by this (see cardFragmentGlsl). */
 export const TREE_BARE_COVER_GAIN = 1.3;
+/** Catch added to bark facing up on the meshes (snow along the tops of bare limbs). */
+export const TREE_BARK_SNOW = 0.14;
+/** Catch taken from a bare tree's card seen from straight above (its limbs all face up there). */
+export const TREE_BARE_TOP_CATCH = 0.25;
 
 /** Which card program: far (read on the plane), near (walk, depth written), shadow (coverage only, on the plane). */
 export type CardPass = 'far' | 'near' | 'shadow';
@@ -489,6 +495,9 @@ for (int k = 0; k < 4; k++) {
 // A bare tree's limbs are a texel or two wide in its frames; magnified, their coverage dips under the cut between
 // texels and a limb breaks into dashes, thinner than the pruned mesh it takes over from. Its coverage is raised.
 if (!treeWalk) treeCover = min(1.0, treeCover * ${f(TREE_BARE_COVER_GAIN)});
+${surface ? `// Seen from high above, every limb of a bare tree faces up and its frame is nearly all snow: a white star on the
+// ground. Its catch is lowered as the view steepens, so the limbs stay mostly bark.
+if (!treeWalk) treeCatch -= ${f(TREE_BARE_TOP_CATCH)} * smoothstep(0.5, 0.9, -normalize(vTreeRayDir).y);` : ''}
 ${pass === 'near' ? 'treeX /= treeSum;' : ''}
 ${surface ? 'treeAlbedoValue /= treeSum; treeCatch /= treeSum;' : ''}
 `;

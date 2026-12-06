@@ -65,12 +65,16 @@ describe('tree texture memory', () => {
     }
   });
 
-  it('fits the mesh allowance, the pruned bare trees at their cap and every tree as a card, view and shadow, within half the triangle budget', () => {
+  it("the cap's cards, view and shadow, fit the 35 % terrain and trees leave after the terrain", () => {
     for (const q of ['low', 'medium', 'high'] as const) {
       const p = TREE_PLANS[q];
       const cards = QUALITY[q].treeCap * IMPOSTOR_TRIANGLES * 2;
       const middle = p.middle ? p.middle.cap * TREE_VARIANTS[p.middle.variant].triangles : 0;
-      expect(cards + p.meshTriangles + middle).toBeLessThanOrEqual(QUALITY[q].budget.triangles / 2);
+      // Together (75 %) less the terrain's most (40 %). The meshes and near cards at their caps do not fit beside them
+      // (low: 186k triangles of meshes): at run time the frame's room is shared, the meshes scaled to what the far cards
+      // leave and the reach brought in for them (forestView.ts roomPlan, fit; tests/unit/terrainBudget.test.ts checks the
+      // sum all day on real data, and forestView.test.ts against a set room).
+      expect(cards).toBeLessThanOrEqual(0.35 * QUALITY[q].budget.triangles);
       expect(treeFrameTriangles(q, p.meshTriangles, p.middle)).toBe(cards + p.meshTriangles + middle);
       if (p.meshes.length > 0) {
         // Room for a sensible number of the largest mesh: at least 120 at high (the bare tree's full mesh is only

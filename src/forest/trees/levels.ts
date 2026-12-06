@@ -136,6 +136,11 @@ export interface TreePlanOptions {
   dt?: number;
   /** The smallest middle size (default TREE_MIDDLE_PX): treeMiddleMinPx of the camera's pitch. */
   middleMinPx?: number;
+  /**
+   * What trees fading out of a set still hold of it (stepTreeFade): full meshes' triangles, pruned meshes, near cards.
+   * Taken off the caps before the trees in view share them.
+   */
+  held?: { meshTriangles: number; middle: number; near: number };
 }
 
 /** The smallest middle size for a camera pitched `pitchDeg` below the horizon: planTreeLevels' middleMinPx. */
@@ -157,10 +162,10 @@ function hold(prev: number | undefined, need: number, floor: number, dt: number)
   return { px, eased: px > top };
 }
 
-/** The k-th largest (0: the largest) of xs, which it reorders: a selection, linear on average. */
-function kthLargest(xs: number[], k: number): number {
+/** The k-th largest (0: the largest) of the first n of xs, which it reorders: a selection, linear on average. */
+function kthLargest(xs: Float64Array, n: number, k: number): number {
   let lo = 0;
-  let hi = xs.length - 1;
+  let hi = n - 1;
   while (lo < hi) {
     const pivot = xs[(lo + hi) >> 1];
     let i = lo;
@@ -177,6 +182,14 @@ function kthLargest(xs: number[], k: number): number {
   return xs[k];
 }
 
+/** Scratch arrays reused from plan to plan (no allocation per tree per frame). */
+const scratch: Float64Array[] = [];
+function scratchOf(k: number, n: number): Float64Array {
+  if (!scratch[k] || scratch[k].length < n) scratch[k] = new Float64Array(Math.max(n, 2 * (scratch[k]?.length ?? 512)));
+  return scratch[k];
+}
+let order = new Int32Array(512);
+
 /**
  * The largest near size at which a tree `px` high still has a near card (its near window is not empty), given its
  * other sizes: where no finer level draws it, its size over the bottom of the near band; where one takes a share m of
@@ -191,10 +204,17 @@ function nearLimit(px: number, s: TreeLevelSizes): number {
   return px / (1 + TREE_NEAR_BAND - 2 * TREE_NEAR_BAND * t);
 }
 
-/** The size that leaves at most `cap` of these above the bottom of its band (`low` of it); 0 if they all fit. */
-function capSize(px: number[], cap: number, low: number): number {
-  if (px.length <= cap) return 0;
-  return kthLargest(px, cap) / low;
+/** The size that leaves at most `cap` of the first n of px above the bottom of its band (`low` of it); 0 if all fit. */
+function capSize(px: Float64Array, n: number, cap: number, low: number): number {
+  if (n <= cap) return 0;
+  return kthLargest(px, n, cap) / low;
+}
+
+/** Trees in view as parallel arrays: the first n of each. */
+export interface TreeCandidateList {
+  n: number;
+  px: ArrayLike<number>;
+  variant: ArrayLike<number>;
 }
 
 /**
@@ -204,11 +224,16 @@ function capSize(px: number[], cap: number, low: number): number {
  * the trees whose window is not empty: the full meshes' triangles by meshBudget, the pruned meshes by
  * plan.middle.cap, the near cards by plan.nearCap.
  */
-export function planTreeLevels(trees: readonly TreeCandidate[], plan: TreePlan, prev: TreeLevelState | null,
+export function planTreeLevels(trees: readonly TreeCandidate[] | TreeCandidateList, plan: TreePlan, prev: TreeLevelState | null,
   options: TreePlanOptions = {}): TreeLevelPlan {
+  const list: TreeCandidateList = Array.isArray(trees)
+    ? { n: trees.length, px: trees.map((t: TreeCandidate) => t.px), variant: trees.map((t: TreeCandidate) => t.variant) }
+    : trees as TreeCandidateList;
+  const { n, px, variant } = list;
   const dt = options.dt ?? 0;
   const midOf = plan.middle ? TREE_VARIANTS[plan.middle.variant].middleOf ?? -1 : -1;
   const hasMesh = TREE_VARIANTS.map((_, v) => plan.meshes.includes(v));
+  const held = options.held ?? { meshTriangles: 0, middle: 0, near: 0 };
 
   // The pruned slots: the largest bare trees above the middle size's band (a slot is held whatever else draws it too).
   const middleMin = options.middleMinPx ?? TREE_MIDDLE_PX;
@@ -216,33 +241,43 @@ export function planTreeLevels(trees: readonly TreeCandidate[], plan: TreePlan, 
   let pruned = 0;
   let easing = false;
   if (plan.middle) {
-    const bare = trees.filter((t) => t.variant === midOf).map((t) => t.px);
-    const h = hold(prev?.middlePx, capSize(bare, plan.middle.cap, TREE_MIDDLE_BAND[0]), middleMin, dt);
+    const bare = scratchOf(0, n);
+    let nb = 0;
+    for (let i = 0; i < n; i++) if (variant[i] === midOf) bare[nb++] = px[i];
+    const h = hold(prev?.middlePx, capSize(bare, nb, Math.max(0, plan.middle.cap - held.middle), TREE_MIDDLE_BAND[0]), middleMin, dt);
     middlePx = h.px;
     easing ||= h.eased;
-    for (const px of bare) if (px > middlePx * TREE_MIDDLE_BAND[0]) pruned++;
+    for (let i = 0; i < n; i++) if (variant[i] === midOf && px[i] > middlePx * TREE_MIDDLE_BAND[0]) pruned++;
   }
 
   // The full meshes, largest first, within the pooled triangles.
-  const meshBudget = plan.meshTriangles + (plan.middle ? (plan.middle.cap - pruned) * TREE_VARIANTS[plan.middle.variant].triangles : 0);
+  const meshBudget = Math.max(0, plan.meshTriangles - held.meshTriangles
+    + (plan.middle ? Math.max(0, plan.middle.cap - held.middle - pruned) * TREE_VARIANTS[plan.middle.variant].triangles : 0));
   // Every mesh costs at least the fewest triangles of any: the budget runs out within the largest `most`, so only they
   // are sorted.
-  const meshed = trees.filter((t) => hasMesh[t.variant]);
   const fewest = Math.min(...plan.meshes.map((v) => TREE_VARIANTS[v].triangles));
   const most = Math.floor(meshBudget / fewest) + 1;
-  let largest = meshed;
-  if (meshed.length > most) {
-    const sizes = meshed.map((t) => t.px);
-    const cut = kthLargest(sizes, most - 1);
-    largest = meshed.filter((t) => t.px > cut);
-    for (const t of meshed) if (largest.length < most && t.px === cut) largest.push(t);
+  const sizes0 = scratchOf(1, n);
+  let nm = 0;
+  for (let i = 0; i < n; i++) if (hasMesh[variant[i]]) sizes0[nm++] = px[i];
+  let cut = -Infinity;
+  if (nm > most) {
+    const copy = scratchOf(2, nm);
+    copy.set(sizes0.subarray(0, nm));
+    cut = kthLargest(copy, nm, most - 1);
   }
-  largest.sort((a, b) => b.px - a.px);
+  // The largest (ties at the cut in the order given, up to `most`), sorted by size, largest first.
+  if (order.length < Math.min(nm, most) + 1) order = new Int32Array(2 * (Math.min(nm, most) + 1));
+  let nl = 0;
+  for (let i = 0; i < n && nl < most; i++) if (hasMesh[variant[i]] && px[i] > cut) order[nl++] = i;
+  for (let i = 0; i < n && nl < most; i++) if (hasMesh[variant[i]] && px[i] === cut) order[nl++] = i;
+  const sorted = order.subarray(0, nl).sort((a, b) => px[b] - px[a] || a - b);
   let spent = 0;
   let swapNeed = 0;
-  for (const t of largest) {
-    spent += TREE_VARIANTS[t.variant].triangles;
-    if (spent > meshBudget) { swapNeed = t.px / (1 - TREE_SWAP_BAND); break; }
+  for (let k = 0; k < sorted.length; k++) {
+    const i = sorted[k];
+    spent += TREE_VARIANTS[variant[i]].triangles;
+    if (spent > meshBudget) { swapNeed = px[i] / (1 - TREE_SWAP_BAND); break; }
   }
   const swapHold = hold(prev?.swapPx, swapNeed, TREE_SWAP_MIN_PX, dt);
   const swapPx = swapHold.px;
@@ -260,16 +295,122 @@ export function planTreeLevels(trees: readonly TreeCandidate[], plan: TreePlan, 
   // over the bottom of the band, less where a finer level takes part of it), at most plan.nearCap.
   let nearCapPx = 0;
   if (plan.nearCards) {
-    const limits: number[] = [];
-    for (const t of trees) {
-      const l = nearLimit(t.px, sizes[t.variant]);
-      if (l > ownNear[t.variant]) limits.push(l);
+    const limits = scratchOf(3, n);
+    let nn = 0;
+    for (let i = 0; i < n; i++) {
+      const l = nearLimit(px[i], sizes[variant[i]]);
+      if (l > ownNear[variant[i]]) limits[nn++] = l;
     }
-    // (A hair above the limit of the first card left out, so rounding never leaves it a sliver.)
-    const h = hold(prev?.nearCapPx, capSize(limits, plan.nearCap, 1) * (1 + 1e-9), 0, dt);
+    // (A hair above the limit of the first card left out, so rounding never leaves it a sliver.) Below the smallest own
+    // near size it changes nothing: it holds there, so a cap that stops binding eases down to it and stops.
+    const lowest = Math.min(...ownNear);
+    const h = hold(prev?.nearCapPx, capSize(limits, nn, Math.max(0, plan.nearCap - held.near), 1) * (1 + 1e-9), lowest, dt);
     nearCapPx = h.px;
     easing ||= h.eased;
     sizes.forEach((s, v) => { s.nearPx = Math.max(ownNear[v], nearCapPx); });
   }
   return { state: { swapPx, middlePx, nearCapPx }, sizes, meshBudget, easing };
+}
+
+/**
+ * Per variant (indices into TREE_VARIANTS), the size on screen below which a tree changes nothing in the next plan (dt
+ * seconds after `prev`, under `plan`): a boundary falls by at most TREE_PLAN_EASE a second, so none of the variant's
+ * bands reaches below it, and no tree under it can move a cap. Planning only the trees above it (and any others, such
+ * as those already finer, or fading) gives the very plan all of them would. Infinity for a variant with no finer
+ * level; all 0 when it cannot say (no last plan).
+ */
+export function planFloorPx(prev: TreeLevelState | null, plan: TreePlan, dt: number, out: number[] = []): number[] {
+  out.length = TREE_VARIANTS.length;
+  const midOf = plan.middle ? TREE_VARIANTS[plan.middle.variant].middleOf ?? -1 : -1;
+  const ok = prev !== null && Number.isFinite(dt) && prev.swapPx > 0 && prev.middlePx > 0;
+  // (A hair under, for rounding: what a cap needs is held TREE_PLAN_HOLD above it.)
+  const fall = (0.99 * Math.exp(-TREE_PLAN_EASE * Math.max(dt, 0))) / (1 + TREE_PLAN_HOLD);
+  for (let v = 0; v < out.length; v++) {
+    if (!ok) { out[v] = 0; continue; }
+    const mesh = plan.meshes.includes(v);
+    let least = Infinity;
+    if (mesh) least = Math.min(least, prev.swapPx * (1 - TREE_SWAP_BAND));
+    if (v === midOf) least = Math.min(least, prev.middlePx * TREE_MIDDLE_BAND[0]);
+    // A card is near above the larger of its own near size and the cap's; under its own it is not even counted.
+    if (plan.nearCards) least = Math.min(least, (1 - TREE_NEAR_BAND) * Math.max(TREE_NEAR_SHARE * (v === midOf ? prev.middlePx : prev.swapPx), prev.nearCapPx));
+    out[v] = least * fall;
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------------------------------ per tree, timed
+
+/**
+ * Levels as the forest draws them, tree by tree. Each boundary's band is no longer a cross-fade by size: a tree takes
+ * one level at a time, chosen at its own threshold within the band (by a stable seed, so the trees in a band do not
+ * all change at once) with TREE_LEVEL_HYSTERESIS either side of it, and a change of level is a cross-fade through the
+ * dither over TREE_LEVEL_FADE_S of the app's time, after which the tree is wholly the new level. A tree's threshold
+ * never leaves its band, so a tree is finer than the coarsest level only where treeLevels gives it some of the finer
+ * window: planTreeLevels' caps, counted over those, still hold; the trees fading out of a set are counted against its
+ * cap besides (TreePlanOptions.held).
+ */
+
+/** The levels, finest first: a larger number is coarser. */
+export const LEVEL_MESH = 0;
+export const LEVEL_MIDDLE = 1;
+export const LEVEL_NEAR = 2;
+export const LEVEL_FAR = 3;
+
+/** Seconds a tree's change of level takes. */
+export const TREE_LEVEL_FADE_S = 0.4;
+/** A tree moves to the finer side of its threshold above (1 + this) of it, back below (1 − this) of it. */
+export const TREE_LEVEL_HYSTERESIS = 0.03;
+
+/** Whether a tree `px` high is on the finer side of a band [lo, hi] at its seed u (in [0, 1)), finer now or not. */
+function finerIn(px: number, lo: number, hi: number, u: number, finerNow: boolean): boolean {
+  const h = TREE_LEVEL_HYSTERESIS;
+  const a = lo / (1 - h);
+  const b = Math.max(a, hi / (1 + h));
+  const threshold = a + u * (b - a);
+  return finerNow ? px >= threshold * (1 - h) : px > threshold * (1 + h);
+}
+
+/** The level a tree `px` high, of seed u in [0, 1), now at level `current`, is to be at under these sizes. */
+export function treeLevelOf(px: number, s: TreeLevelSizes, u: number, current: number): number {
+  if (Number.isFinite(s.swapPx) && finerIn(px, s.swapPx * (1 - TREE_SWAP_BAND), s.swapPx * (1 + TREE_SWAP_BAND), u, current <= LEVEL_MESH)) return LEVEL_MESH;
+  if (s.middlePx !== null && finerIn(px, s.middlePx * TREE_MIDDLE_BAND[0], s.middlePx * TREE_MIDDLE_BAND[1], u, current <= LEVEL_MIDDLE)) return LEVEL_MIDDLE;
+  if (s.nearPx !== null && finerIn(px, s.nearPx * (1 - TREE_NEAR_BAND), s.nearPx * (1 + TREE_NEAR_BAND), u, current <= LEVEL_NEAR)) return LEVEL_NEAR;
+  return LEVEL_FAR;
+}
+
+/** A tree's level and its change in progress: from `from` to `level`, t of the way (1: done, `from` unused). */
+export interface TreeLevelFade { level: number; from: number; t: number }
+
+/**
+ * Steps a tree's fade dt seconds (Infinity: at once) towards `target`. A tree turning back mid-fade turns back from
+ * where it is; one sent on to a third level starts from the level it shows the more of.
+ */
+export function stepTreeFade(f: TreeLevelFade, target: number, dt: number): void {
+  if (target !== f.level) {
+    if (f.t < 1 && target === f.from) {
+      f.from = f.level;
+      f.t = 1 - f.t;
+    } else {
+      f.from = f.t < 0.5 ? f.from : f.level;
+      f.t = 0;
+    }
+    f.level = target;
+  }
+  if (f.t < 1) f.t = Math.min(1, f.t + (Number.isFinite(dt) ? Math.max(dt, 0) / TREE_LEVEL_FADE_S : 1));
+}
+
+/** The window of level `l` for a tree in fade f (into `out`): the coarser of the two levels takes the bottom of [0, 1). */
+export function fadeWindow(f: TreeLevelFade, l: number, out: [number, number] = [0, 0]): TreeWindow {
+  out[0] = 0;
+  out[1] = 0;
+  if (f.t >= 1 || f.from === f.level) {
+    if (l === f.level) out[1] = 1;
+    return out;
+  }
+  const coarse = Math.max(f.from, f.level);
+  // The coarser level's share: rising with t if it is the one coming.
+  const q = coarse === f.level ? f.t : 1 - f.t;
+  if (l === coarse) out[1] = q;
+  else if (l === Math.min(f.from, f.level)) { out[0] = q; out[1] = 1; }
+  return out;
 }

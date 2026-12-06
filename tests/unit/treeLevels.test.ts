@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  drawn, planTreeLevels, TREE_MIDDLE_BAND, TREE_MIDDLE_PX, TREE_NEAR_BAND, TREE_NEAR_SHARE, TREE_PLAN_HOLD, TREE_SWAP_BAND,
+  drawn, fadeWindow, LEVEL_FAR, LEVEL_MESH, LEVEL_MIDDLE, LEVEL_NEAR, planFloorPx, planTreeLevels, stepTreeFade, TREE_LEVEL_FADE_S,
+  TREE_LEVEL_HYSTERESIS, treeLevelOf, type TreeLevelFade, TREE_MIDDLE_BAND, TREE_MIDDLE_PX, TREE_NEAR_BAND, TREE_NEAR_SHARE, TREE_PLAN_HOLD, TREE_SWAP_BAND,
   TREE_MIDDLE_STEEP_PITCH, TREE_MIDDLE_STEEP_PX, TREE_SWAP_MIN_PX, treeLevels, treeMiddleMinPx, type TreeCandidate, type TreeLevelPlan, type TreeLevels, type TreeLevelSizes, type TreeLevelState,
 } from '../../src/forest/trees/levels';
 import { TREE_PLANS, type TreePlan } from '../../src/forest/trees/textureMemory';
@@ -133,7 +134,8 @@ describe('planTreeLevels', () => {
   it('near cards only above TREE_NEAR_SHARE of the swap size, even where the cap does not bind', () => {
     const trees = stand(300, 50, 400, 0, sprucesOf(high));
     const p = planTreeLevels(trees, high, null);
-    expect(p.state.nearCapPx).toBe(0);
+    // The cap does not bind: it sits at or below every variant's own near size (where it changes nothing).
+    expect(p.state.nearCapPx).toBeLessThanOrEqual(TREE_NEAR_SHARE * TREE_MIDDLE_PX);
     expect(p.sizes[0].nearPx).toBeCloseTo(TREE_NEAR_SHARE * p.state.swapPx);
     const c = count(trees, p);
     trees.forEach((t, i) => { if (t.px < TREE_NEAR_SHARE * p.state.swapPx * (1 - TREE_NEAR_BAND)) expect(drawn(c.levels[i].near)).toBe(false); });
@@ -268,5 +270,207 @@ describe('planTreeLevels', () => {
     expect(c.near).toBe(0);
     expectCaps(low, c, p);
     expect(p.sizes[3].swapPx).toBe(Infinity);
+  });
+});
+
+describe('planTreeLevels: easing and ties', () => {
+  const high = TREE_PLANS.high;
+
+  it('reports easing while a boundary is on its way down, and not once it holds', () => {
+    const close = stand(3000, 40, 900, 0, sprucesOf(high));
+    const away = close.map((t) => ({ ...t, px: t.px * 0.5 }));
+    const first = planTreeLevels(close, high, null);
+    // The first plan sits at the caps: nothing to ease.
+    expect(first.easing).toBe(false);
+    let state = first.state;
+    const flags: boolean[] = [];
+    for (let f = 0; f < 900; f++) {
+      const p = planTreeLevels(away, high, state, { dt: 1 / 60 });
+      // Easing exactly while the boundary still moves with time alone.
+      const again = planTreeLevels(away, high, p.state, { dt: 1 / 60 });
+      expect(p.easing).toBe(again.state.swapPx !== p.state.swapPx || again.state.nearCapPx !== p.state.nearCapPx
+        || again.state.middlePx !== p.state.middlePx);
+      flags.push(p.easing);
+      state = p.state;
+    }
+    expect(flags[0]).toBe(true);
+    expect(flags[flags.length - 1]).toBe(false);
+    // Once it stops it stays stopped: one run of true, then false.
+    const firstFalse = flags.indexOf(false);
+    expect(firstFalse).toBeGreaterThan(0);
+    expect(flags.slice(firstFalse).every((e) => !e)).toBe(true);
+    // A plan with dt 0 (still mode's first frame, a frame after a rest) moves nothing but still says it has a way to go.
+    const still = planTreeLevels(away, high, planTreeLevels(close, high, null).state);
+    expect(still.state.swapPx).toBe(planTreeLevels(close, high, null).state.swapPx);
+    expect(still.easing).toBe(true);
+  });
+
+  it('a near cap that stops binding eases down and stops: it does not ease towards 0 for ever', () => {
+    // A dense stand (the near cap binds), then a sparse one (it does not).
+    const dense = stand(5000, 50, 400, 0.15, sprucesOf(high));
+    const sparse = dense.slice(0, 40);
+    let state = planTreeLevels(dense, high, null).state;
+    expect(state.nearCapPx).toBeGreaterThan(TREE_NEAR_SHARE * TREE_MIDDLE_PX);
+    let frames = 0;
+    for (;;) {
+      const p = planTreeLevels(sparse, high, state, { dt: 1 / 60 });
+      state = p.state;
+      if (!p.easing) break;
+      frames++;
+      expect(frames).toBeLessThan(60 * 30);
+    }
+    expect(frames).toBeGreaterThan(0);
+  });
+
+  it('ties at the mesh cut: the trees given first win, within the budget, the same from an array or typed lists', () => {
+    const fewest = Math.min(...high.meshes.map((v) => TREE_VARIANTS[v].triangles));
+    const spruce = high.meshes.find((v) => TREE_VARIANTS[v].triangles === fewest)!;
+    // Many more equal trees than the budget can hold, plus a few larger ones that must win.
+    const n = Math.ceil(high.meshTriangles / fewest) * 3;
+    const trees: TreeCandidate[] = Array.from({ length: n }, (_, i) => ({ px: i < 5 ? 900 : 500, variant: spruce }));
+    const a = planTreeLevels(trees, high, null);
+    const list = { n, px: Float64Array.from(trees, (t) => t.px), variant: Int32Array.from(trees, (t) => t.variant) };
+    const b = planTreeLevels(list, high, null);
+    expect(b.state).toEqual(a.state);
+    expect(b.meshBudget).toBe(a.meshBudget);
+    const c = count(trees, a);
+    expect(c.meshTriangles).toBeLessThanOrEqual(a.meshBudget);
+    // The swap sits just above the tied size: the tie is broken by the band, no tree of the tie half a mesh at random.
+    expect(a.state.swapPx).toBeCloseTo(500 / (1 - TREE_SWAP_BAND), 9);
+    for (let i = 0; i < 5; i++) expect(drawn(c.levels[i].mesh)).toBe(true);
+    // The answer does not depend on the order of the tied trees.
+    const shuffled = [...trees.slice(0, 5), ...trees.slice(5).reverse()];
+    expect(planTreeLevels(shuffled, high, null).state).toEqual(a.state);
+  });
+
+  it('counts the trees still fading out of a set against its cap (held)', () => {
+    const trees = stand(5000, 50, 400, 0.2, sprucesOf(high));
+    const free = planTreeLevels(trees, high, null);
+    const held = planTreeLevels(trees, high, null, { held: { meshTriangles: high.meshTriangles / 2, middle: high.middle!.cap / 2, near: high.nearCap / 2 } });
+    const cf = count(trees, free);
+    const ch = count(trees, held);
+    expect(ch.near).toBeLessThanOrEqual(high.nearCap / 2);
+    expect(ch.middle).toBeLessThanOrEqual(high.middle!.cap / 2);
+    expect(held.meshBudget).toBeLessThan(free.meshBudget);
+    expect(ch.meshTriangles).toBeLessThanOrEqual(held.meshBudget);
+    expect(ch.near).toBeLessThan(cf.near);
+  });
+});
+
+describe('planFloorPx: the trees that cannot change the plan', () => {
+  it('planning only the trees above it (and any others) gives the plan all of them would; none under it is finer than far', () => {
+    for (const q of ['low', 'medium', 'high'] as const) {
+      const plan = TREE_PLANS[q];
+      let trees = stand(6000, 20, 700, 0.15, sprucesOf(plan), 11);
+      let prev = planTreeLevels(trees, plan, null).state;
+      let cut = 0;
+      // The view moves in and out, by steps large and small, at frame times from none to half a second.
+      for (const [scale, dt] of [[1.02, 1 / 60], [0.97, 1 / 60], [0.6, 1 / 60], [0.6, 0.1], [1, 0.5], [1.5, 1 / 60], [0.9, 0], [0.4, 1 / 30], [1, 1 / 60]] as const) {
+        trees = trees.map((t) => ({ ...t, px: t.px * scale }));
+        const floors = planFloorPx(prev, plan, dt);
+        for (const f of floors) expect(f).toBeGreaterThan(0);
+        const all = planTreeLevels(trees, plan, prev, { dt });
+        // Above the floor, plus every 7th tree under it (the trees still finer than far, or fading, are planned too).
+        const some = trees.filter((t, i) => t.px >= floors[t.variant] || i % 7 === 0);
+        cut += trees.length - some.length;
+        const part = planTreeLevels(some, plan, prev, { dt });
+        expect(part.state).toEqual(all.state);
+        expect(part.sizes).toEqual(all.sizes);
+        expect(part.meshBudget).toBe(all.meshBudget);
+        expect(part.easing).toBe(all.easing);
+        for (const t of trees) {
+          if (t.px >= floors[t.variant]) continue;
+          for (const u of [0, 0.5, 0.999]) expect(treeLevelOf(t.px, all.sizes[t.variant], u, LEVEL_FAR)).toBe(LEVEL_FAR);
+        }
+        prev = all.state;
+      }
+      // It does cut: most of a wide stand is under it.
+      expect(cut).toBeGreaterThan(10000);
+    }
+    // No last plan, no floor.
+    expect(planFloorPx(null, TREE_PLANS.high, 1 / 60).every((f) => f === 0)).toBe(true);
+  });
+});
+
+describe('per-tree levels (treeLevelOf, stepTreeFade, fadeWindow)', () => {
+  const sizes: TreeLevelSizes = { swapPx: 300, middlePx: null, nearPx: TREE_NEAR_SHARE * 300 };
+
+  it("one level at a time, by each tree's own threshold in each band, coarser below and finer above it", () => {
+    for (let u = 0; u < 1; u += 0.05) {
+      let prev = LEVEL_FAR;
+      for (let px = 20; px < 600; px += 0.5) {
+        const l = treeLevelOf(px, sizes, u, prev);
+        // Growing, a tree only ever gets finer.
+        expect(l).toBeLessThanOrEqual(prev);
+        prev = l;
+      }
+      expect(prev).toBe(LEVEL_MESH);
+    }
+    // Well outside the bands every seed agrees; within one, the seeds spread the change.
+    expect(treeLevelOf(1000, sizes, 0.3, LEVEL_FAR)).toBe(LEVEL_MESH);
+    expect(treeLevelOf(10, sizes, 0.3, LEVEL_MESH)).toBe(LEVEL_FAR);
+    const inBand = new Set<number>();
+    for (let u = 0; u < 1; u += 0.01) inBand.add(treeLevelOf(300, sizes, u, LEVEL_NEAR));
+    expect([...inBand].sort()).toEqual([LEVEL_MESH, LEVEL_NEAR]);
+  });
+
+  it('never flickers: a tree hovering by its threshold keeps its level (hysteresis)', () => {
+    for (let u = 0.05; u < 1; u += 0.1) {
+      // Find where this seed turns to a mesh going up.
+      let px = 200;
+      while (treeLevelOf(px, sizes, u, LEVEL_NEAR) !== LEVEL_MESH) px += 0.01;
+      // Back by less than twice the hysteresis: it stays a mesh; on up again it stays a mesh.
+      for (const wobble of [-1, 1, -1, 1]) {
+        expect(treeLevelOf(px * (1 + wobble * 1.5 * TREE_LEVEL_HYSTERESIS), sizes, u, LEVEL_MESH)).toBe(LEVEL_MESH);
+      }
+      // And a near card hovering just under it stays near.
+      expect(treeLevelOf(px * (1 - 0.5 * TREE_LEVEL_HYSTERESIS), sizes, u, LEVEL_NEAR)).toBe(LEVEL_NEAR);
+    }
+  });
+
+  it('a level fade splits [0, 1) between the two levels, the coarser at the bottom, and ends after TREE_LEVEL_FADE_S', () => {
+    const f: TreeLevelFade = { level: LEVEL_FAR, from: LEVEL_FAR, t: 1 };
+    expect(fadeWindow(f, LEVEL_FAR)).toEqual([0, 1]);
+    stepTreeFade(f, LEVEL_NEAR, 0);
+    const steps = 8;
+    for (let k = 0; k <= steps; k++) {
+      const near = fadeWindow(f, LEVEL_NEAR, [0, 0]);
+      const far = fadeWindow(f, LEVEL_FAR, [0, 0]);
+      const mesh = fadeWindow(f, LEVEL_MESH, [0, 0]);
+      // Coarser (far) at the bottom, the finer from where it ends: a partition of [0, 1).
+      expect(far[0]).toBe(0);
+      expect(near[0]).toBe(far[1]);
+      expect(near[1]).toBe(1);
+      expect(mesh[1] - mesh[0]).toBe(0);
+      expect(far[1]).toBeCloseTo(1 - k / steps, 9);
+      stepTreeFade(f, LEVEL_NEAR, TREE_LEVEL_FADE_S / steps);
+    }
+    expect(f.t).toBe(1);
+    expect(fadeWindow(f, LEVEL_NEAR)).toEqual([0, 1]);
+    // Instantly in still mode.
+    stepTreeFade(f, LEVEL_MESH, Infinity);
+    expect(f.t).toBe(1);
+    expect(fadeWindow(f, LEVEL_MESH)).toEqual([0, 1]);
+  });
+
+  it('turning back mid-fade turns back from where it is; sent on to a third level, it starts from the one shown more', () => {
+    const f: TreeLevelFade = { level: LEVEL_FAR, from: LEVEL_FAR, t: 1 };
+    stepTreeFade(f, LEVEL_NEAR, 0.3 * TREE_LEVEL_FADE_S);
+    const before = fadeWindow(f, LEVEL_NEAR, [0, 0])[1] - fadeWindow(f, LEVEL_NEAR, [0, 0])[0];
+    expect(before).toBeCloseTo(0.3, 9);
+    stepTreeFade(f, LEVEL_FAR, 0);
+    const after = fadeWindow(f, LEVEL_NEAR, [0, 0])[1] - fadeWindow(f, LEVEL_NEAR, [0, 0])[0];
+    expect(after).toBeCloseTo(before, 9);
+    stepTreeFade(f, LEVEL_FAR, 0.3 * TREE_LEVEL_FADE_S);
+    expect(f.t).toBe(1);
+    expect(f.level).toBe(LEVEL_FAR);
+    // Mostly near (t 0.8), then sent to the mesh: from near.
+    const g: TreeLevelFade = { level: LEVEL_FAR, from: LEVEL_FAR, t: 1 };
+    stepTreeFade(g, LEVEL_NEAR, 0.8 * TREE_LEVEL_FADE_S);
+    stepTreeFade(g, LEVEL_MESH, 0);
+    expect(g.from).toBe(LEVEL_NEAR);
+    expect(g.t).toBe(0);
+    // Middle is between: unused levels get nothing.
+    expect(fadeWindow(g, LEVEL_MIDDLE)).toEqual([0, 0]);
   });
 });

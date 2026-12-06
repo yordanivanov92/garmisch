@@ -28,8 +28,10 @@ export interface TestApi {
   /** Draws frames until the terrain (later: every view) has nothing pending and no fade running. */
   settle(): Promise<void>;
   terrainStats(): ReturnType<App['terrainView']['stats']>;
-  /** The forest's figures: its last frame, the trees' reach, cells part way through fading in, chunks held. */
+  /** The forest's figures: its last frame, the trees' reach, chunks part way through arriving, chunks held, and more. */
   forestStats(): ReturnType<App['forestView']['stats']>;
+  /** Holds the trees' reach at m metres (null: as the screen asks); the next frame drawn shows it. */
+  forestReach(m: number | null): void;
   /**
    * Scales the terrain's level-of-detail ranges (1: the quality's), leaving the camera where it is; resolves once a
    * frame is drawn with them, and rejects if it throws.
@@ -93,6 +95,7 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     },
     terrainStats: () => need().terrainView.stats(),
     forestStats: () => need().forestView.stats(),
+    forestReach: (m) => need().forestView.setReachLimit(m),
     setTerrainLodScale: async (k) => {
       const a = need();
       a.terrainView.lodScale = k;
