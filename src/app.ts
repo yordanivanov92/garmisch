@@ -448,6 +448,8 @@ export class App {
     });
     const ground = this.terrain.update(this.view, this.sky.shadowCamera, performance.now() / 1000, paintNightShare(sun.elevationRad));
     const houses = this.buildings.update(this.view, this.sky.shadowCamera, windowLight(sun.elevationRad), dt, this.state.distance);
+    // The streets end before the buildings do, at the range the buildings are drawn to this frame.
+    this.terrain.setBuildingFar(this.buildings.stats().nowFar);
     // Trees get what the frame budget leaves after the terrain and the buildings, up to the quality's tree cap. The
     // logic grid they stand on never changes: one ground version.
     const budget = QUALITY[this.level].budget.triangles;

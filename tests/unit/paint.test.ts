@@ -838,6 +838,53 @@ describe('town streets', () => {
     // And lies under every other kind: it shows only where it outweighs them all together.
     expect(PAINT_FRAGMENT).toContain('kw[PAINT_KIND_ROAD_STREET] -= restW - maxW;');
   });
+  test('give way only to what they meet: a road beyond a railway beside a street does not push the railway over it', () => {
+    const [road, rail, street] = [KIND_CODE.road_minor, KIND_CODE.railway, KIND_CODE.road_street];
+    // A road (columns up to -2), a railway a pixel wide (-1) and a street (0 on), as south of Farchant (3077, -7327):
+    // 0.3 pixel from the street's pixel towards the railway's, nearer the street's, the street. Given way to wherever
+    // the road weighed in the window at all, the railway took it, and specks of it showed inside the street.
+    const band = (c: number) => (c <= -2 ? road : c === -1 ? rail : street);
+    expect(kindShare(band, [-0.3, 0]).top).toBe(street);
+    // Where the road meets the street, the street still gives way.
+    const meets = (c: number) => (c <= -1 ? road : street);
+    expect(kindShare(meets, [-0.3, 0]).top).toBe(road);
+    // Smoothly as the road comes and goes in the window: the street's share never steps by more than the weights do.
+    let prev = kindShare(band, [-0.6, 0]).share;
+    for (let x = -0.59; x <= 0.6; x += 0.01) {
+      const S = kindShare(band, [x, 0]);
+      expect(Math.abs(S.share - prev), `${x}`).toBeLessThan(0.05);
+      prev = S.share;
+    }
+    expect(PAINT_FRAGMENT).toContain('float give = mix(1.0, ');
+    expect(PAINT_FRAGMENT).toContain('kt[kind] += paintPull(kind, s) * wxs[i] * wys[j] * near;');
+  });
+});
+
+describe('a railway\'s lines end where its pixels end', () => {
+  const [rail, street] = [KIND_CODE.railway, KIND_CODE.road_street];
+  test('its band\'s line runs no further than its pixels: no dash across what lies beyond its end', () => {
+    // A railway a pixel wide (column 0) up to row 0, streets either side all along.
+    const end = (c: number, r: number) => (c === 0 ? (r <= 0 ? rail : 0) : Math.abs(c) <= 2 ? street : 0);
+    expect(kindShare(end, [0.2, -4]).railBand).toBeGreaterThan(0.9);
+    expect(kindShare(end, [0.2, 2]).railBand).toBe(0);
+    // Fading out continuously (over about a metre just past the last pixel's centre), not at a step: nowhere steeper
+    // than 0.08 per hundredth of a pixel (a fade over no less than 0.6 m; it is about 0.06 at its steepest).
+    let prev = kindShare(end, [0.2, -3]).railBand;
+    for (let z = -2.99; z <= 2; z += 0.01) {
+      const b = kindShare(end, [0.2, z]).railBand;
+      expect(Math.abs(b - prev), `${z}`).toBeLessThan(0.08);
+      prev = b;
+    }
+  });
+  test('its edge\'s line beside another kind runs no further than the pixels it is taken from', () => {
+    // A yard (columns up to 0) with a street beside it (columns 1 on) that ends at row 0: past the street's end, no
+    // line (its edge there is the yard's own).
+    const yard = (c: number, r: number) => (c <= 0 ? rail : r <= 0 && c <= 3 ? street : 0);
+    expect(kindShare(yard, [0.5, -4]).edgeFit).toBeGreaterThan(0.9);
+    expect(kindShare(yard, [0.5, 3]).edgeFit).toBe(0);
+    expect(PAINT_FRAGMENT).toContain('S.railBand = (1.0 - smoothstep(');
+    expect(PAINT_FRAGMENT).toMatch(/\* run;\n/);
+  });
 });
 
 describe('a railway beside other kinds is drawn on its line', () => {
@@ -1005,7 +1052,7 @@ describe('a railway beside other kinds is drawn on its line', () => {
       for (const d of rims) expect(d).toBeGreaterThan(0.8);
     }
     // The shader takes the same line from the window's bits (no more fetches) and draws the yard by it.
-    expect(PAINT_FRAGMENT).toContain('float ew = paintEdgeSums(railBits, otherBits, n, t, vec2(0.0), false, em, eq, eg);');
+    expect(PAINT_FRAGMENT).toContain('float ew = paintEdgeSums(railBits, otherBits, n, t, vec2(0.0), false, em, eq, eg, ends);');
     expect(PAINT_FRAGMENT).toContain('float eEdge = clamp(-S.edgeAt * m.w / aaL, -64.0, 64.0);');
     expect(PAINT_FRAGMENT).toContain('L.ownShare = S.edgeFit > 0.0 ? mix(S.railOwn, paintEdgeShare(clamp(-S.edgeAt, -2.0, 2.5)), S.edgeFit) : S.railOwn;');
   });
@@ -1040,19 +1087,43 @@ function kindWeightOf(y: number): number {
 }
 
 describe('a street\'s edges', () => {
-  test('come out straight from a rippling bilinear field: its line, its half width from the cell\'s own distances', () => {
+  test('come out straight from a rippling bilinear field: its line, its half width from the cells around', () => {
     const s = levelSpacing(2);
-    const glsl = glslFunctions(PAINT_FRAGMENT, ['paintStreetHalfFor', 'paintStreetFitFor', 'paintStreetMiss']);
+    const glsl = glslFunctions(PAINT_FRAGMENT, ['paintStreetHalfFor', 'paintStreetFitFor', 'paintStreetPlaneFit', 'paintStreetMiss']);
     const thr = paintThresholdM('road_street', s);
     let worstFit = 0;
     let worstBilinear = 0;
     let fitted = 0;
-    let spanning = 0;
+    let all = 0;
     for (const h of [1.75, 2, 3, 4.5]) for (const deg of [7, 23, 41, 66]) for (const off of [0, 1.3, 2.9]) {
       const [ux, uz] = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
       // Signed distance from the centreline, and the distance bytes the bake stores (h less it, in 0.25 m steps).
       const xAt = (px: number, pz: number) => -uz * px + ux * pz - off;
       const dAt = (c: number, r: number) => Math.round((h - Math.abs(xAt(c * s, r * s))) / SDF_UNIT) * SDF_UNIT;
+      // As paintStreetCell: the cell (c, r)'s line, edge or plane (its middle's signed distance from the centreline and
+      // its gradient per metre, and its half width), the best of the eight sides'; where the second fits nearly as well,
+      // the one that better says the pixels (2, 0) and (0, 2) beyond the cell.
+      const cell = (c: number, r: number) => {
+        const d = [dAt(c, r), dAt(c + 1, r), dAt(c, r + 1), dAt(c + 1, r + 1)];
+        const cands: { q: number; h: number; f: number[] }[] = [];
+        for (let code = 0; code < 8; code++) {
+          const g = [code & 1 ? -1 : 1, code & 2 ? -1 : 1, code & 4 ? -1 : 1];
+          const hh = code === 0 ? 1000 : glsl.paintStreetHalfFor(d[0], d[1], d[2], d[3], g[0], g[1], g[2], s);
+          const q = code === 0 ? glsl.paintStreetPlaneFit(d[0], d[1], d[2], d[3], s)
+            : glsl.paintStreetFitFor(d[0], d[1], d[2], d[3], g[0], g[1], g[2], hh, s);
+          const fc = [hh - d[0], g[0] * (hh - d[1]), g[1] * (hh - d[2]), g[2] * (hh - d[3])];
+          cands.push({ q, h: hh, f: [0.25 * (fc[0] + fc[1] + fc[2] + fc[3]), (0.5 * (fc[1] - fc[0] + fc[3] - fc[2])) / s,
+            (0.5 * (fc[2] - fc[0] + fc[3] - fc[1])) / s] });
+        }
+        cands.sort((x, y) => y.q - x.q);
+        let pick = cands[0];
+        if (cands[1].q > STREET_TIE * cands[0].q) {
+          const miss = (k: { h: number; f: number[] }) => glsl.paintStreetMiss(k.f[0], k.f[1], k.f[2], k.h, 2, 0, s, dAt(c + 2, r))
+            + glsl.paintStreetMiss(k.f[0], k.f[1], k.f[2], k.h, 0, 2, s, dAt(c, r + 2));
+          if (miss(cands[1]) < miss(pick)) pick = cands[1];
+        }
+        return pick;
+      };
       // Along the street's drawn edge (|x| = h - thr) on both sides, over 60 m.
       for (let a = -30; a <= 30; a += 0.37) for (const side of [-1, 1]) {
         const e = side * (h - thr) + off;
@@ -1060,44 +1131,35 @@ describe('a street\'s edges', () => {
         const [c, r] = [Math.floor(px / s), Math.floor(pz / s)];
         const [tx, tz] = [px / s - c, pz / s - r];
         const d = [dAt(c, r), dAt(c + 1, r), dAt(c, r + 1), dAt(c + 1, r + 1)];
-        const bil = (v: number[]) => (v[0] * (1 - tx) + v[1] * tx) * (1 - tz) + (v[2] * (1 - tx) + v[3] * tx) * tz;
+        const bil = (d[0] * (1 - tx) + d[1] * tx) * (1 - tz) + (d[2] * (1 - tx) + d[3] * tx) * tz;
+        all++;
         // The bilinear distance at the true edge should read thr: how far off it is, in metres.
-        const sides = [xAt(c * s, r * s), xAt((c + 1) * s, r * s), xAt(c * s, (r + 1) * s), xAt((c + 1) * s, (r + 1) * s)].map(Math.sign);
-        if (sides.some((g) => g !== sides[0])) {
-          spanning++;
-          worstBilinear = Math.max(worstBilinear, Math.abs(bil(d) - thr));
-          // As paintStreetLine: the best of the seven sides' lines; where the second fits nearly as well, the one that
-          // better says the pixels (2, 0) and (0, 2) beyond the cell.
-          const cands: { q: number; h: number; f: number[] }[] = [];
-          for (let code = 1; code < 8; code++) {
-            const g = [code & 1 ? -1 : 1, code & 2 ? -1 : 1, code & 4 ? -1 : 1];
-            const hh = glsl.paintStreetHalfFor(d[0], d[1], d[2], d[3], g[0], g[1], g[2], s);
-            const q = glsl.paintStreetFitFor(d[0], d[1], d[2], d[3], g[0], g[1], g[2], hh, s);
-            cands.push({ q, h: hh, f: [hh - d[0], g[0] * (hh - d[1]), g[1] * (hh - d[2]), g[2] * (hh - d[3])] });
-          }
-          cands.sort((x, y) => y.q - x.q);
-          let pick = cands[0];
-          if (cands[1].q > STREET_TIE * cands[0].q) {
-            const miss = (k: { h: number; f: number[] }) => glsl.paintStreetMiss(...k.f, k.h, 2, 0, dAt(c + 2, r))
-              + glsl.paintStreetMiss(...k.f, k.h, 0, 2, dAt(c, r + 2));
-            if (miss(cands[1]) < miss(pick)) pick = cands[1];
-          }
-          const best = pick.q;
-          const edge = pick.h - thr - Math.abs(bil(pick.f));
-          if (best > 0.9) { fitted++; worstFit = Math.max(worstFit, Math.abs(edge)); }
+        worstBilinear = Math.max(worstBilinear, Math.abs(bil - thr));
+        // As paintLineAround: the four cells whose middles are nearest, each by its fit, weighted bilinearly by where
+        // the point lies between their middles.
+        const lo = [tx > 0.5 ? 0 : -1, tz > 0.5 ? 0 : -1];
+        let [sum, inside] = [0, 0];
+        for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) {
+          const off2 = [tx - lo[0] - i - 0.5, tz - lo[1] - j - 0.5];
+          const w = (1 - Math.abs(off2[0])) * (1 - Math.abs(off2[1]));
+          const k = cell(c + lo[0] + i, r + lo[1] + j);
+          const x = k.f[0] + (k.f[1] * off2[0] + k.f[2] * off2[1]) * s;
+          sum += w * k.q;
+          inside += w * k.q * (k.h - Math.abs(x));
         }
+        if (sum > 0.9) { fitted++; worstFit = Math.max(worstFit, Math.abs(inside / sum - thr)); }
       }
     }
     // Bilinear, the edge was off by up to half a metre (0.46 m) where the cell spans the street's middle, a tenth of a
-    // pixel, scalloped with the grid; the line's edge is within 0.2 m (the distances' 0.25 m steps), and a line fits
-    // nearly every such cell.
+    // pixel, scalloped with the grid; from the cells around, the edge is within 0.2 m (the distances' 0.25 m steps)
+    // wherever lines fit, and they fit nearly everywhere along it.
     expect(worstBilinear).toBeGreaterThan(0.4);
     expect(worstFit).toBeLessThan(0.2);
-    expect(fitted / spanning).toBeGreaterThan(0.9);
-    // The shader draws a street alone in its cell by that line.
-    expect(PAINT_FRAGMENT).toContain('L.lineFit = paintStreetLine(b, z, t, m.w, L.lineDist, L.lineGrad, L.lineHalf);');
+    expect(fitted / all).toBeGreaterThan(0.9);
+    // The shader draws a street alone in its cell so.
+    expect(PAINT_FRAGMENT).toContain('L.lineFit = paintLineAround(b, z, k, t, m.w, PAINT_KIND_ROAD_STREET, e, L.lineGrad);');
     // Only where streets are drawn (paintStreetStrength: their reach and their width on screen).
-    expect(PAINT_FRAGMENT).toContain('} else if (kt == PAINT_KIND_ROAD_STREET && paintStreetStrength > 0.0) {');
+    expect(PAINT_FRAGMENT).toContain('} else if (kAlone == PAINT_KIND_ROAD_STREET && paintStreetStrength > 0.0) {');
   });
 
   test('a surface far wider than a street goes to packed snow inside; a street keeps its tone', () => {
@@ -1129,8 +1191,10 @@ describe('a street\'s edges', () => {
     expect(PAINT_FRAGMENT).toContain('(1.0 - smoothstep(uStreetReach.x, uStreetReach.y, length(vViewPosition)))');
     const renderer = readFileSync('src/terrain/terrainRenderer.ts', 'utf8');
     expect(renderer).toContain('uStreetReach: { value: new Vector2(...streetReach(QUALITY[quality].buildingFar)) }');
-    // Set every frame from the quality (scaled only by the tests' streetReachScale, 1 otherwise).
-    expect(renderer).toContain('const [from, to] = streetReach(QUALITY[this.quality].buildingFar);');
+    // Set every frame from the quality, or from the buildings' far range as drawn where the triangle budget makes it
+    // shorter (scaled only by the tests' streetReachScale, 1 otherwise).
+    expect(renderer).toContain('const [from, to] = streetReach(Math.min(QUALITY[this.quality].buildingFar, this.buildingFar ?? Infinity));');
+    expect(readFileSync('src/app.ts', 'utf8')).toContain('this.terrain.setBuildingFar(this.buildings.stats().nowFar);');
     expect(renderer).toContain('this.paintUniforms.uStreetReach.value.set(from * this.streetReachScale, to * this.streetReachScale);');
     expect(renderer).toContain('streetReachScale = 1;');
   });
@@ -1176,8 +1240,8 @@ describe('an infrastructure kind this build does not know', () => {
     const body = PAINT_FRAGMENT.replace(MASK_CODE_GLSL, '');
     const reads = body.match(/paintInfraKind\(/g) ?? [];
     const guarded = body.match(/paintKnownKind\((raw\.[xyzw]|paintInfraKind\()/g) ?? [];
-    expect(reads.length).toBe(5);
-    expect(guarded.length).toBe(5);
+    expect(reads.length).toBe(7);
+    expect(guarded.length).toBe(7);
     // Where it shares a cell with a known kind, the known one fades out towards it as towards none.
     expect(PAINT_FRAGMENT).toContain('cover *= strength * (1.0 - mix(F.infraUnknown, C.infraUnknown, k));');
   });

@@ -396,6 +396,8 @@ export class TerrainRenderer {
   lodScale = 1;
   /** For tests: scales the streets' reach (1: the quality's, paint.ts streetReach), so they can be seen where level 1 draws. */
   streetReachScale = 1;
+  /** The buildings' far range as they are drawn (m; null: the quality's), from which the streets' reach is taken. */
+  private buildingFar: number | null = null;
   private eye = { x: 0, y: 0, z: 0 };
   private now = 0;
   private settled = false;
@@ -494,6 +496,21 @@ export class TerrainRenderer {
     }
   }
 
+  /**
+   * The buildings' far range as drawn this frame (m; BuildingView's fitted range, which the triangle budget may make
+   * shorter than the quality's): the streets end before the buildings do from it where it is the shorter (streetReach).
+   * null or 0: the quality's.
+   */
+  setBuildingFar(far: number | null): void {
+    this.buildingFar = far !== null && far > 0 ? far : null;
+    this.setStreetReach();
+  }
+
+  private setStreetReach(): void {
+    const [from, to] = streetReach(Math.min(QUALITY[this.quality].buildingFar, this.buildingFar ?? Infinity));
+    this.paintUniforms.uStreetReach.value.set(from * this.streetReachScale, to * this.streetReachScale);
+  }
+
   /** The finest level's range: the quality's, scaled for tests by lodScale. */
   private get lodD0(): number {
     return QUALITY[this.quality].lodD0 * this.lodScale;
@@ -507,8 +524,7 @@ export class TerrainRenderer {
   update(camera: Camera, shadowCamera: OrthographicCamera | null, now: number, night = 0): { triangles: number; nodes: number } {
     camera.updateMatrixWorld();
     this.paintUniforms.uPaintNight.value = night;
-    const [from, to] = streetReach(QUALITY[this.quality].buildingFar);
-    this.paintUniforms.uStreetReach.value.set(from * this.streetReachScale, to * this.streetReachScale);
+    this.setStreetReach();
     if (shadowCamera) {
       // The shadow pass draws layer 1 (the caster) as well as layer 0.
       shadowCamera.layers.enable(1);
