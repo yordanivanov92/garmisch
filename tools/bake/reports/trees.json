@@ -15,6 +15,10 @@
     "footprintMarginM": 3,
     "liftMarginM": 12,
     "stationMarginM": 6,
+    "modelClearingM": {
+      "poi": 9,
+      "station": 11
+    },
     "edgeFade": {
       "startM": 1,
       "fadeM": 9,
@@ -58,7 +62,7 @@
     }
   },
   "forestPolygons": 714,
-  "total": 4014345,
+  "total": 4014340,
   "chunks": 292,
   "candidates": 8694224,
   "candidatesPerHa": 165.8,
@@ -77,6 +81,10 @@
   },
   "thinnedByProbability": 593726,
   "droppedInForestZeroCells": 231,
+  "modelSites": 70,
+  "clearedAtModels": {
+    "poi:w220074651": 5
+  },
   "heightFlooredTo10m": 405,
   "heightHistogramM": {
     "10": 1979,
@@ -85,15 +93,15 @@
     "13": 19543,
     "14": 321783,
     "15": 336803,
-    "16": 337723,
+    "16": 337721,
     "17": 336519,
     "18": 336712,
     "19": 336323,
-    "20": 333298,
+    "20": 333297,
     "21": 333153,
-    "22": 328800,
+    "22": 328799,
     "23": 325568,
-    "24": 321576,
+    "24": 321575,
     "25": 314599,
     "26": 15546
   },
@@ -104,7 +112,7 @@
     "builtUpCells": 156250
   },
   "bytes": {
-    "trees": 32121768,
+    "trees": 32121728,
     "landcover": 2092219
   },
   "images": {
@@ -112,7 +120,7 @@
   },
   "sha256": {
     "landcover.zl": "cd11a31aa457c135150370d61c905d8def378fe293394a9da89aecf8d0730569",
-    "trees/index.json": "db267646f59ba296d73744ef8ae5556d6ca4304ac2348457fa76c028896cd546",
+    "trees/index.json": "1d95d66290644dd4d8e595dfad638a0d4b31731a79f04ef96c15e7bd1f7082c6",
     "trees/0_0.bin": "bb0a1e9013f60aec4652493b22b326cae06abea16958eb791c977a9e43d225f7",
     "trees/0_1.bin": "4563bdb19e51197bf66c2043aad0fa1333310f227b8d64f2f31b3b1a99f7ad96",
     "trees/0_10.bin": "9cc62c30cb24a1db80a299f15a2cfdf7f64b5b0b31b6ec4cc52fa9b606687209",
@@ -318,7 +326,7 @@
     "trees/5_0.bin": "be3558b74b309846f2e1450928b8ac18089ed14f34552d68cc84b91301af2667",
     "trees/5_1.bin": "24f7539765d590e5c62840aa6ba712dee7e73ab2345adcf267a66125f9b67259",
     "trees/5_10.bin": "69029944b9d82a0acea8af23cce797a9769f9c665f4b28a43ec8e90322a20043",
-    "trees/5_11.bin": "2c3750045fa11c74c19151d3c0985bce823cc088177743c6c52518246d368dea",
+    "trees/5_11.bin": "b6dd861635e2585146483643d3120b4039f80e58102cbfa963d4d9d60e670daf",
     "trees/5_12.bin": "bc97e2b889aba8f48e3805bb9efd8db8b570a966aee11c9b2650ce1927151637",
     "trees/5_15.bin": "ba879bb060996d629946637cb4a01eafab4ba11d54d08c5baf55cae676c13a11",
     "trees/5_16.bin": "c8ee881dff13d8d588e99571febaf404367a50adb9e9bb688680e4f92392caaa",
