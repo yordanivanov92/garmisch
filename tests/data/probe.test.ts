@@ -10,7 +10,7 @@ const REPORTS = resolve(import.meta.dirname, '../../tools/bake/reports');
 const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8')) as T;
 
 const NAMES: OsmQueryName[] = ['pistes', 'nordic', 'aerialways', 'aerialwayNodes', 'railways', 'roads', 'huts',
-  'forest', 'water', 'waterways', 'parking', 'peaks', 'places', 'buildingCount'];
+  'forest', 'water', 'waterways', 'parking', 'peaks', 'places', 'buildingCount', 'streets'];
 
 describe('frozen OpenStreetMap extract', () => {
   interface ManifestEntry { file: string; query: string; timestamp: string; bytes: number; sha256: string }
@@ -37,6 +37,7 @@ describe('frozen OpenStreetMap extract', () => {
     expect(ways(readExtract('pistes').elements)).toBeGreaterThanOrEqual(40);
     expect(ways(readExtract('aerialways').elements)).toBeGreaterThanOrEqual(15);
     expect(ways(readExtract('roads').elements)).toBeGreaterThanOrEqual(50);
+    expect(ways(readExtract('streets').elements)).toBeGreaterThanOrEqual(1000);
     expect(ways(readExtract('forest').elements)).toBeGreaterThanOrEqual(100);
     expect(readExtract('aerialwayNodes').elements.length).toBeGreaterThanOrEqual(50);
     expect(readExtract('peaks').elements.length).toBeGreaterThanOrEqual(20);

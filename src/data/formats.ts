@@ -42,34 +42,67 @@ export interface DetailArea { name: DetailAreaName; l2: [number, number, number,
 //   c, r ∈ [−1, 256], at index (r+1)*MASK_SAMPLES + (c+1), is the square of side s = levelSpacing(level) centred at
 //   x = x0 + (c + 0.5)*s, z likewise (x0, z0 = the tile's north-west corner). Bytes [b0, b1, sdfSnow, sdfInfra];
 //   sdf = clamp(round(d / SDF_UNIT) + SDF_ZERO, 0, 255), d = signed distance in metres from the pixel centre to the edge of the
-//   union of snow paint (kinds piste, nordic) resp. infrastructure paint (INFRA_KINDS), positive inside.
+//   union of snow paint (kinds piste, nordic) resp. infrastructure paint (INFRA_KINDS), positive inside. Per level, car
+//   parks first lose their parts narrower than 1.5 pixels (those farther than 0.75*s from every disc of radius 0.75*s
+//   that fits inside), and what is left of one loses its pieces under 500 m². Then each channel's union is closed as
+//   drawn: a gap between its shapes, each grown by −paintThresholdM(kind, s), narrower than 1.5 pixels of that level (a
+//   disc of radius 0.75*s) is filled; a pixel there stores the distance to the edge of the closed union plus its code
+//   kind's paintThresholdM, so the rule draws it. A shape alone keeps its exact distances; besides filled gaps, only
+//   pixels inside overlapping shapes and near their concave corners may be raised by the closing, never lowered.
 //   Each channel has its own code in b0, b1, assigned independently (snow never displaces an infrastructure code, nor the
 //   reverse): snowId = maskSnowId(b0, b1), an index into MapFeatures.paint (0 = none), is the snow entry on top at the
 //   pixel (pistes over nordic tracks, paint the rule draws at the pixel centre over paint that only reaches it, then the
 //   deepest inside); infraKind = maskInfraKind(b1), an index into INFRA_KINDS (0 = none), is the infrastructure kind on
-//   top likewise (railway, road_major, road_minor, parking, river, lake). Each code is set on pixels up to
-//   max(0.75*s, s*√2/2 − paintThresholdM(kind, s)) outside the edge of a shape of its kind, so every fragment the rule
-//   draws finds a code at its nearest pixel. The rule: snow is drawn where the bilinear sdfSnow exceeds
-//   paintThresholdM(paint[snowId].kind, s), coloured by paint[snowId]; infrastructure is drawn where the bilinear sdfInfra
-//   exceeds paintThresholdM(INFRA_KINDS[infraKind], s), coloured by that kind; snow lies over infrastructure. The code
-//   is read at the fragment's nearest pixel. At level 0 roads and railways sharing a 20 m pixel are not told apart (one
-//   kind per pixel). Where pistes of different difficulty meet, blend the colours of the 4 nearest snow ids.
+//   top likewise (railway, road_major, road_minor, parking, road_street, river, lake), except where no shape is drawn
+//   at the pixel centre: there the shape whose drawn edge is nearest wins, but in a gap the closing filled, of the two
+//   shapes nearest it as drawn (those beside the gap) a car park, lake or piste comes first, then a street, then a road,
+//   then a railway, river or nordic track, and two of one class split the gap: a railway (the darkest, thinnest line)
+//   and a river keep their own drawn width beside the gap, which the other kind takes. A gap inside the railways' own
+//   closed footprint (their drawn union closed alone: between two tracks) is the railway's, whatever lies beside the
+//   tracks, except a pixel another line is drawn at the centre of (a level crossing). A railway or river keeps every
+//   pixel its centre line crosses, so its centre line is drawn throughout. A filled gap pixel whose code would leave an
+//   undrawn speck against a line's pixel that the line's lower threshold draws takes that line. A street takes no pixel
+//   of a road's closed footprint (the roads' drawn union closed alone: the median of a road mapped as two carriageways)
+//   nor a pixel between two road pixels (in a row, column or diagonal) that a road reaches: the road takes it, drawn.
+//   A railway's edge where the closing joins other paint to it is a kind boundary between pixels, so at level 2 a
+//   single track there may be drawn up to a pixel's diagonal wider than its own width (6 m clear of other paint).
+//   Streets (road_street) are painted at level 2 only (paintedAt, PAINT_MAX_PIXEL_M): the rule draws a
+//   street at least 1.2 pixels wide, 12 m at level 1 and 24 m at level 0, and closes blocks under 1.5 pixels, so a
+//   dense town centre would become a grey area with holes at level 1 and one grey area at level 0. Level-1 and level-0
+//   masks hold no street code and their distances ignore streets; the app's blend of level 2 into level 1 narrows the
+//   streets until they are gone. Each code is set on pixels up to max(0.75*s, s*√2/2 − paintThresholdM(kind, s))
+//   outside the edge of a shape of its kind, and in a filled gap up to 1.5*s beyond its drawn edge (the shapes beside
+//   it), so every fragment the rule draws finds a code at its nearest pixel. The rule: snow is drawn where the
+//   bilinear sdfSnow exceeds paintThresholdM(paint[snowId].kind, s), coloured by paint[snowId];
+//   infrastructure is drawn where the bilinear sdfInfra exceeds paintThresholdM(INFRA_KINDS[infraKind], s), coloured
+//   by that kind; snow lies over infrastructure. The code is read at the fragment's nearest pixel. At level 0 roads and
+//   railways sharing a 20 m pixel are not told apart (one kind per pixel). Where pistes of different difficulty meet,
+//   blend the colours of the 4 nearest snow ids.
 // landcover.zl: zlib of W*H*2 bytes on the logic grid: [forest 0..255, builtUp 0..255] per cell.
 export type Difficulty = 'novice' | 'easy' | 'intermediate' | 'advanced' | 'expert' | 'freeride' | 'unknown';
 export type LiftType = 'cable_car' | 'gondola' | 'mixed_lift' | 'chair_lift' | 'drag_lift' | 't-bar' | 'j-bar' | 'platter'
   | 'rope_tow' | 'magic_carpet' | 'funicular';
-export type PaintKind = 'none' | 'piste' | 'nordic' | 'road_major' | 'road_minor' | 'railway' | 'lake' | 'river' | 'parking';
-/** Infrastructure kind by mask code (maskInfraKind); code 0 is none. */
-export const INFRA_KINDS: readonly PaintKind[] = ['none', 'road_major', 'road_minor', 'railway', 'river', 'lake', 'parking'];
+export type PaintKind = 'none' | 'piste' | 'nordic' | 'road_major' | 'road_minor' | 'railway' | 'lake' | 'river' | 'parking'
+  | 'road_street';
+/** Infrastructure kind by mask code (maskInfraKind); code 0 is none. New kinds are appended: a code never changes. */
+export const INFRA_KINDS: readonly PaintKind[] = ['none', 'road_major', 'road_minor', 'railway', 'river', 'lake', 'parking', 'road_street'];
 /** The snow paint id of a mask pixel from its bytes b0, b1: 0 = none, else an index into MapFeatures.paint (at most 4095). */
 export const maskSnowId = (b0: number, b1: number): number => b0 | ((b1 & 0x0f) << 8);
 /** The infrastructure kind code of a mask pixel from its byte b1: an index into INFRA_KINDS. */
 export const maskInfraKind = (b1: number): number => b1 >> 4;
-/** The narrowest painted width per paint kind, in metres: ribbons' widths (pistes: the smallest widthM the bake accepts);
+/** The narrowest painted width per paint kind, in metres: ribbons' widths (pistes: the smallest widthM the bake accepts;
+ *  streets: the narrowest of their own widths, an access road's lane, the others 4 to 9 m by width tag or highway);
  *  kinds that are only ever outlines are Infinity. Per kind, so a wide piste's edge sits 9.5 / 3.5 / 0.5 m further out
  *  at levels 0 / 1 / 2. */
 export const PAINT_MIN_WIDTH_M: Record<PaintKind, number> = { none: Infinity, piste: 5, nordic: 4, road_major: 9, road_minor: 6.5,
-  railway: 4, river: 14, lake: Infinity, parking: Infinity };
+  railway: 4, river: 14, lake: Infinity, parking: Infinity, road_street: 3.5 };
+/**
+ * The coarsest mask pixel, in metres, at which a kind is painted; kinds not listed are painted at every level. Streets
+ * (road_street) are painted at level 2 (5 m pixels) only, not at levels 1 and 0 (formats comment on the masks).
+ */
+export const PAINT_MAX_PIXEL_M: Partial<Record<PaintKind, number>> = { road_street: 5 };
+/** Whether a kind is painted in the masks of pixel size pixelM (levelSpacing). */
+export const paintedAt = (kind: PaintKind, pixelM: number): boolean => pixelM <= (PAINT_MAX_PIXEL_M[kind] ?? Infinity);
 /**
  * The drawing rule: the app paints a kind where the bilinear sdf (metres) exceeds this. Distances are exact at pixel
  * centres, so between them the bilinear value on a line's centreline can read up to half a pixel low, and a line under

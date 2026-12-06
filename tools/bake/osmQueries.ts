@@ -14,6 +14,8 @@ const BODIES: Record<OsmQueryName, string> = {
   aerialwayNodes: 'node["aerialway"];out body;',
   railways: 'way["railway"~"^(rail|narrow_gauge|funicular|light_rail)$"];out body geom;',
   roads: 'way["highway"~"^(motorway|trunk|primary|secondary|tertiary)(_link)?$"];out body geom;',
+  // Town streets and access roads (features/paint.ts selectInfrastructure decides which service roads are painted).
+  streets: 'way["highway"~"^(residential|living_street|unclassified|pedestrian|service)$"];out body geom;',
   huts: 'nwr["tourism"~"^(alpine_hut|wilderness_hut)$"];out body center;nwr["amenity"~"^(restaurant|cafe|bar|biergarten|fast_food)$"];out body center;',
   forest: '(way["landuse"="forest"];relation["landuse"="forest"];way["natural"="wood"];relation["natural"="wood"];);out body geom;',
   water: '(way["natural"="water"];relation["natural"="water"];way["waterway"="riverbank"];relation["waterway"="riverbank"];);out body geom;',
