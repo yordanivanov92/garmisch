@@ -43,6 +43,16 @@ export interface QualityPreset {
    * distance, and the terrain's crowns stand in for the rest. Bounded by the trees kept loaded (RESIDENT_TREES).
    */
   treeDistance: number;
+  /**
+   * Most draw calls the trees take in a frame, both passes: a chunk's far cards are a call in each pass it is drawn in,
+   * the near cards and each mesh set one. Past it the farthest chunks are left to the terrain's tint (forestView.ts).
+   */
+  treeCalls: number;
+  /**
+   * Most bytes the chunks' far-card buffers take, on the graphics chip (half) and in their CPU copies (half); past it the
+   * cards of the chunks out of view longest go (forestView.ts).
+   */
+  treeCardBytes: number;
   /** Post-processing on or off. */
   post: boolean;
   /** Whole-frame budget, shadow pass included. */
@@ -51,13 +61,13 @@ export interface QualityPreset {
 
 export const QUALITY: Record<Quality, QualityPreset> = {
   low: { maxPixels: 1_200_000, shadowMap: 1024, lodD0: 200, terrainGrid: 16, terrainLevels: 7, terrainLayers: 96, maskLayers: 64,
-    treeCap: 36_000, treeDistance: 8000, post: false,
+    treeCap: 36_000, treeDistance: 8000, treeCalls: 24, treeCardBytes: 16_000_000, post: false,
     budget: { triangles: 420_000, calls: 70 } },
   medium: { maxPixels: 2_500_000, shadowMap: 2048, lodD0: 280, terrainGrid: 16, terrainLevels: 8, terrainLayers: 160, maskLayers: 96,
-    treeCap: 90_000, treeDistance: 8000, post: true,
+    treeCap: 90_000, treeDistance: 8000, treeCalls: 44, treeCardBytes: 32_000_000, post: true,
     budget: { triangles: 1_050_000, calls: 105 } },
   high: { maxPixels: 4_000_000, shadowMap: 4096, lodD0: 480, terrainGrid: 16, terrainLevels: 8, terrainLayers: 256, maskLayers: 128,
-    treeCap: 180_000, treeDistance: 8000, post: true,
+    treeCap: 180_000, treeDistance: 8000, treeCalls: 64, treeCardBytes: 64_000_000, post: true,
     budget: { triangles: 2_100_000, calls: 150 } },
 };
 

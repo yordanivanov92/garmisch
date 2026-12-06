@@ -116,6 +116,8 @@ const fakeRenderer = {
 } as unknown as WebGLRenderer;
 /** As app.ts: terrain and trees take this share of the frame; the rest (sky, table, buildings, lifts) at least OTHER calls. */
 const SHARE = 0.75;
+/** Literal copy of the trees' draw calls at most (the module's binding), both passes. */
+const TREE_CALLS = { low: 24, medium: 44, high: 64 } as const;
 const OTHER_CALLS = 12;
 
 test('terrain and trees together within 75 % of the frame budget: every preset, quality and orientation, all day', async () => {
@@ -125,6 +127,7 @@ test('terrain and trees together within 75 % of the frame budget: every preset, 
     const forest = new ForestView(meta, q, true, realTrees, (x, z) => hf.heightAt(x, z));
     const treeScene = new Scene();
     const budget = QUALITY[q].budget;
+    let worst = { treeCalls: 0, calls: 0, label: '' };
     for (const { name, state } of presets) {
       for (const aspect of Object.values(ASPECTS)) {
         for (const date of TIMES.filter((_, k) => k % 3 === 0)) {
@@ -144,9 +147,13 @@ test('terrain and trees together within 75 % of the frame budget: every preset, 
             // Every frame, loading or not, within the share.
             expect(terrain + trees.triangles, label).toBeLessThanOrEqual(budget.triangles * SHARE);
             expect(trees.calls, label).toBeLessThanOrEqual(callRoom);
+            // And within the trees' own draw calls, shadow pass included (the far cards' chunks and the sets).
+            expect(trees.calls, label).toBeLessThanOrEqual(TREE_CALLS[q]);
+            expect(terrainCalls + trees.calls, label).toBeLessThanOrEqual(budget.calls * SHARE);
             if (!trees.pending && !trees.changing) break;
           }
           expect(trees!.pending, label).toBe(false);
+          if (trees!.calls > worst.treeCalls) worst = { treeCalls: trees!.calls, calls: terrainCalls + trees!.calls, label };
           // The presets close enough for trees draw them (the overview, 26 km off, is the tint's alone).
           // The presets close enough for trees draw them, out to where a tree is TREE_MIN_PX tall (the overview, 26 km
           // off, is the tint's alone; so is the Zugspitze landscape, whose nearest forest is a 20 m tree under 9 px).
@@ -154,6 +161,7 @@ test('terrain and trees together within 75 % of the frame budget: every preset, 
         }
       }
     }
+    console.log(`${q}: at most ${worst.treeCalls} tree calls (terrain and trees ${worst.calls}), ${worst.label}`);
     forest.dispose();
   }
 });

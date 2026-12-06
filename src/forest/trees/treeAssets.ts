@@ -348,14 +348,19 @@ export async function loadTreeAssets(plan: TreePlan, opts: TreeAssetOptions = {}
     return uploaded >= steps.length;
   };
   const instanced = (geometry: BufferGeometry, material: MeshStandardMaterial, capacity: number, shadow: boolean): InstancedMesh => {
-    const m = new InstancedMesh(withInstances(geometry, capacity), material, capacity);
+    // (Made empty and given its buffers: three would write an identity matrix into every instance, a long task for a
+    // large buffer; the forest writes each instance before it is drawn.)
+    const m = new InstancedMesh(withInstances(geometry, capacity), material, 0);
+    m.instanceMatrix = new InstancedBufferAttribute(new Float32Array(capacity * 16), 16).setUsage(DynamicDrawUsage);
+    m.count = capacity;
     if (shadow) m.customDepthMaterial = impostor.depthMaterial;
     m.castShadow = shadow;
     m.receiveShadow = true;
-    m.instanceMatrix.setUsage(DynamicDrawUsage);
-    // The forest's instanceColor (rank, shade, fade offset), present from the start so the programs prepare() builds
-    // are the ones the forest draws with; shade 1.
-    m.instanceColor = new InstancedBufferAttribute(new Float32Array(capacity * 3).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3).setUsage(DynamicDrawUsage);
+    // The forest's instanceColor (rank, shade, seat), present from the start so the programs prepare() builds are the
+    // ones the forest draws with; shade 1.
+    const colour = new Float32Array(capacity * 3);
+    for (let i = 1; i < colour.length; i += 3) colour[i] = 1;
+    m.instanceColor = new InstancedBufferAttribute(colour, 3).setUsage(DynamicDrawUsage);
     return m;
   };
   // What prepare() compiles: one instance of each set and mesh, the trees' shadow caster among them (its view material

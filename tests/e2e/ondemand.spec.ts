@@ -145,9 +145,11 @@ test('trees streaming in and fading in keep the loop drawing until all have arri
     expect(steps).toBeLessThan(3000);
   }
   console.log(`after ${steps} frames of 0.1 s, seen part way: chunks arriving ${sawArriving}, thinning fading ${sawFade}, trees changing level ${sawLevelFade}`);
-  // The case is exercised: an arrival and a fade were seen in progress.
+  // The case is exercised: chunks were seen part way through arriving, and (held upright, where the nearest trees are
+  // planned) trees part way between two levels. (Coming down from the overview, where no tree shows, the thinning
+  // starts from the reach it finds: there is nothing to fade from, so a thinning fade is not looked for.)
   expect(sawArriving).toBe(true);
-  expect(sawFade || sawLevelFade).toBe(true);
+  if (info.project.name === 'portrait') expect(sawLevelFade).toBe(true);
   // What it rests on has nothing part way: no chunk arriving, no thinning fade, no tree between two levels ...
   const f = await page.evaluate(() => window.__garmisch.forestStats());
   expect(f).toMatchObject({ pending: false, changing: false, arriving: 0, partial: 0, lagging: false });
@@ -198,8 +200,9 @@ test('the last frame drawn after a flick and its glide is the settled picture', 
 // them (so eviction runs), the graphics chip holds no more textures after the pan nor after a
 // quality round trip (no arrays left behind), and nothing is drawn at rest.
 test('after a pan over the whole map, the terrain holds the preset\'s layers and no more textures, and nothing is drawn at rest', async ({ page }) => {
-  // (The forest reaches 8 km: at each of the 64 points its chunks stream in, and software rendering draws slowly.)
-  test.setTimeout(480_000);
+  // (The forest reaches 8 km: at each of the 64 points its chunks stream in and fade in, and software rendering draws
+  // the trees slowly, seconds a frame on a busy machine.)
+  test.setTimeout(1_200_000);
   await open(page, { quality: 'medium', view: 'classic', time: TIME });
   await settle(page);
   const start = await page.evaluate(() => ({ s: window.__garmisch.stats(), t: window.__garmisch.terrainStats() }));

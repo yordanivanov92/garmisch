@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { PerspectiveCamera, Scene, type InstancedBufferAttribute, type InstancedMesh, type WebGLRenderer } from 'three';
+import { OrthographicCamera, PerspectiveCamera, Scene, type InstancedBufferAttribute, type InstancedMesh, type WebGLRenderer } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import type { MapMeta, TreeIndex } from '../../src/data/formats';
 import type { TreeChunk } from '../../src/data/load';
 import {
-  ARRIVAL_S, bareShare, BARE_HIGH_M, BARE_LOW_M, BARE_SHARE, CROWN_MAX_M, CROWN_PER_HEIGHT, crownRadius, ForestView, MIN_PLAN_PX, TREE_SNOW, treeGirth, treeVariant,
+  ARRIVAL_S, bareShare, CARDS_PER_FRAME, LEAVE_S, BARE_HIGH_M, BARE_LOW_M, BARE_SHARE, CROWN_MAX_M, CROWN_PER_HEIGHT, crownRadius, ForestView, MIN_PLAN_PX, TREE_SNOW, treeGirth, treeVariant,
   type ForestSource,
 } from '../../src/forest/forestView';
 import { FADE_S } from '../../src/forest/thinning';
@@ -88,6 +88,60 @@ function camera(eye: [number, number, number], target: [number, number, number],
 }
 
 const flat = () => 1000;
+
+/** Literal copies of the trees' bounds: draw calls (both passes), and card buffers' bytes (both copies). */
+const TREE_CALLS = { low: 24, medium: 44, high: 64 } as const;
+const CARD_BYTES = { low: 16_000_000, medium: 32_000_000, high: 64_000_000 } as const;
+
+// A map of 12 x 12 chunks (15,360 m square), world x and z from −7680 to 7680, forest all over it.
+const bigMeta: MapMeta = { ...meta, W: 1536, H: 1536 };
+/** Every chunk of bigMeta a stand on a `step` m grid (1280 / step squared trees), made when it is asked for. */
+function bigSource(step: number): ForestSource {
+  const per = (1280 / step) ** 2;
+  const chunks: [number, number, number][] = [];
+  for (let tz = 0; tz < 12; tz++) for (let tx = 0; tx < 12; tx++) chunks.push([tx, tz, per]);
+  const index: TreeIndex = { format: 'garmisch-trees-1', total: per * 144, chunks };
+  return {
+    index: async () => index,
+    chunk: async (key) => {
+      const [tx, tz] = key.split('_').map(Number);
+      const x0 = -7680 + tx * 1280;
+      const z0 = -7680 + tz * 1280;
+      return chunkOf(key, stand(x0, z0, x0 + 1280, z0 + 1280, step, flat, 1 + tx + 12 * tz));
+    },
+    assets: (plan, hook) => loadTreeAssets(plan, { hook, fetchBytes, decodeImage, worker: false }),
+  };
+}
+
+/** The sun's shadow camera: square, `side` m across, straight down onto `at`. */
+function shadowCamera(at: [number, number, number], side: number): OrthographicCamera {
+  const c = new OrthographicCamera(-side / 2, side / 2, side / 2, -side / 2, 1, 10_000);
+  c.position.set(at[0], at[1] + 3000, at[2] + 1);
+  c.lookAt(...at);
+  c.updateProjectionMatrix();
+  c.updateMatrixWorld();
+  return c;
+}
+
+/** Each loaded chunk's arrival (the R of its texel), by chunk id, where it has one. */
+function arrivals(f: ForestView): Map<number, number> {
+  const data = f.tint.arrival.value.image.data as Uint8Array;
+  const out = new Map<number, number>();
+  for (let id = 0; id < data.length / 2; id++) if (data[id * 2] > 0) out.set(id, data[id * 2] / 255);
+  return out;
+}
+
+/** Bytes the chunks' card buffers hold: matrix, instanceColor and window, on the graphics chip and in their copies. */
+function cardMemory(f: ForestView): number {
+  let bytes = 0;
+  f.object.traverse((o) => {
+    if (!o.name.startsWith('trees-far-')) return;
+    const m = o as InstancedMesh;
+    const win = m.geometry.getAttribute('treeInstance') as InstancedBufferAttribute;
+    bytes += 2 * (m.instanceMatrix.array.byteLength + m.instanceColor!.array.byteLength + win.array.byteLength);
+  });
+  return bytes;
+}
 const scene = new Scene();
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const step = (f: ForestView, cam: PerspectiveCamera, dt: number, extra: { room?: number; callRoom?: number } = {}) =>
@@ -103,7 +157,7 @@ async function settle(f: ForestView, cam: PerspectiveCamera, dt = Infinity, most
   throw new Error('the forest never settled');
 }
 
-/** A drawn tree's opacity as the shaders work it out: its rank's now and FADE_S ago, times its chunk's arrival. */
+/** A drawn tree's opacity as the shaders work it out: its rank's now and FADE_S ago, times its chunk's arrival, within its limit. */
 function opacityOf(f: ForestView, x: number, y: number, z: number, rank: number): number {
   const tex = f.tint.arrival.value.image;
   const data = tex.data as Uint8Array;
@@ -113,7 +167,9 @@ function opacityOf(f: ForestView, x: number, y: number, z: number, rank: number)
   const fade = f.tint.fade.value;
   const tx = Math.floor((x - ch.x) * ch.z);
   const tz = Math.floor((z - ch.y) * ch.z);
-  const arrival = data[tz * tex.width + tx] / 255;
+  // R: the chunk's arrival; G: its limit.
+  const arrival = data[(tz * tex.width + tx) * 2] / 255;
+  if (rank >= data[(tz * tex.width + tx) * 2 + 1] / 255) return 0;
   const now = chunkShare(Math.hypot(x - eye.x, y - eye.y, z - eye.z), fade.y);
   const before = chunkShare(Math.hypot(x - then.x, y - then.y, z - then.z), fade.w);
   return treeOpacity(rank, now, before) * arrival;
@@ -267,7 +323,7 @@ describe('the forest', () => {
       expect(sets.far.every((m) => !m.castShadow)).toBe(true);
       expect(frame.calls, q).toBe(expected);
       expect(sets.far.length, q).toBe(4);
-      // With room for fewer calls, the reach comes in until the chunks fit.
+      // With room for fewer calls, the farthest chunks are left to the tint until the rest fit.
       const tight = new ForestView(meta, q, true, source(trees));
       for (let i = 0; i < 200; i++) { await tick(); const fr = step(tight, cam, Infinity, { callRoom: expected - 2 }); if (!fr.pending && !fr.changing) break; }
       expect(tight.frame.calls, q).toBeLessThanOrEqual(expected - 2);
@@ -275,6 +331,102 @@ describe('the forest', () => {
       tight.dispose();
       f.dispose();
     }
+  });
+
+  it('draw calls in motion, shadow pass included: never past 24 / 44 / 64; the farthest chunks fade to the tint, none cut at once', async () => {
+    // An open forest (a tree to 40 m square) over a 12 x 12 chunk map, seen low from the middle of a chunk, turning a
+    // full circle in 12 s, with the sun's shadow pass over 6 km round the eye: far more chunks within the reach than
+    // the calls allow, and few enough trees that the cap does not bind first.
+    for (const q of ['low', 'medium', 'high'] as Quality[]) {
+      const f = new ForestView(bigMeta, q, false, bigSource(40));
+      const sun = shadowCamera([640, 1000, 640], 6000);
+      const dt = 1 / 30;
+      const at = (deg: number) => {
+        const a = (deg * Math.PI) / 180;
+        return camera([640, 1300, 640], [640 + Math.sin(a) * 3000, 1000, 640 - Math.cos(a) * 3000], 915 / 412);
+      };
+      const go = (cam: PerspectiveCamera) => f.update({ camera: cam, renderer, scene, heightPx: 1830, dt, pitchDeg: 5, shadow: { camera: sun, mapSize: QUALITY[q].shadowMap } });
+      for (let i = 0; i < 600; i++) { await tick(); const fr = go(at(0)); if (!fr.pending && !fr.changing) break; }
+      let most = 0;
+      let left = 0;
+      let cutFrames = 0;
+      let cutMost = 0;
+      let before = arrivals(f);
+      for (let k = 1; k <= 360; k++) {
+        await tick();
+        const fr = go(at(k));
+        most = Math.max(most, fr.calls);
+        expect(fr.calls, `${q} at ${k}°`).toBeLessThanOrEqual(TREE_CALLS[q]);
+        if (f.stats().cut > 0) { cutFrames++; cutMost = Math.max(cutMost, f.stats().cut); }
+        expect(f.stats().cut, `${q} at ${k}°: trees cut at once`).toBe(0);
+        // Every chunk's arrival moves by one frame's fade at most (those whose cards were let go aside: out of view).
+        const now = arrivals(f);
+        for (const [id, a] of now) {
+          const b = before.get(id) ?? 0;
+          if (a < b) left++;
+          if (a > 0) expect(Math.abs(a - b), `${q} chunk ${id} at ${k}°`).toBeLessThanOrEqual(dt / LEAVE_S + 1.5 / 255);
+        }
+        before = now;
+      }
+      console.log(`${q}: at most ${most} tree calls turning, ${left} chunk-frames fading out, ${cutFrames} frames with trees cut (at most ${cutMost})`);
+      expect(most, q).toBeGreaterThan(TREE_CALLS[q] - 8);
+      expect(left, q).toBeGreaterThan(0);
+      f.dispose();
+    }
+  });
+
+  it('card memory over a long pan across the whole map: never past 16 / 32 / 64 MB, both copies', async () => {
+    for (const q of ['low', 'medium', 'high'] as Quality[]) {
+      const f = new ForestView(bigMeta, q, false, bigSource(10));
+      const sun = shadowCamera([0, 1000, 0], 4000);
+      const dt = 1 / 30;
+      let most = 0;
+      let drawn = 0;
+      // West to east at 1 km a second, 1 km above the forest, looking ahead: 14 km, every chunk of four rows.
+      for (let k = 0; k <= 420; k++) {
+        await tick();
+        const x = -7200 + (14_400 * k) / 420;
+        const cam = camera([x - 600, 1600, 300 * Math.sin(k / 40)], [x + 1400, 1000, 0], 412 / 915);
+        sun.position.set(x, 3000, 0);
+        sun.lookAt(x, 1000, 0);
+        sun.updateMatrixWorld();
+        const fr = f.update({ camera: cam, renderer, scene, heightPx: 1830, dt, pitchDeg: 17, shadow: { camera: sun, mapSize: QUALITY[q].shadowMap } });
+        const bytes = cardMemory(f);
+        expect(bytes, `${q} at ${k}`).toBeLessThanOrEqual(CARD_BYTES[q]);
+        most = Math.max(most, bytes);
+        drawn = Math.max(drawn, fr.trees);
+      }
+      console.log(`${q}: at most ${(most / 1e6).toFixed(1)} MB of cards (bound ${CARD_BYTES[q] / 1e6} MB), up to ${drawn} trees drawn`);
+      // The forest's own count is the same.
+      expect(f.stats().cardBytes, q).toBe(cardMemory(f));
+      // Exercised: the bound was reached (cards let go), and trees were drawn.
+      expect(most, q).toBeGreaterThan(0.8 * CARD_BYTES[q]);
+      expect(drawn, q).toBeGreaterThan(0.3 * QUALITY[q].treeCap);
+      f.dispose();
+    }
+  });
+
+  it("a chunk's cards are written a slice a frame, and it fades in once written as far as it needs", async () => {
+    // One chunk of 40,000 trees, all within reach, coming in live.
+    const trees = stand(-1270, -1270, -10, -10, 6.2, flat, 21);
+    const f = new ForestView(meta, 'high', false, source(trees));
+    const cam = camera([-640, 1400, -100], [-640, 1000, -640]);
+    let frames = 0;
+    let shown = -1;
+    for (let i = 0; i < 600; i++) {
+      await tick();
+      const fr = step(f, cam, 1 / 60);
+      const s = f.stats();
+      expect(s.wrote, `frame ${i}`).toBeLessThanOrEqual(CARDS_PER_FRAME);
+      if (s.wrote > 0) frames++;
+      // Nothing shows until its cards are written as far as it draws.
+      if (shown < 0 && fr.trees > 0) { shown = i; expect(fr.trees).toBe(trees.length); }
+      if (!fr.pending && !fr.changing) break;
+    }
+    expect(frames).toBeGreaterThanOrEqual(Math.ceil(trees.length / CARDS_PER_FRAME));
+    expect(shown).toBeGreaterThan(0);
+    expect(f.frame.trees).toBe(trees.length);
+    f.dispose();
   });
 
   it('never more triangles than the room: the reach comes in until they fit', async () => {
