@@ -466,6 +466,39 @@ describe('closing gaps in the infrastructure union', () => {
     expect(pixel(l1, 60, 4)[1]).toBe(ROAD_MINOR);
   });
 
+  test('a street or road beside two railway tracks takes no pixel between them; one crossing them keeps the pixels it is drawn at', () => {
+    // Level 2: two 4 m tracks along z = 50 and z = 59 (drawn to 53 and from 56: 3 m apart, the closing fills the gap) and
+    // a line beside the second, along z = 64 (a 4 m street drawn from 60.75; a 6.5 m road drawn from 60.75 too), and a
+    // 4 m street across all of them along x = 602.5 (pixel column 120, drawn 3.25 m either side). Row 10 (53.5) lies in
+    // the gap between the tracks, 0.5 m from the first as drawn and 7.25 m from the line beside: within 2 rho, so the
+    // line was one of the two candidates nearest as drawn (both tracks are one code), and took the gap by GAP_CLASS: a
+    // grey or yellow chip inside the dark railway band. The gap lies in the railways' own closed footprint, so the railway
+    // takes it, except where a line crossing the tracks is drawn at the pixel centre (a level crossing, as before).
+    for (const [kind, width, code] of [['road_street', 4, STREET], ['road_minor', 6.5, ROAD_MINOR]] as const) {
+      const shapes = [ribbon(1, 'railway', [P(-100, 50), P(3000, 50)], 4), ribbon(2, 'railway', [P(-100, 59), P(3000, 59)], 4),
+        ribbon(3, kind, [P(-100, 64), P(3000, 64)], width), ribbon(4, 'road_street', [P(602.5, -200), P(602.5, 300)], 4)];
+      const m = new MaskPainter(shapes).paint(0, 1, S);
+      const between: string[] = [];
+      for (let r = 0; r < 256; r++) {
+        for (let c = 0; c < 256; c++) {
+          const k = pixel(m, c, r)[1];
+          if (k !== STREET && k !== ROAD_MAJOR && k !== ROAD_MINOR) continue;
+          const rail = (a: number, b: number) => pixel(m, a, b)[1] === RAILWAY;
+          if (c !== 120 && [[1, 0], [0, 1], [1, 1], [1, -1]].some(([a, b]) => rail(c + a, r + b) && rail(c - a, r - b))) between.push(`${kind} (${c}, ${r})`);
+        }
+      }
+      expect(between).toEqual([]);
+      for (const c of [50, 118, 119, 121, 122, 200]) {
+        for (const r of [9, 10, 11]) expect(pixel(m, c, r)[1], `${kind}: column ${c}, row ${r}`).toBe(RAILWAY);
+        expect(metres(pixel(m, c, 10)[3]), `${kind}: column ${c}`).toBeGreaterThan(paintThresholdM('railway', S));
+        expect(pixel(m, c, 12)[1], `${kind}: column ${c}, row 12`).toBe(code);
+      }
+      // The level crossing: the street is drawn between the tracks, the railway on top over each track.
+      expect([8, 9, 10, 11, 12].map((r) => pixel(m, 120, r)[1]), kind).toEqual([STREET, RAILWAY, STREET, RAILWAY, kind === 'road_street' ? STREET : ROAD_MINOR]);
+      expect(enclosedUndrawn(m, S)).toEqual([]);
+    }
+  });
+
   test('a street meeting a diagonal road takes no pixel between two of the road\'s pixels', () => {
     // Level 2: a 6.5 m road along the diagonal x − z = 0 and 4 m streets meeting it square from the north-east side, at
     // offsets along the road that put its pixel staircase in every phase. Where the street's last pixel sits in a notch of

@@ -2,7 +2,7 @@
   "builtAt": "2026-12-05T06:13:27.175Z",
   "computedUntil": "2026-12-05T05:00:00.000Z",
   "seasonStart": "2026-10-01T00:00:00.000Z",
-  "runSeconds": 19.8,
+  "runSeconds": 20.3,
   "grid": {
     "w": 512,
     "h": 640,

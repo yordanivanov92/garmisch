@@ -23,7 +23,8 @@
  * first; in a filled gap, of the two candidates nearest as drawn, the lower GAP_CLASS takes it (areas, then streets,
  * then roads, then railways and rivers), and two of one class split it (ORDER, Candidates.inGap): a railway keeps its
  * own drawn width instead of swelling into the gap. A railway or river keeps the pixels its centre line crosses
- * (CENTRE_KINDS). A filled gap pixel whose code would leave an undrawn speck against a line's pixel that the line's
+ * (CENTRE_KINDS), and a gap between two railway tracks is the railway's unless another line is drawn at its centre
+ * (OWN_GAP_KINDS). A filled gap pixel whose code would leave an undrawn speck against a line's pixel that the line's
  * lower threshold draws takes the line; a street takes no pixel of a road's closed footprint, nor one between two road
  * pixels (see paint()). Distances are
  * exact, brute force over the edges within SDF_RANGE_M of a pixel. Speckle is then removed per layer: a pixel whose code none of its
@@ -51,6 +52,14 @@ export const GAP_CLASS: Record<PaintKind, number> = { none: 0, piste: 0, parking
   railway: 3, river: 3, nordic: 3 };
 /** The kinds whose closed footprint a crossing street does not enter: a road mapped as two carriageways keeps its median. */
 const FOOTPRINT_KINDS: PaintKind[] = ['road_major', 'road_minor'];
+/**
+ * The kinds that take a gap the closing fills inside their own closed footprint (their drawn union closed alone): the
+ * gap between two railway tracks is the railway's, whatever lies beside the tracks. Both tracks are one code, so the
+ * two candidates nearest as drawn there would be the railway and a street, road or car park beside the tracks, which
+ * would take the gap by GAP_CLASS: a chip of it inside the railway band. A line drawn at the pixel centre (a level
+ * crossing) still keeps its pixel.
+ */
+const OWN_GAP_KINDS: PaintKind[] = ['railway'];
 /**
  * Lines of the last GAP_CLASS in the infrastructure channel (railways, rivers) keep every pixel whose cell their centre
  * line crosses, as if drawn at its centre: where a filled gap another kind takes, or a road over it, would leave a thin
@@ -569,6 +578,8 @@ export class MaskPainter {
   footprint = 0;
   /** Pixels (the mask's apron and margin included) where the last paint() gave a street's pixel between two road pixels to the road. */
   inroad = 0;
+  /** Filled gap pixels (the grid's margin included) inside an OWN_GAP_KINDS' own closed footprint given that kind's key. */
+  ownGap = 0;
 
   /** minParkingPieceM2: where a car park loses thin parts at a level, pieces of the rest smaller than this go too. */
   constructor(shapes: PaintShape[], private readonly minParkingPieceM2 = 0) {
@@ -752,6 +763,9 @@ export class MaskPainter {
     const footCode = new Int32Array(footprints ? P : 0);
     // Per pixel, the CENTRE_KINDS code on top whose centre line crosses its cell (else 0).
     const centreCode = new Int32Array(P);
+    // The drawn union of the OWN_GAP_KINDS (infrastructure channel) and per pixel the nearest of those shapes' code.
+    const ownDu = new Float64Array(P).fill(-Infinity);
+    const ownCode = new Int32Array(P);
     const ext = extent(g, x0, z0, s, Math.max(...windowOf));
     for (const fi of this.featureBuckets.query(ext.x0, ext.z0, ext.x1, ext.z1, this.featureSeen, this.stamp++)) {
       const f = this.features[fi];
@@ -791,6 +805,7 @@ export class MaskPainter {
           if (sd > SDF_RANGE_M) sd = SDF_RANGE_M;
           if (sd + margin > du[i]) du[i] = sd + margin;
           if (footprints && FOOTPRINT_KINDS.includes(f.kind) && sd + margin > footDu[i]) { footDu[i] = sd + margin; footCode[i] = f.value; }
+          if (f.channel === 1 && OWN_GAP_KINDS.includes(f.kind) && sd + margin > ownDu[i]) { ownDu[i] = sd + margin; ownCode[i] = f.value; }
           // A shape not drawn at the pixel centre is offered with its distance as drawn (keys: ORDER).
           const undrawnSd = sd + margin;
           if (!(sd > -reach)) {
@@ -806,6 +821,19 @@ export class MaskPainter {
       }
     }
 
+    // Pixels inside the OWN_GAP_KINDS' own closed footprint (closed alone, as the channel is), outside their drawn union.
+    const ownGap = new Uint8Array(P);
+    {
+      const dil = this.dilation(1, s, OWN_GAP_KINDS);
+      const dExt = extent(g, x0, z0, s, R + rho);
+      const dD2 = new Float64Array(P).fill(Infinity);
+      for (const k of dil.edgeBuckets.query(dExt.x0, dExt.z0, dExt.x1, dExt.z1, dil.seen, this.stamp++)) {
+        const e = dil.edge;
+        splat(g, dD2, e[4 * k], e[4 * k + 1], e[4 * k + 2], e[4 * k + 3], R + rho, x0, z0, s, null);
+      }
+      for (let i = 0; i < P; i++) if (ownDu[i] > -rho && ownDu[i] <= 0 && Math.sqrt(dD2[i]) - rho > 0) ownGap[i] = 1;
+    }
+    let ownGaps = 0;
     // The closing, per channel: C''s signed distance where the closing raised a pixel outside the shapes (else NaN).
     const closed = [0, 1].map((li) => {
       const dil = this.dilation(li as 0 | 1, s);
@@ -826,6 +854,7 @@ export class MaskPainter {
         if (gc > 0 && du[i] <= 0) {
           for (let q = 0; q < b.slots[i]; q++) channels[li].add(i, b.code[i * SLOTS + q], b.sd[i * SLOTS + q], b.key[i * SLOTS + q]);
           channels[li].inGap(i);
+          if (li === 1 && ownGap[i] && channels[li].ownGap(i, ownCode[i], PAINT_ORDER.indexOf(INFRA_KINDS[ownCode[i]]))) ownGaps++;
         }
       }
       return out;
@@ -834,6 +863,13 @@ export class MaskPainter {
     // Where the closing raised a pixel into the closed union (gc > 0) the rule draws whatever code it ends with (below).
     for (let i = 0; i < P; i++) if (centreCode[i] !== 0) channels[1].promote(i, centreCode[i], PAINT_ORDER.indexOf(INFRA_KINDS[centreCode[i]]));
     const codes = channels.map((ch, li) => ch.resolve(g, thresholdOf, U[li].map((u, i) => (closed[li][i] > 0 ? Infinity : u))));
+    // A line drawn at the centre of a pixel between two railway tracks (a level crossing) keeps it: between the tracks the
+    // pixel has no neighbour of its code, and the speckle cleanup would give it to the railway.
+    for (let i = 0; i < P; i++) {
+      if (!ownGap[i] || !(closed[1][i] > 0)) continue;
+      const top = channels[1].best(i, () => true);
+      if (top !== 0 && top !== codes[1][i] && channels[1].drawnAtCentre(i, top) && !OWN_GAP_KINDS.includes(INFRA_KINDS[top])) codes[1][i] = top;
+    }
     const infraRank = INFRA_KINDS.map((k) => PAINT_ORDER.indexOf(k));
     const rankOf = (li: number, cd: number): number => (li === 0 ? this.snowRank.get(cd)! : infraRank[cd]);
 
@@ -902,6 +938,7 @@ export class MaskPainter {
             const i = (r + g.o) * g.w + c + g.o;
             const cd = cs[i];
             if (!(closed[li][i] > 0) || cd === 0 || keepsWidth(li, cd)) continue;
+            if (li === 1 && ownGap[i] && channels[li].drawnAtCentre(i, cd)) continue;   // a level crossing between two tracks
             const alone = pass > 0 && !dirs.some(([dc, dr]) => cs[i + dr * g.w + dc] === cd);
             if (pass > 0 && !alone) continue;
             const line = channels[li].best(i, (cand) => cand !== 0 && cand !== cd && isLine(li, cand));
@@ -935,7 +972,8 @@ export class MaskPainter {
             const i = (r + g.o) * g.w + c + g.o;
             if (cs[i] !== STREET) continue;
             const between = across.some(([dc, dr]) => isRoad(cs[i + dr * g.w + dc]) && isRoad(cs[i - dr * g.w - dc]));
-            const alone = !dirs.some(([dc, dr]) => cs[i + dr * g.w + dc] === STREET);
+            // (A street drawn at the centre of a pixel between two railway tracks, at a level crossing, stays: above.)
+            const alone = !dirs.some(([dc, dr]) => cs[i + dr * g.w + dc] === STREET) && !(ownGap[i] && channels[1].drawnAtCentre(i, STREET));
             if (!between && !alone) continue;
             const nb = (cand: number) => dirs.some(([dc, dr]) => cs[i + dr * g.w + dc] === cand);
             const to = between ? channels[1].best(i, isRoad) : channels[1].best(i, (cand) => cand !== 0 && cand !== STREET && nb(cand));
@@ -952,6 +990,7 @@ export class MaskPainter {
     }
     this.footprint = footprint;
     this.inroad = inroadSwaps;
+    this.ownGap = ownGaps;
     for (let r = -1; r <= N - 2; r++) {
       for (let c = -1; c <= N - 2; c++) {
         const i = (r + g.o) * g.w + c + g.o;
@@ -1068,6 +1107,12 @@ class Candidates {
     return win;
   }
 
+  /** Is code `code` offered at pixel i as paint drawn at the pixel centre? */
+  drawnAtCentre(i: number, code: number): boolean {
+    for (let q = 0; q < this.slots[i]; q++) if (this.code[i * SLOTS + q] === code) return this.key[i * SLOTS + q] < PAINT_ORDER.length;
+    return false;
+  }
+
   /** Code `code`, if offered at pixel i, takes the key of paint drawn at the centre (its kind's rank). */
   promote(i: number, code: number, rank: number): void {
     for (let q = 0; q < this.slots[i]; q++) if (this.code[i * SLOTS + q] === code) this.key[i * SLOTS + q] = Math.min(this.key[i * SLOTS + q], rank);
@@ -1085,6 +1130,15 @@ class Candidates {
     for (let q = 0; q < this.slots[i]; q++) if (this.key[i * SLOTS + q] >= L && this.key[i * SLOTS + q] < 2 * L) undrawn.push(q);
     undrawn.sort((p, q) => this.sd[i * SLOTS + q] - this.sd[i * SLOTS + p] || this.code[i * SLOTS + p] - this.code[i * SLOTS + q]);
     for (const q of undrawn.slice(0, 2)) this.key[i * SLOTS + q] += L;
+  }
+
+  /**
+   * Pixel i lies in a filled gap inside the own closed footprint of `code`'s kind (OWN_GAP_KINDS: between two railway
+   * tracks): that code, if offered, takes the own-gap key, before every candidate not drawn at the pixel centre.
+   */
+  ownGap(i: number, code: number, rank: number): boolean {
+    for (let q = 0; q < this.slots[i]; q++) if (this.code[i * SLOTS + q] === code) { this.key[i * SLOTS + q] = 3 * PAINT_ORDER.length + rank; return true; }
+    return false;
   }
 
   /** Offers a candidate at pixel i; a code already there keeps its better (key, then depth) offer. */
@@ -1187,6 +1241,8 @@ const TILE = N - 2;
 /**
  * A candidate's key: its kind's rank (PAINT_ORDER) if the rule draws it at the pixel centre, else L = PAINT_ORDER.length
  * plus the rank, and in a gap the closing filled 2 L plus the rank for the two nearest as drawn (Candidates.inGap).
+ * In a filled gap inside a railway's own closed footprint (between two tracks) the railway takes 3 L plus its rank
+ * (Candidates.ownGap), after paint drawn at the centre and before every other candidate.
  * Undrawn candidates are offered with their distance as drawn (their own plus their drawn margin). Candidates are
  * ordered by ORDER[key]: drawn ones by rank; then, undrawn, pistes by rank, and in a filled gap the two nearest by
  * GAP_CLASS (kinds that are not lines by rank, then streets, then roads); then every other undrawn candidate alike, and
@@ -1199,7 +1255,9 @@ const ORDER = (() => {
   const plain = 2 * L + 2;   // an undrawn candidate outside a gap's two nearest, and a gap's line of the last class
   return Uint8Array.from([...PAINT_ORDER.map((_, rank) => rank),
     ...PAINT_ORDER.map((k, rank) => (k === 'piste' ? L + rank : plain)),
-    ...PAINT_ORDER.map((k, rank) => (GAP_CLASS[k] === 0 ? L + rank : Math.min(plain, 2 * L - 1 + GAP_CLASS[k])))]);
+    ...PAINT_ORDER.map((k, rank) => (GAP_CLASS[k] === 0 ? L + rank : Math.min(plain, 2 * L - 1 + GAP_CLASS[k]))),
+    // A gap inside the own closed footprint (Candidates.ownGap): after paint drawn at the centre, before every other.
+    ...PAINT_ORDER.map(() => L)]);
 })();
 /** Is candidate (keyA, sdA) worse than (keyB, sdB)? */
 const worse = (keyA: number, sdA: number, keyB: number, sdB: number): boolean =>

@@ -147,7 +147,7 @@
       "level": 0,
       "tiles": 20,
       "masks": 20,
-      "bytes": 206736,
+      "bytes": 206734,
       "speckleCleaned": {
         "snow": 52,
         "infrastructure": 4
@@ -426,10 +426,10 @@
       "level": 2,
       "tiles": 320,
       "masks": 166,
-      "bytes": 2599764,
+      "bytes": 2599743,
       "speckleCleaned": {
         "snow": 13,
-        "infrastructure": 46
+        "infrastructure": 35
       },
       "lonePixels": {
         "snow": 0,
@@ -494,10 +494,10 @@
           "r21021288"
         ]
       },
-      "streetPixels": 142532
+      "streetPixels": 142524
     }
   ],
-  "totalBytes": 3476799,
+  "totalBytes": 3476776,
   "pisteOverlapsLevel2": {
     "samePisteM2": 815250,
     "otherPisteSameDifficultyM2": 88475,
@@ -703,7 +703,7 @@
     ]
   },
   "images": {
-    "mask-classic.png": "438666accc0be5a0720a73b3fd62f6d23ad322b1ddf572e879ebec31e74e5aa7"
+    "mask-classic.png": "a4231e66708c3b531467e78cbeff9474013ac6085a79c3d35738e861b7531d94"
   },
   "sha256": {
     "terrain/index.json": "00a1ac1f568ab2aa07af12af415fe823ed4f6bb17655bc0ec3c927b5099d77ec",
@@ -714,7 +714,7 @@
     "terrain/0/0_4.mask.zl": "526852e4eb43079cb7816f5e0a28f1c97b7e5b0cffc1e4373a9dddc17f0685f4",
     "terrain/0/1_0.mask.zl": "43d62521133d8b8e0848009d5a43d200a33a1c0465eda5958446046ec85a8b8f",
     "terrain/0/1_1.mask.zl": "3759fbeb0f60a8a64df7fdbb43ab6a9f1a8b7d9fb5f0736445762af217322305",
-    "terrain/0/1_2.mask.zl": "3ca31726223c8262ca5ab4d39af292346c12f57cb19a0fc7fe47a05ad09a1509",
+    "terrain/0/1_2.mask.zl": "ff5a4e570bd45735177383c742423db239f629954603f3273ff463a370b1ced2",
     "terrain/0/1_3.mask.zl": "a732a1df66f464bc30a6a52e11cd0546933e486af54d9894150ca25fa683316d",
     "terrain/0/1_4.mask.zl": "d781db019c2c2105b88475ac433216af92eedaa8960bc6a684556a32f10f1cb0",
     "terrain/0/2_0.mask.zl": "24357b1acf01e683bf0d0f2978e243479abdedf9c0b2b36af73ad55adda7a614",
@@ -885,7 +885,7 @@
     "terrain/2/2_9.mask.zl": "b6f544c35670a936bd2ce0afd5d655e7b83a33bffb900fd0d89aa82e12d3e389",
     "terrain/2/3_1.mask.zl": "ddda19e7a1bdd5e6b2219dfec948d9e38e2dc3e1ee063a820dbe614a5845cf10",
     "terrain/2/3_10.mask.zl": "3986b74c67ef8f39136794934daf6a68f9e9e59698d1422aad5fe9261a6d3163",
-    "terrain/2/3_11.mask.zl": "36881a387352c35a48c2682646760cfd08bea34943dedec428d4b03ec0132a6b",
+    "terrain/2/3_11.mask.zl": "cd1b90536f210c9a9dd5964d0ed69fc3e586fde096d2a859cf921a1ff28b39f5",
     "terrain/2/3_12.mask.zl": "bc4fbba770d7aa51d405d3ab0ab0899821b6873c27847d4d603d6d6b47230714",
     "terrain/2/3_13.mask.zl": "269ee2a5881e2d1d9a201dd30279d5863ae53d582ed735dc7f7081960ee1a771",
     "terrain/2/3_15.mask.zl": "93439984a14e0c21417cddac66c36f9852ff3ad88488c06c515fe94c04b76f8b",
@@ -902,7 +902,7 @@
     "terrain/2/4_18.mask.zl": "9c9b771addc332678d945f408b127e1d0162560811558306aa420cd23d15e6a1",
     "terrain/2/4_9.mask.zl": "688b71e04442e0d34e00880c787364320a7493f848bf21bcc587da3092ab8f83",
     "terrain/2/5_1.mask.zl": "f23e1a680d08f729729419e46820b26ecd38e7ab41df23e818d1841d6b30ffbf",
-    "terrain/2/5_10.mask.zl": "c13901b91873a8cd8d8aa139fc25ee0ca7fe1234b7dcc506c9e1b4879cc77fe6",
+    "terrain/2/5_10.mask.zl": "f86f5c451ef54352a5cfb09317ac78e91cbf427371523d404a14f9ef10766b22",
     "terrain/2/5_15.mask.zl": "f77ec60b538d3c2e4ade5e430af0901b6193f05794a893f2fa77fa6b7bab37fc",
     "terrain/2/5_18.mask.zl": "6fdbbd275d56ef8e3e31a1d212044e18d54f70d145427b712c20fe6c260cef60",
     "terrain/2/5_8.mask.zl": "77fcef082149ddc0019cfc0d76141c2b395af7072379457a8c2b6ae4e649ebb6",
@@ -953,7 +953,7 @@
     "terrain/2/9_5.mask.zl": "79cd6859d8518df75b1ef18a6f084fa092babca120d5f70610a87a2a530f2578",
     "terrain/2/9_6.mask.zl": "cbdfbeef7f21be770114c4494890481ef154046b96d7a0d8b3c71accb83088af",
     "terrain/2/9_7.mask.zl": "95b9904bc6f4abf699ad2a752b4d4aca6e3370d09b1794a35132780d2e759750",
-    "terrain/2/9_8.mask.zl": "388c3960c08d2bc0ebe99c57a867c3570275311700de9399780985ac3017b80e",
+    "terrain/2/9_8.mask.zl": "ee767f4c08501a7e545c154ee7a80d11017cb7eaff13a3fbc445ebf9b2668049",
     "terrain/2/9_9.mask.zl": "4d792d9e2e8d9a6eb5ae1f5945ac23905d1aff7221853df93142f69c255900a8"
   }
 }

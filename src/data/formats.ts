@@ -57,7 +57,9 @@ export interface DetailArea { name: DetailAreaName; l2: [number, number, number,
 //   at the pixel centre: there the shape whose drawn edge is nearest wins, but in a gap the closing filled, of the two
 //   shapes nearest it as drawn (those beside the gap) a car park, lake or piste comes first, then a street, then a road,
 //   then a railway, river or nordic track, and two of one class split the gap: a railway (the darkest, thinnest line)
-//   and a river keep their own drawn width beside the gap, which the other kind takes. A railway or river keeps every
+//   and a river keep their own drawn width beside the gap, which the other kind takes. A gap inside the railways' own
+//   closed footprint (their drawn union closed alone: between two tracks) is the railway's, whatever lies beside the
+//   tracks, except a pixel another line is drawn at the centre of (a level crossing). A railway or river keeps every
 //   pixel its centre line crosses, so its centre line is drawn throughout. A filled gap pixel whose code would leave an
 //   undrawn speck against a line's pixel that the line's lower threshold draws takes that line. A street takes no pixel
 //   of a road's closed footprint (the roads' drawn union closed alone: the median of a road mapped as two carriageways)

@@ -205,11 +205,14 @@ interface ChannelGeometry {
   insideCode(x: number, z: number, code: number): boolean;
 }
 const geometryCache = new Map<string, ChannelGeometry>();
-/** A channel's shapes as the masks of pixel size s paint them: car parks opened there (thin parts dropped, sdf.ts openedArea). */
-function channelGeometry(ch: 0 | 1, s: number): ChannelGeometry {
-  const cached = geometryCache.get(`${ch}:${s}`);
+/** A channel's shapes as the masks of pixel size s paint them: car parks opened there (thin parts dropped, sdf.ts openedArea).
+ *  With `only`, those of these kinds alone. */
+function channelGeometry(ch: 0 | 1, s: number, only?: PaintKind[]): ChannelGeometry {
+  const cacheKey = `${ch}:${s}:${only?.join(',') ?? ''}`;
+  const cached = geometryCache.get(cacheKey);
   if (cached) return cached;
-  const all = paintShapes(features(), infrastructure()).filter((sh) => SNOW.includes(sh.kind) === (ch === 0) && paintedAt(sh.kind, s));
+  const all = paintShapes(features(), infrastructure()).filter((sh) => SNOW.includes(sh.kind) === (ch === 0) && paintedAt(sh.kind, s)
+    && (!only || only.includes(sh.kind)));
   const codeOf = (sh: PaintShape): number => (ch === 0 ? sh.id : INFRA_KINDS.indexOf(sh.kind));
   // Each area at this level: its edges [ax, az, bx, bz, ...] and inside (null: a car park dropped here).
   const edgesOf = all.map((sh): { e: Float64Array; inside: (p: { x: number; z: number }) => boolean } | null => {
@@ -299,7 +302,7 @@ function channelGeometry(ch: 0 | 1, s: number): ChannelGeometry {
       return inArea(x, z, (si) => codeOf(all[si]) === code);
     },
   };
-  geometryCache.set(`${ch}:${s}`, g);
+  geometryCache.set(cacheKey, g);
   return g;
 }
 
@@ -773,6 +776,62 @@ describe('ground-paint masks', () => {
     expect(found.slice(0, 20), `${found.length} street pixels inside a road`).toEqual([]);
   });
 
+  test('no street or road pixel lies inside a railway: between railway pixels on opposite sides only where it crosses the tracks', () => {
+    // sdf.ts OWN_GAP_KINDS: a gap the closing fills inside the railways' own closed footprint (between two tracks) is the
+    // railway's; a street, road or car park beside the tracks does not take it (a grey or yellow chip in the dark band).
+    // A street or road pixel between two railway pixels (in a row, a column or a diagonal) whose centre lies inside the
+    // railways' own closing (drawn railway, or no disc of radius rho clear of every railway as drawn holds it, searched
+    // as clearDisc does: open when in doubt, within rho/16 of the closing's edge) is left only where that line is drawn
+    // at the pixel centre on its crossing with a railway (a level crossing or bridge across two tracks, drawn as
+    // before): its own shape is drawn there, and a railway line crosses one of its kind within 10 m. A street or road
+    // pixel between railway pixels outside that closing is at the railway band's edge, beside one track: at a crossing's
+    // corner, at the end of the line or of a track, or a notch of a track's pixel staircase where the line beside takes
+    // the filled gap (sdf.ts GAP_CLASS, ruled in round 1). Those are counted and named, not failed.
+    const RAIL = code('railway');
+    const kinds = ['road_street', 'road_major', 'road_minor'] as const;
+    const railLinesAll = infrastructure().filter((p) => p.kind === 'railway' && !p.polygon).flatMap((p) => p.lines ?? linesOf(p.element));
+    const crossingsOf = new Map<number, XZ[]>();
+    const endsOf = new Map<number, XZ[]>();
+    const railEnds = railLinesAll.flatMap((l) => [l[0], l[l.length - 1]]);
+    for (const kind of kinds) {
+      const pts: XZ[] = [];
+      const others = infrastructure().filter((p) => p.kind === kind && !p.polygon).flatMap((p) => p.lines ?? linesOf(p.element));
+      endsOf.set(code(kind), [...railEnds, ...others.flatMap((l) => [l[0], l[l.length - 1]])]);
+      for (const l of railLinesAll) for (let i = 0; i + 1 < l.length; i++) for (const o of others) for (let k = 0; k + 1 < o.length; k++) {
+        const a = l[i], b = l[i + 1], c = o[k], d = o[k + 1];
+        const rx = b.x - a.x, rz = b.z - a.z, qx = d.x - c.x, qz = d.z - c.z, den = rx * qz - rz * qx;
+        if (Math.abs(den) < 1e-12) continue;
+        const t = ((c.x - a.x) * qz - (c.z - a.z) * qx) / den, u = ((c.x - a.x) * rz - (c.z - a.z) * rx) / den;
+        if (t >= 0 && t <= 1 && u >= 0 && u <= 1) pts.push({ x: a.x + t * rx, z: a.z + t * rz });
+      }
+      crossingsOf.set(code(kind), pts);
+    }
+    const dirs = [[1, 0], [0, 1], [1, 1], [1, -1]];
+    const found: string[] = [];
+    const crossing: string[] = [];
+    const edge: string[] = [];
+    const near = (pts: XZ[], x: number, z: number) => pts.some((q) => Math.hypot(q.x - x, q.z - z) < 10);
+    for (const level of [0, 1, 2]) {
+      const s = levels[level].s;
+      const geo = channelGeometry(1, s);
+      const railGeo = channelGeometry(1, s, ['railway']);
+      forEachPixel(level, (m, x, z, c, r) => {
+        const k = codes(m, offset(c, r))[1];
+        if (!crossingsOf.has(k)) return;
+        if (!dirs.some(([dc, dr]) => codes(m, offset(c + dc, r + dr))[1] === RAIL && codes(m, offset(c - dc, r - dr))[1] === RAIL)) return;
+        const atCrossing = near(crossingsOf.get(k)!, x, z);
+        if (railGeo.drawnDistance(x, z, s) >= 0 && railGeo.clearDisc(x, z, s)) {
+          edge.push(`L${level} ${INFRA_KINDS[k]} (${x}, ${z}) ${atCrossing ? 'crossing corner' : near(endsOf.get(k)!, x, z) ? 'line end' : 'notch'}`);
+          return;
+        }
+        const drawnHere = geo.codeDistance(x, z, k) < drawnMarginM(INFRA_KINDS[k], s);
+        (drawnHere && atCrossing ? crossing : found).push(`L${level} ${INFRA_KINDS[k]} (${x}, ${z})${drawnHere ? '' : ' undrawn'}`);
+      });
+    }
+    console.log(`street or road pixels between railway pixels: inside the railways' own closing ${crossing.length + found.length}, of them at a level crossing ${crossing.length} (${crossing.join('; ')}); at the band's edge ${edge.length} (${edge.join('; ')})`);
+    expect(found.slice(0, 30), `${found.length} street or road pixels inside a railway`).toEqual([]);
+  });
+
   // ---- railway widths: the railway-coded drawn width across the line by formats.ts's rule (the nearest pixel's code is
   // railway, the bilinear infrastructure distance exceeds railway's threshold), walked both ways along the normal.
   const railwayWidth = (lv: Level, p: XZ, n: XZ): number => {
@@ -794,9 +853,10 @@ describe('ground-paint masks', () => {
     // rule's metre each side). Clear of other paint (no other kind's drawn edge within 2 pixels of the railway's: beyond
     // the closing's reach) it is drawn no wider than 8 m. Beside paint the closing joins to it (a filled gap, which the
     // road, street or car park takes: sdf.ts GAP_CLASS) or over it, the railway's edge there is the kind boundary between
-    // pixels, which formats.ts's rule (the nearest pixel's code) puts at most half a pixel's diagonal beyond the railway's
-    // last pixel: there it is drawn no wider than its 6 m and a pixel's diagonal (13.07 m). Its centre line is drawn
-    // throughout (sdf.ts CENTRE_KINDS).
+    // pixels, which formats.ts's rule (the nearest pixel's code) puts up to about half a pixel's diagonal beyond the
+    // railway's last pixel on either side. There the test caps it at its 6 m and a pixel's diagonal (13.07 m): an
+    // empirical cap, not a geometric bound derived from the rule (the widest measured is 11.75 m; ruled in round 2).
+    // Its centre line is drawn throughout (sdf.ts CENTRE_KINDS).
     const rails = railLines();
     const crossers = infrastructure().filter((p) => !p.polygon && p.kind !== 'railway').flatMap((p) => p.lines ?? linesOf(p.element));
     const crossings: XZ[] = [];
