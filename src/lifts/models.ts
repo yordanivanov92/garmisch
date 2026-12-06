@@ -433,8 +433,11 @@ export function chaletModel(kind: HutKind): ModelData {
 
 // ---------------------------------------------------------------- carriers
 
-/** Outward offset of each carrier's hanger from the cable, m: it clears the sheaves and the cross-arms' ends. */
-const HANG_OUT: Record<CarrierKind, number> = { cabin_large: 0.7, cabin: 0.45, chair: 0.45, tbar: 0.3, car: 0 };
+/**
+ * Outward offset of each carrier's hanger from the cable, m: it clears the sheaves and the cross-arms' ends. A drag
+ * lift's pole hangs straight down from its grip on the rope.
+ */
+const HANG_OUT: Record<CarrierKind, number> = { cabin_large: 0.7, cabin: 0.45, chair: 0.45, tbar: 0, car: 0 };
 
 /**
  * A carrier's model variants: large cabins and cabins by the lift's occupancy, chairs by seats; drag lifts' by the
@@ -456,6 +459,13 @@ export function carrierVariant(kind: CarrierKind, occupancy: number | null, type
 export const CARRIER_VARIANTS = ['cabin_large-L', 'cabin_large-M', 'cabin_large-S', 'cabin-L', 'cabin-M', 'cabin-S',
   'chair-2', 'chair-3', 'chair-4', 'chair-6', 'chair-8', 'tbar', 'jbar', 'platter', 'car'] as const;
 
+/** How far a model reaches from its origin in plan (x, z), m: a carrier is wholly within this of where it is. */
+export function planRadius(m: ModelData): number {
+  let r = 0;
+  for (let k = 0; k < m.position.length; k += 3) r = Math.max(r, Math.hypot(m.position[k], m.position[k + 2]));
+  return r;
+}
+
 /** A variant's kind (HANGER's key). */
 export function variantKind(variant: string): CarrierKind {
   return variant === 'jbar' || variant === 'platter' ? 'tbar' : (variant.split('-')[0] as CarrierKind);
@@ -473,8 +483,8 @@ const CABIN_SIZE: Record<string, [number, number, number]> = {
  * - Cabins: a body with a glass band round it, a roof that narrows, a hanger, and a grip (large cabins: a carriage
  *   riding on the track rope, and a shallow keel). Cabins 40, large cabins 48 triangles at most.
  * - Chairs: seat, backrest, safety bar and footrest on a bent hanger; 24 at most.
- * - T-bars: a pole and its bar across both ways, each two crossed quads; J-bars the same with the bar out to one side
- *   (outward); platters a pole with a disc at its foot, facing along the line. 8 each.
+ * - T-bars: a pole straight down from the rope and its bar across both ways, each two crossed quads; J-bars the same
+ *   with the bar out to one side (outward); platters a pole with a disc at its foot, facing along the line. 8 each.
  * - Funicular cars (hanger 0): the origin is the middle of the floor on the rail; a chassis, a body with its glass band
  *   and a flat-topped roof. 28.
  */

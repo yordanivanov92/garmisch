@@ -4,9 +4,8 @@
  * Models (models.ts) draw through one lit, flat-shaded material per mesh: each vertex's part picks its colour; upward
  * faces that may carry snow (pylons' cross-arms, roofs, cabin roofs) are snow where they face up more steeply than the
  * buildings' roofs carry it (ROOF_SNOW_MIN_NY), in their snow colour; a lattice tower's bracing is cut out of its faces
- * (LATTICE_GLSL), and where the struts get thinner than a pixel the face is steel in LATTICE_FILL of its pixels by a
- * fixed screen pattern, the rest cut away: never blended, so it reads as a dark steel mesh, with its legs (the tower's
- * edges) in darker steel; cabins have a glass band with mullions; chalet walls are plastered below and timbered above,
+ * (LATTICE_GLSL), and where the struts get thinner than half a pixel the face is solid steel: no pixel of it is cut
+ * away or blended, so it reads as dark steel, with its legs (the tower's edges) in darker steel; cabins have a glass band with mullions; chalet walls are plastered below and timbered above,
  * with the buildings' lit windows at night (the same windows, light and colour as buildingMaterial.ts, drawn by the
  * same rule; on the gables only those that fit under the roof's rake). Nothing else gives light. The shadow caster
  * cuts the lattice the same way, at the shadow map's own scale.
@@ -87,15 +86,14 @@ transformed.y -= aInfo.y * vInst.y;`;
  * face of half-width hw there, fx and fy metres per pixel across and up the face (a face seen edge-on is fine across,
  * coarse up). Legs at its edges, at least a pixel and a half wide; horizontals every panel and an X of diagonals in each,
  * each antialiased by its own direction's pixel. liftLatticeFar: how far the struts are from being drawn, by the pixel's
- * mean size, from a pixel wide (0) to half a pixel (1); there the bracing becomes an even LATTICE_FILL of the face.
- * liftLatticeAlpha turns the coverage into opacity: close up as it is (antialiased edges), far away a cut against the
- * pixel's threshold (liftBayer): each pixel steel or nothing, never blended.
+ * mean size, from a pixel wide (0) to half a pixel (1). liftLatticeAlpha turns the coverage into opacity: close up as
+ * it is (antialiased edges), closing up towards solid steel as the struts thin, solid where they are under half a
+ * pixel: there, no pixel of the face is cut out (a cut-out pattern fixed on the screen twinkles as the tower moves).
  */
 export const LATTICE_GLSL = /* glsl */ `
 const float LATTICE_PANEL = 5.0;
 const float LATTICE_LEG = 0.6;
 const float LATTICE_STRUT = 0.32;
-const float LATTICE_FILL = 0.92;
 float liftLatticeFar(float fx, float fy) {
   return smoothstep(1.0, 2.0, sqrt(fx * fy) / LATTICE_STRUT);
 }
@@ -110,19 +108,10 @@ float liftLatticeBracing(float a, float y, float hw, float fx, float fy) {
   float norm = inversesqrt(1.0 + slope * slope);
   float dH = min(v, 1.0 - v) * LATTICE_PANEL - 0.5 * LATTICE_STRUT;
   float dD = min(abs(a - w * (2.0 * v - 1.0)), abs(a - w * (1.0 - 2.0 * v))) * norm - 0.5 * LATTICE_STRUT;
-  float bracing = max(clamp(0.5 - dH / fy, 0.0, 1.0), clamp(0.5 - dD / max(fx, fy), 0.0, 1.0));
-  return mix(bracing, LATTICE_FILL, liftLatticeFar(fx, fy));
+  return max(clamp(0.5 - dH / fy, 0.0, 1.0), clamp(0.5 - dD / max(fx, fy), 0.0, 1.0));
 }
-float liftLatticeAlpha(float cover, float far, float threshold) {
-  float cut = cover > threshold ? 1.0 : 0.0;
-  return mix(cover, cut, far);
-}
-// A 4 × 4 ordered-dither threshold for the pixel at p (window coordinates), in (0, 1): fixed on the screen.
-float liftBayer(vec2 p) {
-  ivec2 q = ivec2(mod(p, 4.0));
-  int i = q.x + 4 * q.y;
-  int m[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
-  return (float(m[i]) + 0.5) / 16.0;
+float liftLatticeAlpha(float cover, float far) {
+  return far >= 1.0 ? 1.0 : mix(cover, 1.0, far);
 }`;
 
 const FRAGMENT_PARS = /* glsl */ `
@@ -203,7 +192,7 @@ if (lPattern > ${f(PATTERN.lattice - 0.5)} && lPattern < ${f(PATTERN.lattice + 0
   float lFy = max(fwidth(vUv.y), 1e-4);
   float lLegs = liftLatticeLegs(vUv.x, vUv.z, lFx);
   float lCover = max(lLegs, liftLatticeBracing(vUv.x, vUv.y, vUv.z, lFx, lFy));
-  lAlpha *= liftLatticeAlpha(lCover, liftLatticeFar(lFx, lFy), liftBayer(gl_FragCoord.xy));
+  lAlpha *= liftLatticeAlpha(lCover, liftLatticeFar(lFx, lFy));
   lBase = mix(lBase, uParts[${PART.darkSteel}], lLegs);
 } else if (lPattern > ${f(PATTERN.windows - 0.5)} && lPattern < ${f(PATTERN.windows + 0.5)}) {
   if (vUv.y < vUv.w) lBase = uParts[${PART.plaster}];
@@ -250,7 +239,7 @@ totalEmissiveRadiance += uWindowColour * (${f(WINDOW_INTENSITY)} * lGlow);`);
 
 /**
  * The models' shadow-caster material: their shapes, sunk as drawn; lattice towers cut as the view cuts them, by the
- * shadow map's texels (struts wider than a texel cast their own shadows; thinner, LATTICE_FILL of the face casts).
+ * shadow map's texels (struts wider than a texel cast their own shadows; thinner, the whole face casts).
  */
 export function createLiftCasterMaterial(): MeshDepthMaterial {
   const material = new MeshDepthMaterial();
@@ -270,7 +259,7 @@ if (vLPattern > ${f(PATTERN.lattice - 0.5)} && vLPattern < ${f(PATTERN.lattice +
   float lFx = max(fwidth(vLUv.x), 1e-4);
   float lFy = max(fwidth(vLUv.y), 1e-4);
   float lCover = max(liftLatticeLegs(vLUv.x, vLUv.z, lFx), liftLatticeBracing(vLUv.x, vLUv.y, vLUv.z, lFx, lFy));
-  if (liftLatticeAlpha(lCover, liftLatticeFar(lFx, lFy), liftBayer(gl_FragCoord.xy)) < 0.5) discard;
+  if (liftLatticeAlpha(lCover, liftLatticeFar(lFx, lFy)) < 0.5) discard;
 }`);
   };
   material.customProgramCacheKey = () => 'garmisch-lift-caster';

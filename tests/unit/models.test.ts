@@ -2,7 +2,8 @@ import { describe, expect, test } from 'vitest';
 import type { LiftType } from '../../src/data/formats';
 import { carrierKind } from '../../src/lifts/carriers';
 import {
-  CARRIER_VARIANTS, carrierModel, carrierVariant, chaletModel, MODEL_CAPS, pylonModel, pylonStyle, stationModel, type HutKind,
+  CARRIER_VARIANTS, carrierModel, carrierVariant, chaletModel, MODEL_CAPS, planRadius, pylonModel, pylonStyle, stationModel,
+  type HutKind,
 } from '../../src/lifts/models';
 
 const TYPES: LiftType[] = ['cable_car', 'gondola', 'mixed_lift', 'chair_lift', 'drag_lift', 't-bar', 'j-bar', 'platter',
@@ -68,6 +69,27 @@ describe('lift models', () => {
     expect(Math.max(...pl.p.map((q) => Math.abs(q[0] - pl.x)))).toBeLessThan(0.3);
     const low = pl.p.filter((q) => q[1] < 0.3);
     expect(Math.max(...low.map((q) => q[1])) - Math.min(...low.map((q) => q[1]))).toBeGreaterThan(0.3);
+  });
+
+  test('a drag lift\'s hanger comes down from the rope: its top is on the cable, at (0, hanger, 0)', () => {
+    for (const v of ['tbar', 'jbar', 'platter']) {
+      const p = points(carrierModel(v, 1.5).position);
+      const top = Math.max(...p.map((q) => q[1]));
+      expect(top, v).toBeCloseTo(1.5, 5);
+      for (const q of p.filter((q) => q[1] > top - 1e-6)) {
+        expect(Math.abs(q[0]), `${v}: top at x ${q[0]}`).toBeLessThanOrEqual(0.05);
+        expect(Math.abs(q[2]), v).toBeLessThanOrEqual(0.05);
+      }
+    }
+  });
+
+  test('a model\'s plan radius covers every vertex', () => {
+    for (const v of CARRIER_VARIANTS) {
+      const m = carrierModel(v, 4);
+      const r = planRadius(m);
+      for (const q of points(m.position)) expect(Math.hypot(q[0], q[2]), v).toBeLessThanOrEqual(r + 1e-6);
+      expect(r, v).toBeLessThan(10);
+    }
   });
 
   test('cross-arms and head frames are closed boxes: every edge is shared by two faces', () => {

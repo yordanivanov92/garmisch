@@ -2,16 +2,19 @@
  * Lift stations that have a building of their own, and huts and stations crowded by one: pure, from the building
  * chunks' own triangles (data/load.ts parseBuildingChunk), which is all the map says of a building's shape and height.
  *
- * A station whose point lies in its matched building (within CONTAIN_M of it, or within its bounds) is that building: of the lift, nothing
- * is drawn inside it. The building's face on the line (`face`: how far into the line, from the station's point, the
- * building reaches where the cables run) bounds a lane (the gauge and LANE_M either side, back to BEHIND_M past the
- * bull wheel): no cable is drawn in it (the bull wheel's arc not at all), and carriers in it are not drawn: they go into
- * the building and come out of it. Where the cable would come in over the building's top, the station's cable height
- * is brought down (only as drawn: fittedLift) so that it enters at CLEAR_M under the top, but no lower than lets the
- * carriers clear the ground at the face by CLEAR_M (minCableHeight).
+ * A station whose point lies in its matched building (within CONTAIN_M of it, or within its bounds) and whose building
+ * meets the cables' lines is that building: of the lift, nothing is drawn inside it. On each cable's line (and the
+ * centre line) the building's face is how far into the line, from the station's point, it reaches (`faces`; behind the
+ * point it is negative). Each cable runs into its own line's face, INTO_M into the wall, and ends there: the bull
+ * wheel's arc is not drawn, nor any piece joining the up and down cables. Carriers are not drawn in the lane before
+ * the face (the gauge and LANE_M either side, back to BEHIND_M past the bull wheel: they go into the building and come
+ * out of it), nor anywhere within their reach of the building's footprint. Where the cable would come in over the
+ * building's top, the station's cable height is brought down (only as drawn: fittedLift) so that it enters at CLEAR_M
+ * under the top, but no lower than lets the carriers clear the ground at the face by CLEAR_M (minCableHeight).
  *
  * A station whose building stands beside its point (the operator's hut by an open bull wheel) keeps its wheel, and is
- * drawn bare, without a hut of its own (models.ts stationModel).
+ * drawn bare, without a hut of its own (models.ts stationModel); no carrier is drawn within its reach of that building
+ * either.
  *
  * A chalet, or a station model, is not drawn where a building of the map stands within its radius plus CROWD_M of its
  * point (crowded): that building is most likely the hut or the station the match missed.
@@ -28,6 +31,10 @@ const LANE_M = 4;
 const BEHIND_M = 6;
 /** Room left under a building's top, and between a carrier and the ground, m. */
 const CLEAR_M = 0.5;
+/** How far into its building's wall a cable runs, m. */
+const INTO_M = 0.2;
+/** Over how much of its length a cable whose own line misses its building turns into the building's wall, m. */
+const BEND_M = 2;
 /** Segments of the drawn cable round half a bull wheel. */
 const WHEEL_SEGMENTS = 12;
 /** How near a building may stand to a model's radius before the model is not drawn, m (crowded). */
@@ -114,8 +121,17 @@ export interface StationFit {
   beside: boolean;
   /** The station's point, and the unit vector into the line from it. */
   x: number; z: number; ux: number; uz: number;
-  /** How far into the line its building reaches where the cables run, m (inside). */
+  /** How far into the line its building reaches where the cables run, m (inside; negative: behind the point). */
   face: number;
+  /** The lines it was measured on (across the line, m: the cables' and the centre's) and the face on each (−∞: none). */
+  lines: number[]; faces: number[];
+  /**
+   * Where a cable on each line ends, INTO_M in the building's wall: along and across. On a line the building does not
+   * meet, the nearest wall across the line from it, at the face of the nearest line it meets; null: none found.
+   */
+  ends: ({ along: number; across: number } | null)[];
+  /** Its building, if it has one (inside or beside). */
+  house: HouseShape | null;
   /** Half the hidden lane's width, and how far it reaches behind the station's point, m. */
   lane: number; back: number;
   /** The cable's height at the station as drawn, m. */
@@ -174,8 +190,8 @@ export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, min
   const into = end === 0 ? 1 : -1;
   const g = TRACK_HALF_GAUGE[lift.type];
   const fit: StationFit = {
-    end, inside: false, beside: house !== null, x: s.x, z: s.z, ux: into * dx, uz: into * dz, face: 0, lane: g + LANE_M,
-    back: g + BEHIND_M, topY: s.topY, entryY: NaN, houseTopY: NaN,
+    end, inside: false, beside: house !== null, x: s.x, z: s.z, ux: into * dx, uz: into * dz, face: 0, lines: [], faces: [], ends: [],
+    house, lane: g + LANE_M, back: g + BEHIND_M, topY: s.topY, entryY: NaN, houseTopY: NaN,
   };
   if (!house || lift.supports.length < 2) return fit;
   // In it: within CONTAIN_M of it, or within its bounds (a courtyard, the inside of an L).
@@ -183,11 +199,10 @@ export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, min
   let near = s.x >= b[0] && s.x <= b[2] && s.z >= b[1] && s.z <= b[3] ? 0 : Infinity;
   for (let k = 0; k < house.tris.length && near > CONTAIN_M; k += 9) near = Math.min(near, distanceToTriangle(s.x, s.z, house.tris, k));
   if (near > CONTAIN_M) return fit;
-  fit.inside = true;
-  fit.beside = false;
-  fit.houseTopY = house.topY;
-  // The face: the farthest into the line the building reaches on each cable's line and the centre line.
-  let face = 0;
+  // The faces: the farthest into the line the building reaches on each cable's line and the centre line (from BEHIND_M
+  // behind the point on).
+  const lines = g > 0 ? [-g, 0, g] : [0];
+  const faces = lines.map(() => -Infinity);
   const t = house.tris;
   for (let k = 0; k < t.length; k += 9) {
     const a: number[] = [];
@@ -198,24 +213,67 @@ export function fitStation(lift: Lift, end: 0 | 1, house: HouseShape | null, min
       a.push(x * fit.ux + z * fit.uz);
       c.push(-x * fit.uz + z * fit.ux);
     }
-    for (const line of g > 0 ? [-g, 0, g] : [0]) {
+    lines.forEach((line, n) => {
       for (let e = 0; e < 3; e++) {
         const c0 = c[e] - line;
         const c1 = c[(e + 1) % 3] - line;
         if ((c0 < 0 && c1 < 0) || (c0 > 0 && c1 > 0)) continue;
         const f = c0 === c1 ? 0 : c0 / (c0 - c1);
-        face = Math.max(face, a[e] + f * (a[(e + 1) % 3] - a[e]));
+        const along = a[e] + f * (a[(e + 1) % 3] - a[e]);
+        if (along >= -fit.back) faces[n] = Math.max(faces[n], along);
+      }
+    });
+  }
+  // A building that meets none of the lines stands beside them.
+  const face = Math.max(...faces);
+  if (face === -Infinity) return fit;
+  fit.inside = true;
+  fit.beside = false;
+  fit.houseTopY = house.topY;
+  fit.face = face;
+  fit.lines = lines;
+  fit.faces = faces;
+  fit.ends = lines.map((line, n) => {
+    if (faces[n] > -Infinity) return { along: faces[n] - INTO_M, across: line };
+    // The nearest line the building meets, and on the cross line just inside its face there, the building's nearest
+    // wall to this line.
+    let m = -1;
+    lines.forEach((l, k) => {
+      if (faces[k] > -Infinity && (m < 0 || Math.abs(l - line) < Math.abs(lines[m] - line))) m = k;
+    });
+    const along = faces[m] - INTO_M;
+    let best = NaN;
+    for (let k = 0; k < t.length; k += 9) {
+      for (let e = 0; e < 3; e++) {
+        const p = k + 3 * e;
+        const q = k + 3 * ((e + 1) % 3);
+        const a0 = (t[p] - s.x) * fit.ux + (t[p + 2] - s.z) * fit.uz - along;
+        const a1 = (t[q] - s.x) * fit.ux + (t[q + 2] - s.z) * fit.uz - along;
+        if ((a0 < 0 && a1 < 0) || (a0 > 0 && a1 > 0) || a0 === a1) continue;
+        const f = a0 / (a0 - a1);
+        const c0 = -(t[p] - s.x) * fit.uz + (t[p + 2] - s.z) * fit.ux;
+        const c1 = -(t[q] - s.x) * fit.uz + (t[q + 2] - s.z) * fit.ux;
+        const c = c0 + f * (c1 - c0);
+        if (Number.isNaN(best) || Math.abs(c - line) < Math.abs(best - line)) best = c;
       }
     }
-  }
-  fit.face = face;
-  // Where the cable comes in: brought under the building's top where the carriers allow.
-  const entry = heightInto(lift, end, face, lineY(lift.type, s));
-  fit.entryY = entry.y;
+    return Number.isNaN(best) ? null : { along, across: best + Math.sign(lines[m] - line) * INTO_M };
+  });
+  // Where each cable comes in (the centre line's face where there is one cable): brought under the building's top
+  // where the carriers allow.
+  const entries = (g > 0 ? [faces[0], faces[2]] : faces).map((a) => (a === -Infinity ? face : a));
+  const entryAt = (topY: number) => Math.max(...entries.map((a) => heightInto(lift, end, Math.max(a, 0), topY).y));
   const wanted = Math.max(house.topY - CLEAR_M, s.groundY + minCable);
-  if (lift.type !== 'funicular' && entry.y > wanted && entry.weight > 0.2) {
-    fit.topY = s.topY - (entry.y - wanted) / entry.weight;
-    fit.entryY = heightInto(lift, end, face, fit.topY).y;
+  const stationY = lineY(lift.type, s);
+  fit.entryY = entryAt(stationY);
+  if (lift.type !== 'funicular' && fit.entryY > wanted) {
+    let topY = s.topY;
+    for (const a of entries) {
+      const e = heightInto(lift, end, Math.max(a, 0), stationY);
+      if (e.y > wanted && e.weight > 0.2) topY = Math.min(topY, s.topY - (e.y - wanted) / e.weight);
+    }
+    fit.topY = topY;
+    fit.entryY = entryAt(topY);
   }
   return fit;
 }
@@ -232,88 +290,121 @@ export function fittedLift(lift: Lift, fits: readonly StationFit[]): Lift {
   return { ...lift, supports };
 }
 
+/** The face of a station in its building on the line nearest `across` (its largest where that line has none). */
+function faceAt(f: StationFit, across: number): number {
+  let best = -1;
+  for (let n = 0; n < f.lines.length; n++) {
+    if (best < 0 || Math.abs(across - f.lines[n]) < Math.abs(across - f.lines[best])) best = n;
+  }
+  return best >= 0 && f.faces[best] > -Infinity ? f.faces[best] : f.face;
+}
+
 /**
- * Whether (x, z) lies in the hidden lane of a station inside its building; `reach`: so far out of the lane still (a
- * carrier's half-length: it is not drawn once its front touches the building, nor while it waits at a station whose
- * building stands right behind its point).
+ * Whether a carrier at (x, z) is not drawn (`reach`: how far it reaches from there, models.ts planRadius): in the lane
+ * before its station's building's face (it is going in or coming out, or waits inside), or within its reach of a
+ * station's building, inside or beside. A carrier drawn is wholly outside the buildings.
  */
 export function hiddenBy(fits: readonly StationFit[], x: number, z: number, reach = 0): boolean {
   for (const f of fits) {
-    if (!f.inside) continue;
     const rx = x - f.x;
     const rz = z - f.z;
-    const along = rx * f.ux + rz * f.uz;
-    if (along >= f.face + reach || along < -f.back) continue;
-    if (Math.abs(-rx * f.uz + rz * f.ux) <= f.lane) return true;
+    if (f.inside) {
+      const along = rx * f.ux + rz * f.uz;
+      const across = -rx * f.uz + rz * f.ux;
+      if (along < faceAt(f, across) + reach && along >= -f.back && Math.abs(across) <= f.lane) return true;
+    }
+    const h = f.house;
+    if (!h) continue;
+    const b = h.box;
+    if (x < b[0] - reach || x > b[2] + reach || z < b[1] - reach || z > b[3] + reach) continue;
+    for (let k = 0; k < h.tris.length; k += 9) if (distanceToTriangle(x, z, h.tris, k) <= reach) return true;
   }
   return false;
 }
 
 /**
  * The lift's cables as drawn (lift: fittedLift's): polylines of x, y, z, closed where a loop is drawn whole. Circulating
- * lifts' loop round the bull wheels, but for the wheel of a station in its building; then each line is cut where it
- * enters a hidden lane (hiddenBy). None for magic carpets and funiculars (their track is a model).
+ * lifts' loop round the bull wheels; at a station in its building the loop is open: the up and down cables each end
+ * INTO_M into the building's wall on their own line (faceAt), cut short where the wall is before the station's point,
+ * carried on straight where it is behind it. None for magic carpets and funiculars (their track is a model).
  */
 export function cableRuns(lift: Lift, fits: readonly StationFit[]): { points: number[]; closed: boolean }[] {
   if (lift.type === 'magic_carpet' || lift.type === 'funicular' || lift.supports.length < 2) return [];
-  const lines: { points: number[]; closed: boolean }[] = [];
+  const inside = (end: 0 | 1) => fits.find((f) => f.end === end && f.inside) ?? null;
+  const f0 = inside(0);
+  const f1 = inside(1);
   const up = cableLine(lift, 1);
-  if (TRACK_HALF_GAUGE[lift.type] === 0) lines.push({ points: up, closed: false });
-  else if (shuttles(lift)) lines.push({ points: up, closed: false }, { points: cableLine(lift, -1), closed: false });
+  const last = lift.supports.length - 1;
+  let lines: number[][];
+  if (TRACK_HALF_GAUGE[lift.type] === 0) lines = [up];
+  else if (shuttles(lift)) lines = [up, cableLine(lift, -1)];
   else {
     const down = cableLine(lift, -1);
-    const last = lift.supports.length - 1;
-    const inside = (end: 0 | 1) => fits.some((f) => f.end === end && f.inside);
-    const loop = [...up, ...(inside(1) ? [] : wheelPoints(lift, last, 1, WHEEL_SEGMENTS))];
-    for (let i = down.length - 3; i >= 0; i -= 3) loop.push(down[i], down[i + 1], down[i + 2]);
-    if (!inside(0)) loop.push(...wheelPoints(lift, 0, -1, WHEEL_SEGMENTS));
-    loop.push(up[0], up[1], up[2]);
-    lines.push({ points: loop, closed: true });
+    const back: number[] = [];
+    for (let i = down.length - 3; i >= 0; i -= 3) back.push(down[i], down[i + 1], down[i + 2]);
+    if (!f0 && !f1) {
+      const loop = [...up, ...wheelPoints(lift, last, 1, WHEEL_SEGMENTS), ...back, ...wheelPoints(lift, 0, -1, WHEEL_SEGMENTS)];
+      loop.push(up[0], up[1], up[2]);
+      return [{ points: loop, closed: true }];
+    }
+    // Open at the station(s) in a building: round the other's wheel, or the two cables apart.
+    if (f0 && f1) lines = [up, down];
+    else if (f0) lines = [[...up, ...wheelPoints(lift, last, 1, WHEEL_SEGMENTS), ...back]];
+    else lines = [[...back, ...wheelPoints(lift, 0, -1, WHEEL_SEGMENTS), ...up]];
   }
-  if (!fits.some((f) => f.inside)) return lines;
   const out: { points: number[]; closed: boolean }[] = [];
-  for (const line of lines) out.push(...clip(line.points, line.closed, fits));
+  for (const line of lines) {
+    let pts = line;
+    for (const f of [f0, f1]) {
+      if (!f) continue;
+      if (endsAt(pts, 0, f)) pts = intoWall(pts, f);
+      if (pts.length >= 6 && endsAt(pts, pts.length - 3, f)) pts = reversed(intoWall(reversed(pts), f));
+    }
+    if (pts.length >= 6) out.push({ points: pts, closed: false });
+  }
   return out;
 }
 
-/** A polyline cut where it enters a hidden lane: its runs outside them, each ending on a lane's edge. */
-function clip(pts: number[], closed: boolean, fits: readonly StationFit[]): { points: number[]; closed: boolean }[] {
-  const n = pts.length / 3;
-  const hidden: boolean[] = [];
-  for (let i = 0; i < n; i++) hidden.push(hiddenBy(fits, pts[3 * i], pts[3 * i + 2]));
-  if (!hidden.includes(true)) return [{ points: pts, closed }];
-  // A closed line is walked from a hidden point round to it, so that no run wraps round its start.
-  const start = closed ? hidden.indexOf(true) : 0;
-  const count = closed ? n - 1 : n;
-  const at = (k: number) => (closed ? (start + k) % (n - 1) : k);
-  const runs: { points: number[]; closed: boolean }[] = [];
-  let run: number[] = [];
-  const edge = (a: number, b: number) => {
-    // Bisect a → b (a shown, b hidden, or the other way) for the last shown point.
-    let lo = 0;
-    let hi = 1;
-    const shownAt0 = !hidden[a];
-    for (let k = 0; k < 30; k++) {
-      const m = (lo + hi) / 2;
-      const h = hiddenBy(fits, pts[3 * a] + m * (pts[3 * b] - pts[3 * a]), pts[3 * a + 2] + m * (pts[3 * b + 2] - pts[3 * a + 2]));
-      if (h === shownAt0) hi = m; else lo = m;
+/** Whether the polyline's point at k is one of station `f`'s cable ends (by its point, the gauge across). */
+function endsAt(pts: number[], k: number, f: StationFit): boolean {
+  const rx = pts[k] - f.x;
+  const rz = pts[k + 2] - f.z;
+  const across = -rx * f.uz + rz * f.ux;
+  return Math.abs(rx * f.ux + rz * f.uz) < 1 && Math.abs(across) <= Math.max(0, ...f.lines.map(Math.abs)) + 1;
+}
+
+const reversed = (pts: number[]) => {
+  const out: number[] = [];
+  for (let i = pts.length - 3; i >= 0; i -= 3) out.push(pts[i], pts[i + 1], pts[i + 2]);
+  return out;
+};
+
+/** A polyline leaving station `f` from its first point, begun INTO_M into the building's wall on its line. */
+function intoWall(pts: number[], f: StationFit): number[] {
+  const along = (k: number) => (pts[k] - f.x) * f.ux + (pts[k + 2] - f.z) * f.uz;
+  const across = -(pts[0] - f.x) * f.uz + (pts[2] - f.z) * f.ux;
+  let n = -1;
+  f.lines.forEach((l, k) => {
+    if (n < 0 || Math.abs(l - across) < Math.abs(f.lines[n] - across)) n = k;
+  });
+  const end = n >= 0 ? f.ends[n] : null;
+  // Straight on its line to the wall; or, where its line misses the building, to BEND_M short of the face, and from
+  // there turning into the nearest wall.
+  const bend = end !== null && Math.abs(end.across - f.lines[n]) > 1e-6;
+  const target = end === null ? f.face - INTO_M : bend ? end.along + BEND_M : end.along;
+  const a0 = along(0);
+  let out: number[] = [];
+  if (a0 >= target) out = [pts[0] + (target - a0) * f.ux, pts[1], pts[2] + (target - a0) * f.uz, ...pts];
+  else {
+    for (let k = 3; k < pts.length; k += 3) {
+      const a = along(k);
+      if (a < target) continue;
+      const p = along(k - 3);
+      const t = a > p ? (target - p) / (a - p) : 0;
+      out = [...[0, 1, 2].map((c) => pts[k - 3 + c] + t * (pts[k + c] - pts[k - 3 + c])), ...pts.slice(k)];
+      break;
     }
-    const m = shownAt0 ? lo : hi;
-    return [0, 1, 2].map((c) => pts[3 * a + c] + m * (pts[3 * b + c] - pts[3 * a + c]));
-  };
-  for (let k = 0; k <= count; k++) {
-    if (!closed && k === count) break;
-    const i = at(k);
-    if (k > 0) {
-      const p = at(k - 1);
-      if (hidden[p] !== hidden[i]) run.push(...edge(p, i));
-      if (hidden[i] && run.length >= 6) {
-        runs.push({ points: run, closed: false });
-        run = [];
-      } else if (hidden[i]) run = [];
-    }
-    if (!hidden[i]) run.push(pts[3 * i], pts[3 * i + 1], pts[3 * i + 2]);
   }
-  if (run.length >= 6) runs.push({ points: run, closed: false });
-  return runs;
+  if (!bend || out.length < 3) return out;
+  return [f.x + end.along * f.ux - end.across * f.uz, out[1], f.z + end.along * f.uz + end.across * f.ux, ...out];
 }

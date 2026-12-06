@@ -672,6 +672,8 @@ test.describe('lifts', () => {
     // 150 m from the line: the target 100 m beyond it.
     'lifts-chair-150m': { tx: 342, tz: 1426, distance: 250, azimuthDeg: 73, tiltDeg: 15 },
     'lifts-tbar-platt-300m': { tx: -5400, tz: 7380, distance: 300, azimuthDeg: 17, tiltDeg: 20 },
+    // Fix round 2: the T-bar at the closest the camera comes (its hangers' tops on the rope).
+    'lifts-tbar-platt-250m': { tx: -5400, tz: 7380, distance: 250, azimuthDeg: 17, tiltDeg: 20 },
     'lifts-magic-carpet': { tx: 1474, tz: 1012, distance: 250, azimuthDeg: 270, tiltDeg: 25 },
     'lifts-hut-unmatched': HUT,
     'lifts-hut-unmatched-night': { ...HUT, time: NIGHT },
@@ -712,7 +714,13 @@ test.describe('lifts', () => {
   }
   // Fix round 1: every station with a building of its own, from the side the line comes in (one picture each, portrait);
   // a slow orbit round a gondola pylon (12 frames over 30°) and a dolly back along the Kreuzeckbahn from 300 m to 3 km
-  // (12 frames), for the cables' crawl.
+  // (12 frames), for the cables' crawl. Fix round 2: stations hidden by trees from there are taken from another side
+  // (STATION_VIEW: degrees off the line, tilt); LIFT_STATIONS=id,id takes only those; the tower's 800 m orbit, 12
+  // frames 0.15° apart, for the far lattice's pixels.
+  const STATION_VIEW: Record<string, [number, number]> = {
+    'station:n281223528': [60, 40], 'station:n281223529': [35, 45],
+  };
+  const STATIONS = process.env.LIFT_STATIONS?.split(',') ?? null;
   test('review screenshots lifts-station (every matched station)', async ({ page }, info) => {
     test.skip(ONLY !== null && !ONLY.includes('lifts-station'), 'not asked for');
     test.skip(info.project.name !== 'portrait', 'portrait only');
@@ -723,18 +731,19 @@ test.describe('lifts', () => {
     for (const lift of features.lifts) {
       for (const end of [0, 1] as const) {
         const id = lift.stationIds[end];
-        if (!matches[id]) continue;
+        if (!matches[id] || (STATIONS !== null && !STATIONS.includes(id))) continue;
+        const [off, tilt] = process.env.STATION_CAM?.split(',').map(Number) ?? STATION_VIEW[id] ?? [35, 22];
         const i = end === 0 ? 0 : lift.supports.length - 1;
         const p = lift.supports[i];
         const { dx, dz } = supportAxis(lift, i);
-        // Looking back at the station from its line, 35° off it.
+        // Looking back at the station from its line, `off` degrees off it.
         const ux = (end === 0 ? -dx : dx);
         const uz = (end === 0 ? -dz : dz);
-        const c = Math.cos(35 * DEG);
-        const sn = Math.sin(35 * DEG);
+        const c = Math.cos(off * DEG);
+        const sn = Math.sin(off * DEG);
         const vx = ux * c - uz * sn;
         const vz = ux * sn + uz * c;
-        const cam = { tx: p.x, tz: p.z, distance: 250, azimuth: (Math.atan2(vx, -vz) + 2 * Math.PI) % (2 * Math.PI), tilt: 22 * DEG };
+        const cam = { tx: p.x, tz: p.z, distance: 250, azimuth: (Math.atan2(vx, -vz) + 2 * Math.PI) % (2 * Math.PI), tilt: tilt * DEG };
         await page.evaluate((v) => { window.__garmisch.setCamera(v); return window.__garmisch.settle(); }, cam);
         await page.screenshot({ path: `${dir}/lifts-station-${id.replace(/[^a-z0-9]/gi, '_')}-${info.project.name}.png` });
       }
@@ -743,6 +752,7 @@ test.describe('lifts', () => {
   const series: Record<string, View[]> = {
     'lifts-orbit30': Array.from({ length: 12 }, (_, k) => ({ tx: -638, tz: 836, distance: 400, azimuthDeg: 60 + (30 * k) / 11, tiltDeg: 18 })),
     'lifts-dolly': Array.from({ length: 12 }, (_, k) => ({ tx: -551, tz: 1453, distance: 300 * 10 ** (k / 11), azimuthDeg: 171.6, tiltDeg: 14 })),
+    'lifts-orbit800': Array.from({ length: 12 }, (_, k) => ({ tx: -6202, tz: 3124, distance: 800, azimuthDeg: 290 + 0.15 * k, tiltDeg: 14 })),
   };
   for (const [name, frames] of Object.entries(series)) {
     test(`review screenshots ${name}`, async ({ page }, info) => {

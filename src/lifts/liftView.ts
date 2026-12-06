@@ -43,7 +43,7 @@ import { RAIL_M, supportAxis } from './cable';
 import { forEachCarrier, funicularPath, HANGER, liftClock, liftsRunning, type CarrierKind } from './carriers';
 import { BODY_COLOURS, createCableMaterial, createLiftCasterMaterial, createLiftMaterial, createLiftUniforms, type LiftUniforms } from './liftMaterial';
 import {
-  beltModel, CARRIER_VARIANTS, carrierModel, carrierVariant, chaletFootprint, chaletModel, pylonModel, pylonStyle,
+  beltModel, CARRIER_VARIANTS, carrierModel, carrierVariant, chaletFootprint, chaletModel, planRadius, pylonModel, pylonStyle,
   stationModel, trackModel, variantKind, type HutKind, type ModelData,
 } from './models';
 import {
@@ -216,8 +216,8 @@ export class LiftView {
   private statics: BatchedMesh | null = null;
   private items: StaticItem[] = [];
   private readonly carriers: BatchedMesh;
-  /** Carrier variant name → its geometry id and triangles, its model's size across and half its length (m). */
-  private readonly variants = new Map<string, { id: number; triangles: number; size: number; half: number }>();
+  /** Carrier variant name → its geometry id and triangles, its model's size across and its reach in plan (m). */
+  private readonly variants = new Map<string, { id: number; triangles: number; size: number; reach: number }>();
   /** Per pool instance: which lift's carrier it shows this frame (index into the lift's carriers), or null. */
   private owners: ({ liftId: string; index: number } | null)[] = [];
   /** Per pool instance: its geometry id (to skip unchanged ones) and whether it is shown. */
@@ -257,12 +257,8 @@ export class LiftView {
     for (const { v, m } of models) {
       const g = geometryOf(m);
       let low = 0;
-      let half = 0;
-      for (let k = 1; k < m.position.length; k += 3) {
-        low = Math.min(low, m.position[k]);
-        half = Math.max(half, Math.abs(m.position[k + 1]));
-      }
-      this.variants.set(v, { id: this.carriers.addGeometry(g), triangles: m.triangles, size: 2 * m.width, half });
+      for (let k = 1; k < m.position.length; k += 3) low = Math.min(low, m.position[k]);
+      this.variants.set(v, { id: this.carriers.addGeometry(g), triangles: m.triangles, size: 2 * m.width, reach: planRadius(m) });
       this.depth.set(v, -low);
       g.dispose();
     }
@@ -705,8 +701,8 @@ export class LiftView {
       if (!view.intersectsSphere(_s)) continue;
       forEachCarrier(r.lift, clock, (index, x, y, z, yaw, kind) => {
         const variant = this.variants.get(r.variant[kind]!)!;
-        // Inside a station's building: not drawn.
-        if (hiddenBy(r.fits, x, z, variant.half)) return;
+        // Into or by a station's building: not drawn.
+        if (hiddenBy(r.fits, x, z, variant.reach)) return;
         // A funicular's car on its track, on the true ground.
         if (kind === 'car') {
           const g = this.groundAt(x, z);
