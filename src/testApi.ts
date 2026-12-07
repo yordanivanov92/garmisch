@@ -4,6 +4,7 @@ import { flyTo, isMoving } from './camera/flyTo';
 import { clampState, presetState, type CameraState, type PresetName } from './camera/mapCamera';
 import type { Overlays } from './overlays/hooks';
 import type { Quality } from './quality';
+import { forestPatternProbe } from './terrain/terrainMaterial';
 
 export interface TestApi {
   /** Resolves once the first frame is drawn; rejects if the app could not start. */
@@ -32,6 +33,8 @@ export interface TestApi {
   forestStats(): ReturnType<App['forestView']['stats']>;
   /** Holds the trees' reach at m metres (null: as the screen asks); the next frame drawn shows it. */
   forestReach(m: number | null): void;
+  /** Marks in magenta (255, 0, 255) every terrain pixel where the forest's stand-in draws its crown pattern within the trees' reach. */
+  forestProbe(on: boolean): void;
   /**
    * Scales the terrain's level-of-detail ranges (1: the quality's), leaving the camera where it is; resolves once a
    * frame is drawn with them, and rejects if it throws.
@@ -96,6 +99,7 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     terrainStats: () => need().terrainView.stats(),
     forestStats: () => need().forestView.stats(),
     forestReach: (m) => need().forestView.setReachLimit(m),
+    forestProbe: (on) => { forestPatternProbe.value = on ? 1 : 0; },
     setTerrainLodScale: async (k) => {
       const a = need();
       a.terrainView.lodScale = k;

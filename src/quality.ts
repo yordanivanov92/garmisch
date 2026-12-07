@@ -49,8 +49,8 @@ export interface QualityPreset {
    */
   treeCalls: number;
   /**
-   * Most bytes the chunks' far-card buffers take, on the graphics chip (half) and in their CPU copies (half); past it the
-   * cards of the chunks out of view longest go (forestView.ts).
+   * Most bytes the chunks' far-card buffers take on the graphics chip (no copy is kept besides); past it the cards of the
+   * chunks out of view longest go (forestView.ts).
    */
   treeCardBytes: number;
   /** Post-processing on or off. */

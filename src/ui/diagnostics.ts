@@ -1,6 +1,7 @@
 /**
  * The diagnostics overlay: frame rate over the last second, quality, triangles, draw calls,
- * rendered pixels and the graphics chip. Reads the app's figures twice a second while shown and
+ * rendered pixels, the forest's work in the last frame (its update's time, tree draw calls, cards
+ * written, bytes sent to the graphics chip) and the graphics chip. Reads the app's figures twice a second while shown and
  * in view, and not at all once the map has stopped. While it is shown the map is drawn every
  * frame, so the frame rate is measured honestly; otherwise the map draws only when something
  * changes, and the overlay says which it is.
@@ -22,13 +23,14 @@ export function createDiagnostics(app: App, shown: boolean): { show(on: boolean)
       <dt>Triangles</dt><dd data-k="triangles"></dd>
       <dt>Draw calls</dt><dd data-k="calls"></dd>
       <dt>Pixels</dt><dd data-k="pixels"></dd>
+      <dt>Forest</dt><dd data-k="forest"></dd>
       <dt>Drawing</dt><dd data-k="loop"></dd>
     </dl>
     <p data-k="gpu"></p>`;
   document.body.appendChild(box);
   const field = (k: string) => box.querySelector<HTMLElement>(`[data-k="${k}"]`)!;
   const fields = { fps: field('fps'), quality: field('quality'), triangles: field('triangles'), calls: field('calls'),
-    pixels: field('pixels'), gpu: field('gpu'), loop: field('loop') };
+    pixels: field('pixels'), forest: field('forest'), gpu: field('gpu'), loop: field('loop') };
 
   const refresh = () => {
     const s = app.stats();
@@ -38,6 +40,8 @@ export function createDiagnostics(app: App, shown: boolean): { show(on: boolean)
     fields.triangles.textContent = count.format(s.triangles);
     fields.calls.textContent = count.format(s.calls);
     fields.pixels.textContent = `${count.format(s.pixels)} (${c.width} × ${c.height})`;
+    const w = app.forestView.work();
+    fields.forest.textContent = `${w.updateMs.toFixed(1)} ms, ${count.format(s.treeCalls)} calls, ${count.format(w.wrote)} cards, ${count.format(Math.round(w.uploaded / 1024))} KB sent`;
     fields.gpu.textContent = s.gpu;
     fields.loop.textContent = s.loop === 'continuous' ? 'every frame while shown' : 'on change';
   };

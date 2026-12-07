@@ -328,8 +328,8 @@ export class App {
     return this.terrain;
   }
 
-  /** The forest as drawn (for tests). */
-  get forestView(): Pick<ForestView, 'stats' | 'setReachLimit'> {
+  /** The forest as drawn (for tests; its last frame's work for the diagnostics). */
+  get forestView(): Pick<ForestView, 'stats' | 'setReachLimit' | 'work'> {
     return this.forest;
   }
 

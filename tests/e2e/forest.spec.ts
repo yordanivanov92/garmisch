@@ -13,7 +13,7 @@ const BUDGET = {
 } as const;
 const TERRAIN_AND_TREES = 0.75;
 // Literal copies of the trees' own bounds per quality: their draw calls, both passes (the module's binding), the trees
-// drawn, and the bytes of the chunks' card buffers, on the graphics chip and in their CPU copies together.
+// drawn, and the bytes of the chunks' card buffers on the graphics chip (no copy is kept besides).
 const TREE_CALLS = { low: 24, medium: 44, high: 64 } as const;
 const TREE_CAP = { low: 36_000, medium: 90_000, high: 180_000 } as const;
 const CARD_BYTES = { low: 16_000_000, medium: 32_000_000, high: 64_000_000 } as const;
@@ -21,6 +21,16 @@ const CARD_BYTES = { low: 16_000_000, medium: 32_000_000, high: 64_000_000 } as 
 const REACH_RATE = 0.7;
 /** The reach that keeps every tree within 1 km (forestView.ts NEAR_REACH_M, 1000 m / 0.6). */
 const NEAR_REACH_M = 1000 / 0.6;
+/**
+ * In motion, of the trees within 1 km: the most whose opacity may step by more than a half in one frame (a cross-fade
+ * takes FADE_S, 0.4 s, eight frames of 0.05 s, so only the few ranked within a step's width of a limit that stops
+ * moving can); and at low, where they are thinned to fit the cap, the most of their drawn share a frame may take away,
+ * and the band their drawn share keeps to in the orbit and the pan over Kreuzeck: never below 0.45, and within 0.35 of
+ * itself over each (the even limit follows the cap and the room as the chunks in view change, at the limits' rate).
+ */
+const NEAR_POPPED_MOST = 200;
+const LOW_NEAR_LOSS = 0.03;
+const LOW_NEAR_BAND = { least: 0.45, width: 0.35 };
 const WORST_TIME = '2026-12-21T12:00:00Z';
 /** Over the Kreuzeck slopes, looking up them at the forest from 400 m. */
 const KREUZECK = { tx: -210.9, tz: 1994.4, distance: 400, azimuth: 3.4907, tilt: 0.6109 };
@@ -158,6 +168,8 @@ const PATHS: { name: string; seconds: number; at: (u: number, from: Cam) => Cam 
   } },
   // A quarter turn round the Kreuzeck forest in 2 s.
   { name: 'orbit', seconds: 2, at: (u) => ({ ...KREUZECK_1KM, azimuth: KREUZECK_1KM.azimuth + (Math.PI / 2) * u }) },
+  // 600 m east over the Kreuzeck forest in 2 s.
+  { name: 'pan', seconds: 2, at: (u) => ({ ...KREUZECK_1KM, tx: KREUZECK_1KM.tx - 300 + 600 * u }) },
   // 1.2 km a second east along the Wetterstein's forested foot, through chunks not yet loaded.
   { name: 'fast pan', seconds: 2, at: (u) => ({ ...KREUZECK_1KM, tx: -2600 + 2400 * u }) },
 ];
@@ -173,6 +185,51 @@ async function rest(page: Page) {
   }
 }
 
+/** Pixels the crown-pattern probe marked (forestProbe: (255, 0, 255)). */
+function marked(png: PNG): number {
+  let n = 0;
+  for (let o = 0; o < png.data.length; o += 4) if (png.data[o] >= 250 && png.data[o + 1] <= 5 && png.data[o + 2] >= 250) n++;
+  return n;
+}
+
+for (const q of ['low', 'medium'] as const) {
+  test(`a fly-to into the Kreuzeck forest at ${q}: in no frame, while the chunks arrive close up, does a pixel within the trees' reach draw the stand-in's crown pattern; the near share counts the arriving chunks`, async ({ page }, info) => {
+    test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+    test.setTimeout(1_200_000);
+    await virtualClock(page);
+    await open(page, { quality: q, view: 'overview', time: WORST_TIME });
+    const from = await page.evaluate(() => window.__garmisch.getCamera());
+    await takeClock(page);
+    await rest(page);
+    await page.evaluate(() => window.__garmisch.forestProbe(true));
+    const fly = PATHS[0];
+    // Frames 0.1 s apart through the flight, then 2 s more for the last chunks to arrive.
+    const dt = 0.1;
+    const frames = Math.round(fly.seconds / dt) + 20;
+    let worst = 0;
+    let arrivingNear = 0;
+    const log: string[] = [];
+    for (let k = 1; k <= frames; k++) {
+      await page.evaluate((c) => window.__garmisch.setCamera(c), fly.at(Math.min(1, (k * dt) / fly.seconds), from));
+      await page.waitForTimeout(10);
+      await advanceClock(page, dt * 1000);
+      const f = await page.evaluate(() => window.__garmisch.forestStats());
+      const n = marked(await canvasShot(page));
+      const at = `${q} fly-to frame ${k}: ${n} pixels of crown pattern within the reach (${Math.round(f.reach)} m), ${f.arriving} chunks arriving, near share ${f.nearShare.toFixed(4)}, ${f.trees} trees`;
+      log.push(at);
+      worst = Math.max(worst, n);
+      if (f.arriving > 0 && f.nearShare < 0.99) arrivingNear++;
+      expect.soft(n, at).toBe(0);
+    }
+    console.log(log.join('\n'));
+    await page.evaluate(() => window.__garmisch.forestProbe(false));
+    await handClockBack(page);
+    // The case is exercised: frames with chunks part way through arriving within 1 km (the near share counts them).
+    expect(arrivingNear, 'frames with chunks arriving close up').toBeGreaterThan(0);
+    expect(worst).toBe(0);
+  });
+}
+
 test.describe('in motion', () => {
   // A phone's drawing buffer (device scale 2): the reach the screen asks for is twice a scale-1 one's, so the cap binds.
   test.use({ deviceScaleFactor: 2 });
@@ -180,7 +237,7 @@ test.describe('in motion', () => {
 });
 
 function motion(q: 'low' | 'medium' | 'high') {
-  test(`in motion (orbit, fast pan, fly-to) on a phone at ${q}: the reach moves smoothly, the trees keep the cap, the calls and the memory, and near trees never give way`, async ({ page }, info) => {
+  test(`in motion (fly-to, orbit, pan, fast pan) on a phone at ${q}: the reach moves smoothly, the trees keep the cap, the calls, the triangles and the memory, nothing is cut without a fade, and near trees never give way`, async ({ page }, info) => {
     test.skip(info.project.name !== 'portrait', 'one orientation is enough');
     test.setTimeout(3_600_000);
     await virtualClock(page);
@@ -197,8 +254,8 @@ function motion(q: 'low' | 'medium' | 'high') {
       const dt = 1 / 20;
       const frames = Math.round(path.seconds / dt);
       let prev = await page.evaluate(() => ({ s: window.__garmisch.stats(), f: window.__garmisch.forestStats() }));
-      const worst = { step: 0, trees: 0, treeCalls: 0, calls: 0, cardBytes: 0, drop: 0, minNear: 1, cutFrames: 0, minReach: Infinity,
-        nearOver: 0 };
+      const worst = { step: 0, trees: 0, treeCalls: 0, calls: 0, triangles: 0, cardBytes: 0, loss: 0, popped: 0, minReach: Infinity,
+        near: [Infinity, -Infinity] };
       for (let k = 1; k <= frames; k++) {
         await page.evaluate((c) => window.__garmisch.setCamera(c), path.at(k / frames, from));
         // Real time for loads to come in, then one frame of the app's clock.
@@ -206,41 +263,47 @@ function motion(q: 'low' | 'medium' | 'high') {
         await advanceClock(page, dt * 1000);
         const now = await page.evaluate(() => ({ s: window.__garmisch.stats(), f: window.__garmisch.forestStats() }));
         const { s, f } = now;
-        const at = `${q} ${path.name} frame ${k}: reach ${Math.round(prev.f.reach)} -> ${Math.round(f.reach)}, ${f.trees} trees, ${s.treeCalls} tree calls, ${s.calls} calls, ${(f.cardBytes / 1e6).toFixed(1)} MB of cards, near share ${f.nearShare?.toFixed(4)}`;
-        // The reach moves by at most REACH_RATE a frame, both ways (while trees show: before, nothing is drawn by it).
-        if (prev.f.trees > 0 && f.trees > 0) {
-          const step = Math.abs(Math.log(f.reach / prev.f.reach));
-          worst.step = Math.max(worst.step, step);
-          expect.soft(step, at).toBeLessThanOrEqual(REACH_RATE * dt + 1e-9);
-        }
+        const at = `${q} ${path.name} frame ${k}: reach ${Math.round(prev.f.reach)} -> ${Math.round(f.reach)} (aims ${Math.round(f.reachTarget)}, asked ${Math.round(f.reachWant)}), ${f.trees} trees, ${s.treeCalls} tree calls, ${s.calls} calls, ${s.triangles} triangles, ${(f.cardBytes / 1e6).toFixed(1)} MB of cards, near share ${f.nearShare?.toFixed(4)}, lost ${f.nearLoss?.toFixed(4)}, popped ${f.nearPopped}, cut ${f.cut}`;
+        // The reach moves by at most REACH_RATE a frame, both ways, whether trees show or not.
+        const step = Math.abs(Math.log(f.reach / prev.f.reach));
+        worst.step = Math.max(worst.step, step);
+        expect.soft(step, at).toBeLessThanOrEqual(REACH_RATE * dt + 1e-9);
+        // It aims at NEAR_REACH_M or farther (unless the screen asks for less): the trees within 1 km are never thinned
+        // by distance.
+        expect.soft(f.reachTarget, at).toBeGreaterThanOrEqual(Math.min(f.reachWant, NEAR_REACH_M) - 1);
         worst.minReach = Math.min(worst.minReach, f.reach);
         worst.trees = Math.max(worst.trees, f.trees);
         worst.treeCalls = Math.max(worst.treeCalls, s.treeCalls);
         worst.calls = Math.max(worst.calls, s.calls);
+        worst.triangles = Math.max(worst.triangles, s.triangles);
         worst.cardBytes = Math.max(worst.cardBytes, f.cardBytes);
-        if (f.cut > 0) worst.cutFrames++;
         expect.soft(f.trees, at).toBeLessThanOrEqual(TREE_CAP[q]);
         expect.soft(s.treeCalls, at).toBeLessThanOrEqual(TREE_CALLS[q]);
         expect.soft(f.calls, at).toBeLessThanOrEqual(TREE_CALLS[q]);
         expect.soft(s.calls, at).toBeLessThanOrEqual(TERRAIN_AND_TREES * b.calls);
+        expect.soft(s.triangles, at).toBeLessThanOrEqual(TERRAIN_AND_TREES * b.triangles);
         expect.soft(f.cardBytes, at).toBeLessThanOrEqual(CARD_BYTES[q]);
-        // The share drawn of the trees within 1 km (as the shaders draw them: rank, fade, arrival, cut) never drops, as
-        // long as the chunks that hold them fit the cap (the reach aims at NEAR_REACH_M or farther). At medium and high
-        // they always do. At low over the densest forest they do not (a chunk is drawn as a prefix of its trees by rank,
-        // and the six chunks round Kreuzeck hold 94,000 trees for 23,000 within 1 km against a cap of 36,000): there the
-        // reach comes in for them, at the rate above.
-        const nearFit = prev.f.reachTarget >= NEAR_REACH_M - 1 && f.reachTarget >= NEAR_REACH_M - 1;
-        if (q !== 'low') expect.soft(nearFit, at).toBe(true);
-        if (!nearFit) worst.nearOver++;
-        const drop = prev.f.nearShare - f.nearShare;
-        if (nearFit) {
-          worst.drop = Math.max(worst.drop, drop);
-          worst.minNear = Math.min(worst.minNear, f.nearShare);
-          expect.soft(drop, at).toBeLessThanOrEqual(1e-3);
-        }
+        // Nothing is cut without a fade.
+        expect.soft(f.cut, at).toBe(0);
+        // The trees within 1 km (as the shaders draw them: rank, fade, arrival, limit; arriving chunks counted): none
+        // steps by more than half its opacity in a frame but a few, and at medium and high none gives way at all. At low,
+        // where those near alone pass the cap (the six chunks round Kreuzeck hold 94,000 trees, 23,000 of them within
+        // 1 km, against a cap of 36,000), they are thinned evenly by rank to fit, cross-faded: what a frame may take
+        // away is bounded, and over the orbit and the pan their share keeps to a band.
+        worst.popped = Math.max(worst.popped, f.nearPopped);
+        worst.loss = Math.max(worst.loss, f.nearLoss);
+        expect.soft(f.nearPopped, at).toBeLessThanOrEqual(NEAR_POPPED_MOST);
+        expect.soft(f.nearLoss, at).toBeLessThanOrEqual(q === 'low' ? LOW_NEAR_LOSS : 1e-3);
+        worst.near[0] = Math.min(worst.near[0], f.nearShare);
+        worst.near[1] = Math.max(worst.near[1], f.nearShare);
         prev = now;
       }
-      const line = `${q} ${path.name}: reach ${Math.round(worst.minReach)} m at least, worst step ${(100 * (Math.exp(worst.step) - 1)).toFixed(2)} % a frame; at most ${worst.trees} trees, ${worst.treeCalls} tree calls, ${worst.calls} calls in all, ${(worst.cardBytes / 1e6).toFixed(1)} MB of cards; near share at least ${worst.minNear.toFixed(4)}, worst drop ${worst.drop.toFixed(4)} (frames with the near chunks past the cap: ${worst.nearOver}); frames with trees cut: ${worst.cutFrames} of ${frames}`;
+      if (q === 'low' && (path.name === 'orbit' || path.name === 'pan')) {
+        const band = `${q} ${path.name}: near share from ${worst.near[0].toFixed(4)} to ${worst.near[1].toFixed(4)}`;
+        expect.soft(worst.near[0], band).toBeGreaterThanOrEqual(LOW_NEAR_BAND.least);
+        expect.soft(worst.near[1] - worst.near[0], band).toBeLessThanOrEqual(LOW_NEAR_BAND.width);
+      }
+      const line = `${q} ${path.name}: reach ${Math.round(worst.minReach)} m at least, worst step ${(100 * (Math.exp(worst.step) - 1)).toFixed(2)} % a frame; at most ${worst.trees} trees, ${worst.treeCalls} tree calls, ${worst.calls} calls in all, ${worst.triangles} triangles, ${(worst.cardBytes / 1e6).toFixed(1)} MB of cards; near share ${worst.near[0].toFixed(4)} to ${worst.near[1].toFixed(4)}, worst loss in a frame ${worst.loss.toFixed(4)}, most popped ${worst.popped}`;
       console.log(line);
       lines.push(line);
     }

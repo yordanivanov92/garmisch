@@ -53,6 +53,12 @@ const FOREST_CANOPY_SHADE = 0.15;
  */
 const FOREST_DETAIL_CELLS = [0.15, 0.5];
 /**
+ * The crown pattern belongs to the forest beyond the trees' reach: within it (now, or FADE_S ago), where the stand-in
+ * shows for trees not drawn (arriving, thinned, limited), it draws the crowns' mean only; the pattern fades in from the
+ * reach to this many times it.
+ */
+const FOREST_PATTERN_BEYOND = 1.15;
+/**
  * How far the crowns' mean veils the floor between drawn trees (times the share they would hide from this angle), once
  * a pixel spans between the two footprints (m): the cards leave more of it open than the real crowns do from afar.
  */
@@ -60,6 +66,12 @@ const FOREST_FLOOR_VEIL = 0.8;
 const FOREST_VEIL_SPREAD_M = [0.3, 1.5];
 /** The gaps between the crowns that stand in lie partly in their shadow: what of the light reaches them. */
 const FOREST_GAP_LIGHT = 1.0;
+
+/**
+ * For tests: while its value is 1, every terrain pixel where the stand-in draws its crown pattern within the trees'
+ * reach (closer to the eye than the reach now) is drawn magenta, (255, 0, 255), instead of its colour.
+ */
+export const forestPatternProbe = { value: 0 };
 
 /** Land-cover forest share at which ground counts as forest (the cover's edge). */
 const FOREST_COVER_EDGE = 0.35;
@@ -112,6 +124,9 @@ uniform vec3 uForestFloor;
 uniform vec3 uForestCanopy;
 // Share of the sunlight kept off the ground here by the forest, set by forestFloor.
 float terrainForestShade = 0.0;
+// For tests (forestPatternProbe): 1 where the stand-in draws its crown pattern within the trees' reach.
+uniform float uForestProbe;
+float forestProbeHit = 0.0;
 
 float terrainHash(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -283,7 +298,11 @@ vec3 forestStandIn(vec3 base, float cover, vec3 n, vec3 L) {
   vec3 meanColour = forestMix(base * gapLight, crownMean, hidden * standIn, ${FOREST_GREY.toFixed(3)});
   float detail = 1.0 - smoothstep(${FOREST_DETAIL_CELLS[0].toFixed(2)} * ${FOREST_CROWN_CELL_M.toFixed(1)},
     ${FOREST_DETAIL_CELLS[1].toFixed(2)} * ${FOREST_CROWN_CELL_M.toFixed(1)}, spread);
-  if (detail <= 0.0) return meanColour;
+  float beyond = min(
+    smoothstep(uForestFade.y, ${FOREST_PATTERN_BEYOND.toFixed(2)} * uForestFade.y, distance(vTerrainPos, uForestEye)),
+    smoothstep(uForestFade.w, ${FOREST_PATTERN_BEYOND.toFixed(2)} * uForestFade.w, distance(vTerrainPos, uForestEyeThen)));
+  float patternWeight = detail * beyond;
+  if (patternWeight <= 0.0) return meanColour;
 
   // The nearest crown kept, among the 3 x 3 cells round this one.
   vec2 p = vTerrainPos.xz / ${FOREST_CROWN_CELL_M.toFixed(1)};
@@ -312,7 +331,8 @@ vec3 forestStandIn(vec3 base, float cover, vec3 n, vec3 L) {
     float snow = ${FOREST_CROWN_SNOW.toFixed(3)} * 2.0 * terrainNoise(vTerrainPos.xz / 1.3 + 7.0 * terrainHash(home));
     patternColour = mix(uForestCanopy, uSnowB * 0.85, snow) * lit;
   }
-  return mix(meanColour, patternColour, detail);
+  if (uForestProbe > 0.5 && patternWeight > 0.0 && distance(vTerrainPos, uForestEye) < uForestFade.y) forestProbeHit = 1.0;
+  return mix(meanColour, patternColour, patternWeight);
 }
 `;
 
@@ -487,6 +507,7 @@ export function createTerrainMaterial(hf: Heightfield, cdlod: CdlodUniforms, map
     uForestEyeThen: forest?.eyeThen ?? { value: new Vector3() },
     uForestFloor: { value: new Color('#dce6f2') },
     uForestCanopy: { value: new Color('#2b4a36') },
+    uForestProbe: forestPatternProbe,
   };
   material.defines = { CDLOD_NORMALS: '' };
   material.onBeforeCompile = (shader) => {
@@ -527,7 +548,8 @@ if (vWall > 0.5) {
 }`)
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize((viewMatrix * vec4(terrainN, 0.0)).xyz);')
       // Forest shades its floor from the sun (see forestFloor). A canopy has no sheen: the sun's glancing reflection would turn its dark green khaki.
-      .replace('#include <aomap_fragment>', `#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= terrainOpen;\nreflectedLight.directDiffuse *= 1.0 - terrainForestShade;\nreflectedLight.directSpecular *= 1.0 - terrainCover;`);
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= terrainOpen;\nreflectedLight.directDiffuse *= 1.0 - terrainForestShade;\nreflectedLight.directSpecular *= 1.0 - terrainCover;`)
+      .replace('#include <dithering_fragment>', '#include <dithering_fragment>\nif (forestProbeHit > 0.5) gl_FragColor = vec4(1.0, 0.0, 1.0, 1.0);');
   };
   material.customProgramCacheKey = () => 'garmisch-terrain-cdlod';
   material.addEventListener('dispose', () => noTrees?.dispose());

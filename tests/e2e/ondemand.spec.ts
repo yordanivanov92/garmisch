@@ -177,6 +177,60 @@ test('trees streaming in and fading in keep the loop drawing until all have arri
   expect(consoleErrors(page)).toEqual([]);
 });
 
+test('a short pan over the forest at rest: its thinning fades keep the loop drawing until they are done; then it rests with none part way', async ({ page }) => {
+  test.setTimeout(600_000);
+  // The app's clock in steps of 0.1 s, so the thinning's fade (0.4 s) is seen part way.
+  await virtualClock(page);
+  await open(page, { quality: 'medium', view: 'classic', time: TIME });
+  await settle(page);
+  await takeClock(page);
+  const advance = () => advanceClock(page, 100);
+  // To 400 m over the Kreuzeck forest, and on until the forest there rests.
+  const home = { tx: -210.9, tz: 1994.4, distance: 400, azimuth: 3.4907, tilt: 0.6109 };
+  await page.evaluate((c) => window.__garmisch.setCamera(c), home);
+  for (let k = 0; ; k++) {
+    await page.waitForTimeout(30);
+    await advance();
+    const f = await page.evaluate(() => window.__garmisch.forestStats());
+    if (!f.pending && !f.changing) break;
+    expect(k).toBeLessThan(3000);
+  }
+  expect((await page.evaluate(() => window.__garmisch.forestStats())).trees).toBeGreaterThan(1000);
+  // A short pan, 150 m in three frames: the eye of FADE_S ago lags the eye, and the trees about the reach fade.
+  let sawFade = false;
+  for (let k = 1; k <= 3; k++) {
+    await page.evaluate((c) => window.__garmisch.setCamera(c), { ...home, tx: home.tx + 50 * k });
+    await page.waitForTimeout(30);
+    expect(await advance(), 'a frame of the pan is drawn').toBeGreaterThan(0);
+    if ((await page.evaluate(() => window.__garmisch.forestStats())).lagging) sawFade = true;
+  }
+  expect(sawFade, 'the thinning fades after the pan').toBe(true);
+  // While it fades the loop asks for every frame; then it rests with no tree part way.
+  for (let k = 0; ; k++) {
+    await page.waitForTimeout(30);
+    const before = await page.evaluate(() => window.__garmisch.forestStats());
+    const asked = await advance();
+    if (before.lagging) expect(asked, 'a thinning fade in progress asks for the next frame').toBeGreaterThan(0);
+    const f = await page.evaluate(() => window.__garmisch.forestStats());
+    if (!f.pending && !f.changing) break;
+    expect(k).toBeLessThan(3000);
+  }
+  expect(await page.evaluate(() => window.__garmisch.forestStats())).toMatchObject({ changing: false, lagging: false, partial: 0, arriving: 0 });
+  for (let k = 0; ; k++) {
+    await page.waitForTimeout(30);
+    if ((await advance()) === 0) break;
+    expect(k).toBeLessThan(300);
+  }
+  const renders = await page.evaluate(() => window.__garmisch.stats().renders);
+  for (let k = 0; k < 10; k++) expect(await advance()).toBe(0);
+  expect(await page.evaluate(() => window.__garmisch.stats().renders)).toBe(renders);
+  await handClockBack(page);
+  const shown = await canvasShot(page);
+  await page.evaluate(() => window.__garmisch.frame());
+  expect(changed(shown, await canvasShot(page))).toBe(0);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
 test('the last frame drawn after a flick and its glide is the settled picture', async ({ page }) => {
   await open(page, { quality: 'low', view: 'classic', time: TIME });
   await settle(page);
@@ -201,8 +255,9 @@ test('the last frame drawn after a flick and its glide is the settled picture', 
 // quality round trip (no arrays left behind), and nothing is drawn at rest.
 test('after a pan over the whole map, the terrain holds the preset\'s layers and no more textures, and nothing is drawn at rest', async ({ page }) => {
   // (The forest reaches 8 km: at each of the 64 points its chunks stream in and fade in, and software rendering draws
-  // the trees slowly, seconds a frame on a busy machine.)
-  test.setTimeout(1_200_000);
+  // the trees slowly, seconds a frame on a busy machine. A frame writes at most CARDS_MOST cards, however long it took:
+  // the pan itself takes a minute or two.)
+  test.setTimeout(600_000);
   await open(page, { quality: 'medium', view: 'classic', time: TIME });
   await settle(page);
   const start = await page.evaluate(() => ({ s: window.__garmisch.stats(), t: window.__garmisch.terrainStats() }));
@@ -232,7 +287,11 @@ test('after a pan over the whole map, the terrain holds the preset\'s layers and
   expect(rest.t.layersUsed).toBeLessThanOrEqual(rest.t.layersCap);
   expect(rest.t.pending).toBe(0);
   expect(rest.s.textures, 'textures after the pan').toBe(start.s.textures);
-  // A quality round trip replaces the layer arrays: the old ones must be gone from the graphics chip.
+  // A quality round trip replaces the layer arrays: the old ones must be gone from the graphics chip. (Back at the view
+  // it started from, with its forest: over the last point's forest, of 90,000 trees, each quality writes its cards
+  // afresh at most CARDS_MOST a frame, and a frame there takes 7 to 20 s in software at high, minutes in all.)
+  await page.evaluate(() => window.__garmisch.flyTo('classic', false));
+  await settle(page);
   for (const q of ['low', 'high', 'medium'] as const) {
     await page.evaluate((quality) => window.__garmisch.setQuality(quality), q);
     await settle(page);
