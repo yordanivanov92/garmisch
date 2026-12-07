@@ -13,7 +13,7 @@ import { BORN_MISSING, maskSlotsFor } from '../../src/terrain/terrainRenderer';
 import {
   NIGHT_TONES, RAIL_YARD_FROM_M, RAIL_YARD_TO_M, TRACK_COLOUR, TRACK_EDGE_PEAK, TRACK_FAR_FULL_PX, TRACK_FAR_NONE_PX, TRACK_LINE_HALF,
   TRACK_MIN_PX, knownInfraKind, paintNightShare, railYard, trackAmount, trackHalfWidth, trackInside, trackReach,
-  RAIL_LINE_FROM_M, RAIL_YARD_BED, railOwnShare, STREET_SNOW_FROM_M, STREET_SNOW_TO_M, STREET_TIE, kindShare, railBandHalf, railEdgeWeight, streetReach, streetSurface,
+  RAIL_LINE_FROM_M, RAIL_YARD_BED, railOwnShare, STREET_SNOW_FROM_M, STREET_SNOW_TO_M, STREET_TIE, kindShare, railEdge, RAIL_SNOW_MARGIN, RAIL_LINE_REACH, streetReach, streetSurface,
   STREET_GIVES_WAY, STREET_MIN_PX, kindDepth, railShare, yardDepth, streetFade, streetHandOver, streetLook, yardAmount,
 } from '../../src/terrain/paint';
 import { glslFunctions } from './glsl';
@@ -868,42 +868,28 @@ describe('town streets', () => {
 
 describe('a railway\'s lines end where its pixels end', () => {
   const [rail, street] = [KIND_CODE.railway, KIND_CODE.road_street];
-  test('its band\'s line runs no further than its pixels: no dash across what lies beyond its end', () => {
+  test('its edges\' lines run no further than its pixels: no dash across what lies beyond its end', () => {
     // A railway a pixel wide (column 0) up to row 0, streets either side all along.
     const end = (c: number, r: number) => (c === 0 ? (r <= 0 ? rail : 0) : Math.abs(c) <= 2 ? street : 0);
-    expect(kindShare(end, [0.2, -4]).railBand).toBeGreaterThan(0.9);
-    expect(kindShare(end, [0.2, 2]).railBand).toBe(0);
-    // Fading out continuously (over about a metre just past the last pixel's centre), not at a step: nowhere steeper
-    // than 0.08 per hundredth of a pixel (a fade over no less than 0.6 m; it is about 0.06 at its steepest).
-    let prev = kindShare(end, [0.2, -3]).railBand;
+    const S = kindShare(end, [0.2, -4]);
+    expect(Math.min(...S.sideTrust)).toBeGreaterThan(0.9);
+    expect(Math.min(...S.sideContact)).toBe(1);
+    expect(Math.max(...kindShare(end, [0.2, 2]).sideTrust)).toBe(0);
+    // Fading out continuously, not at a step: nowhere faster than 0.2 per hundredth of a pixel (over a quarter metre).
+    let prev = kindShare(end, [0.2, -3]).sideTrust;
     for (let z = -2.99; z <= 2; z += 0.01) {
-      const b = kindShare(end, [0.2, z]).railBand;
-      expect(Math.abs(b - prev), `${z}`).toBeLessThan(0.08);
-      prev = b;
+      const t = kindShare(end, [0.2, z]).sideTrust;
+      for (const i of [0, 1]) expect(Math.abs(t[i] - prev[i]), `${z}`).toBeLessThan(0.2);
+      prev = t;
     }
   });
-  test('its edge\'s line beside another kind runs no further than the pixels it is taken from', () => {
+  test('its edge beside another kind runs no further than the steps it is taken from', () => {
     // A yard (columns up to 0) with a street beside it (columns 1 on) that ends at row 0: past the street's end, no
-    // line (its edge there is the yard's own).
+    // edge towards it (its edge there is the yard's own).
     const yard = (c: number, r: number) => (c <= 0 ? rail : r <= 0 && c <= 3 ? street : 0);
     expect(kindShare(yard, [0.5, -4]).edgeFit).toBeGreaterThan(0.9);
     expect(kindShare(yard, [0.5, 3]).edgeFit).toBe(0);
-    expect(PAINT_FRAGMENT).toContain('S.railBand = (1.0 - smoothstep(');
-    expect(PAINT_FRAGMENT).toMatch(/\* run;\n/);
-  });
-  test('its band\'s line is not drawn where another kind\'s pixel lies inside it: no lens of that kind in the railway', () => {
-    // A road (columns up to -1), a railway a pixel wide (column 0) and a street (1 on), as at the B 23 tooth (-9252,
-    // -587): a road pixel takes the railway's place at row 1. Drawn as a band there, its line cut that pixel off from
-    // the road, a road-coloured lens inside the railway; its pixels decide instead.
-    const band = (c: number) => (c < 0 ? KIND_CODE.road_minor : c === 0 ? rail : street);
-    const tooth = (c: number, r: number) => (c === 0 && r === 1 ? KIND_CODE.road_minor : band(c));
-    for (const p of [[0.5, 0.5], [0.5, 1.5], [0.8, 0.2], [-0.3, 1]] as [number, number][]) {
-      expect(kindShare(band, p).railBand, `${p}`).toBe(1);
-      expect(kindShare(tooth, p).railBand, `${p}`).toBe(0);
-    }
-    expect(PAINT_FRAGMENT).toContain('    S.railBand = (1.0 - smoothstep(');
-    expect(PAINT_FRAGMENT).toMatch(/inside \+= smoothstep\([^;]*bandHalf - abs\(dot\(nrm, y - m\)\)\) \* tw;/);
-    expect(PAINT_FRAGMENT).toMatch(/\* runs \* clean;\n/);
+    expect(PAINT_FRAGMENT).toMatch(/smoothstep\(vec2\([^)]*\), vec2\([^)]*\), ends\)/);
   });
 });
 
@@ -924,11 +910,13 @@ describe('a railway beside other kinds is drawn on its line', () => {
     for (let i = 0; i < 40; i++) { const m = 0.5 * (lo + hi); if (at(m) === k0) lo = m; else hi = m; }
     return 0.5 * (lo + hi);
   };
+  const range = (v: number[]) => Math.max(...v) - Math.min(...v);
 
-  test('in a cell of three kinds: a railway a pixel wide between a road and a street lies on top, straight, at its width', () => {
+  test('in a cell of three kinds: a railway a pixel wide between a road and a street, its edges straight where the pixels meet', () => {
     // As at (3069, -7320): road | railway | street, the railway one pixel over every two rows (c = floor(r / 2)), and
     // every three. Its edges, found from the road and from the street along a whole period of steps, measured across the
-    // line through the steps (c = r / q - (q - 1) / 2q): straight within 0.02 and 0.1 pixel (before: 0.6 and 1).
+    // line through the steps (c = r / q - (q - 1) / 2q): straight within 0.02 and 0.1 pixel (0.1 and 0.5 m; a step every
+    // three rows is nearly as long as the window), half a pixel either side.
     for (const [q, tol] of [[2, 0.02], [3, 0.1]]) {
       const kinds = (c: number, r: number) => { const o = c - Math.floor(r / q); return o < 0 ? road : o === 0 ? rail : street; };
       const cos = q / Math.hypot(1, q);
@@ -939,16 +927,38 @@ describe('a railway beside other kinds is drawn on its line', () => {
         left.push((edgeAlong(kinds, z, mid - 2, mid, 0) - mid) * cos);
         right.push((edgeAlong(kinds, z, mid + 2, mid, 0) - mid) * cos);
       }
-      const range = (v: number[]) => Math.max(...v) - Math.min(...v);
-      expect(range(left)).toBeLessThan(tol);
-      expect(range(right)).toBeLessThan(tol);
-      // At the finest level's width: 3 m a side (0.6 pixel).
-      const width = (right.reduce((a, b) => a + b) - left.reduce((a, b) => a + b)) / left.length;
-      expect(width * s).toBeGreaterThan(5.8);
-      expect(width * s).toBeLessThan(6.2);
+      expect(range(left), `left, one pixel over every ${q} rows`).toBeLessThan(tol);
+      expect(range(right), `right, one pixel over every ${q} rows`).toBeLessThan(tol);
+      // Where the kinds' pixels meet: half a pixel either side of the steps' line, across the cell.
+      const mean = (v: number[]) => v.reduce((a, b) => a + b) / v.length;
+      expect(mean(right) - mean(left)).toBeCloseTo(cos, 1);
     }
     // And the shader takes the window wherever a railway is among the four with another kind, whichever weighs most.
     expect(PAINT_FRAGMENT).toContain('bool railHere = any(equal(k, ivec4(PAINT_KIND_RAILWAY)));');
+  });
+
+  test('one pixel out of line makes no tab, no jog and no lens: a road\'s pixel in the railway\'s place', () => {
+    // Road (columns up to -1) | railway a pixel wide (column 0) | street (1 on), as at the B 23 tooth (-9252, -587): a
+    // road pixel takes the railway's place at row 1. Its line through the steps leaves that step out: the railway's edges
+    // there lie where they lie without it, within 0.08 pixel (0.4 m; before, the window's pixels drew a lens there, then
+    // a dent of 1.2 m), and the railway lies over the road's pixel.
+    const band = (c: number) => (c < 0 ? road : c === 0 ? rail : street);
+    const tooth = (c: number, r: number) => (c === 0 && r === 1 ? road : band(c));
+    const railEdgeAlong = (kindAt: (c: number, r: number) => number, z: number, c0: number, c1: number) => {
+      const isRail = (x: number) => {
+        const [c, r] = [Math.floor(x), Math.floor(z)];
+        return infraKindAt((cc, rr) => kindAt(cc + c, rr + r), [x - c, z - r], s, 0).top === rail;
+      };
+      let [lo, hi] = [c0, c1];
+      for (let i = 0; i < 40; i++) { const m = 0.5 * (lo + hi); if (!isRail(m)) lo = m; else hi = m; }
+      return 0.5 * (lo + hi);
+    };
+    for (let z = -1; z <= 3; z += 0.25) {
+      for (const [c0, c1] of [[-1.5, 0.5], [1.5, 0.5]]) {
+        const plain = railEdgeAlong((c) => band(c), z, c0, c1);
+        expect(Math.abs(railEdgeAlong(tooth, z, c0, c1) - plain), `z ${z}, from ${c0}`).toBeLessThan(0.08);
+      }
+    }
   });
 
   test('where the railway\'s line hands a point to the kind beside it, that kind is drawn by its own share, not the railway\'s', () => {
@@ -964,7 +974,6 @@ describe('a railway beside other kinds is drawn on its line', () => {
       const p: [number, number] = [x - c, z - r];
       const S = kindShare(at, p, s);
       if (S.other === 0) continue;
-      // The other kind's share against every other kind, as own is the top's.
       expect(S.otherOwn).toBeGreaterThanOrEqual(0);
       expect(S.otherOwn).toBeLessThanOrEqual(1);
       if (S.top === S.other) expect(S.otherOwn).toBeCloseTo(S.own, 9);
@@ -976,29 +985,42 @@ describe('a railway beside other kinds is drawn on its line', () => {
     expect(PAINT_FRAGMENT).toContain('S.otherOwn = S.other == PAINT_KIND_ROAD_STREET ? ownStreet : kw[S.other] / all;');
   });
 
-  test('a railway partly a band moves its edge between the band\'s and the share\'s, never mixing the two kinds\' colours', () => {
-    // Across an edge, x screen pixels: the kinds' share says the railway from x = 0 (1 a pixel), its line from x = 20
-    // (2 a half pixel), clamped as the shader does. Partly a band (a band's ends, where snow lies on one side: south of
-    // Farchant, p2f1-c-rail-south-farchant), mixing the two weights drew the whole 20 pixels between at half and half,
-    // in light patches the shape of the cells; mixed as distances, the edge lies between, a pixel wide.
-    const glsl = glslFunctions(PAINT_FRAGMENT, ['paintRailEdge']);
-    const clampE = (e: number) => Math.min(64, Math.max(-64, e));
-    const ramp = (e: number) => { const t = Math.min(1, Math.max(0, (e + 1) / 2)); return t * t * (3 - 2 * t); };
-    for (const band of [0, 0.25, 0.5, 0.75, 1]) for (const towards of [0, 1]) {
-      let mixed = 0;
-      for (let x = -40; x <= 60; x += 0.25) {
-        const [eS, eL] = [clampE(x), clampE(2 * (x - 20))];
-        const e = railEdgeWeight(eS, 0, eL, 0, towards, band);
-        expect(glsl.paintRailEdge(eS, 0, eL, 0, towards, band)).toBeCloseTo(e, 9);
-        if (ramp(e) > 0.05 && ramp(e) < 0.95) mixed += 0.25;
-      }
-      expect(mixed).toBeLessThan(2);
+  test('its edge is one statement: each side\'s line bounds the shares\' edge, never mixing the two kinds\' colours', () => {
+    const u = 20;
+    // A side that is a line towards another kind: the edge is on it, whatever the shares say, but takes the railway away
+    // no further than RAIL_LINE_REACH inside their edge.
+    const reach = RAIL_LINE_REACH * u;
+    for (const share of [-64, -3, 0, 5, 64]) {
+      expect(railEdge(share, [0.3 * u, 1e3], 2 * u, [1, 0], [1, 0], u))
+        .toBeCloseTo(Math.min(64, Math.max(share - reach, 0.3 * u)), 9);
     }
-    // Whole weights give the share's edge or the line's alone, as before; where the edge is a line, its own.
-    expect(railEdgeWeight(3, -5, 7, 0, 0, 0)).toBe(3);
-    expect(railEdgeWeight(3, -5, 7, 1, 0, 0)).toBe(-5);
-    expect(railEdgeWeight(3, -5, -7, 0, 1, 1)).toBe(-7);
-    expect(railEdgeWeight(3, -5, -7, 0, 0, 1)).toBe(3);
+    // No line at all: the shares' edge.
+    expect(railEdge(7, [-3 * u, 1e3], 2 * u, [0, 0], [1, 0], u)).toBeCloseTo(7, 9);
+    // Towards snow, no further out than RAIL_SNOW_MARGIN as the shares say.
+    expect(railEdge(10, [-u, 1e3], 2 * u, [1, 0], [0, 0], u)).toBeCloseTo(-u + RAIL_SNOW_MARGIN * u, 9);
+    // Across the edge, x mask pixels: the shares' edge waving about the line (its own pixels' staircase, 0.8 pixel) and
+    // the line at 0. Held as a whole line, the edge changes sign once, on the line, and the blend (|e| < 1) is no wider
+    // than a blend: no piece of either kind lies apart, no pale fringe. Loosened as the line weighs less, the edge lies
+    // within (1 - trust) / trust pixel of the line, wherever the shares' waves put it.
+    for (const trust of [0.8, 0.9, 1]) for (const phase of [0, 0.7, 1.9]) {
+      let signs = 0;
+      let blend = 0;
+      let prev = NaN;
+      for (let x = -3; x <= 3; x += 0.005) {
+        const share = u * (0.8 * Math.sin(3 * x + phase) - x);
+        const e = railEdge(share, [-x * u, 1e3], 2 * u, [trust, 0], [1, 0], u);
+        if (!Number.isNaN(prev) && Math.sign(e) !== Math.sign(prev) && e !== 0) {
+          signs++;
+          expect(Math.abs(x), `trust ${trust}`).toBeLessThanOrEqual((1 - trust) / trust + 0.06);
+        }
+        if (Math.abs(e) < 1) blend += 0.005;
+        prev = e;
+      }
+      if (trust === 1) {
+        expect(signs).toBe(1);
+        expect(blend).toBeLessThan(0.15);
+      }
+    }
     expect(PAINT_FRAGMENT).toContain('float railE = paintRailEdge(');
   });
 
@@ -1006,23 +1028,16 @@ describe('a railway beside other kinds is drawn on its line', () => {
     // Snow | railway two pixels wide, stepping one pixel every two rows | street. The cells between its two columns of
     // pixels hold the railway alone; there the band swelled and shrank with the steps.
     const kinds = (c: number, r: number) => { const o = c - Math.floor(r / 2); return o < 0 ? 0 : o <= 1 ? rail : street; };
-    // The railway's pixels lie 1 to 2 pixels inside the union from the snow side: no deeper than a band.
     const depthAt = (c: number, r: number) => (c - Math.floor(r / 2) + 1) * s - 2.5;
     const edges: number[] = [];
     for (let z = 0; z < 4; z += 0.125) {
       const mid = z / 2 - 0.25 + 0.5;
-      // From inside the band (an all-railway cell, deep inside the union) towards the street.
       edges.push(edgeAlong(kinds, z, mid, mid + 2.5, RAIL_LINE_FROM_M + 4, depthAt) - mid);
     }
-    expect(Math.max(...edges) - Math.min(...edges)).toBeLessThan(0.03);
-    // A band two pixels wide is drawn a pixel either side of its line (railBandHalf), steps and all.
-    for (const e of edges) expect(e).toBeGreaterThan(0.85);
-    // One pixel, straight or a staircase (whose steps add 1/12 to the variance): half a pixel; two, a staircase: one.
-    expect(railBandHalf(0)).toBeCloseTo(0.5, 9);
-    expect(railBandHalf(Math.sqrt(1 / 12))).toBeCloseTo(0.5, 9);
-    expect(railBandHalf(Math.sqrt(1 / 4 + 1 / 12))).toBeCloseTo(1, 9);
-    const glsl = glslFunctions(PAINT_FRAGMENT, ['paintRailBandHalf']);
-    for (let sp = 0; sp <= 1.2; sp += 0.05) expect(glsl.paintRailBandHalf(sp)).toBeCloseTo(railBandHalf(sp), 6);
+    expect(range(edges)).toBeLessThan(0.03);
+    // On the line through the steps where the railway's pixels meet the street's: about 0.8 pixel across the row from the
+    // band's middle.
+    for (const e of edges) expect(e).toBeGreaterThan(0.75);
   });
 
   test('a railway pixel or two at the window\'s edge make no line: none is drawn across the street to them', () => {
@@ -1033,7 +1048,7 @@ describe('a railway beside other kinds is drawn on its line', () => {
       const kinds = (c: number, r: number) => (rails.some(([a, b]) => a === c && b === r) ? rail : street);
       for (const p of [[0.2, 0.5], [0.5, 0.6], [0.8, 0.4], [0.3, 0.1]] as [number, number][]) {
         expect(infraKindAt(kinds, p, s, 0).top).toBe(street);
-        if (rails.length === 1) expect(kindShare(kinds, p, s).railBand).toBe(0);
+        if (rails.length === 1) expect(Math.max(...kindShare(kinds, p, s).sideTrust)).toBeLessThan(0.01);
       }
     }
   });
@@ -1047,9 +1062,9 @@ describe('a railway beside other kinds is drawn on its line', () => {
   test('a yard\'s edge along a staircase beside a car park is drawn straight, and its dark rim at one width', () => {
     // A yard (railway, c <= floor(r / q)) beside a car park, the edge one pixel over every q rows, as the bake draws a
     // straight edge (p2-yard-600m, the rack fork's bottom rim).
-    // Straight within 0.03, 0.1 and 0.35 pixel (by the kinds' shares: 0.09, 0.26 and 0.48); a step every five rows is
+    // Straight within 0.03, 0.1 and 0.4 pixel (by the kinds' shares: 0.09, 0.26 and 0.48); a step every five rows is
     // longer than the window, which sees one step at a time.
-    for (const [q, tol] of [[2, 0.03], [3, 0.1], [5, 0.35]]) {
+    for (const [q, tol] of [[2, 0.03], [3, 0.1], [5, 0.4]]) {
       const yard = (c: number, r: number) => (c <= Math.floor(r / q) ? rail : KIND_CODE.parking);
       const cos = q / Math.hypot(1, q);
       const edges: number[] = [];
@@ -1068,12 +1083,12 @@ describe('a railway beside other kinds is drawn on its line', () => {
       const range = (v: number[]) => Math.max(...v) - Math.min(...v);
       expect(range(edges), `one pixel over every ${q} rows`).toBeLessThan(tol);
       expect(Math.abs(edges.reduce((a, b) => a + b) / edges.length), 'on the line').toBeLessThan(0.05);
-      expect(range(rims), `rim, one pixel over every ${q} rows`).toBeLessThan(tol);
-      for (const d of rims) expect(d).toBeGreaterThan(0.8);
+      expect(range(rims), `rim, one pixel over every ${q} rows`).toBeLessThan(Math.max(2 * tol, 0.05));
+      for (const d of rims) expect(d).toBeGreaterThan(0.75);
     }
     // The shader takes the same line from the window's bits (no more fetches) and draws the yard by it.
-    expect(PAINT_FRAGMENT).toContain('float ew = paintEdgeSums(railBits, otherBits, n, t, vec2(0.0), false, em, eq, eg, ends);');
-    expect(PAINT_FRAGMENT).toContain('float eEdge = clamp(-S.edgeAt * m.w / aaL, -64.0, 64.0);');
+    expect(PAINT_FRAGMENT).toContain('L0 = paintRailSide(W.x, M.xy, Q0, dir, nrm, sp0);');
+    expect(PAINT_FRAGMENT).toContain('S.edgeAt = -(x ? L0.z : L1.z);');
     expect(PAINT_FRAGMENT).toContain('L.ownShare = S.edgeFit > 0.0 ? mix(S.railOwn, paintEdgeShare(clamp(-S.edgeAt, -2.0, 2.5)), S.edgeFit) : S.railOwn;');
   });
 

@@ -20,9 +20,10 @@
  * - Where infrastructure kinds meet, the kind is chosen from the codes of the 5 x 5 pixels around the point with cubic
  *   B-spline weights of 1.25 pixels' scale (KIND_SPREAD; the kind's sum against all others', the heavier wins), blended
  *   with the other over about a screen pixel: a smooth boundary, not the pixel grid, and along a pixel staircase a
- *   nearly straight one. Codes are never blended. A railway a pixel or two wide beside another kind is drawn there as
- *   the line through its pixels (their principal axis) at the finest level's width, so its edge beside a street, a road
- *   or a car park is straight, not the staircase where the codes meet.
+ *   nearly straight one. Codes are never blended. Where a railway meets another kind, its edge on each side is the
+ *   straight line through the steps between its pixels and the pixels beside them (RAIL_STEP_KEEP), so its edge beside
+ *   a street, a road or a car park is straight, not the staircase where the codes meet, and one pixel out of line makes
+ *   no tab.
  * - A node blends its own mask level with its parent's by the vertex morph, so paint changes level as smoothly as the
  *   ground does; a mask tile that arrives late fades in over what was drawn (maskBlend).
  * - The difficulty band widens in screen space once it would be thinner than 1.25 pixels, and pales as it does; it
@@ -90,7 +91,7 @@
  */
 import { Color } from 'three';
 import {
-  INFRA_KINDS, levelSpacing, MASK_LEVELS, MASK_SAMPLES, PAINT_MAX_PIXEL_M, PAINT_MIN_WIDTH_M, SDF_UNIT, SDF_ZERO, paintThresholdM,
+  INFRA_KINDS, levelSpacing, MASK_LEVELS, MASK_SAMPLES, PAINT_MAX_PIXEL_M, PAINT_MIN_WIDTH_M, SDF_UNIT, SDF_ZERO,
   paintedAt, tileSize, type Difficulty,
   type MapFeatures, type PaintKind,
 } from '../data/formats';
@@ -545,41 +546,58 @@ export interface KindShare {
    */
   share: number; own: number; otherOwn: number; railOwn: number; railOther: number;
   /**
-   * The railway's pixels as a line (their weighted principal axis): the point's signed distance from it and how widely
-   * they spread across it, in pixels (1e3 where there is no railway or no other kind), and how strongly kinds that touch
-   * the railway lie on the point's side of it (0 to 1).
+   * The railway's edges where its pixels meet others' (paintKindShare): on each side of its line ([0]: the side its
+   * normal points to), how far inside the straight line through the steps between its pixels and the pixels beside them
+   * the point lies (pixels; 1e3 where there are none), how much those steps make a line (trust), how much of them lead
+   * to another kind rather than to snow (contact), and how much there are any (present); and the point's offset towards
+   * side [0] from the middle of the railway's pixels (pixels).
    */
-  railAt: number; railSpread: number; railTowards: number;
-  /** How much the railway's pixels are a band a pixel or two wide beside other kinds (1), not a wider surface (0). */
-  railBand: number;
+  sideAt: [number, number]; sideTrust: [number, number]; sideContact: [number, number]; sidePresent: [number, number];
+  railMid: number;
   /**
-   * Where the railway's pixels meet other kinds' on one side only (a yard's edge beside a car park or a road), the
-   * line through the midpoints between them (railEdgeLine): the point's signed distance from it, towards the other
-   * kinds (pixels; 1e3 where there is none), and how well a line fits them (0 to 1).
+   * The edge beside another kind on the side with the more of it (a yard's beside a car park or a road): the point's
+   * signed distance from it, towards the other kind (pixels; 1e3 where there is none), and how much it is drawn by it.
    */
   edgeAt: number; edgeFit: number;
 }
-/** A railway's pixels in the window are a band, not a yard's edge, where none lies this deep (pixels; railBand). */
-export const RAIL_LINE_DEEP = [2.2, 3] as const;
 /**
- * ... and where no pixel of another kind lies inside the strip the band's line is drawn as (railBandHalf either side of
- * it): each such pixel by how far inside it its centre lies (pixels; not at all up to RAIL_BAND_INSIDE[0], fully from
- * [1]) and its paintWindowTaper, summed; the band is drawn not at all from RAIL_BAND_CLEAN[1] of that sum, fully up to
- * [0]. Beside a true band, other kinds' pixels lie outside its strip (their centres about half a pixel outside its
- * edge; beside a staircase, whose line the window's few steps tilt, up to a tenth of a pixel inside it). Where they lie
- * further inside, the line is not where the pixels put the railway: the window sees the edge of a wider railway (two
- * or three of its rows) and takes it for a band, or a road's pixel lies within the band. Drawn there, the line cut the
- * other kind's area: drops of railway into a street every two pixels along a yard's edge, lenses of road or street
- * inside the railway, slivers of railway inside the street.
+ * What a railway's edge is where it meets another kind (paintKindShare, paintRailEdge; railSides, railEdge): on each side
+ * of the railway, the straight line through the steps between its pixels and the pixels beside them. A step to another
+ * kind's pixel lies halfway between the two (where the kinds' pixels meet); a step to snow, or to a railway pixel the
+ * railway is not drawn on (the bake codes it on every pixel its line crosses), where its drawn edge crosses the step
+ * (the distances), so the line runs on straight through a crossing street from the railway's own edge either side. The
+ * line is fitted with the steps all along the window alike, then twice again with each weighed by how far along it lies
+ * from the point (RAIL_ALONG) and by how near the line so far, none from RAIL_STEP_KEEP pixels off it: a staircase's
+ * steps lie within half a pixel of their line, and one step a pixel out of line (a street crossing the railway takes one
+ * of its pixels, a road's pixel takes the railway's place, a car park's corner reaches in) is left out, not followed by
+ * a bump, a tab or a jog. The railway is drawn up to that line, and the other kind from it.
  */
-export const RAIL_BAND_INSIDE = [0.1, 0.35] as const;
-export const RAIL_BAND_CLEAN = [0.1, 0.5] as const;
+export const RAIL_STEP_KEEP = 0.9;
+/** ... and is a line only where the steps kept weigh this share of all (fully from the second). */
+export const RAIL_STEP_KEPT = [0.6, 0.8] as const;
 /**
- * A railway's pixels in the 5 x 5 window are drawn as a line beside other kinds where they lie within this range across
- * it (pixels: fully up to the first, not past the second): a band one or two pixels wide, steps and all. Wider, it may be
- * a yard's edge, which the window cannot tell from a wide band: there its pixels decide.
+ * Where a side's steps spread little along their line (two or three, where a street crosses the railway), its direction
+ * is held towards the railway's own: as if they spread this much more along it (pixels squared).
  */
-export const RAIL_LINE_RANGE = [1.6, 2.1] as const;
+export const RAIL_STEP_PRIOR = 0.25;
+/** A side's edge is there from this weight of steps (fully from the second; a straight edge across the window: about 1.5). */
+export const RAIL_STEP_PRESENT = [0.08, 0.3] as const;
+/**
+ * A side's edge is the kind boundary, exactly on its line, where this share of its steps lead to another kind's pixel
+ * (fully from the second); towards snow, the railway reaches RAIL_SNOW_MARGIN further as its pixels' share says.
+ */
+export const RAIL_STEP_CONTACT = [0.05, 0.2] as const;
+/**
+ * Towards snow a side's line lies on the railway's drawn edge (the distances): past it the railway reaches no further
+ * than this (pixels) as its pixels' share says, so the drawn edge's own small waves about the line stay the railway's.
+ */
+export const RAIL_SNOW_MARGIN = 0.25;
+/**
+ * No side's line takes the railway away further than this (pixels) inside where the kinds' shares meet: deep inside a
+ * wide railway's pixels, two of its edges on one side (a stop's tracks) made one line through it, and pieces of the
+ * other kind inside the railway.
+ */
+export const RAIL_LINE_REACH = 1.25;
 /**
  * The railway's line is taken twice (paintKindShare): from its pixels weighed as the kinds are, then with each weighed
  * only by how far along that first line it lies from the point, by kindWeight stretched this much. Weighed by their
@@ -590,27 +608,25 @@ export const RAIL_LINE_RANGE = [1.6, 2.1] as const;
  */
 export const RAIL_ALONG = 1.4;
 /**
- * How widely (standard deviation, pixels; fully from the second) the railway's pixels in the window must spread along
- * their line for it to be one (railBand): a pixel alone has no axis, and was taken as running down the window.
+ * A side's steps make a line where they spread along it this much (standard deviation, pixels; fully from the second):
+ * a step or two has no direction.
  */
 export const RAIL_LINE_ALONG = [0.3, 0.5] as const;
 /**
- * A railway's edge beside other kinds is drawn on the line through the midpoints between its pixels and theirs
- * (railEdgeLine) where they spread across it by no more than these (standard deviation, pixels: fully up to the first,
- * not past the second): a straight edge's steps spread them by up to a quarter; a corner, by more.
+ * ... where they spread across it by no more than these (standard deviation, pixels: fully up to the first, not past the
+ * second): a straight edge's steps spread by up to a quarter; a corner, by more.
  */
 export const RAIL_EDGE_ACROSS = [0.3, 0.42] as const;
 /**
- * ... and the steps' directions agree this much (their mean across the line: from 1 / sqrt(2), at 45 degrees, to 1 where
- * the other kinds lie on one side only; about 0 where they lie on both).
+ * The sides are split across the railway's pixels' line, or across the steps' own direction out of the railway as much
+ * as those agree (their mean: from 1 / sqrt(2), at 45 degrees, to 1 where they face one way; about 0 on a band, whose
+ * two edges face apart): one edge of a wider railway, whose pixels' line need not run along it.
  */
 export const RAIL_EDGE_ONE_SIDE = [0.35, 0.6] as const;
 /**
- * A railway's band line (railBand) and its edge's line (railEdgeLine) are drawn only where the pixels they are taken
- * from run on past the point both ways: the lesser of their weights ahead of it and behind it along the line, as a share
- * of all (fully from the second; about one half along a straight line). Past their end the line ran on: where a street
- * beside a railway ends, its edge's line drew a sliver of the street's colour inside the railway; past a railway's end,
- * its band's line drew a dash of it across a car park.
+ * A side's line is drawn only where its steps run on past the point both ways: the lesser of their weights ahead of it
+ * and behind it along the line, as a share of all (fully from the second; about one half along a straight line). Past
+ * a railway's end its edges would run on into whatever lies beyond (a dash of railway across a car park).
  */
 export const RAIL_RUNS_ON = [0.1, 0.25] as const;
 
@@ -654,75 +670,15 @@ export function kindShare(kindAt: (c: number, r: number) => number, p: readonly 
     own: top === KIND_CODE.road_street ? ownStreet : kw[top] / all,
     otherOwn: other === KIND_CODE.road_street ? ownStreet : kw[other] / all,
     railOwn, railOther: kw[KIND_CODE.railway] / Math.max(kw[KIND_CODE.railway] + kw[other], 1e-6),
-    railAt: 1e3, railSpread: 1e3, railTowards: 0, railBand: 0, edgeAt: 1e3, edgeFit: 0,
+    sideAt: [1e3, 1e3], sideTrust: [0, 0], sideContact: [0, 0], sidePresent: [0, 0], railMid: 0, edgeAt: 1e3, edgeFit: 0,
   };
-  if (rw > 0 && other !== 0) {
-    let [nx, ny, r, q0, q2] = [0, 1, 0, 0, 0];
-    const axis = () => {
-      [mx, my] = [mx / rw, my / rw];
-      let q1;
-      [q0, q1, q2] = [qxx / rw - mx * mx, qxy / rw - mx * my, qyy / rw - my * my];
-      const h = 0.5 * (q0 - q2);
-      r = Math.sqrt(h * h + q1 * q1);
-      let [vx, vy] = [h + r, q1];
-      const len = Math.hypot(vx, vy);
-      [vx, vy] = len > 1e-6 ? [vx / len, vy / len] : [0, 1];
-      [nx, ny] = [-vy, vx];
-    };
-    axis();
-    // Again with each pixel weighed only by how far along that line it lies from the point (RAIL_ALONG); where none
-    // lies near enough along it to weigh (a pixel or two in a corner of the window), the first line stands.
-    const along = (x: number, y: number) => kindWeight((ny * x - nx * y) / RAIL_ALONG);
-    const first = [rw, mx * rw, my * rw, qxx, qxy, qyy];
-    [rw, mx, my, qxx, qxy, qyy] = [0, 0, 0, 0, 0, 0];
-    let [ahead, behind] = [0, 0];
-    for (const px of win) {
-      if (px.k !== KIND_CODE.railway) continue;
-      const [x, y] = [px.c - p[0], px.r - p[1]];
-      const w = along(x, y) * windowTaper(x, y);
-      rw += w; mx += w * x; my += w * y; qxx += w * x * x; qxy += w * x * y; qyy += w * y * y;
-      const a = smooth(-0.5, 0.5, ny * x - nx * y);
-      ahead += w * a; behind += w * (1 - a);
-    }
-    // Only where its pixels run on past the point both ways (RAIL_RUNS_ON).
-    const runs = rw >= 1e-6 ? smooth(RAIL_RUNS_ON[0], RAIL_RUNS_ON[1], Math.min(ahead, behind) / rw) : 0;
-    if (rw < 1e-6) [rw, mx, my, qxx, qxy, qyy] = first;
-    axis();
-    out.railAt = -(nx * mx + ny * my);
-    out.railSpread = Math.sqrt(Math.max(0.5 * (q0 + q2) - r, 0));
-    const isRail = (i: number, j: number) => i >= 0 && i < 5 && j >= 0 && j < 5 && win[j * 5 + i].k === KIND_CODE.railway;
-    let [mine, theirs, sum, lo, hi, deep, inside] = [0, 0, rw, 1e3, -1e3, 0, 0];
-    const half = railBandHalf(out.railSpread);
-    for (let j = 0; j < 5; j++) for (let i = 0; i < 5; i++) {
-      const px = win[j * 5 + i];
-      const o = nx * (px.c - p[0] - mx) + ny * (px.r - p[1] - my);
-      if (px.k === KIND_CODE.railway) {
-        [lo, hi, deep] = [Math.min(lo, o), Math.max(hi, o), Math.max(deep, depthAt(px.c, px.r))];
-      }
-      if (px.k === 0 || px.k === KIND_CODE.railway) continue;
-      inside += smooth(RAIL_BAND_INSIDE[0], RAIL_BAND_INSIDE[1], half - Math.abs(o)) * windowTaper(px.c - p[0], px.r - p[1]);
-      const w = along(px.c - p[0], px.r - p[1]);
-      sum += w;
-      let touch = false;
-      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) if (isRail(i + di, j + dj)) touch = true;
-      if (touch && (nx * (px.c - p[0] - mx) + ny * (px.r - p[1] - my) > 0) === (out.railAt > 0)) mine += w;
-      else if (touch) theirs += w;
-    }
-    out.railTowards = smooth(0.02, 0.1, mine / Math.max(sum, 1e-6));
-    const both = Math.min(out.railTowards, smooth(0.02, 0.1, theirs / Math.max(sum, 1e-6)));
-    const shallow = 1 - smooth(RAIL_LINE_DEEP[0] * s, RAIL_LINE_DEEP[1] * s, deep);
-    const lengthwise = smooth(RAIL_LINE_ALONG[0], RAIL_LINE_ALONG[1], Math.sqrt(Math.max(0.5 * (q0 + q2) + r, 0)));
-    const clean = 1 - smooth(RAIL_BAND_CLEAN[0], RAIL_BAND_CLEAN[1], inside);
-    out.railBand = (1 - smooth(RAIL_LINE_RANGE[0], RAIL_LINE_RANGE[1], hi - lo)) * Math.max(both, shallow) * lengthwise * runs
-      * clean;
-    Object.assign(out, railEdgeLine(win.map((px) => ({ ...px, x: px.c - p[0], y: px.r - p[1] }))));
-  }
+  if (rw > 0 && other !== 0) Object.assign(out, railSides(win, p, s, depthAt, rw, [mx, my, qxx, qxy, qyy]));
   return out;
 }
 
 /**
  * The railway's own share around a point as its yard and dark rim are drawn by (paintYardDepth): where its edge beside
- * other kinds is a line (railEdgeLine), the share a straight edge on that line gives, so the rim runs at one width along
+ * other kinds is a line (railSides: edgeAt, edgeFit), the share a straight edge on that line gives, so the rim runs at one width along
  * it; elsewhere its share among the pixels.
  */
 export function railOwnShare(S: KindShare): number {
@@ -730,63 +686,125 @@ export function railOwnShare(S: KindShare): number {
   return S.railOwn + (edgeShare(Math.min(Math.max(-S.edgeAt, -2), 2.5)) - S.railOwn) * S.edgeFit;
 }
 
+/** The normal of the principal axis of points whose covariance is (xx, xy, yy) (paintRailNormal). */
+function railNormal(xx: number, xy: number, yy: number): [number, number] {
+  const h = 0.5 * (xx - yy);
+  let [vx, vy] = [h + Math.sqrt(h * h + xy * xy), xy];
+  const len = Math.hypot(vx, vy);
+  [vx, vy] = len > 1e-6 ? [vx / len, vy / len] : [0, 1];
+  return [-vy, vx];
+}
+
 /**
- * Where a railway meets other kinds (a railway pixel beside another kind's, side by side, in the 5 x 5 window around a
- * point at the origin, row by row), the line through the midpoints between them, weighed as the railway's own line is
- * (paintKindShare: around the point, then along that first line, RAIL_ALONG): the bake draws a yard's straight edge
- * beside a car park or a road as a pixel staircase, and the kinds' shares follow it in waves. edgeAt: the point's
- * signed distance from the line, towards the other kinds (pixels); edgeFit: how well a line fits (RAIL_EDGE_ACROSS: the
- * midpoints' spread across it), the midpoints spread along it (RAIL_LINE_ALONG), and the other kinds lie on one side
- * (RAIL_EDGE_ONE_SIDE: the steps' directions agree; a band with kinds on both sides is railBand's).
+ * The railway's edges in the window (win: its 25 pixels row by row, kinds k and weights w, around p; depthAt: each
+ * pixel's distance, m; rw and sums: the railway's pixels' weight and weighted x, y, xx, xy, yy from p), as
+ * paintKindShare finds them: its pixels' line, again weighed along it (RAIL_ALONG); its sides split across that line,
+ * or across the steps' own direction out of the railway where they face one way (RAIL_EDGE_ONE_SIDE); on each side the
+ * straight line through the steps between its pixels and the pixels beside them (halfway to another kind's pixel; to
+ * snow, or to a railway pixel it is not drawn on, where its drawn edge crosses), fitted, then twice again with each step
+ * weighed by how near that line it lies (RAIL_STEP_KEEP).
  */
-function railEdgeLine(win: { k: number; x: number; y: number }[]): { edgeAt: number; edgeFit: number } {
+function railSides(win: { c: number; r: number; w: number; k: number }[], p: readonly [number, number], s: number,
+    depthAt: (c: number, r: number) => number, rw: number, sums: number[]): Partial<KindShare> {
   const rail = KIND_CODE.railway;
-  const mids: { x: number; y: number; nx: number; ny: number }[] = [];
-  for (let j = 0; j < 5; j++) for (let i = 0; i < 5; i++) {
-    const a = win[j * 5 + i];
-    for (const [di, dj] of [[1, 0], [0, 1]]) {
-      if (i + di > 4 || j + dj > 4) continue;
-      const b = win[(j + dj) * 5 + i + di];
-      const [ra, rb] = [a.k === rail, b.k === rail];
-      if (!((ra && b.k !== 0 && !rb) || (rb && a.k !== 0 && !ra))) continue;
-      const g = ra ? 1 : -1;
-      mids.push({ x: a.x + di / 2, y: a.y + dj / 2, nx: g * di, ny: g * dj });
-    }
+  let [mx, my] = [sums[0] / rw, sums[1] / rw];
+  let [nx, ny] = railNormal(sums[2] / rw - mx * mx, sums[3] / rw - mx * my, sums[4] / rw - my * my);
+  let [w2, ax, ay, axx, axy, ayy] = [0, 0, 0, 0, 0, 0];
+  for (const px of win) {
+    if (px.k !== rail) continue;
+    const [x, y] = [px.c - p[0], px.r - p[1]];
+    const w = kindWeight((ny * x - nx * y) / RAIL_ALONG) * windowTaper(x, y);
+    w2 += w; ax += w * x; ay += w * y; axx += w * x * x; axy += w * x * y; ayy += w * y * y;
   }
-  if (mids.length < 2) return { edgeAt: 1e3, edgeFit: 0 };
-  const fit = (weight: (x: number, y: number) => number, dir = [0, 0]) => {
-    let [w, mx, my, qxx, qxy, qyy, gx, gy, ahead, behind] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    for (const m of mids) {
-      const v = weight(m.x, m.y);
-      w += v; mx += v * m.x; my += v * m.y; qxx += v * m.x * m.x; qxy += v * m.x * m.y; qyy += v * m.y * m.y;
-      gx += v * m.nx; gy += v * m.ny;
-      const a = smooth(-0.5, 0.5, dir[0] * m.x + dir[1] * m.y);
-      ahead += v * a; behind += v * (1 - a);
-    }
-    if (w < 1e-6) return null;
-    [mx, my] = [mx / w, my / w];
-    const [q0, q1, q2] = [qxx / w - mx * mx, qxy / w - mx * my, qyy / w - my * my];
-    const h = 0.5 * (q0 - q2);
-    const r = Math.sqrt(h * h + q1 * q1);
-    let [vx, vy] = [h + r, q1];
-    const len = Math.hypot(vx, vy);
-    [vx, vy] = len > 1e-6 ? [vx / len, vy / len] : [0, 1];
-    let [nx, ny] = [-vy, vx];
-    // Towards the other kinds: as the steps say.
+  if (w2 >= 1e-6) {
+    [mx, my] = [ax / w2, ay / w2];
+    [nx, ny] = railNormal(axx / w2 - mx * mx, axy / w2 - mx * my, ayy / w2 - my * my);
+  }
+  // The steps between the railway's pixels and the others side by side: a, b the two pixels' indices.
+  const steps: { a: number; b: number; dx: number; dy: number }[] = [];
+  for (let j = 0; j < 5; j++) for (let i = 0; i < 5; i++) {
+    if (i < 4) steps.push({ a: j * 5 + i, b: j * 5 + i + 1, dx: 1, dy: 0 });
+    if (j < 4) steps.push({ a: j * 5 + i, b: (j + 1) * 5 + i, dx: 0, dy: 1 });
+  }
+  const at = (n: number): [number, number] => [win[n].c - p[0], win[n].r - p[1]];
+  let [gx, gy, gw] = [0, 0, 0];
+  for (const st of steps) {
+    const [ra, rb] = [win[st.a].k === rail, win[st.b].k === rail];
+    if (ra === rb) continue;
+    const [x, y] = at(st.a);
+    const v = kindWeight(x + st.dx / 2) * kindWeight(y + st.dy / 2) * windowTaper(x, y) * windowTaper(x + st.dx, y + st.dy);
+    const g = ra ? 1 : -1;
+    gx += v * g * st.dx; gy += v * g * st.dy; gw += v;
+  }
+  const gl = Math.hypot(gx, gy);
+  if (gl > 1e-6) {
     if (nx * gx + ny * gy < 0) [nx, ny] = [-nx, -ny];
-    return { mx, my, vx, vy, nx, ny, across: Math.sqrt(Math.max(0.5 * (q0 + q2) - r, 0)),
-      along: Math.sqrt(Math.max(0.5 * (q0 + q2) + r, 0)), oneSide: Math.abs(nx * gx + ny * gy) / w,
-      ends: Math.min(ahead, behind) / w };
-  };
-  const first = fit((x, y) => kindWeight(x) * kindWeight(y));
-  if (!first) return { edgeAt: 1e3, edgeFit: 0 };
-  const second = fit((x, y) => kindWeight((first.vx * x + first.vy * y) / RAIL_ALONG), [first.vx, first.vy]);
-  const L = second ?? first;
+    const t = smooth(RAIL_EDGE_ONE_SIDE[0], RAIL_EDGE_ONE_SIDE[1], gl / Math.max(gw, 1e-6));
+    [nx, ny] = [nx + (gx / gl - nx) * t, ny + (gy / gl - ny) * t];
+    const len = Math.hypot(nx, ny);
+    [nx, ny] = [nx / len, ny / len];
+  }
+  const [dirx, diry] = [ny, -nx];
+  const thr = thresholdLikeShader(rail, s);
+  const dz = win.map((px) => depthAt(px.c, px.r));
+  type Line = { nx: number; ny: number; z: number; across: number; along: number };
+  let L: Line[] = [{ nx, ny, z: 1e3, across: 1e3, along: 0 }, { nx: -nx, ny: -ny, z: 1e3, across: 1e3, along: 0 }];
+  let sum = [0, 0].map(() => ({ W: 0, U: 0, K: 0, x: 0, y: 0, xx: 0, xy: 0, yy: 0, ahead: 0, behind: 0 }));
+  for (let pass = 0; pass < 3; pass++) {
+    sum = [0, 0].map(() => ({ W: 0, U: 0, K: 0, x: 0, y: 0, xx: 0, xy: 0, yy: 0, ahead: 0, behind: 0 }));
+    for (const st of steps) {
+      const [ra, rb] = [win[st.a].k === rail, win[st.b].k === rail];
+      if (!ra && !rb) continue;
+      const fwd = ra && !(rb && dz[st.b] > dz[st.a]);
+      const [ia, ib] = fwd ? [st.a, st.b] : [st.b, st.a];
+      const [gx2, gy2] = fwd ? [st.dx, st.dy] : [-st.dx, -st.dy];
+      const kind = ra !== rb && win[ib].k !== 0;
+      const [dr, dn] = [dz[ia], dz[ib]];
+      if (!kind && !(dn < thr && thr < dr)) continue;
+      const f = kind ? 0.5 : (dr - thr) / (dr - dn);
+      const [rx, ry] = at(ia);
+      const [x, y] = [rx + f * gx2, ry + f * gy2];
+      const across = gx2 * nx + gy2 * ny;
+      const side = across >= 0 ? 0 : 1;
+      const [xa, ya] = at(st.a);
+      let v = (pass > 0 ? kindWeight((dirx * x + diry * y) / RAIL_ALONG) : 1) * windowTaper(xa, ya)
+        * windowTaper(xa + st.dx, ya + st.dy) * Math.abs(across);
+      const S = sum[side];
+      S.U += v;
+      if (pass > 0) {
+        const r = (L[side].nx * x + L[side].ny * y - L[side].z) / RAIL_STEP_KEEP;
+        v *= r * r < 1 ? (1 - r * r) ** 2 : 0;
+      }
+      if (v <= 0) continue;
+      const ahead = smooth(-0.5, 0.5, dirx * x + diry * y);
+      S.W += v; S.K += kind ? v : 0; S.x += v * x; S.y += v * y; S.xx += v * x * x; S.xy += v * x * y; S.yy += v * y * y;
+      S.ahead += v * ahead; S.behind += v * (1 - ahead);
+    }
+    L = sum.map((S, side): Line => {
+      const o = side === 0 ? [nx, ny] : [-nx, -ny];
+      if (S.W < 1e-6) return { nx: o[0], ny: o[1], z: 1e3, across: 1e3, along: 0 };
+      const [cx, cy] = [S.x / S.W, S.y / S.W];
+      const [cxx, cxy, cyy] = [S.xx / S.W - cx * cx, S.xy / S.W - cx * cy, S.yy / S.W - cy * cy];
+      let [mnx, mny] = railNormal(cxx + RAIL_STEP_PRIOR * dirx * dirx, cxy + RAIL_STEP_PRIOR * dirx * diry,
+        cyy + RAIL_STEP_PRIOR * diry * diry);
+      if (mnx * o[0] + mny * o[1] < 0) [mnx, mny] = [-mnx, -mny];
+      const [lx, ly] = [mny, -mnx];
+      const q = (ux: number, uy: number) => ux * ux * cxx + 2 * ux * uy * cxy + uy * uy * cyy;
+      return { nx: mnx, ny: mny, z: mnx * cx + mny * cy, across: Math.sqrt(Math.max(q(mnx, mny), 0)),
+        along: Math.sqrt(Math.max(q(lx, ly), 0)) };
+    });
+  }
+  const present = sum.map((S) => smooth(RAIL_STEP_PRESENT[0], RAIL_STEP_PRESENT[1], S.W));
+  const trust = sum.map((S, i) => present[i] * (1 - smooth(RAIL_EDGE_ACROSS[0], RAIL_EDGE_ACROSS[1], L[i].across))
+    * smooth(RAIL_LINE_ALONG[0], RAIL_LINE_ALONG[1], L[i].along)
+    * smooth(RAIL_RUNS_ON[0], RAIL_RUNS_ON[1], Math.min(S.ahead, S.behind) / Math.max(S.W, 1e-6))
+    * smooth(RAIL_STEP_KEPT[0], RAIL_STEP_KEPT[1], S.W / Math.max(S.U, 1e-6)));
+  const contact = sum.map((S) => smooth(RAIL_STEP_CONTACT[0], RAIL_STEP_CONTACT[1], S.K / Math.max(S.W, 1e-6)));
+  const ef = [trust[0] * contact[0], trust[1] * contact[1]];
+  const x = ef[0] >= ef[1] ? 0 : 1;
   return {
-    edgeAt: -(L.nx * L.mx + L.ny * L.my),
-    edgeFit: (1 - smooth(RAIL_EDGE_ACROSS[0], RAIL_EDGE_ACROSS[1], L.across))
-      * smooth(RAIL_LINE_ALONG[0], RAIL_LINE_ALONG[1], L.along) * smooth(RAIL_EDGE_ONE_SIDE[0], RAIL_EDGE_ONE_SIDE[1], L.oneSide)
-      * (second ? smooth(RAIL_RUNS_ON[0], RAIL_RUNS_ON[1], second.ends) : 0),
+    sideAt: [L[0].z, L[1].z], sideTrust: [trust[0], trust[1]], sideContact: [contact[0], contact[1]],
+    sidePresent: [present[0], present[1]], railMid: -(nx * mx + ny * my), edgeAt: -L[x].z, edgeFit: ef[x],
   };
 }
 
@@ -799,17 +817,13 @@ function railEdgeLine(win: { k: number; x: number; y: number }[]): { edgeAt: num
  *   within half a cell of a cell whose pixels hold more than one kind (nearMixed: there the window's verdict comes in,
  *   fully on that cell's border, so the line where kinds meet runs on into this cell).
  * - Else the heaviest kind among the 5 x 5 nearest (kindShare) wins against the next heaviest.
- * - A railway among them beside another kind, its pixels a band a pixel or two wide (railBand): it shows on its line,
- *   as far as railBandHalf (at least lineHalf m, the finest level's half width); off its line, towards kinds that touch
- *   it, the heaviest other kind; elsewhere as its share against that kind says, or where its edge beside other kinds
- *   is a line (railEdgeLine: a yard's beside a car park), on that line's side. The rest of the weight goes to the kinds
- *   other than the railway as the window gave them; of the three, the two heaviest are returned.
+ * - A railway among them beside another kind: on each side of it, its edge is the straight line through its steps there
+ *   (railSides; railEdge), the rest of the weight going to the kinds other than the railway as the window gave them; of
+ *   the three, the two heaviest are returned.
  * share: the winner's share against the other's (0.5 where they meet; 1 where one kind is alone).
  */
 export function infraKindAt(kindAt: (c: number, r: number) => number, p: readonly [number, number], s = MASK_PIXEL_FINEST,
-    depth = 0, depthAt: (c: number, r: number) => number = () => Infinity,
-    lineHalf = HALF_MIN_WIDTH[KIND_CODE.railway] - paintThresholdM('railway', MASK_PIXEL_FINEST)):
-    { top: number; second: number; share: number } {
+    depth = 0, depthAt: (c: number, r: number) => number = () => Infinity): { top: number; second: number; share: number } {
   const kind = (c: number, r: number) => knownInfraKind(kindAt(c, r), s);
   const near = [kind(0, 0), kind(1, 0), kind(0, 1), kind(1, 1)];
   const w = [(1 - p[0]) * (1 - p[1]), p[0] * (1 - p[1]), (1 - p[0]) * p[1], p[0] * p[1]];
@@ -831,15 +845,12 @@ export function infraKindAt(kindAt: (c: number, r: number) => number, p: readonl
     out = { top: S.top, second: S.next, share: S.share };
     blend = S.next !== S.top ? smooth(0.45, 0.55, S.share) : 1;
   }
-  const thin = S.railBand;
-  if (thin > 0 || S.edgeFit > 0) {
-    const half = Math.max(lineHalf, railBandHalf(S.railSpread) * s);
-    // Off a band, by its share against the other kind, or where its edge is a line, by that line (railEdgeLine); on a
-    // band, by its own line. Each edge blended over a twentieth of a mask pixel (the shader: about a screen pixel).
-    const clampE = (e: number) => Math.min(64, Math.max(-64, e));
-    const e = railEdgeWeight(clampE((S.railOther - 0.5) / 0.05), clampE(-S.edgeAt / 0.05),
-      clampE((half / s - Math.abs(S.railAt)) / 0.05), S.edgeFit, S.railTowards, thin);
-    const railW = Math.min(1, Math.max(0, 0.5 + 0.5 * e));
+  if (S.sidePresent[0] > 0 || S.sidePresent[1] > 0) {
+    // In edge units of a twentieth of a mask pixel (the shader: half a screen pixel); the share's edge as the shader's.
+    const u = 20;
+    const e = railEdge((S.railOther - 0.5) / 0.05, [S.sideAt[0] * u, S.sideAt[1] * u], S.railMid * u, S.sideTrust,
+      S.sideContact, u);
+    const railW = smooth(-1, 1, e);
     // The rest to the kinds other than the railway as the window gave them; of the three, the two heaviest.
     const rail = KIND_CODE.railway;
     const [kt0, ks0] = [out.top, out.second];
@@ -973,33 +984,33 @@ export const RAIL_YARD_BED = '#c4c9d0';
  * Where a railway lies among a cell's four pixels this deep inside the union of infrastructure (m), its kinds' shares
  * are taken over the 5 x 5 nearest pixels even where the four are all the railway's (paintKindShare): a single line
  * (4 m wide, d never over 2 m) alone on snow never is; a line with a street, a road or a car park beside it is (the union
- * runs on into them), and is drawn on its line there (railBandHalf).
+ * runs on into them), and its edges beside them are drawn on their lines there (railSides).
  */
 export const RAIL_LINE_FROM_M = 3;
 /**
- * Where a railway meets another kind, how far inside the railway a point lies (in its edges' own blend widths: -1 to 1
- * is the blend, 0 the edge; paintRailEdge in the shader), from three edges, each so measured and clamped to +-64: by the
- * kinds' shares (eShare), by the line through where their pixels meet (eEdge, edgeFit: how well that fits) and by the
- * railway's own line (eLine; band: how much its pixels are a band, towards: how strongly the kinds that touch it lie on
- * the point's side). Mixed as distances, a partial weight moves the edge between two, still a blend wide; mixed as
- * weights, it drew the span between them half the one kind and half the other.
+ * Where a railway meets another kind, how far inside the railway a point lies, in edge units (-1 to 1 is the blend, 0
+ * the edge; paintRailEdge in the shader), from the kinds' shares' edge (share) and its two sides' lines (railSides; side:
+ * the point's distance inside each, in edge units; px: a mask pixel in them; mid: the point's offset towards side 0 from
+ * the middle of the railway's pixels). Each side's line bounds the shares' edge (clamp): exactly on it where it is a
+ * line (trust) and towards another kind (contact), within RAIL_SNOW_MARGIN pixels outwards towards snow; loosened as its
+ * weight w falls, by (1 - w) / w pixels, so the edge moves over between the line and the shares smoothly, and along
+ * every line across it lies on one side or the other: never a piece apart. Each holds on its own side of the railway;
+ * none takes the railway away further than RAIL_LINE_REACH pixels inside the shares' edge.
  */
-export function railEdgeWeight(eShare: number, eEdge: number, eLine: number, edgeFit: number, towards: number,
-    band: number): number {
-  const shared = eShare + (eEdge - eShare) * edgeFit;
-  const onTop = Math.max(eLine, shared);
-  return shared + (onTop + (eLine - onTop) * towards - shared) * band;
+export function railEdge(share: number, side: [number, number], mid: number, trust: [number, number],
+    contact: [number, number], px: number): number {
+  const odds = (w: number) => (1 - w) / Math.max(w, 1e-4);
+  const hx = smooth(-0.25 * px, 0.25 * px, mid);
+  const near = Math.min(64, Math.max(-64, share));
+  const e = [0, 1].map((i) => {
+    const loose = px * odds(trust[i]);
+    const lo = side[i] - loose;
+    const hi = side[i] + loose + RAIL_SNOW_MARGIN * px * (1 - contact[i]);
+    return Math.min(hi, Math.max(lo, near)) + px * odds(i === 0 ? hx : 1 - hx);
+  });
+  return Math.min(64, Math.max(-64, Math.max(share - RAIL_LINE_REACH * px, Math.min(e[0], e[1]))));
 }
 
-/**
- * How far either side of its line (in mask pixels) a railway is drawn beside other kinds, from how widely its pixels
- * spread across the line (their standard deviation, in pixels; paintRailBandHalf in the shader): a band n pixels wide
- * has n / 2, and its spread is sqrt((n² - 1) / 12); a staircase adds up to 1 / 12 to the variance, which is taken off, so
- * a one-pixel staircase is drawn as a half pixel, not wider where its steps are.
- */
-export function railBandHalf(spread: number): number {
-  return 0.5 * Math.sqrt(12 * Math.max(spread * spread - 1 / 12, 0) + 1);
-}
 /**
  * A street's surface far wider than a street (the bake's filled gaps, given to streets: Farchant station's forecourt)
  * goes from the street's tone at its edges to packed snow inside: from this deep inside the street's own pixels (m; a
@@ -1535,16 +1546,22 @@ float paintHandOver(float drawn, float fine, float coarse, float keep, float z) 
   return mix(drawn, keep * fine + (1.0 - keep) * coarse, z);
 }
 
-// How far either side of its line a railway is drawn beside other kinds, in mask pixels, from its pixels' spread
-// across the line (railBandHalf in paint.ts).
-float paintRailBandHalf(float spread) { return 0.5 * sqrt(12.0 * max(spread * spread - ${glslFloat(1 / 12)}, 0.0) + 1.0); }
-
-// Where a railway meets another kind, how far inside the railway a point lies, in its edges' blend widths, from the
-// share's edge, the edge line's and its own line's (railEdgeWeight in paint.ts): mixed as distances, so a partial
-// weight moves the edge, not mixes the two kinds' colours.
-float paintRailEdge(float eShare, float eEdge, float eLine, float edgeFit, float towards, float band) {
-  float shared = mix(eShare, eEdge, edgeFit);
-  return mix(shared, mix(max(eLine, shared), eLine, towards), band);
+// Where a railway meets another kind, how far inside the railway a point lies, in edge units (-1 to 1: the blend; 0: the
+// edge; railEdge in paint.ts), from the kinds' shares' edge (share, unbounded) and the railway's two sides' lines (side:
+// the point's distance inside each, edge units; px: a mask pixel in them; mid: the point's offset towards x from the
+// middle of the railway's pixels). Each side's line bounds the shares' edge (clamp): exactly on it where it is a line
+// (trust) and towards another kind (contact), within RAIL_SNOW_MARGIN pixels outwards towards snow; loosened as its
+// weight w falls, by (1 - w) / w pixels, so the edge moves over between the line and the shares smoothly, and along every
+// line across it lies on one side or the other: never a piece apart. Each holds on its own side of the railway. No line
+// takes the railway away further than RAIL_LINE_REACH pixels inside the shares' edge: deep inside the railway's pixels,
+// away from any other kind's, none does (two edges of a wide railway on one side make one line through it).
+float paintRailEdge(float share, vec2 side, float mid, vec2 trust, vec2 contact, float px) {
+  float near = clamp(share, -64.0, 64.0);
+  vec2 loose = px * (1.0 - trust) / max(trust, vec2(1e-4));
+  vec2 e = clamp(vec2(near), side - loose, side + loose + ${glslFloat(RAIL_SNOW_MARGIN)} * px * (1.0 - contact));
+  float hx = smoothstep(-0.25 * px, 0.25 * px, mid);
+  e += px * vec2(1.0 - hx, hx) / max(vec2(hx, 1.0 - hx), vec2(1e-4));
+  return clamp(max(min(e.x, e.y), share - ${glslFloat(RAIL_LINE_REACH)} * px), -64.0, 64.0);
 }
 
 // How much of a street's surface is packed snow at depth d inside its own pixels (streetSurface in paint.ts).
@@ -1911,60 +1928,22 @@ struct PaintShare {
   float railOwn;    // the same for the railway
   float railOther;  // the railway's share against other's
   float railSlope;  // how much that changes over a screen pixel
-  // The railway's pixels among them as a line (their weighted principal axis): the point's signed distance from it and
-  // how widely they spread across it (in pixels; 1e3 where there is no railway), and how strongly kinds that touch the
-  // railway lie on the point's side of it (0 to 1: the railway is drawn on its line there, not to its pixels).
-  float railAt;
-  float railSpread;
-  float railTowards;
-  // How much the railway's pixels are a band a pixel or two wide beside other kinds (1), not a wider surface (0): drawn
-  // as a line there.
-  float railBand;
-  // Where they meet other kinds on one side only (a yard's edge beside a car park or a road), the line through the
-  // midpoints between them: the point's signed distance from it, towards the other kinds (pixels; 1e3 where there is
-  // none), and how well a line fits (railEdgeLine in paint.ts).
+  // The railway's edges where its pixels meet others': on each side of its line (x: the side its normal points to, y:
+  // the other), how far inside the straight line through the steps between its pixels and the pixels
+  // beside them the point lies (pixels; 1e3 where there are none), how much those steps make a line (trust: a line,
+  // running on past the point both ways), how much of them lead to another kind rather than to snow (contact), and how
+  // much there are any (present); and the point's offset towards x from the middle of its pixels (pixels).
+  vec2 sideAt;
+  float railMid;
+  vec2 sideTrust;
+  vec2 sideContact;
+  vec2 sidePresent;
+  // The edge beside another kind (a yard's beside a car park or a road): the point's signed distance from it, towards
+  // the other kind (pixels; 1e3 where there is none), and how much it is drawn by it.
   float edgeAt;
   float edgeFit;
 };
 
-
-// The sums over the midpoints between the railway's pixels and other kinds' side by side in the window (railEdgeLine
-// in paint.ts; bits j * 5 + i; n, t as in paintKindShare): of the weights (returned), the midpoints (m), their products
-// (q: xx, xy, yy) and the steps' directions from the railway (g), each weighed around the point or (along) by how far
-// along dir it lies (RAIL_ALONG); and of the weights ahead of the point along dir and behind it (ends; blended over a
-// pixel). No fetches: the window's bits.
-float paintEdgeSums(int railBits, int otherBits, ivec2 n, vec2 t, vec2 dir, bool along, out vec2 m, out vec3 q, out vec2 g,
-    out vec2 ends) {
-  float w = 0.0;
-  ends = vec2(0.0);
-  m = vec2(0.0);
-  q = vec3(0.0);
-  g = vec2(0.0);
-  for (int j = 0; j < 5; j++) {
-    for (int i = 0; i < 5; i++) {
-      int a = 1 << (j * 5 + i);
-      bool ra = (railBits & a) != 0;
-      bool oa = (otherBits & a) != 0;
-      if (!ra && !oa) continue;
-      for (int k = 0; k < 2; k++) {
-        ivec2 d = k == 0 ? ivec2(1, 0) : ivec2(0, 1);
-        if (i + d.x > 4 || j + d.y > 4) continue;
-        int bb = 1 << ((j + d.y) * 5 + i + d.x);
-        if (!((ra && (otherBits & bb) != 0) || (oa && (railBits & bb) != 0))) continue;
-        vec2 y = vec2(n + ivec2(i - 2, j - 2)) - t + 0.5 * vec2(d);
-        float v = (along ? paintKindWeight(dot(dir, y) / ${glslFloat(RAIL_ALONG)}) : paintKindWeight(y.x) * paintKindWeight(y.y))
-          * paintWindowTaper(y - 0.5 * vec2(d)) * paintWindowTaper(y + 0.5 * vec2(d));
-        w += v;
-        float ahead = smoothstep(-0.5, 0.5, dot(dir, y));
-        ends += v * vec2(ahead, 1.0 - ahead);
-        m += v * y;
-        q += v * vec3(y.x * y.x, y.x * y.y, y.y * y.y);
-        g += v * (ra ? 1.0 : -1.0) * vec2(d);
-      }
-    }
-  }
-  return w;
-}
 
 // The normal of the principal axis of points whose covariance is q (xx, xy, yy): the axis is the eigenvector of the
 // larger eigenvalue, (h + r, q.y); (0, 1) where that is nought.
@@ -1973,6 +1952,47 @@ vec2 paintRailNormal(vec3 q) {
   vec2 v = vec2(h + sqrt(h * h + q.y * q.y), q.y);
   vec2 dir = dot(v, v) > 1e-12 ? normalize(v) : vec2(0.0, 1.0);
   return vec2(-dir.y, dir.x);
+}
+
+// The steps between the railway's pixels and the pixels beside them, around the point (each by its weight there and
+// the window's taper; bits as paintRailSteps): their directions out of the railway, summed (returned), and their weights
+// (w). Along one edge of the railway the directions agree; on a band, its two edges' cancel.
+vec2 paintRailOut(int railBits, ivec2 n, vec2 t, out float w) {
+  vec2 G = vec2(0.0);
+  w = 0.0;
+  for (int j = 0; j < 5; j++) {
+    for (int i = 0; i < 5; i++) {
+      bool ra = (railBits & (1 << (j * 5 + i))) != 0;
+      for (int k = 0; k < 2; k++) {
+        ivec2 d = k == 0 ? ivec2(1, 0) : ivec2(0, 1);
+        if (i + d.x > 4 || j + d.y > 4) continue;
+        if (ra == ((railBits & (1 << ((j + d.y) * 5 + i + d.x))) != 0)) continue;
+        vec2 ya = vec2(n + ivec2(i - 2, j - 2)) - t;
+        vec2 y = ya + 0.5 * vec2(d);
+        float v = paintKindWeight(y.x) * paintKindWeight(y.y) * paintWindowTaper(ya) * paintWindowTaper(ya + vec2(d));
+        G += v * (ra ? vec2(d) : -vec2(d));
+        w += v;
+      }
+    }
+  }
+  return G;
+}
+
+// The line through one side's steps (paintKindShare: their weight w, weighted middles m and products q; out: its normal
+// towards that side, out of the railway, and its offset, the point's distance inside it), its direction held towards
+// the railway's own (dir) where the steps spread little along it (RAIL_STEP_PRIOR); and how widely the steps spread
+// across it and along it (pixels: spread.x, .y). 1e3 inside where there are no steps.
+vec3 paintRailSide(float w, vec2 m, vec3 q, vec2 dir, vec2 out0, out vec2 spread) {
+  spread = vec2(1e3, 0.0);
+  if (w < 1e-6) return vec3(out0, 1e3);
+  vec2 c = m / w;
+  vec3 cv = q / w - vec3(c.x * c.x, c.x * c.y, c.y * c.y);
+  vec2 nn = paintRailNormal(cv + ${glslFloat(RAIL_STEP_PRIOR)} * vec3(dir.x * dir.x, dir.x * dir.y, dir.y * dir.y));
+  if (dot(nn, out0) < 0.0) nn = -nn;
+  vec2 along = vec2(nn.y, -nn.x);
+  spread = sqrt(max(vec2(dot(nn, vec2(cv.x * nn.x + cv.y * nn.y, cv.y * nn.x + cv.z * nn.y)),
+    dot(along, vec2(cv.x * along.x + cv.y * along.y, cv.y * along.x + cv.z * along.y))), vec2(0.0)));
+  return vec3(nn, dot(nn, c));
 }
 
 // The kinds' shares around a point (b: the first of its four nearest pixels, k their kinds, t where it lies between them;
@@ -1999,8 +2019,8 @@ PaintShare paintKindShare(ivec3 b, PaintRing R, vec2 t, float s, vec2 dpx, vec2 
   int otherBits = 0;
   int streetBits = 0;
   int kinds[25];
-  // How deep inside the union the railway's pixels lie (m; the deepest, each by paintWindowTaper).
-  float railDeep = 0.0;
+  // The window's distances (m).
+  float dz[25];
   float rw = 0.0;
   vec2 rm = vec2(0.0);
   vec3 rq = vec3(0.0);
@@ -2012,6 +2032,7 @@ PaintShare paintKindShare(ivec3 b, PaintRing R, vec2 t, float s, vec2 dpx, vec2 
       ivec4 px = inner ? ivec4(0) : paintTexel(ivec3(clamp(b.xy + c, ivec2(0), ivec2(${MASK_SAMPLES - 1})), b.z));
       int kind = inner ? R.k[rc.y * 3 + rc.x] : paintKnownKind(paintInfraKind(px), s);
       kinds[j * 5 + i] = kind;
+      dz[j * 5 + i] = ((inner ? R.z[rc.y * 3 + rc.x] : float(px.w)) - ${glslFloat(SDF_ZERO)}) * ${glslFloat(SDF_UNIT)};
       if (kind == 0) continue;
       if (kind == PAINT_KIND_RAILWAY) railBits |= 1 << (j * 5 + i);
       else otherBits |= 1 << (j * 5 + i);
@@ -2022,7 +2043,6 @@ PaintShare paintKindShare(ivec3 b, PaintRing R, vec2 t, float s, vec2 dpx, vec2 
       kg[kind] += p * vec2(gxs[i] * wys[j], wxs[i] * gys[j]);
       if (kind == PAINT_KIND_RAILWAY) {
         vec2 y = vec2(c) - t;
-        railDeep = max(railDeep, ((inner ? R.z[rc.y * 3 + rc.x] : float(px.w)) - ${glslFloat(SDF_ZERO)}) * ${glslFloat(SDF_UNIT)} * paintWindowTaper(y));
         rw += w;
         rm += w * y;
         rq += w * vec3(y.x * y.x, y.x * y.y, y.y * y.y);
@@ -2094,10 +2114,11 @@ PaintShare paintKindShare(ivec3 b, PaintRing R, vec2 t, float s, vec2 dpx, vec2 
   vec2 gr = (kg[PAINT_KIND_RAILWAY] * ro - ra * kg[S.other]) / max((ra + ro) * (ra + ro), 1e-6) / s;
   S.railOther = ra / max(ra + ro, 1e-6);
   S.railSlope = max(0.5 * (abs(dot(gr, dpx)) + abs(dot(gr, dpy))), 1e-4);
-  S.railAt = 1e3;
-  S.railSpread = 1e3;
-  S.railTowards = 0.0;
-  S.railBand = 0.0;
+  S.sideAt = vec2(1e3);
+  S.railMid = 0.0;
+  S.sideTrust = vec2(0.0);
+  S.sideContact = vec2(0.0);
+  S.sidePresent = vec2(0.0);
   S.edgeAt = 1e3;
   S.edgeFit = 0.0;
   if (rw > 0.0 && S.other != 0) {
@@ -2107,110 +2128,123 @@ PaintShare paintKindShare(ivec3 b, PaintRing R, vec2 t, float s, vec2 dpx, vec2 
     // Again with each pixel weighed only by how far along that line it lies from the point (RAIL_ALONG in paint.ts):
     // weighed by its distance from the point, the line leaned towards the point as it moved across.
     vec2 dir = vec2(nrm.y, -nrm.x);
-    float rw1 = rw;
-    rw = 0.0;
+    float rw2 = 0.0;
     rm = vec2(0.0);
     rq = vec3(0.0);
-    vec2 runEnds = vec2(0.0);
     for (int j = 0; j < 5; j++) {
       for (int i = 0; i < 5; i++) {
         if ((railBits & (1 << (j * 5 + i))) == 0) continue;
         vec2 y = vec2(n + ivec2(i - 2, j - 2)) - t;
         float w = paintKindWeight(dot(dir, y) / ${glslFloat(RAIL_ALONG)}) * paintWindowTaper(y);
-        rw += w;
+        rw2 += w;
         rm += w * y;
         rq += w * vec3(y.x * y.x, y.x * y.y, y.y * y.y);
-        float ahead = smoothstep(-0.5, 0.5, dot(dir, y));
-        runEnds += w * vec2(ahead, 1.0 - ahead);
       }
     }
-    // Only where its pixels run on past the point both ways (RAIL_RUNS_ON): past a railway's end its line would run on
-    // into whatever lies beyond.
-    float runs = rw >= 1e-6 ? smoothstep(${glslFloat(RAIL_RUNS_ON[0])}, ${glslFloat(RAIL_RUNS_ON[1])}, min(runEnds.x, runEnds.y) / rw) : 0.0;
     // Where no railway pixel lies near enough along the line to weigh (a pixel or two in a corner of the window), the
     // first line stands.
-    if (rw >= 1e-6) {
-      m = rm / rw;
-      q = rq / rw - vec3(m.x * m.x, m.x * m.y, m.y * m.y);
-      nrm = paintRailNormal(q);
-    } else {
-      rw = rw1;
+    if (rw2 >= 1e-6) {
+      m = rm / rw2;
+      nrm = paintRailNormal(rq / rw2 - vec3(m.x * m.x, m.x * m.y, m.y * m.y));
+    }
+    // Its sides are split across that line on a band, whose two edges' steps face apart; across the steps' own
+    // direction out of the railway where they all face one way (one edge of a wider railway: its pixels' line need not
+    // run along it), as much as they do (RAIL_EDGE_ONE_SIDE). A step changes side only where it faces along the split,
+    // where it weighs nothing.
+    float gw;
+    vec2 G = paintRailOut(railBits, n, t, gw);
+    float gl = length(G);
+    if (gl > 1e-6) {
+      if (dot(nrm, G) < 0.0) nrm = -nrm;
+      nrm = normalize(mix(nrm, G / gl, smoothstep(${glslFloat(RAIL_EDGE_ONE_SIDE[0])}, ${glslFloat(RAIL_EDGE_ONE_SIDE[1])}, gl / max(gw, 1e-6))));
     }
     dir = vec2(nrm.y, -nrm.x);
-    S.railAt = -dot(nrm, m);
-    S.railSpread = sqrt(max(0.5 * (q.x + q.z) - length(vec2(0.5 * (q.x - q.z), q.y)), 0.0));
-    // The weight on the point's side of the line of pixels of other kinds that touch a railway pixel (side by side or
-    // corner to corner), each by how far along the line it lies: where snow lies between, the railway keeps the edge its
-    // own pixels give it.
-    float mine = 0.0, theirs = 0.0;
-    float sum = rw;
-    float lo = 1e3, hi = -1e3;
-    // Other kinds' pixels inside the strip the band's line is drawn as (RAIL_BAND_INSIDE): there it is no band.
-    float inside = 0.0;
-    float bandHalf = paintRailBandHalf(S.railSpread);
-    for (int j = 0; j < 5; j++) {
-      for (int i = 0; i < 5; i++) {
-        int bit = 1 << (j * 5 + i);
-        vec2 y = vec2(n + ivec2(i - 2, j - 2)) - t;
-        float tw = paintWindowTaper(y);
-        if ((railBits & bit) != 0) {
-          float o = dot(nrm, y - m) * tw;
-          lo = min(lo, o);
-          hi = max(hi, o);
+    // The railway's edge on each side of that line (x: the side nrm points to): the straight line through the steps
+    // between its pixels and the pixels beside them (side by side), fitted, then twice again with each step weighed by
+    // how near that line it lies (RAIL_STEP_KEEP). Each step weighs by how far along the line it lies from the point
+    // (RAIL_ALONG), the window's taper of both its pixels, and how squarely it faces across the line (a step along it is
+    // the railway's end, no edge). Out, per side: the steps' weights (W), as fitted (F; before the last fit's weighing by
+    // nearness, U), their middles' sums (M, Q0, Q1), the weight of steps to another kind (K), ahead and behind (AB).
+    float thr = paintThreshold(PAINT_KIND_RAILWAY, s);
+    vec3 L0 = vec3(nrm, 1e3), L1 = vec3(-nrm, 1e3);
+    vec2 W, U, K, sp0, sp1;
+    vec4 M, AB;
+    vec3 Q0, Q1;
+    for (int pass = 0; pass < 3; pass++) {
+      W = vec2(0.0);
+      U = vec2(0.0);
+      K = vec2(0.0);
+      M = vec4(0.0);
+      AB = vec4(0.0);
+      Q0 = vec3(0.0);
+      Q1 = vec3(0.0);
+      for (int j = 0; j < 5; j++) {
+        for (int i = 0; i < 5; i++) {
+          int ia = j * 5 + i;
+          bool ra = (railBits & (1 << ia)) != 0;
+          for (int k = 0; k < 2; k++) {
+            ivec2 d = k == 0 ? ivec2(1, 0) : ivec2(0, 1);
+            if (i + d.x > 4 || j + d.y > 4) continue;
+            int ib = ia + d.x + 5 * d.y;
+            bool rb = (railBits & (1 << ib)) != 0;
+            if (!ra && !rb) continue;
+            // From a railway pixel (at yr, its distance dr) to the other (dn), g between them: to another kind's pixel
+            // (kind), halfway; to snow, or to a railway pixel the railway is not drawn on (the bake codes the railway on
+            // every pixel its line crosses, wider than it is drawn), where its drawn edge crosses (the distances,
+            // linear along it), and none where it does not.
+            bool fwd = ra && !(rb && dz[ib] > dz[ia]);
+            vec2 ya = vec2(n + ivec2(i - 2, j - 2)) - t;
+            vec2 g = fwd ? vec2(d) : -vec2(d);
+            vec2 yr = fwd ? ya : ya + vec2(d);
+            float dr = dz[fwd ? ia : ib], dn = dz[fwd ? ib : ia];
+            bool kind = ra != rb && (otherBits & (1 << (ra ? ib : ia))) != 0;
+            if (!kind && !(dn < thr && thr < dr)) continue;
+            vec2 y = yr + (kind ? 0.5 : (dr - thr) / (dr - dn)) * g;
+            float across = dot(g, nrm);
+            bool x = across >= 0.0;
+            // The first fit weighs the steps all along the window alike, so one out of line near the point pulls it
+            // little.
+            float v = (pass > 0 ? paintKindWeight(dot(dir, y) / ${glslFloat(RAIL_ALONG)}) : 1.0) * paintWindowTaper(ya)
+              * paintWindowTaper(ya + vec2(d)) * abs(across);
+            if (x) U.x += v; else U.y += v;
+            if (pass > 0) {
+              vec3 L = x ? L0 : L1;
+              float r = (dot(L.xy, y) - L.z) / ${glslFloat(RAIL_STEP_KEEP)};
+              v *= r * r < 1.0 ? (1.0 - r * r) * (1.0 - r * r) : 0.0;
+            }
+            if (v <= 0.0) continue;
+            float ahead = smoothstep(-0.5, 0.5, dot(dir, y));
+            float kv = kind ? v : 0.0;
+            vec3 q = v * vec3(y.x * y.x, y.x * y.y, y.y * y.y);
+            if (x) {
+              W.x += v; M.xy += v * y; Q0 += q; K.x += kv; AB.xy += v * vec2(ahead, 1.0 - ahead);
+            } else {
+              W.y += v; M.zw += v * y; Q1 += q; K.y += kv; AB.zw += v * vec2(ahead, 1.0 - ahead);
+            }
+          }
         }
-        if ((otherBits & bit) == 0) continue;
-        inside += smoothstep(${glslFloat(RAIL_BAND_INSIDE[0])}, ${glslFloat(RAIL_BAND_INSIDE[1])}, bandHalf - abs(dot(nrm, y - m))) * tw;
-        float w = paintKindWeight(dot(dir, y) / ${glslFloat(RAIL_ALONG)}) * tw;
-        sum += w;
-        int rows = 0;
-        for (int r = max(j - 1, 0); r <= min(j + 1, 4); r++) rows |= (railBits >> (r * 5)) & 31;
-        bool touch = (rows & (((7 << i) >> 1) & 31)) != 0;
-        if (touch && (dot(nrm, y - m) > 0.0) == (S.railAt > 0.0)) mine += w;
-        else if (touch) theirs += w;
       }
+      L0 = paintRailSide(W.x, M.xy, Q0, dir, nrm, sp0);
+      L1 = paintRailSide(W.y, M.zw, Q1, dir, -nrm, sp1);
     }
-    S.railTowards = smoothstep(0.02, 0.1, mine / max(sum, 1e-6));
-    // A band: its pixels within RAIL_LINE_RANGE across the line, and either other kinds touching it on both sides or no
-    // pixel of it deeper inside the union than RAIL_LINE_DEEP pixels (snow behind it); a yard's edge is neither.
-    float both = min(S.railTowards, smoothstep(0.02, 0.1, theirs / max(sum, 1e-6)));
-    float shallow = 1.0 - smoothstep(${glslFloat(RAIL_LINE_DEEP[0])} * s, ${glslFloat(RAIL_LINE_DEEP[1])} * s, railDeep);
-    // And a line at all: its pixels spread along it (RAIL_LINE_ALONG); one pixel has no axis.
-    float lengthwise = smoothstep(${glslFloat(RAIL_LINE_ALONG[0])}, ${glslFloat(RAIL_LINE_ALONG[1])},
-      sqrt(max(0.5 * (q.x + q.z) + length(vec2(0.5 * (q.x - q.z), q.y)), 0.0)));
-    float clean = 1.0 - smoothstep(${glslFloat(RAIL_BAND_CLEAN[0])}, ${glslFloat(RAIL_BAND_CLEAN[1])}, inside);
-    S.railBand = (1.0 - smoothstep(${glslFloat(RAIL_LINE_RANGE[0])}, ${glslFloat(RAIL_LINE_RANGE[1])}, hi - lo)) * max(both, shallow) * lengthwise
-      * runs * clean;
-    // Where it meets other kinds on one side (a yard's edge beside a car park or a road, which the bake draws as a pixel
-    // staircase), the line through the midpoints between them, weighed as the railway's own line is.
-    vec2 em, eg, ends;
-    vec3 eq;
-    float ew = paintEdgeSums(railBits, otherBits, n, t, vec2(0.0), false, em, eq, eg, ends);
-    if (ew > 1e-6) {
-      vec2 mm = em / ew;
-      vec2 en = paintRailNormal(eq / ew - vec3(mm.x * mm.x, mm.x * mm.y, mm.y * mm.y));
-      vec2 em2, eg2;
-      vec3 eq2;
-      float ew2 = paintEdgeSums(railBits, otherBits, n, t, vec2(en.y, -en.x), true, em2, eq2, eg2, ends);
-      // Only where the midpoints run on past the point both ways (RAIL_RUNS_ON): past their end (where a street
-      // beside the railway ends), the line would run on into the railway.
-      float run = smoothstep(${glslFloat(RAIL_RUNS_ON[0])}, ${glslFloat(RAIL_RUNS_ON[1])}, min(ends.x, ends.y) / max(ew2, 1e-6));
-      if (ew2 < 1e-6) run = 0.0;
-      if (ew2 >= 1e-6) {
-        ew = ew2;
-        em = em2;
-        eq = eq2;
-        eg = eg2;
-      }
-      mm = em / ew;
-      vec3 cv = eq / ew - vec3(mm.x * mm.x, mm.x * mm.y, mm.y * mm.y);
-      en = paintRailNormal(cv);
-      if (dot(en, eg) < 0.0) en = -en;
-      float er = length(vec2(0.5 * (cv.x - cv.z), cv.y));
-      S.edgeAt = -dot(en, mm);
-      S.edgeFit = (1.0 - smoothstep(${glslFloat(RAIL_EDGE_ACROSS[0])}, ${glslFloat(RAIL_EDGE_ACROSS[1])}, sqrt(max(0.5 * (cv.x + cv.z) - er, 0.0))))
-        * smoothstep(${glslFloat(RAIL_LINE_ALONG[0])}, ${glslFloat(RAIL_LINE_ALONG[1])}, sqrt(max(0.5 * (cv.x + cv.z) + er, 0.0)))
-        * smoothstep(${glslFloat(RAIL_EDGE_ONE_SIDE[0])}, ${glslFloat(RAIL_EDGE_ONE_SIDE[1])}, abs(dot(en, eg)) / ew) * run;
-    }
+    S.sideAt = vec2(L0.z, L1.z);
+    S.railMid = -dot(nrm, m);
+    S.sidePresent = smoothstep(${glslFloat(RAIL_STEP_PRESENT[0])}, ${glslFloat(RAIL_STEP_PRESENT[1])}, W);
+    // A line: the steps lie near it (RAIL_EDGE_ACROSS), spread along it (RAIL_LINE_ALONG), and run on past the point
+    // both ways (RAIL_RUNS_ON: past a railway's end its edges would run on into whatever lies beyond).
+    vec2 ends = min(AB.xz, AB.yw) / max(W, vec2(1e-6));
+    S.sideTrust = S.sidePresent * (1.0 - smoothstep(vec2(${glslFloat(RAIL_EDGE_ACROSS[0])}), vec2(${glslFloat(RAIL_EDGE_ACROSS[1])}), vec2(sp0.x, sp1.x)))
+      * smoothstep(vec2(${glslFloat(RAIL_LINE_ALONG[0])}), vec2(${glslFloat(RAIL_LINE_ALONG[1])}), vec2(sp0.y, sp1.y))
+      * smoothstep(vec2(${glslFloat(RAIL_RUNS_ON[0])}), vec2(${glslFloat(RAIL_RUNS_ON[1])}), ends)
+      // ... and most of them lie on it (RAIL_STEP_KEPT): where two edges lie on one side (a corner, a wide railway's
+      // tracks), the fit would choose between them.
+      * smoothstep(vec2(${glslFloat(RAIL_STEP_KEPT[0])}), vec2(${glslFloat(RAIL_STEP_KEPT[1])}), W / max(U, vec2(1e-6)));
+    S.sideContact = smoothstep(vec2(${glslFloat(RAIL_STEP_CONTACT[0])}), vec2(${glslFloat(RAIL_STEP_CONTACT[1])}), K / max(W, vec2(1e-6)));
+    // The edge beside another kind, for the yard's rim: the side with the more of it.
+    vec2 ef = S.sideTrust * S.sideContact;
+    bool x = ef.x >= ef.y;
+    S.edgeAt = -(x ? L0.z : L1.z);
+    S.edgeFit = x ? ef.x : ef.y;
   }
   return S;
 }
@@ -2341,28 +2375,14 @@ PaintLevel paintLevel(vec4 m, float d, float fw, float pxm, vec2 dpx, vec2 dpy) 
         // window gives its share among all.
         L.ownShare = kAlone == PAINT_KIND_RAILWAY ? S.railOwn : kAlone == S.top ? S.own : kAlone == S.other ? S.otherOwn : 1.0;
       }
-      // A railway beside another kind (a street, a road, a car park), its pixels a band a pixel or two wide: drawn as the
-      // line through them (their principal axis), at the finest level's width or the band's own, whichever is wider, so
-      // its edge there is straight, not the pixel staircase where the kinds' codes meet; on its line it lies on top. Only
-      // towards kinds that touch it: on its far side (snow, its own shoulder) it keeps the edge its pixels give it.
-      float thin = S.railBand;
-      if (thin > 0.0 || S.edgeFit > 0.0) {
+      // A railway beside another kind (a street, a road, a car park): its edge there is a straight line (paintRailEdge).
+      bool railLine = S.sidePresent.x > 0.0 || S.sidePresent.y > 0.0;
+      if (railLine) {
         int other = S.other;
-        float h = PAINT_FIXED_HALF_WIDTH[PAINT_KIND_RAILWAY];
-        vec2 look = paintLineLook(PAINT_KIND_RAILWAY, h - paintThresholdAt(h, PAINT_FINEST_PIXEL), paintPxmT);
-        float hw = max(look.x, paintRailBandHalf(S.railSpread) * m.w);
-        float aaL = 0.5 * paintPxmT;
-        // Off a band, by its share against the other kind (blended over a screen pixel either side); where its edge
-        // beside other kinds is a line (a yard's beside a car park), by that line, so the edge runs straight, not with
-        // the staircase; on a band, by its own line (both blended over half a screen pixel either side).
-        float eShare = clamp((S.railOther - 0.5) / S.railSlope, -64.0, 64.0);
-        float eEdge = clamp(-S.edgeAt * m.w / aaL, -64.0, 64.0);
-        float eLine = clamp((hw - abs(S.railAt) * m.w) / aaL, -64.0, 64.0);
-        float railE = paintRailEdge(eShare, eEdge, eLine, S.edgeFit, S.railTowards, thin);
-        // A line too thin to draw at full strength far off is paler (paintLineStrength), where its line decides.
-        float strength = paintLineStrength(PAINT_KIND_RAILWAY, look.y);
-        float pale = mix(max(strength, smoothstep(-1.0, 1.0, mix(eShare, eEdge, S.edgeFit))), strength, S.railTowards);
-        float railW = smoothstep(-1.0, 1.0, railE) * mix(1.0, pale, thin);
+        // In edge units: half a screen pixel.
+        float u = m.w / (0.5 * paintPxmT);
+        float railE = paintRailEdge((S.railOther - 0.5) / S.railSlope, S.sideAt * u, S.railMid * u, S.sideTrust, S.sideContact, u);
+        float railW = smoothstep(-1.0, 1.0, railE);
         // The rest goes to the kinds other than the railway as the window gave them (where it gave the railway, to the
         // other of its two, or the heaviest other kind): of the three, the two heaviest are drawn.
         int na = kt == PAINT_KIND_RAILWAY ? (ks != PAINT_KIND_RAILWAY ? ks : other) : kt;
@@ -2386,7 +2406,7 @@ PaintLevel paintLevel(vec4 m, float d, float fw, float pxm, vec2 dpx, vec2 dpy) 
       // outweighs it around the point, drew light patches along the line).
       if (kt == PAINT_KIND_RAILWAY) {
         L.ownShare = S.edgeFit > 0.0 ? mix(S.railOwn, paintEdgeShare(clamp(-S.edgeAt, -2.0, 2.5)), S.edgeFit) : S.railOwn;
-      } else if (thin > 0.0 || S.edgeFit > 0.0) {
+      } else if (railLine) {
         L.ownShare = S.otherOwn;
       }
       float say = max(gate, near);

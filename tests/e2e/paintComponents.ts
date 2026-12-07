@@ -12,11 +12,11 @@ const SHOWN_AT = '    L.infraBase = mix(PAINT_INFRA[ks], PAINT_INFRA[kt], blend)
 /**
  * The paint stage, drawing for each fragment the infrastructure kind it shows (red: (kind + 1) / 16) and the
  * infrastructure's cover (alpha): the kind of the colour it draws, read from the shader's own choice, not guessed from
- * the colour (two kinds' blend may lie nearest a third's).
+ * the colour (two kinds' blend may lie nearest a third's). source: the paint stage (this build's; another's to compare).
  */
-export function shownKindFragment(): string {
-  if (!PAINT_FRAGMENT.includes(SHOWN_AT)) throw new Error('paintLevel no longer sets infraBase as the test reads it');
-  const paint = PAINT_FRAGMENT
+export function shownKindFragment(source = PAINT_FRAGMENT): string {
+  if (!source.includes(SHOWN_AT)) throw new Error('paintLevel no longer sets infraBase as the test reads it');
+  const paint = source
     .replace('float paintInfraCover = 0.0;', 'float paintInfraCover = 0.0;\nint paintShownKind = -1;')
     .replace(SHOWN_AT, `${SHOWN_AT}\n    paintShownKind = blend >= 0.5 ? kt : ks;`);
   return probeFragment(paint,
@@ -115,4 +115,80 @@ export function detachedPieces(kinds: Int8Array, w: number, h: number, px: numbe
     }
   }
   return out;
+}
+
+export interface EdgeStray { spread: number; x: number; y: number; points: number }
+
+/**
+ * How far a kind's edge beside other infrastructure strays from a straight line (kinds as from shownKinds; px: the
+ * metres an image pixel spans): the edge is the kind's pixels that touch another kind's side by side (its edges on
+ * snow are not counted), in pieces 8-connected. Around each of its pixels (every few) a line is fitted (principal axis)
+ * to the edge's pixels of that piece within radiusM, and their spread across it (largest less smallest offset, m) is
+ * that stretch's: a tab, a tick, a jog or a saw in the edge spreads it; a straight edge spreads it by the image's own
+ * pixel steps, about px, and an edge curving at 50 m by 0.1 m over 6 m more. Stretches within radiusM of the image's
+ * edge are not counted. Returns each piece's worst stretch (image pixel x, y of its middle), worst first.
+ */
+export function edgeStrays(kinds: Int8Array, w: number, h: number, px: number, kind: number, radiusM = 3): EdgeStray[] {
+  const edge = new Uint8Array(w * h);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      if (kinds[i] !== kind) continue;
+      for (const j of [i - 1, i + 1, i - w, i + w]) if (kinds[j] >= 0 && kinds[j] !== kind) edge[i] = 1;
+    }
+  }
+  const r = radiusM / px;
+  const seen = new Uint8Array(w * h);
+  const out: EdgeStray[] = [];
+  for (let s = 0; s < w * h; s++) {
+    if (!edge[s] || seen[s]) continue;
+    const pts: [number, number][] = [];
+    const stack = [s];
+    seen[s] = 1;
+    while (stack.length) {
+      const p = stack.pop()!;
+      const x = p % w, y = (p - x) / w;
+      pts.push([x, y]);
+      for (let j = -1; j <= 1; j++) {
+        for (let i = -1; i <= 1; i++) {
+          const q = (y + j) * w + x + i;
+          if (x + i >= 0 && x + i < w && y + j >= 0 && y + j < h && edge[q] && !seen[q]) { seen[q] = 1; stack.push(q); }
+        }
+      }
+    }
+    // Buckets of the radius' size, for the points near each.
+    const grid = new Map<number, [number, number][]>();
+    const key = (bx: number, by: number) => by * 100000 + bx;
+    for (const p of pts) {
+      const k = key(Math.floor(p[0] / r), Math.floor(p[1] / r));
+      if (!grid.has(k)) grid.set(k, []);
+      grid.get(k)!.push(p);
+    }
+    let worst: EdgeStray | null = null;
+    for (let n = 0; n < pts.length; n += 3) {
+      const [cx, cy] = pts[n];
+      if (cx < r || cy < r || cx > w - 1 - r || cy > h - 1 - r) continue;
+      const near: [number, number][] = [];
+      const [bx, by] = [Math.floor(cx / r), Math.floor(cy / r)];
+      for (let j = -1; j <= 1; j++) {
+        for (let i = -1; i <= 1; i++) {
+          for (const p of grid.get(key(bx + i, by + j)) ?? []) if ((p[0] - cx) ** 2 + (p[1] - cy) ** 2 <= r * r) near.push(p);
+        }
+      }
+      if (near.length < 5) continue;
+      let [mx, my] = [0, 0];
+      for (const p of near) { mx += p[0]; my += p[1]; }
+      [mx, my] = [mx / near.length, my / near.length];
+      let [qxx, qxy, qyy] = [0, 0, 0];
+      for (const p of near) { qxx += (p[0] - mx) ** 2; qxy += (p[0] - mx) * (p[1] - my); qyy += (p[1] - my) ** 2; }
+      const a = 0.5 * Math.atan2(2 * qxy, qxx - qyy);
+      const [nx, ny] = [-Math.sin(a), Math.cos(a)];
+      let [lo, hi] = [Infinity, -Infinity];
+      for (const p of near) { const o = (p[0] - mx) * nx + (p[1] - my) * ny; lo = Math.min(lo, o); hi = Math.max(hi, o); }
+      const spread = (hi - lo) * px;
+      if (!worst || spread > worst.spread) worst = { spread: Math.round(spread * 100) / 100, x: cx, y: cy, points: pts.length };
+    }
+    if (worst) out.push(worst);
+  }
+  return out.sort((a, b) => b.spread - a.spread);
 }
