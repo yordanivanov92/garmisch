@@ -221,6 +221,8 @@ export interface LiftFrame {
   pending: boolean;
   /** The carriers move and at least one is drawn in the view: the next frame differs. */
   animating: boolean;
+  /** Something was added to the meshes (or the last lift came in) since the last frame: this one shows it. */
+  changed: boolean;
 }
 
 export interface LiftInput {
@@ -287,6 +289,8 @@ export interface LiftViewOptions {
   loadTile?: (level: number, tx: number, tz: number) => Promise<Uint16Array>;
   /** The terrain's tiles are asked for only once this resolves (the app: after the map's first complete frame). */
   tilesAfter?: Promise<void>;
+  /** Asks for a frame: a lift has been added to the meshes, or all are in (the loop need not run while they load). */
+  requestFrame?: () => void;
 }
 
 /** A 12-bit seed from an id. */
@@ -375,13 +379,17 @@ export class LiftView {
     build: { mode: '', fallback: '', tiles: { tiles: 0, maxInFlight: 0, firstAt: NaN }, lifts: 0, of: 0, startMs: 0, tasks: 0, maxPieces: 0, maxTaskMs: 0, maxPieceMs: 0, slices: 0, steps: 0, maxSteps: 0, maxReads: 0, maxSliceMs: 0,
       workerMs: 0, ms: 0 },
   };
-  private readonly frame: LiftFrame = { triangles: 0, pending: true, animating: false };
+  private readonly frame: LiftFrame = { triangles: 0, pending: true, animating: false, changed: false };
+  /** Something new to show since the last frame (changed); and who to tell (LiftViewOptions.requestFrame). */
+  private news = false;
+  private readonly requestFrame: () => void;
   private readonly last: LiftStats = { models: 0, modelsDrawn: 0, carriers: 0, carriersInView: 0, triangles: 0, cableTriangles: 0,
     shadowTriangles: 0, chalets: [], stations: [], crowded: [], fits: [], clipped: [], unfit: [], build: this.lists.build,
     pending: true, animating: false, clock: 0 };
 
   constructor(features: MapFeatures | null, quality: Quality, opts: LiftViewOptions) {
     this.features = features;
+    this.requestFrame = opts.requestFrame ?? (() => {});
     this.groundAt = opts.groundAt;
     this.meta = opts.meta;
     this.object.name = 'lifts';
@@ -567,6 +575,7 @@ export class LiftView {
       this.addItems(huts.items);
       this.lists.chalets = huts.items.map((i) => i.owner);
       this.lists.crowded.push(...huts.crowded);
+      this.shown();
     });
     // The lifts to fit, made in a piece of work of their own (they are read only from the pieces after it).
     let jobs: FitJob[] = [];
@@ -584,6 +593,7 @@ export class LiftView {
     const finish = () => {
       b.ms = performance.now() - t0;
       this.done = true;
+      this.shown();
     };
     const place = (index: number, shown: Lift, fits: StationFit[]) => {
       placed.add(index);
@@ -757,6 +767,13 @@ export class LiftView {
       r.ready = true;
     }
     this.lists.build.lifts++;
+    this.shown();
+  }
+
+  /** Something new is in the meshes, or the lifts are all in: the next frame shows it (and is asked for). */
+  private shown(): void {
+    this.news = true;
+    this.requestFrame();
   }
 
   /** Appends a lift's cables to the one strip mesh (its buffers grow by doubling; only what is added is uploaded). */
@@ -1137,6 +1154,8 @@ export class LiftView {
     frame.triangles = this.object.visible ? triangles : 0;
     frame.pending = pending;
     frame.animating = this.object.visible && animating;
+    frame.changed = this.news;
+    this.news = false;
     return frame;
   }
 

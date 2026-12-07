@@ -100,6 +100,8 @@ test('the last frame drawn after a flight and the forest fading in is the settle
 });
 
 test('the last frame drawn after the trees fade back in is the settled picture', async ({ page }) => {
+  // Three settles of the whole Classic view, two of them after a 6 km jump: slow in software rendering.
+  test.setTimeout(300_000);
   await open(page, { quality: 'medium', view: 'classic', time: TIME });
   await settle(page);
   const home = await page.evaluate(() => window.__garmisch.getCamera());

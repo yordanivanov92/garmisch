@@ -219,7 +219,7 @@ export class App {
     this.buildings = new BuildingView(core.meta, this.level, this.still,
       { multiDraw: this.renderer.extensions.has('WEBGL_multi_draw') });
     this.lifts = new LiftView(features, this.level, { groundAt: (x, z) => hf.heightAt(x, z), meta: core.meta, logic: core.logic, terrain: core.terrain,
-      loadTile: tiles.load, tilesAfter: new Promise((r) => { this.mapDrawn = r; }) });
+      loadTile: tiles.load, tilesAfter: new Promise((r) => { this.mapDrawn = r; }), requestFrame: () => this.invalidate() });
     this.scene.add(this.terrain.object, this.forest.object, this.buildings.object, this.lifts.object);
     if (this.debug === 'cracks') {
       this.buildings.object.visible = false;
@@ -518,7 +518,9 @@ export class App {
     // which stations and huts have buildings and are fitted. The lifts come in after the map: a frame waits for them
     // only in still mode (complete pictures only); otherwise they keep the loop going (busy) until they are in.
     const complete = !trees.pending && this.terrain.isSettled && !houses.pending && (!lifts.pending || !this.still);
-    const busy = trees.fading || !this.terrain.isSettled || houses.pending || houses.changing || lifts.pending;
+    // The lifts keep the loop going only for what they add (they ask for a frame then): not while they wait for their
+    // tiles or their fit.
+    const busy = trees.fading || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed;
     // The map is in but for the lifts: they may now ask for their terrain tiles.
     if (this.mapDrawn && !trees.pending && this.terrain.isSettled && !houses.pending) {
       this.mapDrawn();
