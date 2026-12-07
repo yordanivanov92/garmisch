@@ -1,4 +1,6 @@
 import type { Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { inflateSync } from 'node:zlib';
 import { MASK_SAMPLES, SDF_UNIT, SDF_ZERO } from '../../src/data/formats';
 import { PAINT_FRAGMENT, PAINT_INFO_WIDTH } from '../../src/terrain/paint';
 
@@ -36,6 +38,41 @@ export function maskBytes(mask: ProbeMask): Uint8Array {
     }
   }
   return out;
+}
+
+/**
+ * The real finest masks (level 2, public/data/terrain/2, formats.ts) around world point (x, z) as a probe mask: the tile
+ * of our making is the 256 x 256 pixels of the map's own grid whose middle lies nearest (x, z), read from whichever real
+ * tiles hold them (none where no tile does: missing() counts the pixels so read). ox, oz: the world position of its
+ * corner, so that world (x, z) lies at (x - ox, z - oz) in the probe's view.
+ */
+export function realMask(x: number, z: number, data = 'public/data'): { mask: ProbeMask; ox: number; oz: number; missing: () => number } {
+  const [west, north, s, tile] = [-10240, -12800, 5, 1280];
+  const ox = west + s * Math.round((x - 640 - west) / s);
+  const oz = north + s * Math.round((z - 640 - north) / s);
+  const tiles = new Map<string, Uint8Array | null>();
+  const bytes = (tx: number, tz: number) => {
+    const key = `${tx}_${tz}`;
+    if (!tiles.has(key)) {
+      try { tiles.set(key, inflateSync(readFileSync(`${data}/terrain/2/${key}.mask.zl`))); } catch { tiles.set(key, null); }
+    }
+    return tiles.get(key)!;
+  };
+  let missing = 0;
+  return {
+    // How many pixels drawn so far lay in no tile (the data is not there): a test reading none is not testing.
+    ox, oz, missing: () => missing, mask: {
+      pixelAt: (c, r) => {
+        const wx = ox + s * (c + 0.5), wz = oz + s * (r + 0.5);
+        const tx = Math.floor((wx - west) / tile), tz = Math.floor((wz - north) / tile);
+        const b = bytes(tx, tz);
+        if (!b) { missing++; return { kind: 0, d: -32 }; }
+        const cc = Math.floor((wx - west - tx * tile) / s), rr = Math.floor((wz - north - tz * tile) / s);
+        const o = ((rr + 1) * MASK_SAMPLES + cc + 1) * 4;
+        return { kind: b[o + 1] >> 4, d: (b[o + 3] - SDF_ZERO) * SDF_UNIT };
+      },
+    },
+  };
 }
 
 const VERTEX = `#version 300 es
@@ -81,44 +118,69 @@ void main() {
 }`;
 }
 
-/** Draws the mask's paint over the view's region (see ProbeMask, ProbeView). */
+/**
+ * Draws the mask's paint over the view's region (see ProbeMask, ProbeView). The program is compiled once per page and
+ * fragment (the paint stage takes seconds to compile in software GL) and kept on the page for the next call; the mask
+ * and the image cross to and from the page as base64.
+ */
 export async function probePaint(page: Page, mask: ProbeMask, view: ProbeView, fragment = probeFragment()): Promise<ProbeImage> {
-  const bytes = Array.from(maskBytes(mask));
+  const bytes = Buffer.from(maskBytes(mask)).toString('base64');
   const res = await page.evaluate(({ bytes, view, vertex, fragment, samples, infoWidth }) => {
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl2', { antialias: false })!;
-    const compile = (type: number, src: string) => {
-      const s = gl.createShader(type)!;
-      gl.shaderSource(s, src);
-      gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) ?? 'compile');
-      return s;
-    };
-    const prog = gl.createProgram()!;
-    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vertex));
-    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fragment));
-    gl.bindAttribLocation(prog, 0, 'aPos');
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) ?? 'link');
+    type Probe = { gl: WebGL2RenderingContext; progs: Map<string, WebGLProgram> };
+    const W = window as unknown as { __paintProbe?: Probe };
+    if (!W.__paintProbe) {
+      const canvas = document.createElement('canvas');
+      const gl = canvas.getContext('webgl2', { antialias: false })!;
+      const masks = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, masks);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const plain = (unit: number, w: number, internal: number, format: number, type: number, data: ArrayBufferView) => {
+        const t = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, 1, 0, format, type, data);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      };
+      plain(1, infoWidth, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(infoWidth * 4));
+      plain(2, 2, gl.RGBA32F, gl.RGBA, gl.FLOAT, new Float32Array(8));
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+      gl.bindRenderbuffer(gl.RENDERBUFFER, gl.createRenderbuffer());
+      W.__paintProbe = { gl, progs: new Map() };
+    }
+    const { gl, progs } = W.__paintProbe;
+    let prog = progs.get(fragment);
+    if (!prog) {
+      const compile = (type: number, src: string) => {
+        const s = gl.createShader(type)!;
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) ?? 'compile');
+        return s;
+      };
+      prog = gl.createProgram()!;
+      gl.attachShader(prog, compile(gl.VERTEX_SHADER, vertex));
+      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fragment));
+      gl.bindAttribLocation(prog, 0, 'aPos');
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) ?? 'link');
+      progs.set(fragment, prog);
+    }
     gl.useProgram(prog);
-    const masks = gl.createTexture();
+    const raw = atob(bytes);
+    const data = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, masks);
-    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, samples, samples, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(bytes));
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    const plain = (unit: number, w: number, internal: number, format: number, type: number, data: ArrayBufferView) => {
-      const t = gl.createTexture();
-      gl.activeTexture(gl.TEXTURE0 + unit);
-      gl.bindTexture(gl.TEXTURE_2D, t);
-      gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, 1, 0, format, type, data);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    };
-    plain(1, infoWidth, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(infoWidth * 4));
-    plain(2, 2, gl.RGBA32F, gl.RGBA, gl.FLOAT, new Float32Array(8));
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, samples, samples, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
     const u = (n: string) => gl.getUniformLocation(prog, n);
     gl.uniform1i(u('uMasks'), 0);
     gl.uniform1i(u('uPaintInfo'), 1);
@@ -130,29 +192,23 @@ export async function probePaint(page: Page, mask: ProbeMask, view: ProbeView, f
     gl.uniform1f(u('uNow'), 1e3);
     gl.uniform4f(u('uRect'), view.x0, view.z0, view.x1, view.z1);
     gl.uniform3f(u('cameraPosition'), 0.5 * (view.x0 + view.x1), view.height ?? 100, 0.5 * (view.z0 + view.z1));
-    const fb = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-    const rb = gl.createRenderbuffer();
-    gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
     gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, view.w, view.h);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, gl.getParameter(gl.RENDERBUFFER_BINDING));
     gl.viewport(0, 0, view.w, view.h);
-    const buf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     const px = new Uint8Array(view.w * view.h * 4);
     gl.readPixels(0, 0, view.w, view.h, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    return Array.from(px);
+    let out = '';
+    for (let i = 0; i < px.length; i += 0x8000) out += String.fromCharCode(...px.subarray(i, i + 0x8000));
+    return btoa(out);
   }, { bytes, view, vertex: VERTEX, fragment, samples: MASK_SAMPLES, infoWidth: PAINT_INFO_WIDTH });
+  const px = Buffer.from(res, 'base64');
   const rgb = new Float32Array(view.w * view.h * 3);
   const cover = new Float32Array(view.w * view.h);
   // readPixels' row 0 is the bottom of the viewport, which the vertex program put at z0.
   for (let i = 0; i < view.w * view.h; i++) {
-    for (let k = 0; k < 3; k++) rgb[i * 3 + k] = res[i * 4 + k] / 255;
-    cover[i] = res[i * 4 + 3] / 255;
+    for (let k = 0; k < 3; k++) rgb[i * 3 + k] = px[i * 4 + k] / 255;
+    cover[i] = px[i * 4 + 3] / 255;
   }
   return { w: view.w, h: view.h, rgb, cover };
 }
