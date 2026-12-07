@@ -15,7 +15,7 @@
  */
 import {
   Color, DataTexture, LinearFilter, LinearMipmapLinearFilter, MeshDepthMaterial, MeshStandardMaterial, RedFormat, RGBAFormat,
-  RGFormat, UnsignedByteType, Vector4, type DataArrayTexture, type Texture,
+  RGFormat, UnsignedByteType, Vector4, type DataArrayTexture, type Vector2, type Texture,
 } from 'three';
 import type { DensityMap } from '../forest/placement';
 import type { Heightfield } from '../geo/heightfield';
@@ -426,6 +426,8 @@ export interface PaintUniforms {
   uPaintDetail: { value: number };
   /** How far the paint has gone over to its night tones (paint.ts paintNightShare). */
   uPaintNight: { value: number };
+  /** The eye distances (m) over which streets fade out, ending before the buildings do (paint.ts streetReach). */
+  uStreetReach: { value: Vector2 };
   /** The freeride centrelines the dashes are measured along (paint.ts freerideDashLines), and how many segments. */
   uFreeride: { value: Texture };
   uFreerideCount: { value: number };

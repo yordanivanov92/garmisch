@@ -21,7 +21,7 @@ import {
   BufferAttribute, BufferGeometry, DataArrayTexture, DataTexture, DynamicDrawUsage, Frustum, Group, InstancedBufferAttribute,
   InstancedBufferGeometry, LinearMipmapLinearFilter, Box3, LinearFilter, Matrix4, Mesh, MeshBasicMaterial, MeshDepthMaterial,
   MeshStandardMaterial,
-  FloatType, NearestFilter, RedIntegerFormat, RGBAFormat, RGFormat, UnsignedByteType, UnsignedShortType, Vector3, type Camera,
+  FloatType, NearestFilter, RedIntegerFormat, RGBAFormat, RGFormat, UnsignedByteType, UnsignedShortType, Vector2, Vector3, type Camera,
   type OrthographicCamera,
 } from 'three';
 import { levelSpacing, MASK_SAMPLES, tileSize, TILE_SAMPLES, type MapFeatures, type MapMeta, type TerrainIndex } from '../data/formats';
@@ -33,7 +33,7 @@ import {
   selectNodes, type NodeSel, type Selection, type TileRef,
 } from './cdlod';
 import { CDLOD_INSTANCE_ATTRIBUTES } from './cdlodShader';
-import { FREERIDE_MAX_SEGMENTS, PAINT_INSTANCE_ATTRIBUTES, freerideDashLines, paintInfo } from './paint';
+import { FREERIDE_MAX_SEGMENTS, PAINT_INSTANCE_ATTRIBUTES, freerideDashLines, paintInfo, streetReach } from './paint';
 import {
   buildMapTextures, createTerrainDepthMaterial, createTerrainMaterial, type CdlodUniforms, type ForestTint, type PaintUniforms,
 } from './terrainMaterial';
@@ -394,6 +394,10 @@ export class TerrainRenderer {
    * the camera, so whatever a change does to the picture is the levels' doing.
    */
   lodScale = 1;
+  /** For tests: scales the streets' reach (1: the quality's, paint.ts streetReach), so they can be seen where level 1 draws. */
+  streetReachScale = 1;
+  /** The buildings' far range as they are drawn (m; null: the quality's), from which the streets' reach is taken. */
+  private buildingFar: number | null = null;
   private eye = { x: 0, y: 0, z: 0 };
   private now = 0;
   private settled = false;
@@ -443,7 +447,8 @@ export class TerrainRenderer {
       this.maskCache = this.makeMaskCache(QUALITY[quality].maskLayers);
     }
     this.paintUniforms = { uMasks: { value: this.masks }, uPaintInfo: { value: this.paintInfoTexture },
-      uPaintDetail: { value: paintDetail(quality) }, uPaintNight: { value: 0 }, uFreeride: { value: this.freerideTexture },
+      uPaintDetail: { value: paintDetail(quality) }, uPaintNight: { value: 0 },
+      uStreetReach: { value: new Vector2(...streetReach(QUALITY[quality].buildingFar)) }, uFreeride: { value: this.freerideTexture },
       uFreerideCount: { value: freeride.count } };
 
     const hf = new Heightfield(core.meta, core.logic);
@@ -491,6 +496,21 @@ export class TerrainRenderer {
     }
   }
 
+  /**
+   * The buildings' far range as drawn this frame (m; BuildingView's fitted range, which the triangle budget may make
+   * shorter than the quality's): the streets end before the buildings do from it where it is the shorter (streetReach).
+   * null or 0: the quality's.
+   */
+  setBuildingFar(far: number | null): void {
+    this.buildingFar = far !== null && far > 0 ? far : null;
+    this.setStreetReach();
+  }
+
+  private setStreetReach(): void {
+    const [from, to] = streetReach(Math.min(QUALITY[this.quality].buildingFar, this.buildingFar ?? Infinity));
+    this.paintUniforms.uStreetReach.value.set(from * this.streetReachScale, to * this.streetReachScale);
+  }
+
   /** The finest level's range: the quality's, scaled for tests by lodScale. */
   private get lodD0(): number {
     return QUALITY[this.quality].lodD0 * this.lodScale;
@@ -504,6 +524,7 @@ export class TerrainRenderer {
   update(camera: Camera, shadowCamera: OrthographicCamera | null, now: number, night = 0): { triangles: number; nodes: number } {
     camera.updateMatrixWorld();
     this.paintUniforms.uPaintNight.value = night;
+    this.setStreetReach();
     if (shadowCamera) {
       // The shadow pass draws layer 1 (the caster) as well as layer 0.
       shadowCamera.layers.enable(1);

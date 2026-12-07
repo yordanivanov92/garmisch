@@ -5,7 +5,7 @@ import { inflateSync } from 'node:zlib';
 import { expect, test } from 'vitest';
 import {
   CABLE_SAG, INFRA_KINDS, MASK_LEVELS, MASK_SAMPLES, SDF_UNIT, SDF_ZERO, TILE_CELLS, TILE_SAMPLES, levelSpacing, maskInfraKind,
-  maskSnowId, paintThresholdM, tileKey, tileSize, type MapFeatures, type MapMeta, type PaintKind, type TerrainIndex,
+  maskSnowId, paintThresholdM, paintedAt, tileKey, tileSize, type MapFeatures, type MapMeta, type PaintKind, type TerrainIndex,
 } from '../../src/data/formats';
 import { PAINT_ORDER, idReachM } from '../../tools/bake/lib/sdf';
 import {
@@ -297,7 +297,7 @@ test('paint masks hold two codes as formats.ts says, matching the fixture\'s own
         for (let c = -1; c <= TILE_CELLS; c++) {
           const x = x0 + (c + 0.5) * s;
           const k = ((r + 1) * MASK_SAMPLES + c + 1) * 4;
-          const near = shapes.filter(({ box: [a, b, e, f] }) => x > a - 40 && x < e + 40 && z > b - 40 && z < f + 40)
+          const near = shapes.filter(({ kind, box: [a, b, e, f] }) => paintedAt(kind, s) && x > a - 40 && x < e + 40 && z > b - 40 && z < f + 40)
             .map((sh) => ({ ...sh, d: sh.sd(x, z), reach: idReachM(sh.kind, s), thr: paintThresholdM(sh.kind, s), rank: PAINT_ORDER.indexOf(sh.kind) }));
           const where = `level ${level} tile ${tx}_${tz} pixel (${c}, ${r}) at (${x}, ${z})`;
           for (const snow of [true, false]) {
@@ -338,7 +338,7 @@ test('paint masks hold two codes as formats.ts says, matching the fixture\'s own
       }
     }
   }
-  expect([...drawnKinds].sort()).toEqual(['lake', 'nordic', 'parking', 'piste', 'railway', 'river', 'road_major', 'road_minor']);
+  expect([...drawnKinds].sort()).toEqual(['lake', 'nordic', 'parking', 'piste', 'railway', 'river', 'road_major', 'road_minor', 'road_street']);
   expect(crossings).toBeGreaterThan(0);
   expect(meetings).toBeGreaterThan(0);
 }, 120_000);

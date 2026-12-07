@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { expect, test, type Page } from '@playwright/test';
+import { INFRA_KINDS } from '../../src/data/formats';
 import { PNG } from 'pngjs';
 import { FIXTURE_VIEWS } from '../fixtures/makeFixtures';
 import { FIXTURE_BASE, serveFixture } from '../fixtures/serve';
@@ -115,6 +116,35 @@ test('ice, road and railway', async ({ page }) => {
   expect(luma(river)).toBeLessThan(luma(road) - 30);
 });
 
+test('the fixture\'s street is drawn from mask level 2 and gone where level 1 draws the ground', async ({ page }) => {
+  await open(page, { still: '1', quality: 'high', time: NOON }, { fixture: true });
+  // The street (x = -300, z 1150 to 1340, 5 m wide; mask level 2 only), looked along from 7 km with its reach stretched
+  // (testApi setStreetReachScale), so that only the terrain's level decides. High quality's ranges (cdlod.ts lodRanges):
+  // level n reaches 480·2^(7−n) m. At lodScale 1 the nodes there are level 3 (mask level 2, morphing towards level 2,
+  // still mask level 2). At lodScale 0.42 level 2 ends at 6.45 km: the nodes are level 2 morphed all the way to level 1,
+  // whose mask holds no street.
+  // The eye is the camera's distance, 7 km, from the street's middle: beyond 0.42 · 15360 = 6451 m.
+  const view = { tx: -300, tz: 1245, distance: 7000, azimuth: 180 * DEG, tilt: 40 * DEG };
+  const points: [number, number][] = [[-300, 1215], [-300, 1245], [-300, 1275], [-340, 1245], [-260, 1245]];
+  /** How much darker than the snow beside it the street's darkest point is (luma). */
+  const contrast = async (): Promise<number> => {
+    const c = (await coloursAt(page, points, 1)).map(luma);
+    return (c[3] + c[4]) / 2 - Math.min(c[0], c[1], c[2]);
+  };
+  const levels = async (): Promise<number[]> => (await page.evaluate(() => window.__garmisch.terrainStats())).perLevel;
+  await page.evaluate(() => window.__garmisch.setStreetReachScale(4));
+  await look(page, view);
+  expect((await levels()).slice(0, 3).every((n) => n === 0)).toBe(true);
+  const fine = await contrast();
+  expect(fine).toBeGreaterThan(6);
+  await page.evaluate(() => window.__garmisch.setTerrainLodScale(0.42));
+  await look(page, view);
+  expect((await levels()).slice(3).every((n) => n === 0)).toBe(true);
+  const coarse = await contrast();
+  console.log(`street darker than the snow by ${fine.toFixed(1)} (level 2), ${coarse.toFixed(1)} (level 1)`);
+  expect(Math.abs(coarse)).toBeLessThan(2.5);
+});
+
 test('snow lies over infrastructure: the piste hides the road it crosses', async ({ page }) => {
   await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
   // The minor road (z = 1150) crosses the Kandahar's last segment, (0, 800) to (−250, 1300), at x = −175.
@@ -203,7 +233,7 @@ test('a paint table that cannot be read leaves the ground bare and the overlays 
 
 test('a mask pixel of an infrastructure kind this build does not know draws nothing and breaks nothing', async ({ page }) => {
   // The fixture's masks with the major road (x = -2300) recoded to kinds past the shader's table, pixel by pixel in turn:
-  // 7 (the next kind a newer bake may add) and 15 (the largest code a pixel can hold).
+  // 8 (the next kind a newer bake may add: 7 is the street now) and 15 (the largest code a pixel can hold).
   await serveFixture(page);
   let recoded = 0;
   await page.route('**/data/terrain/*/*.mask.zl', async (route) => {
@@ -211,7 +241,7 @@ test('a mask pixel of an infrastructure kind this build does not know draws noth
     const bytes = inflateSync(readFileSync(`${FIXTURE_BASE}${pathname.slice(pathname.indexOf('/data/') + 6)}`));
     for (let o = 0; o < bytes.length; o += 4) {
       if (bytes[o + 1] >> 4 !== 1) continue;   // INFRA_KINDS[1]: road_major
-      bytes[o + 1] = ((o / 4) % 2 === 0 ? 7 << 4 : 15 << 4) | (bytes[o + 1] & 0x0f);
+      bytes[o + 1] = ((o / 4) % 2 === 0 ? INFRA_KINDS.length << 4 : 15 << 4) | (bytes[o + 1] & 0x0f);
       recoded++;
     }
     await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: deflateSync(bytes) });

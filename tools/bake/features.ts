@@ -35,7 +35,7 @@ export { DATA_DIR };
 /** Report categories and the queries they come from. */
 export const CATEGORY_QUERIES: Record<string, OsmQueryName[]> = { pistes: ['pistes'], nordic: ['nordic'], aerialways: ['aerialways'],
   pylons: ['aerialwayNodes'], stations: ['aerialways', 'aerialwayNodes'], huts: ['huts'], peaks: ['peaks'], places: ['places'],
-  parking: ['parking'], water: ['water'], waterways: ['waterways'], roads: ['roads'], railways: ['railways'] };
+  parking: ['parking'], water: ['water'], waterways: ['waterways'], roads: ['roads'], railways: ['railways'], streets: ['streets'] };
 
 interface Corrections { tags: Record<string, Record<string, string | null>>; drop: string[] }
 
@@ -121,7 +121,8 @@ export function bakeFeatures(): void {
   const levels = lakeLevels(terrainReport);
   const waters = bakeWaters(get('water'), get('waterways'), levels, terrain);
   const paint = bakePaint(pistes.segments.length, nordic.tracks.map((t) => t.id),
-    { roads: get('roads'), railways: get('railways'), water: get('water'), waterways: get('waterways'), parking: get('parking') });
+    { roads: get('roads'), railways: get('railways'), water: get('water'), waterways: get('waterways'), parking: get('parking'),
+      streets: get('streets') });
   pistes.segments.forEach((s, i) => { s.paintId = paint.segmentBase + i; });
   nordic.tracks.forEach((t, k) => { t.paintId = paint.nordicBase + k; });
   log(`points: ${pois.pois.length} pois, ${peaks.peaks.length} peaks, ${places.places.length} places, ${carParks.carParks.length} car parks, `
@@ -135,6 +136,7 @@ export function bakeFeatures(): void {
     water: settle(get('water'), waters.waterVerdicts, paint.verdicts.water),
     waterways: settle(get('waterways'), waters.waterwayVerdicts, paint.verdicts.waterways),
     roads: settle(get('roads'), paint.verdicts.roads), railways: settle(get('railways'), funiculars, paint.verdicts.railways),
+    streets: settle(get('streets'), paint.verdicts.streets),
   };
   for (const [category, drops] of Object.entries(correctionDrops)) {
     accounts[category].extracted += drops.length;

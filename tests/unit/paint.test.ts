@@ -13,17 +13,28 @@ import { BORN_MISSING, maskSlotsFor } from '../../src/terrain/terrainRenderer';
 import {
   NIGHT_TONES, RAIL_YARD_FROM_M, RAIL_YARD_TO_M, TRACK_COLOUR, TRACK_EDGE_PEAK, TRACK_FAR_FULL_PX, TRACK_FAR_NONE_PX, TRACK_LINE_HALF,
   TRACK_MIN_PX, knownInfraKind, paintNightShare, railYard, trackAmount, trackHalfWidth, trackInside, trackReach,
+  RAIL_LINE_FROM_M, RAIL_YARD_BED, railOwnShare, STREET_SNOW_FROM_M, STREET_SNOW_TO_M, STREET_TIE, kindShare, railBandHalf, railEdgeWeight, streetReach, streetSurface,
+  STREET_GIVES_WAY, STREET_MIN_PX, kindDepth, railShare, yardDepth, streetFade, streetHandOver, streetLook, yardAmount,
 } from '../../src/terrain/paint';
 import { glslFunctions } from './glsl';
 import { createTerrainMaterial, type CdlodUniforms, type PaintUniforms } from '../../src/terrain/terrainMaterial';
 import { Heightfield } from '../../src/geo/heightfield';
-import { DataArrayTexture, DataTexture, MeshStandardMaterial, ShaderLib, type WebGLProgramParametersWithUniforms } from 'three';
-import { colourDistance, litColour } from './litColour';
-import { BORN_SETTLED, FADE_SECONDS, type NodeSel, type TileRef } from '../../src/terrain/cdlod';
+import { DataArrayTexture, DataTexture, MeshStandardMaterial, ShaderLib, Vector2, type WebGLProgramParametersWithUniforms } from 'three';
+import { colourDistance, litColour, oklab } from './litColour';
+import { WALL_COLOURS } from '../../src/buildings/buildingMaterial';
+import { BORN_SETTLED, FADE_SECONDS, lodRanges, morphStart, type NodeSel, type TileRef } from '../../src/terrain/cdlod';
 import { isGroomed } from '../../tools/bake/features/pistes';
 import { FIXTURE_BASE } from '../fixtures/serve';
+import { QUALITY, type Quality } from '../../src/quality';
+import { FADE_FROM, farOpacity } from '../../src/buildings/lod';
 
 const features = JSON.parse(readFileSync(`${FIXTURE_BASE}features.json`, 'utf8')) as MapFeatures;
+
+/** OKLab chroma of a #rrggbb colour. */
+function chroma(hex: string): number {
+  const [, a, b] = oklab([1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)));
+  return Math.hypot(a, b);
+}
 
 /** WCAG relative luminance of a #rrggbb colour. */
 function luminance(hex: string): number {
@@ -209,9 +220,8 @@ describe('the band keeps its strength on ground falling away from the camera', (
 
 describe('where two infrastructure kinds meet', () => {
   const [A, B] = [KIND_CODE.railway, KIND_CODE.parking];
-  // A 4 x 4 block of pixels, row by row, from a function of the pixel's column and row (-1..2; the point lies in 0..1).
-  const block = (kind: (c: number, r: number) => number) =>
-    Array.from({ length: 16 }, (_, n) => kind((n % 4) - 1, Math.floor(n / 4) - 1));
+  // The pixels' kinds, by column and row (pixel (c, r) centred at (c, r); the point lies in 0..1).
+  const block = (kind: (c: number, r: number) => number) => kind;
   test('the kind at a point between pixels follows the weights: a smooth line, not the pixel grid', () => {
     // A straight boundary between two columns runs through the middle of the cell.
     const columns = block((c) => (c <= 0 ? A : B));
@@ -229,7 +239,32 @@ describe('where two infrastructure kinds meet', () => {
       expect(infraKindAt(stairs, [x + 0.25, x - 0.25]).share).toBeCloseTo(0.5, 1);
     }
     // Pixels without a kind do not count; a kind alone has all of the share.
-    expect(infraKindAt(block(() => A).map((k, n) => (n === 10 ? 0 : k)), [0.9, 0.9])).toEqual({ top: A, second: A, share: 1 });
+    expect(infraKindAt(block((c, r) => (c === 1 && r === 1 ? 0 : A)), [0.9, 0.9])).toEqual({ top: A, second: A, share: 1 });
+  });
+  test('along a pixel staircase (a railway beside a street, one pixel over every two rows) the kinds meet on a straight line', () => {
+    const [rail, street] = [KIND_CODE.railway, KIND_CODE.road_street];
+    for (const run of [1, 2]) {
+      // Railway where c >= r / run: the straight line through the middle of the steps is c = r / run + (run - 1) / (2 run) - 1/2.
+      const stairs = (c: number, r: number) => (c >= r / run ? rail : street);
+      let [least, most] = [Infinity, -Infinity];
+      for (let z = 0; z <= 2 * run; z += 0.125) {
+        let [lo, hi] = [z / run - 3, z / run + 2];
+        for (let i = 0; i < 50; i++) {
+          const m = 0.5 * (lo + hi);
+          const shifted = (c: number, r: number) => stairs(c + Math.floor(m), r + Math.floor(z));
+          const k = infraKindAt(shifted, [m - Math.floor(m), z - Math.floor(z)]);
+          const railShareHere = k.top === rail ? k.share : 1 - k.share;
+          if (railShareHere < 0.5) lo = m;
+          else hi = m;
+        }
+        const off = lo - (z / run + (run - 1) / (2 * run) - 0.5);
+        [least, most] = [Math.min(least, off), Math.max(most, off)];
+      }
+      // It waves by a tenth of a pixel (50 cm at level 2) about a straight line at most; the cubic B-spline of the 4 x 4
+      // nearest waved by a quarter (a step of one pixel over two rows).
+      expect(most - least, `one pixel over every ${run} rows`).toBeLessThan(run === 1 ? 0.02 : 0.1);
+      expect(Math.abs(0.5 * (most + least)), `one pixel over every ${run} rows`).toBeLessThan(0.03);
+    }
   });
   test('a railway much narrower than a coarse pixel keeps its line beside a road', () => {
     const [rail, road] = [KIND_CODE.railway, KIND_CODE.road_minor];
@@ -239,15 +274,16 @@ describe('where two infrastructure kinds meet', () => {
     expect(pixelPull(rail, 20)).toBeGreaterThan(pixelPull(road, 20));
     // At the finest level every kind counts as it is, so where kinds meet is where the weights say.
     for (const k of [rail, road, KIND_CODE.road_major, KIND_CODE.parking]) expect(pixelPull(k, 5)).toBe(1);
-    expect(PAINT_FRAGMENT).toMatch(/if \(kind == kt\) \{ wT \+= pT \* w;/);
+    expect(PAINT_FRAGMENT).toContain('kw[kind] += p * w;');
   });
   test('the shader decides the same way, blending only the two kinds\' colours where they meet', () => {
     expect(PAINT_FRAGMENT).toMatch(/L\.infraBase = mix\(PAINT_INFRA\[ks\], PAINT_INFRA\[kt\], blend\)/);
-    expect(PAINT_FRAGMENT).toMatch(/vec2 sh = paintKindShare\(b, k, t, kt, ks, m\.w, dpx, dpy\)/);
+    expect(PAINT_FRAGMENT).toContain('PaintShare S = paintKindShare(b, k, z, t, m.w, dpx, dpy);');
   });
-  test('the share reads twelve more pixels: the four nearest are not fetched again', () => {
-    const body = PAINT_FRAGMENT.slice(PAINT_FRAGMENT.indexOf('vec2 paintKindShare('), PAINT_FRAGMENT.indexOf('PaintLevel paintLevel('));
-    expect(body).toMatch(/int kind = inner \? k\[\(j - 1\) \* 2 \+ \(i - 1\)\]/);
+  test('the share reads twenty-one more pixels: the four nearest are not fetched again', () => {
+    const body = PAINT_FRAGMENT.slice(PAINT_FRAGMENT.indexOf('PaintShare paintKindShare('), PAINT_FRAGMENT.indexOf('PaintLevel paintLevel('));
+    expect(body).toMatch(/int kind = inner \? k\[c\.y \* 2 \+ c\.x\]/);
+    expect(body).toMatch(/for \(int j = 0; j < 5; j\+\+\)/);
     expect(body.match(/paintTexel\(/g)).toHaveLength(1);
   });
 });
@@ -325,6 +361,18 @@ describe('the shader reads masks as formats.ts says', () => {
     const codes = Object.values(KIND_CODE);
     expect(new Set(codes).size).toBe(codes.length);
     expect(Math.max(...codes)).toBeLessThan(16);
+    // Streets are code 7, and the shader's colour tables hold one entry per INFRA_KINDS code, streets' included.
+    expect(KIND_CODE.road_street).toBe(7);
+    expect(INFRA_KINDS[7]).toBe('road_street');
+    expect(PAINT_FRAGMENT).toContain(`const int PAINT_INFRA_KINDS = ${INFRA_KINDS.length};`);
+    expect(PAINT_FRAGMENT).toContain('const int PAINT_KIND_ROAD_STREET = 7;');
+    for (const table of ['PAINT_INFRA_DAY', 'PAINT_INFRA_NIGHT', 'PAINT_MAX_PIXEL']) {
+      const m = PAINT_FRAGMENT.match(new RegExp(`const (?:vec3|float) ${table}\\[(\\d+)\\] = (?:vec3|float)\\[\\]\\((.*)\\);`));
+      expect(m, table).not.toBeNull();
+      expect(Number(m![1]), table).toBe(INFRA_KINDS.length);
+    }
+    const day = PAINT_FRAGMENT.match(/const vec3 PAINT_INFRA_DAY\[\d+\] = vec3\[\]\((.*)\);/)![1].split('), ').length;
+    expect(day).toBe(INFRA_KINDS.length);
   });
 });
 
@@ -579,10 +627,11 @@ describe('cross-country tracks', () => {
 
 describe('roads, the railway and car parks after sunset', () => {
   const NIGHT = -10;   // degrees: the moonlit night look (complete from -6°)
-  const kinds = { road: PAINT_COLOURS.road, railway: PAINT_COLOURS.railway, parking: PAINT_COLOURS.parking } as const;
+  const kinds = { road: PAINT_COLOURS.road, railway: PAINT_COLOURS.railway, parking: PAINT_COLOURS.parking, street: PAINT_COLOURS.street } as const;
   // How far each stands from night snow, as the map draws them (OKLab): at least this, where the day tones manage 0.17
-  // (roads), 0.29 (railway) and 0.13 (car parks), and the car parks' night tone as far as the roads' day tone does.
-  const AT_LEAST = { road: 0.22, railway: 0.29, parking: 0.18 };
+  // (roads), 0.29 (railway) and 0.13 (car parks), and the car parks' night tone as far as the roads' day tone does;
+  // streets nearly as far as car parks, so a town's grid still reads at night, a step lighter than the roads.
+  const AT_LEAST = { road: 0.22, railway: 0.29, parking: 0.18, street: 0.17 };
 
   test('keep a stated contrast against night snow, in their order, and are never lighter than by day', () => {
     const snow = litColour(PAINT_COLOURS.groomed, NIGHT);
@@ -596,6 +645,29 @@ describe('roads, the railway and car parks after sunset', () => {
     }
     expect(far(NIGHT_TONES.railway)).toBeGreaterThan(far(NIGHT_TONES.road));
     expect(far(NIGHT_TONES.road)).toBeGreaterThan(far(NIGHT_TONES.parking));
+    // Streets are a step lighter than the roads at night too: the main roads still read as main roads (the warm grey
+    // before stood 0.017 from them, the same navy).
+    expect(far(NIGHT_TONES.road)).toBeGreaterThan(far(NIGHT_TONES.street) + 0.04);
+    expect(colourDistance(litColour(NIGHT_TONES.street, NIGHT), litColour(NIGHT_TONES.road, NIGHT))).toBeGreaterThan(0.05);
+  });
+
+  test('streets are lighter and quieter than roads by day and at a low sun, and stand apart from car parks', () => {
+    expect(luminance(PAINT_COLOURS.street)).toBeGreaterThan(luminance(PAINT_COLOURS.road) * 1.3);
+    for (const elevation of [19, 3]) {
+      const snow = litColour(PAINT_COLOURS.groomed, elevation);
+      const far = (hex: string) => colourDistance(litColour(hex, elevation), snow);
+      expect(far(PAINT_COLOURS.street), `${elevation}°`).toBeLessThan(far(PAINT_COLOURS.road) - 0.05);
+      // Still a surface on the snow, not lost in it.
+      expect(far(PAINT_COLOURS.street), `${elevation}°`).toBeGreaterThan(0.12);
+      expect(colourDistance(litColour(PAINT_COLOURS.street, elevation), litColour(PAINT_COLOURS.parking, elevation))).toBeGreaterThan(0.035);
+      // Not the houses' plaster (the tan before stood 0.028 from the strongest at a low sun) nor a snowed-in yard.
+      for (const wall of WALL_COLOURS.slice(1)) {
+        expect(colourDistance(litColour(PAINT_COLOURS.street, elevation), litColour(wall, elevation)), wall).toBeGreaterThan(0.04);
+      }
+      expect(colourDistance(litColour(PAINT_COLOURS.street, elevation), litColour(RAIL_YARD_BED, elevation))).toBeGreaterThan(0.04);
+      // A grey of little colour (OKLab chroma), as the roads and car parks.
+      expect(chroma(PAINT_COLOURS.street)).toBeLessThan(0.012);
+    }
   });
 
   test('take over as the sun sets: none by day and at sunset, all of it 6° below the horizon', () => {
@@ -603,7 +675,7 @@ describe('roads, the railway and car parks after sunset', () => {
     expect([at(30), at(3), at(0), at(-3), at(-6), at(-20)]).toEqual([0, 0, 0, 0.5, 1, 1]);
     expect(PAINT_FRAGMENT).toContain('PAINT_INFRA[i] = mix(PAINT_INFRA_DAY[i], PAINT_INFRA_NIGHT[i], uPaintNight);');
     // Mixed only for fragments that draw paint: after the early-out, not for every terrain fragment.
-    const out = PAINT_FRAGMENT.indexOf('(d.x <= reachS && d.y <= reachI)) return albedo;');
+    const out = PAINT_FRAGMENT.indexOf('(d.x <= reachS && dI <= reachI)) return albedo;');
     expect(out).toBeGreaterThan(0);
     expect(PAINT_FRAGMENT.indexOf('PAINT_INFRA[i] = mix(')).toBeGreaterThan(out);
   });
@@ -618,19 +690,560 @@ describe('a railway wider than a couple of tracks is a snowed-in yard', () => {
     expect(railYard((RAIL_YARD_FROM_M + RAIL_YARD_TO_M) / 2)).toBeCloseTo(0.5, 9);
     expect(PAINT_FRAGMENT).toContain(`float yard = smoothstep(${RAIL_YARD_FROM_M.toFixed(1)}, ${RAIL_YARD_TO_M.toFixed(1)}, d);`);
   });
+
+  // Pixels' kinds by column, columns -1..2 as given (the point between columns 0 and 1), each row the same; the outer
+  // columns run on.
+  const columns = (cols: number[]) => (c: number) => cols[Math.min(3, Math.max(0, c + 1))];
+  const [RAIL, STREET, PARK] = [KIND_CODE.railway, KIND_CODE.road_street, KIND_CODE.parking];
+
+  test('the depth inside a kind, from its share among the 5 x 5 nearest, is the distance from where the kinds meet', () => {
+    // A straight edge between two kinds across columns (railway from column `edge` on): the share x pixels from it, and back.
+    for (const edge of [-1, 0, 1, 2]) {
+      for (let t = 0; t <= 1; t += 0.125) {
+        const share = railShare((c) => (c >= edge ? RAIL : STREET), [t, 0.5]);
+        const x = t - (edge - 0.5);
+        if (x > 0 && x < 1.9) expect(kindDepth(share), `edge ${edge} t ${t}`).toBeCloseTo(x, 3);
+      }
+    }
+    expect(kindDepth(0.5)).toBe(0);
+    expect(kindDepth(1)).toBeCloseTo(2, 3);
+    for (let s = 0.5; s < 1; s += 0.01) expect(kindDepth(s + 0.01)).toBeGreaterThan(kindDepth(s));
+    // The shader's own expression.
+    const glsl = glslFunctions(PAINT_FRAGMENT, ['paintKindWeight', 'paintEdgeShare', 'paintKindDepth']);
+    const yard = glslFunctions(PAINT_FRAGMENT, ['paintKindWeight', 'paintEdgeShare', 'paintKindDepth', 'paintYardDepth']);
+    for (let s = 0.4; s <= 1; s += 0.02) {
+      expect(glsl.paintKindDepth(s)).toBeCloseTo(kindDepth(s), 6);
+      for (const d of [-2, 3, 7, 20]) expect(yard.paintYardDepth(d, s, 5)).toBeCloseTo(yardDepth(d, s, 5), 6);
+    }
+  });
+
+  test('a single line, or two, with streets or a car park beside it is never a yard, however deep the union of them is', () => {
+    const s = 5;
+    for (const [name, cols] of [['one line between streets', [STREET, RAIL, STREET, STREET]], ['two lines between streets', [STREET, RAIL, RAIL, STREET]],
+      ['one line beside a car park', [PARK, RAIL, PARK, PARK]], ['two lines beside a car park', [PARK, RAIL, RAIL, PARK]]] as const) {
+      for (let t = 0; t <= 1; t += 0.05) {
+        const kinds = columns([...cols]);
+        // Deep inside the union of the line and what lies beside it.
+        for (const d of [6, 10, 20]) expect(yardAmount(d, kinds, [t, 0.5], s), `${name} t ${t} d ${d}`).toBe(0);
+      }
+    }
+  });
+
+  test('a yard with streets or a car park beside it keeps its bed, inside a dark rim along them too', () => {
+    const s = 5;
+    // All railway around: the union's depth decides, as for a yard alone.
+    expect(yardAmount(20, columns([RAIL, RAIL, RAIL, RAIL]), [0.5, 0.5], s)).toBe(1);
+    expect(railShare(columns([RAIL, RAIL, RAIL, RAIL]), [0.5, 0.5], s)).toBe(1);
+    // The car park's (or street's) pixels end at column -1: a rim towards them, the bed further in.
+    for (const other of [STREET, PARK]) {
+      const kinds = columns([other, RAIL, RAIL, RAIL]);
+      expect(yardAmount(20, kinds, [0, 0.5], s), 'half a pixel from the edge').toBe(0);
+      expect(yardAmount(20, (c) => (c < -1 ? other : RAIL), [1, 0.5], s), 'two pixels and a half in').toBe(1);
+      let last = -1;
+      for (let t = 0; t <= 1; t += 0.05) {
+        const y = yardAmount(20, kinds, [t, 0.5], s);
+        expect(y).toBeGreaterThanOrEqual(last);
+        last = y;
+      }
+    }
+  });
+});
+
+describe('town streets', () => {
+  test('are painted at the finest mask level only: a street code at level 1 or 0 reads as none', () => {
+    const [l0, l1, l2] = [levelSpacing(0), levelSpacing(1), levelSpacing(2)];
+    expect(knownInfraKind(KIND_CODE.road_street, l2)).toBe(KIND_CODE.road_street);
+    expect(knownInfraKind(KIND_CODE.road_street, l1)).toBe(0);
+    expect(knownInfraKind(KIND_CODE.road_street, l0)).toBe(0);
+    for (const kind of INFRA_KINDS.filter((k) => k !== 'road_street')) expect(knownInfraKind(KIND_CODE[kind], l0)).toBe(KIND_CODE[kind]);
+    // So in a level-1 sample a street covers nothing: its kind is none, and none is not drawn.
+    expect(infraKindAt(() => KIND_CODE.road_street, [0.5, 0.5], l1).top).toBe(0);
+    // The shader decides by the pixel size too, at every place it reads a kind.
+    expect(PAINT_FRAGMENT).toContain('int paintKnownKind(int k, float s) { return k < PAINT_INFRA_KINDS && s <= PAINT_MAX_PIXEL[k] ? k : 0; }');
+  });
+
+  test('the hand-over from level 2 to level 1 fades streets out smoothly and monotonically, and ends on level 1 alone', () => {
+    const glsl = glslFunctions(PAINT_FRAGMENT, ['paintStreetFade']);
+    expect(streetFade(0)).toBe(1);
+    expect(streetFade(1)).toBe(0);
+    let last = 2;
+    for (let t = 0; t <= 1.0001; t += 0.01) {
+      const f = streetFade(Math.min(t, 1));
+      expect(glsl.paintStreetFade(Math.min(t, 1))).toBeCloseTo(f, 9);
+      expect(f).toBeLessThanOrEqual(last);
+      // No step anywhere: at most a few times the even rate.
+      if (last <= 1) expect(last - f).toBeLessThan(0.016);
+      last = f;
+    }
+    // A street over snow (level 1 draws nothing there): its cover falls with the blend, never rises, and is gone at 1.
+    let prev = 2;
+    for (let t = 0; t <= 1.0001; t += 0.01) {
+      const c = streetHandOver(1, 0, Math.min(t, 1));
+      expect(c).toBeLessThanOrEqual(prev);
+      prev = c;
+    }
+    expect(streetHandOver(1, 0, 0)).toBe(1);
+    expect(streetHandOver(1, 0, 1)).toBe(0);
+    // Where level 1 draws something (a main road it shows wider), that takes over, and at 1 it is level 1's alone.
+    expect(streetHandOver(0.7, 0.4, 1)).toBe(0.4);
+    expect(streetHandOver(0.7, 0.4, 0)).toBe(0.7);
+  });
+
+  test('far away a street is drawn no thinner than STREET_MIN_PX pixels, fainter by as much, never wider than its codes reach', () => {
+    const s = levelSpacing(2);
+    const drawn = PAINT_MIN_WIDTH_M.road_street / 2 - paintThresholdM('road_street', s);
+    // Close up: as level 2 draws it, at full strength.
+    for (const span of [0.1, 1, 3]) expect(streetLook(span)).toEqual([drawn, 1]);
+    let last = 1;
+    for (let span = 3; span <= 40; span += 0.5) {
+      const [half, strength] = streetLook(span);
+      expect(half).toBeGreaterThanOrEqual(drawn);
+      if (half < 5.25 - 1e-9) expect(2 * half / span).toBeCloseTo(Math.max(STREET_MIN_PX, 2 * drawn / span), 6);
+      // No wider than the street codes reach (0.75 pixel beyond its edge), less a margin.
+      expect(half).toBeLessThanOrEqual(PAINT_MIN_WIDTH_M.road_street / 2 + 0.7 * s + 1e-9);
+      expect(strength).toBeLessThanOrEqual(last + 1e-12);
+      last = strength;
+    }
+    // The shader's own expressions.
+    const glsl = glslFunctions(PAINT_FRAGMENT, ['paintThresholdAt', 'paintStreetHalf', 'paintStreetInk'], ['PAINT_FINEST_PIXEL']);
+    for (let span = 0.1; span <= 40; span *= 1.3) {
+      expect(glsl.paintStreetHalf(span)).toBeCloseTo(streetLook(span)[0], 6);
+      expect(glsl.paintStreetInk(span)).toBeCloseTo(streetLook(span)[1], 6);
+    }
+  });
+  test('give way to a road or a car park where they meet: no tan blob in a junction, no bridge lost over a river', () => {
+    const [road, street, park, river] = [KIND_CODE.road_major, KIND_CODE.road_street, KIND_CODE.parking, KIND_CODE.river];
+    const over = (kindAt: (c: number, r: number) => number, p: [number, number]) => {
+      const k = infraKindAt(kindAt, p);
+      return k.top === street ? k.share : k.second === street ? 1 - k.share : 0;
+    };
+    // A car park's way in: a pixel-wide street, three pixels long, between the car park (west) and a main road (east), as
+    // the bake codes them by the Kurpark (2290, -2480). It is the road's or the car park's colour throughout.
+    const stub = (c: number, r: number) => (c < 0 ? park : c > 0 ? road : Math.abs(r) <= 1 ? street : 0);
+    for (let x = -0.5; x <= 0.5; x += 0.1) for (let z = -0.5; z <= 0.5; z += 0.1) {
+      const [c, r] = [Math.floor(x), Math.floor(z)];
+      expect(over((cc, rr) => stub(cc + c, rr + r), [x - c, z - r]), `${x}, ${z}`).toBeLessThan(0.5);
+    }
+    // A street two pixels wide whose last row lies in the road's edge row (the road: rows -3 to 0, its edge at 0.5):
+    // the street's colour reaches less than 0.6 pixel into the road along its middle.
+    const end = (c: number, r: number) => (r >= 0 && c >= 0 && c <= 1 ? street : r <= 0 && r >= -3 ? road : 0);
+    expect(over((c, r) => end(c, r - 1), [0.5, 0.9])).toBeLessThan(0.5);
+    // A street over a river keeps its bridge: rivers are not given way to.
+    const bridge = (c: number) => (c >= 0 && c <= 1 ? street : river);
+    expect(over(bridge, [0.5, 0.5])).toBeGreaterThan(0.7);
+    // The shader weighs a street's pixels by as much where it meets those kinds, in the share alone.
+    expect(STREET_GIVES_WAY).toBeGreaterThan(0.3);
+    expect(STREET_GIVES_WAY).toBeLessThanOrEqual(0.6);
+    expect(PAINT_FRAGMENT).toContain('kw[PAINT_KIND_ROAD_STREET] *= give;');
+    // And lies under every other kind: it shows only where it outweighs them all together.
+    expect(PAINT_FRAGMENT).toContain('kw[PAINT_KIND_ROAD_STREET] -= restW - maxW;');
+  });
+  test('give way only to what they meet: a road beyond a railway beside a street does not push the railway over it', () => {
+    const [road, rail, street] = [KIND_CODE.road_minor, KIND_CODE.railway, KIND_CODE.road_street];
+    // A road (columns up to -2), a railway a pixel wide (-1) and a street (0 on), as south of Farchant (3077, -7327):
+    // 0.3 pixel from the street's pixel towards the railway's, nearer the street's, the street. Given way to wherever
+    // the road weighed in the window at all, the railway took it, and specks of it showed inside the street.
+    const band = (c: number) => (c <= -2 ? road : c === -1 ? rail : street);
+    expect(kindShare(band, [-0.3, 0]).top).toBe(street);
+    // Where the road meets the street, the street still gives way.
+    const meets = (c: number) => (c <= -1 ? road : street);
+    expect(kindShare(meets, [-0.3, 0]).top).toBe(road);
+    // Smoothly as the road comes and goes in the window: the street's share never steps by more than the weights do.
+    let prev = kindShare(band, [-0.6, 0]).share;
+    for (let x = -0.59; x <= 0.6; x += 0.01) {
+      const S = kindShare(band, [x, 0]);
+      expect(Math.abs(S.share - prev), `${x}`).toBeLessThan(0.05);
+      prev = S.share;
+    }
+    expect(PAINT_FRAGMENT).toContain('float give = mix(1.0, ');
+    expect(PAINT_FRAGMENT).toContain('kt[kind] += paintPull(kind, s) * wxs[i] * wys[j] * near;');
+  });
+});
+
+describe('a railway\'s lines end where its pixels end', () => {
+  const [rail, street] = [KIND_CODE.railway, KIND_CODE.road_street];
+  test('its band\'s line runs no further than its pixels: no dash across what lies beyond its end', () => {
+    // A railway a pixel wide (column 0) up to row 0, streets either side all along.
+    const end = (c: number, r: number) => (c === 0 ? (r <= 0 ? rail : 0) : Math.abs(c) <= 2 ? street : 0);
+    expect(kindShare(end, [0.2, -4]).railBand).toBeGreaterThan(0.9);
+    expect(kindShare(end, [0.2, 2]).railBand).toBe(0);
+    // Fading out continuously (over about a metre just past the last pixel's centre), not at a step: nowhere steeper
+    // than 0.08 per hundredth of a pixel (a fade over no less than 0.6 m; it is about 0.06 at its steepest).
+    let prev = kindShare(end, [0.2, -3]).railBand;
+    for (let z = -2.99; z <= 2; z += 0.01) {
+      const b = kindShare(end, [0.2, z]).railBand;
+      expect(Math.abs(b - prev), `${z}`).toBeLessThan(0.08);
+      prev = b;
+    }
+  });
+  test('its edge\'s line beside another kind runs no further than the pixels it is taken from', () => {
+    // A yard (columns up to 0) with a street beside it (columns 1 on) that ends at row 0: past the street's end, no
+    // line (its edge there is the yard's own).
+    const yard = (c: number, r: number) => (c <= 0 ? rail : r <= 0 && c <= 3 ? street : 0);
+    expect(kindShare(yard, [0.5, -4]).edgeFit).toBeGreaterThan(0.9);
+    expect(kindShare(yard, [0.5, 3]).edgeFit).toBe(0);
+    expect(PAINT_FRAGMENT).toContain('S.railBand = (1.0 - smoothstep(');
+    expect(PAINT_FRAGMENT).toMatch(/\* run;\n/);
+  });
+});
+
+describe('a railway beside other kinds is drawn on its line', () => {
+  const [rail, road, street] = [KIND_CODE.railway, KIND_CODE.road_minor, KIND_CODE.road_street];
+  const s = levelSpacing(2);
+  // Where the kinds change along a row r, from column c0 rightwards: the first c (bisected to 0.002 px) where top
+  // differs from what it is at c0.
+  const edgeAlong = (kindAt: (c: number, r: number) => number, z: number, c0: number, c1: number,
+      depth: number, depthAt?: (c: number, r: number) => number) => {
+    const at = (x: number) => {
+      const [c, r] = [Math.floor(x), Math.floor(z)];
+      return infraKindAt((cc, rr) => kindAt(cc + c, rr + r), [x - c, z - r], s, depth,
+        depthAt ? (cc, rr) => depthAt(cc + c, rr + r) : undefined).top;
+    };
+    const k0 = at(c0);
+    let [lo, hi] = [c0, c1];
+    for (let i = 0; i < 40; i++) { const m = 0.5 * (lo + hi); if (at(m) === k0) lo = m; else hi = m; }
+    return 0.5 * (lo + hi);
+  };
+
+  test('in a cell of three kinds: a railway a pixel wide between a road and a street lies on top, straight, at its width', () => {
+    // As at (3069, -7320): road | railway | street, the railway one pixel over every two rows (c = floor(r / 2)), and
+    // every three. Its edges, found from the road and from the street along a whole period of steps, measured across the
+    // line through the steps (c = r / q - (q - 1) / 2q): straight within 0.02 and 0.1 pixel (before: 0.6 and 1).
+    for (const [q, tol] of [[2, 0.02], [3, 0.1]]) {
+      const kinds = (c: number, r: number) => { const o = c - Math.floor(r / q); return o < 0 ? road : o === 0 ? rail : street; };
+      const cos = q / Math.hypot(1, q);
+      const left: number[] = [];
+      const right: number[] = [];
+      for (let z = 0; z < 2 * q; z += 0.125) {
+        const mid = z / q - (q - 1) / (2 * q);
+        left.push((edgeAlong(kinds, z, mid - 2, mid, 0) - mid) * cos);
+        right.push((edgeAlong(kinds, z, mid + 2, mid, 0) - mid) * cos);
+      }
+      const range = (v: number[]) => Math.max(...v) - Math.min(...v);
+      expect(range(left)).toBeLessThan(tol);
+      expect(range(right)).toBeLessThan(tol);
+      // At the finest level's width: 3 m a side (0.6 pixel).
+      const width = (right.reduce((a, b) => a + b) - left.reduce((a, b) => a + b)) / left.length;
+      expect(width * s).toBeGreaterThan(5.8);
+      expect(width * s).toBeLessThan(6.2);
+    }
+    // And the shader takes the window wherever a railway is among the four with another kind, whichever weighs most.
+    expect(PAINT_FRAGMENT).toContain('bool railHere = any(equal(k, ivec4(PAINT_KIND_RAILWAY)));');
+  });
+
+  test('where the railway\'s line hands a point to the kind beside it, that kind is drawn by its own share, not the railway\'s', () => {
+    // Road | railway one pixel wide | street, as above: off the railway's line the point is the street's or the road's,
+    // and its look (a street's edge and surface: paintYardDepth) goes by that kind's share among the pixels. The
+    // railway's own share there drew light, cell-shaped patches along the line south of Farchant (p2f1-c-rail-south-
+    // farchant, where the railway outweighs the others around the point).
+    const kinds = (c: number, r: number) => { const o = c - Math.floor(r / 2); return o < 0 ? road : o === 0 ? rail : street; };
+    let seen = 0;
+    for (let z = 0; z < 4; z += 0.25) for (let x = -2; x <= 3; x += 0.25) {
+      const [c, r] = [Math.floor(x), Math.floor(z)];
+      const at = (cc: number, rr: number) => kinds(cc + c, rr + r);
+      const p: [number, number] = [x - c, z - r];
+      const S = kindShare(at, p, s);
+      if (S.other === 0) continue;
+      // The other kind's share against every other kind, as own is the top's.
+      expect(S.otherOwn).toBeGreaterThanOrEqual(0);
+      expect(S.otherOwn).toBeLessThanOrEqual(1);
+      if (S.top === S.other) expect(S.otherOwn).toBeCloseTo(S.own, 9);
+      if (S.top === rail) seen++;
+    }
+    expect(seen).toBeGreaterThan(0);
+    // The shader: the railway's share where the railway is drawn, the other kind's where it is.
+    expect(PAINT_FRAGMENT).toContain('L.ownShare = S.otherOwn;');
+    expect(PAINT_FRAGMENT).toContain('S.otherOwn = S.other == PAINT_KIND_ROAD_STREET ? ownStreet : kw[S.other] / all;');
+  });
+
+  test('a railway partly a band moves its edge between the band\'s and the share\'s, never mixing the two kinds\' colours', () => {
+    // Across an edge, x screen pixels: the kinds' share says the railway from x = 0 (1 a pixel), its line from x = 20
+    // (2 a half pixel), clamped as the shader does. Partly a band (a band's ends, where snow lies on one side: south of
+    // Farchant, p2f1-c-rail-south-farchant), mixing the two weights drew the whole 20 pixels between at half and half,
+    // in light patches the shape of the cells; mixed as distances, the edge lies between, a pixel wide.
+    const glsl = glslFunctions(PAINT_FRAGMENT, ['paintRailEdge']);
+    const clampE = (e: number) => Math.min(64, Math.max(-64, e));
+    const ramp = (e: number) => { const t = Math.min(1, Math.max(0, (e + 1) / 2)); return t * t * (3 - 2 * t); };
+    for (const band of [0, 0.25, 0.5, 0.75, 1]) for (const towards of [0, 1]) {
+      let mixed = 0;
+      for (let x = -40; x <= 60; x += 0.25) {
+        const [eS, eL] = [clampE(x), clampE(2 * (x - 20))];
+        const e = railEdgeWeight(eS, 0, eL, 0, towards, band);
+        expect(glsl.paintRailEdge(eS, 0, eL, 0, towards, band)).toBeCloseTo(e, 9);
+        if (ramp(e) > 0.05 && ramp(e) < 0.95) mixed += 0.25;
+      }
+      expect(mixed).toBeLessThan(2);
+    }
+    // Whole weights give the share's edge or the line's alone, as before; where the edge is a line, its own.
+    expect(railEdgeWeight(3, -5, 7, 0, 0, 0)).toBe(3);
+    expect(railEdgeWeight(3, -5, 7, 1, 0, 0)).toBe(-5);
+    expect(railEdgeWeight(3, -5, -7, 0, 1, 1)).toBe(-7);
+    expect(railEdgeWeight(3, -5, -7, 0, 0, 1)).toBe(3);
+    expect(PAINT_FRAGMENT).toContain('float railE = paintRailEdge(');
+  });
+
+  test('in a cell of the railway\'s pixels alone: a band two pixels wide beside a street keeps one width', () => {
+    // Snow | railway two pixels wide, stepping one pixel every two rows | street. The cells between its two columns of
+    // pixels hold the railway alone; there the band swelled and shrank with the steps.
+    const kinds = (c: number, r: number) => { const o = c - Math.floor(r / 2); return o < 0 ? 0 : o <= 1 ? rail : street; };
+    // The railway's pixels lie 1 to 2 pixels inside the union from the snow side: no deeper than a band.
+    const depthAt = (c: number, r: number) => (c - Math.floor(r / 2) + 1) * s - 2.5;
+    const edges: number[] = [];
+    for (let z = 0; z < 4; z += 0.125) {
+      const mid = z / 2 - 0.25 + 0.5;
+      // From inside the band (an all-railway cell, deep inside the union) towards the street.
+      edges.push(edgeAlong(kinds, z, mid, mid + 2.5, RAIL_LINE_FROM_M + 4, depthAt) - mid);
+    }
+    expect(Math.max(...edges) - Math.min(...edges)).toBeLessThan(0.03);
+    // A band two pixels wide is drawn a pixel either side of its line (railBandHalf), steps and all.
+    for (const e of edges) expect(e).toBeGreaterThan(0.85);
+    // One pixel, straight or a staircase (whose steps add 1/12 to the variance): half a pixel; two, a staircase: one.
+    expect(railBandHalf(0)).toBeCloseTo(0.5, 9);
+    expect(railBandHalf(Math.sqrt(1 / 12))).toBeCloseTo(0.5, 9);
+    expect(railBandHalf(Math.sqrt(1 / 4 + 1 / 12))).toBeCloseTo(1, 9);
+    const glsl = glslFunctions(PAINT_FRAGMENT, ['paintRailBandHalf']);
+    for (let sp = 0; sp <= 1.2; sp += 0.05) expect(glsl.paintRailBandHalf(sp)).toBeCloseTo(railBandHalf(sp), 6);
+  });
+
+  test('a railway pixel or two at the window\'s edge make no line: none is drawn across the street to them', () => {
+    // A street, and one railway pixel (0, 2), or two side by side ((0, 2), (1, 2)), a row or two from the point. One
+    // pixel has no principal axis (the shader took (0, 1) and drew the railway across the street to the point, in specks
+    // on Farchant's station forecourt); two have a short one, which does not reach the point.
+    for (const rails of [[[0, 2]], [[0, 2], [1, 2]]]) {
+      const kinds = (c: number, r: number) => (rails.some(([a, b]) => a === c && b === r) ? rail : street);
+      for (const p of [[0.2, 0.5], [0.5, 0.6], [0.8, 0.4], [0.3, 0.1]] as [number, number][]) {
+        expect(infraKindAt(kinds, p, s, 0).top).toBe(street);
+        if (rails.length === 1) expect(kindShare(kinds, p, s).railBand).toBe(0);
+      }
+    }
+  });
+
+  test('a yard\'s edge is not a band: its own pixels draw it, beside a car park too', () => {
+    // A railway surface many pixels wide (c <= 0) beside a car park: where they meet is where the weights say.
+    const yard = (c: number) => (c <= 0 ? rail : KIND_CODE.parking);
+    for (const z of [0, 0.5]) expect(edgeAlong((c) => yard(c), z, -1.5, 1.5, RAIL_LINE_FROM_M + 10)).toBeCloseTo(0.5, 2);
+  });
+
+  test('a yard\'s edge along a staircase beside a car park is drawn straight, and its dark rim at one width', () => {
+    // A yard (railway, c <= floor(r / q)) beside a car park, the edge one pixel over every q rows, as the bake draws a
+    // straight edge (p2-yard-600m, the rack fork's bottom rim).
+    // Straight within 0.03, 0.1 and 0.35 pixel (by the kinds' shares: 0.09, 0.26 and 0.48); a step every five rows is
+    // longer than the window, which sees one step at a time.
+    for (const [q, tol] of [[2, 0.03], [3, 0.1], [5, 0.35]]) {
+      const yard = (c: number, r: number) => (c <= Math.floor(r / q) ? rail : KIND_CODE.parking);
+      const cos = q / Math.hypot(1, q);
+      const edges: number[] = [];
+      const rims: number[] = [];
+      for (let z = 0; z < 2 * q; z += 0.125) {
+        // The line through the steps' middles: c = r / q - (q - 1) / 2q + 1/2.
+        const mid = z / q - (q - 1) / (2 * q) + 0.5;
+        edges.push((edgeAlong(yard, z, mid - 2, mid + 2, RAIL_LINE_FROM_M + 10) - mid) * cos);
+        // The yard's depth inside its own pixels a pixel in from that line, as its dark rim is drawn (paintYardDepth),
+        // from its own share there (railOwnShare: a straight edge's on that line).
+        const x = mid - 1 / cos;
+        const [c, r] = [Math.floor(x), Math.floor(z)];
+        const S = kindShare((cc, rr) => yard(cc + c, rr + r), [x - c, z - r], s);
+        rims.push(kindDepth(railOwnShare(S)));
+      }
+      const range = (v: number[]) => Math.max(...v) - Math.min(...v);
+      expect(range(edges), `one pixel over every ${q} rows`).toBeLessThan(tol);
+      expect(Math.abs(edges.reduce((a, b) => a + b) / edges.length), 'on the line').toBeLessThan(0.05);
+      expect(range(rims), `rim, one pixel over every ${q} rows`).toBeLessThan(tol);
+      for (const d of rims) expect(d).toBeGreaterThan(0.8);
+    }
+    // The shader takes the same line from the window's bits (no more fetches) and draws the yard by it.
+    expect(PAINT_FRAGMENT).toContain('float ew = paintEdgeSums(railBits, otherBits, n, t, vec2(0.0), false, em, eq, eg, ends);');
+    expect(PAINT_FRAGMENT).toContain('float eEdge = clamp(-S.edgeAt * m.w / aaL, -64.0, 64.0);');
+    expect(PAINT_FRAGMENT).toContain('L.ownShare = S.edgeFit > 0.0 ? mix(S.railOwn, paintEdgeShare(clamp(-S.edgeAt, -2.0, 2.5)), S.edgeFit) : S.railOwn;');
+  });
+
+  test('where three kinds meet, the heaviest wins, never a lighter one', () => {
+    // A road a pixel wide (column 1) beside a car park (column 0), a river all along the left (c < 0): near the car park's
+    // pixel the four nearest are car park and road, but the river weighs more than the road.
+    const [park, river] = [KIND_CODE.parking, KIND_CODE.river];
+    const kinds = (c: number) => (c < 0 ? river : c === 0 ? park : c === 1 ? road : 0);
+    for (const x of [0.3, 0.45, 0.55, 0.7]) {
+      const at = infraKindAt((c) => kinds(c), [x, 0.5]);
+      const S = kindShare((c) => kinds(c), [x, 0.5]);
+      expect(at.top).toBe(S.top);
+      const w = (k: number) => kindWindowWeight((c) => kinds(c), [x, 0.5], k);
+      for (const k of [park, river, road]) expect(w(at.top)).toBeGreaterThanOrEqual(w(k) - 1e-12);
+    }
+  });
+});
+
+/** A kind's weight among the 5 x 5 pixels nearest p, at the finest level (every kind counts as it is there). */
+function kindWindowWeight(kindAt: (c: number, r: number) => number, p: [number, number], k: number): number {
+  const [nc, nr] = [Math.round(p[0]), Math.round(p[1])];
+  let w = 0;
+  for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
+    if (kindAt(nc + i, nr + j) === k) w += kindWeightOf(nc + i - p[0]) * kindWeightOf(nr + j - p[1]);
+  }
+  return w;
+}
+function kindWeightOf(y: number): number {
+  const u = Math.abs(y) / 1.25;
+  return u < 1 ? (4 - 6 * u * u + 3 * u ** 3) / 6 : u < 2 ? (2 - u) ** 3 / 6 : 0;
+}
+
+describe('a street\'s edges', () => {
+  test('come out straight from a rippling bilinear field: its line, its half width from the cells around', () => {
+    const s = levelSpacing(2);
+    const glsl = glslFunctions(PAINT_FRAGMENT, ['paintStreetHalfFor', 'paintStreetFitFor', 'paintStreetPlaneFit', 'paintStreetMiss']);
+    const thr = paintThresholdM('road_street', s);
+    let worstFit = 0;
+    let worstBilinear = 0;
+    let fitted = 0;
+    let all = 0;
+    for (const h of [1.75, 2, 3, 4.5]) for (const deg of [7, 23, 41, 66]) for (const off of [0, 1.3, 2.9]) {
+      const [ux, uz] = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
+      // Signed distance from the centreline, and the distance bytes the bake stores (h less it, in 0.25 m steps).
+      const xAt = (px: number, pz: number) => -uz * px + ux * pz - off;
+      const dAt = (c: number, r: number) => Math.round((h - Math.abs(xAt(c * s, r * s))) / SDF_UNIT) * SDF_UNIT;
+      // As paintStreetCell: the cell (c, r)'s line, edge or plane (its middle's signed distance from the centreline and
+      // its gradient per metre, and its half width), the best of the eight sides'; where the second fits nearly as well,
+      // the one that better says the pixels (2, 0) and (0, 2) beyond the cell.
+      const cell = (c: number, r: number) => {
+        const d = [dAt(c, r), dAt(c + 1, r), dAt(c, r + 1), dAt(c + 1, r + 1)];
+        const cands: { q: number; h: number; f: number[] }[] = [];
+        for (let code = 0; code < 8; code++) {
+          const g = [code & 1 ? -1 : 1, code & 2 ? -1 : 1, code & 4 ? -1 : 1];
+          const hh = code === 0 ? 1000 : glsl.paintStreetHalfFor(d[0], d[1], d[2], d[3], g[0], g[1], g[2], s);
+          const q = code === 0 ? glsl.paintStreetPlaneFit(d[0], d[1], d[2], d[3], s)
+            : glsl.paintStreetFitFor(d[0], d[1], d[2], d[3], g[0], g[1], g[2], hh, s);
+          const fc = [hh - d[0], g[0] * (hh - d[1]), g[1] * (hh - d[2]), g[2] * (hh - d[3])];
+          cands.push({ q, h: hh, f: [0.25 * (fc[0] + fc[1] + fc[2] + fc[3]), (0.5 * (fc[1] - fc[0] + fc[3] - fc[2])) / s,
+            (0.5 * (fc[2] - fc[0] + fc[3] - fc[1])) / s] });
+        }
+        cands.sort((x, y) => y.q - x.q);
+        let pick = cands[0];
+        if (cands[1].q > STREET_TIE * cands[0].q) {
+          const miss = (k: { h: number; f: number[] }) => glsl.paintStreetMiss(k.f[0], k.f[1], k.f[2], k.h, 2, 0, s, dAt(c + 2, r))
+            + glsl.paintStreetMiss(k.f[0], k.f[1], k.f[2], k.h, 0, 2, s, dAt(c, r + 2));
+          if (miss(cands[1]) < miss(pick)) pick = cands[1];
+        }
+        return pick;
+      };
+      // Along the street's drawn edge (|x| = h - thr) on both sides, over 60 m.
+      for (let a = -30; a <= 30; a += 0.37) for (const side of [-1, 1]) {
+        const e = side * (h - thr) + off;
+        const [px, pz] = [ux * a - uz * e, uz * a + ux * e];
+        const [c, r] = [Math.floor(px / s), Math.floor(pz / s)];
+        const [tx, tz] = [px / s - c, pz / s - r];
+        const d = [dAt(c, r), dAt(c + 1, r), dAt(c, r + 1), dAt(c + 1, r + 1)];
+        const bil = (d[0] * (1 - tx) + d[1] * tx) * (1 - tz) + (d[2] * (1 - tx) + d[3] * tx) * tz;
+        all++;
+        // The bilinear distance at the true edge should read thr: how far off it is, in metres.
+        worstBilinear = Math.max(worstBilinear, Math.abs(bil - thr));
+        // As paintLineAround: the four cells whose middles are nearest, each by its fit, weighted bilinearly by where
+        // the point lies between their middles.
+        const lo = [tx > 0.5 ? 0 : -1, tz > 0.5 ? 0 : -1];
+        let [sum, inside] = [0, 0];
+        for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) {
+          const off2 = [tx - lo[0] - i - 0.5, tz - lo[1] - j - 0.5];
+          const w = (1 - Math.abs(off2[0])) * (1 - Math.abs(off2[1]));
+          const k = cell(c + lo[0] + i, r + lo[1] + j);
+          const x = k.f[0] + (k.f[1] * off2[0] + k.f[2] * off2[1]) * s;
+          sum += w * k.q;
+          inside += w * k.q * (k.h - Math.abs(x));
+        }
+        if (sum > 0.9) { fitted++; worstFit = Math.max(worstFit, Math.abs(inside / sum - thr)); }
+      }
+    }
+    // Bilinear, the edge was off by up to half a metre (0.46 m) where the cell spans the street's middle, a tenth of a
+    // pixel, scalloped with the grid; from the cells around, the edge is within 0.2 m (the distances' 0.25 m steps)
+    // wherever lines fit, and they fit nearly everywhere along it.
+    expect(worstBilinear).toBeGreaterThan(0.4);
+    expect(worstFit).toBeLessThan(0.2);
+    expect(fitted / all).toBeGreaterThan(0.9);
+    // The shader draws a street alone in its cell so.
+    expect(PAINT_FRAGMENT).toContain('L.lineFit = paintLineAround(b, z, k, t, m.w, PAINT_KIND_ROAD_STREET, e, L.lineGrad);');
+    // Only where streets are drawn (paintStreetStrength: their reach and their width on screen).
+    expect(PAINT_FRAGMENT).toContain('} else if (kAlone == PAINT_KIND_ROAD_STREET && paintStreetStrength > 0.0) {');
+  });
+
+  test('a surface far wider than a street goes to packed snow inside; a street keeps its tone', () => {
+    const glsl = glslFunctions(PAINT_FRAGMENT, ['paintStreetSurface']);
+    for (let d = 0; d <= 12; d += 0.25) expect(glsl.paintStreetSurface(d)).toBeCloseTo(streetSurface(d), 9);
+    // A 9 m street reaches 4.5 m inside: none.
+    expect(streetSurface(4.5)).toBe(0);
+    expect(streetSurface(STREET_SNOW_FROM_M)).toBe(0);
+    expect(streetSurface(STREET_SNOW_TO_M)).toBeGreaterThan(0.5);
+    // By its depth inside its own pixels, as a yard's (paintYardDepth), in the street's look.
+    expect(PAINT_FRAGMENT).toContain('c = mix(c, PAINT_SNOW_BANK, paintStreetSurface(d));');
+    expect(PAINT_FRAGMENT).toMatch(/kind == PAINT_KIND_RAILWAY \|\| kind == PAINT_KIND_ROAD_STREET\s+\? paintYardDepth\(dy/);
+  });
+
+  test('are gone before the buildings: all gone where the far buildings are half faded, at every quality', () => {
+    for (const q of Object.keys(QUALITY) as Quality[]) {
+      const { buildingNear, buildingFar } = QUALITY[q];
+      const [from, to] = streetReach(buildingFar);
+      expect(from).toBeLessThan(to);
+      // Where the buildings are half faded.
+      let half = buildingFar;
+      for (let d = FADE_FROM * buildingFar; d <= buildingFar; d += 1) if (farOpacity(d, buildingNear, buildingFar) >= 0.5) half = d;
+      expect(to).toBeLessThanOrEqual(half + 1);
+      // And the streets are full where the buildings are.
+      expect(from).toBeGreaterThan(0.7 * FADE_FROM * buildingFar);
+      // All gone before any node blends mask level 2 into level 1: the 2 -> 1 hand-over never meets a street.
+      expect(to).toBeLessThan(morphStart(2, lodRanges(QUALITY[q].lodD0)));
+    }
+    expect(PAINT_FRAGMENT).toContain('(1.0 - smoothstep(uStreetReach.x, uStreetReach.y, length(vViewPosition)))');
+    const renderer = readFileSync('src/terrain/terrainRenderer.ts', 'utf8');
+    expect(renderer).toContain('uStreetReach: { value: new Vector2(...streetReach(QUALITY[quality].buildingFar)) }');
+    // Set every frame from the quality, or from the buildings' far range as drawn where the triangle budget makes it
+    // shorter (scaled only by the tests' streetReachScale, 1 otherwise).
+    expect(renderer).toContain('const [from, to] = streetReach(Math.min(QUALITY[this.quality].buildingFar, this.buildingFar ?? Infinity));');
+    expect(readFileSync('src/app.ts', 'utf8')).toContain('this.terrain.setBuildingFar(this.buildings.stats().nowFar);');
+    expect(renderer).toContain('this.paintUniforms.uStreetReach.value.set(from * this.streetReachScale, to * this.streetReachScale);');
+    expect(renderer).toContain('streetReachScale = 1;');
+  });
+});
+
+describe('the hand-over from a finer mask level to a coarser one', () => {
+  test('the shader\'s own composition: the morphed drawing where both levels draw, the two levels cross-fading where only the finer does', () => {
+    const glsl = glslFunctions(PAINT_FRAGMENT, ['paintHandOver', 'paintStreetFade']);
+    for (const z of [0, 0.3, 1]) for (let t = 0; t <= 1.0001; t += 0.05) {
+      const keep = glsl.paintStreetFade(t);
+      // A piece over snow (the coarser level draws nothing): falls with the blend, never rises, nothing at its end.
+      expect(glsl.paintHandOver(0.6, 1, 0, keep, z)).toBeCloseTo((1 - z) * 0.6 + z * streetHandOver(1, 0, t), 9);
+    }
+    for (const z of [0.5, 1]) {
+      let prev = 2;
+      for (let t = 0; t <= 1.0001; t += 0.01) {
+        const c = glsl.paintHandOver(1, 1, 0, glsl.paintStreetFade(Math.min(t, 1)), z);
+        expect(c).toBeLessThanOrEqual(prev + 1e-12);
+        prev = c;
+      }
+      // At the blend's end the coarser level's drawing alone (where the piece is all of the point).
+      expect(glsl.paintHandOver(0.7, 0.9, 0.2, glsl.paintStreetFade(1), 1)).toBeCloseTo(0.2, 9);
+    }
+    // Composed per channel, premultiplied colour and cover alike.
+    expect(PAINT_FRAGMENT).toContain('paintHandOver(drawn.a, fine.a, coarse.a, keep, z)');
+  });
+
+  test('any kind the finer level draws and the coarser does not takes it, not only streets', () => {
+    // A street only where it is drawn at all (within the streets' reach, which ends before any 2 -> 1 band begins).
+    expect(PAINT_FRAGMENT).toContain('z = max(paintStreetStrength > 0.0 ? F.street : 0.0, fineOn * (1.0 - coarseOn));');
+    // The morphed drawing is not made where it is not used.
+    expect(PAINT_FRAGMENT).toContain('vec4 drawn = z < 1.0 ? paintInfraDraw(');
+  });
 });
 
 describe('an infrastructure kind this build does not know', () => {
   test('draws nothing: its code reads as none, never past the shader\'s tables', () => {
     for (let code = 0; code < 16; code++) expect(knownInfraKind(code)).toBe(code < INFRA_KINDS.length ? code : 0);
+    // Code 7 (streets) is known; the first code past the table is not.
+    expect(knownInfraKind(7)).toBe(7);
+    expect(knownInfraKind(INFRA_KINDS.length)).toBe(0);
     // Every kind the shader reads goes through paintKnownKind, besides the decoding itself.
     const body = PAINT_FRAGMENT.replace(MASK_CODE_GLSL, '');
     const reads = body.match(/paintInfraKind\(/g) ?? [];
     const guarded = body.match(/paintKnownKind\((raw\.[xyzw]|paintInfraKind\()/g) ?? [];
-    expect(reads.length).toBe(5);
-    expect(guarded.length).toBe(5);
+    expect(reads.length).toBe(7);
+    expect(guarded.length).toBe(7);
     // Where it shares a cell with a known kind, the known one fades out towards it as towards none.
-    expect(PAINT_FRAGMENT).toContain('paintInfraCover = cover * strength * (1.0 - mix(F.infraUnknown, C.infraUnknown, k));');
+    expect(PAINT_FRAGMENT).toContain('cover *= strength * (1.0 - mix(F.infraUnknown, C.infraUnknown, k));');
   });
 });
 
@@ -644,6 +1257,7 @@ describe('the paint reads three\'s vViewPosition', () => {
       uEyeLift: { value: 0 }, uNow: { value: 0 }, uGrid: { value: 0 }, uFloorY: { value: 0 } };
     const one = new DataTexture(new Uint8Array(4), 1, 1);
     const paint: PaintUniforms = { uMasks: { value: tex }, uPaintInfo: { value: one }, uPaintDetail: { value: 1 }, uPaintNight: { value: 0 },
+      uStreetReach: { value: new Vector2(4500, 5550) },
       uFreeride: { value: one }, uFreerideCount: { value: 0 } };
     const material = createTerrainMaterial(hf, cdlod, { normal: one, cover: one }, null, paint);
     expect(material).toBeInstanceOf(MeshStandardMaterial);

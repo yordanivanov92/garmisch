@@ -581,6 +581,100 @@
       },
       "duplicates": 0
     },
+    "streets": {
+      "timestamp": "2026-06-01T08:52:28Z",
+      "counts": {
+        "node": 0,
+        "way": 4588,
+        "relation": 0
+      },
+      "topKeys": [
+        [
+          "highway",
+          4588
+        ],
+        [
+          "service",
+          1574
+        ],
+        [
+          "name",
+          1388
+        ],
+        [
+          "access",
+          1110
+        ],
+        [
+          "width",
+          62
+        ],
+        [
+          "tunnel",
+          32
+        ],
+        [
+          "area",
+          28
+        ],
+        [
+          "ref",
+          19
+        ],
+        [
+          "piste:type",
+          7
+        ],
+        [
+          "covered",
+          6
+        ],
+        [
+          "piste:difficulty",
+          1
+        ],
+        [
+          "piste:grooming",
+          1
+        ]
+      ],
+      "values": {
+        "piste:difficulty": [
+          [
+            "easy",
+            1
+          ]
+        ],
+        "piste:grooming": [
+          [
+            "classic;skating",
+            1
+          ]
+        ],
+        "piste:type": [
+          [
+            "connection",
+            6
+          ],
+          [
+            "nordic",
+            1
+          ]
+        ],
+        "aerialway": [],
+        "area": [
+          [
+            "yes",
+            28
+          ]
+        ],
+        "snowmaking": [],
+        "piste:snowmaking": [],
+        "aerialway:occupancy": [],
+        "height": []
+      },
+      "duplicates": 0
+    },
     "huts": {
       "timestamp": "2026-06-01T08:52:28Z",
       "counts": {
