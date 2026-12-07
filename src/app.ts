@@ -9,6 +9,7 @@ import { isMoving } from './camera/flyTo';
 import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, type CameraState } from './camera/mapCamera';
 import type { MapFeatures } from './data/formats';
 import { DataError, loadCore, loadFeatures, type CoreData } from './data/load';
+import { sharedTiles } from './data/sharedTiles';
 import { ForestView, treesWithin } from './forest/forestView';
 import { buildDensityMap } from './forest/placement';
 import { halfResolution } from './forest/tiles';
@@ -133,6 +134,8 @@ export class App {
   private continuous = false;
   /** Frames drawn so far. */
   private renders = 0;
+  /** Resolves the lifts' wait for the map's first complete frame (then null). */
+  private mapDrawn: (() => void) | null = null;
   private readonly gpu: string;
   private level: Quality;
   private time: Date | null;
@@ -208,11 +211,15 @@ export class App {
     // logic grid itself, which the terrain drawn close up follows to within about half a metre.
     const density = buildDensityMap(hf);
     this.forest = new ForestView(halfResolution(hf), density, this.level, { heightAt: (x, z) => hf.heightAt(x, z) });
+    // One loader of terrain tiles for the terrain and the lifts (a tile is not fetched twice); the lifts ask for theirs
+    // only after the map's first complete frame.
+    const tiles = sharedTiles();
     this.terrain = new TerrainRenderer(core, this.level, this.still,
-      { forest: { density, fade: this.forest.fade, share: this.forest.share }, paint });
+      { forest: { density, fade: this.forest.fade, share: this.forest.share }, paint, load: (r) => tiles.load(r.level, r.tx, r.tz) });
     this.buildings = new BuildingView(core.meta, this.level, this.still,
       { multiDraw: this.renderer.extensions.has('WEBGL_multi_draw') });
-    this.lifts = new LiftView(features, this.level, { groundAt: (x, z) => hf.heightAt(x, z), meta: core.meta, logic: core.logic, terrain: core.terrain });
+    this.lifts = new LiftView(features, this.level, { groundAt: (x, z) => hf.heightAt(x, z), meta: core.meta, logic: core.logic, terrain: core.terrain,
+      loadTile: tiles.load, tilesAfter: new Promise((r) => { this.mapDrawn = r; }) });
     this.scene.add(this.terrain.object, this.forest.object, this.buildings.object, this.lifts.object);
     if (this.debug === 'cracks') {
       this.buildings.object.visible = false;
@@ -512,6 +519,11 @@ export class App {
     // only in still mode (complete pictures only); otherwise they keep the loop going (busy) until they are in.
     const complete = !trees.pending && this.terrain.isSettled && !houses.pending && (!lifts.pending || !this.still);
     const busy = trees.fading || !this.terrain.isSettled || houses.pending || houses.changing || lifts.pending;
+    // The map is in but for the lifts: they may now ask for their terrain tiles.
+    if (this.mapDrawn && !trees.pending && this.terrain.isSettled && !houses.pending) {
+      this.mapDrawn();
+      this.mapDrawn = null;
+    }
     // Still mode draws only complete pictures, except right after a resize: a cleared canvas would show black.
     if (this.still && !complete && !this.cleared) return { settled: false, busy: true, animating: false };
     this.cleared = false;

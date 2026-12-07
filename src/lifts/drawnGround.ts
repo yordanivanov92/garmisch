@@ -101,12 +101,20 @@ export function patchGround(patches: readonly GroundPatch[]): (x: number, z: num
   };
 }
 
+/** How many of the patches' tiles are on their way at once, at most. */
+export const PATCH_TILES_IN_FLIGHT = 2;
+
+/** What loading the patches' tiles did: tiles asked for, the most on their way at once, when the first was asked (ms). */
+export interface PatchLoad { tiles: number; maxInFlight: number; firstAt: number }
+
 /**
- * Loads the baked tiles the patches round these points need (the finest level at each node, from the terrain's index)
- * and makes the patches.
+ * Loads the baked tiles the patches round these points need (the finest level at each node, from the terrain's index),
+ * PATCH_TILES_IN_FLIGHT at a time, and makes the patches. load: the app's tile loader (data/sharedTiles.ts: a tile the
+ * terrain has loaded or is loading is not fetched again); report: filled in as it goes.
  */
 export async function loadStationPatches(meta: Size, index: TerrainIndex, points: readonly { x: number; z: number }[],
-  load: (level: number, tx: number, tz: number) => Promise<Uint16Array>): Promise<GroundPatch[]> {
+  load: (level: number, tx: number, tz: number) => Promise<Uint16Array>,
+  report: PatchLoad = { tiles: 0, maxInFlight: 0, firstAt: NaN }): Promise<GroundPatch[]> {
   const all = new Set(index.tiles.map(([level, tx, tz]) => `${level}/${tileKey(tx, tz)}`));
   const has = (key: string) => all.has(key);
   const want = new Set<string>();
@@ -122,10 +130,23 @@ export async function loadStationPatches(meta: Size, index: TerrainIndex, points
     }
   }
   const tiles = new Map<string, Uint16Array>();
-  await Promise.all([...want].map(async (key) => {
-    const [level, rest] = key.split('/');
-    const [tx, tz] = rest.split('_').map(Number);
-    tiles.set(key, await load(Number(level), tx, tz));
-  }));
+  const queue = [...want];
+  let inFlight = 0;
+  const worker = async () => {
+    for (let key = queue.shift(); key !== undefined; key = queue.shift()) {
+      const [level, rest] = key.split('/');
+      const [tx, tz] = rest.split('_').map(Number);
+      if (report.tiles === 0) report.firstAt = performance.now();
+      report.tiles++;
+      inFlight++;
+      report.maxInFlight = Math.max(report.maxInFlight, inFlight);
+      try {
+        tiles.set(key, await load(Number(level), tx, tz));
+      } finally {
+        inFlight--;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PATCH_TILES_IN_FLIGHT, queue.length) }, worker));
   return stationPatches(meta, has, points, tileGround(meta, tiles));
 }

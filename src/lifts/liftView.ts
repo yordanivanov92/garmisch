@@ -60,7 +60,7 @@ import {
 } from './stations';
 import { groundWindows, type FitJob, type FitReply, type FitRequest } from './liftWorker';
 import { drawnSteps, stationModelFor, stationOverLimits, type CarrierShape } from './profile';
-import { loadStationPatches, patchGround, type GroundPatch } from './drawnGround';
+import { loadStationPatches, patchGround, type GroundPatch, type PatchLoad } from './drawnGround';
 
 /**
  * On-screen sizes, device pixels, over which things fade out: fully drawn above the upper bound, not drawn below the
@@ -255,12 +255,13 @@ export interface LiftStats {
   unfit: { lift: string; why: string }[];
   /**
    * The lifts' build: their fit in the lifts' worker or on the page, and why on the page (no worker could be made; it
-   * failed; it fell silent for WORKER_SILENCE_MS); the lifts drawn so far, of all; its start (making
+   * failed; it fell silent for WORKER_SILENCE_MS); the terrain tiles read for the drawn ground round the stations (how
+   * many, the most on their way at once, when the first was asked for, ms); the lifts drawn so far, of all; its start (making
    * the worker; the lifts and their ground are handed to it in a piece of work of their own), ms; the page's tasks for it (SLICE), the most pieces of work in one, the longest task and
    * the longest piece, ms; of those, the slices of the fit on the page,
    * their steps, the most steps and reads of the ground in one and the longest, ms; the worker's time and the whole, ms.
    */
-  build: { mode: 'worker' | 'slices' | ''; fallback: '' | 'refused' | 'failed' | 'silent'; lifts: number; of: number; startMs: number; tasks: number; maxPieces: number; maxTaskMs: number;
+  build: { mode: 'worker' | 'slices' | ''; fallback: '' | 'refused' | 'failed' | 'silent'; tiles: PatchLoad; lifts: number; of: number; startMs: number; tasks: number; maxPieces: number; maxTaskMs: number;
     maxPieceMs: number; slices: number; steps: number; maxSteps: number; maxReads: number; maxSliceMs: number; workerMs: number; ms: number };
   pending: boolean; animating: boolean;
   /** The lifts' clock at the frame's time, s. */
@@ -282,8 +283,10 @@ export interface LiftViewOptions {
   makeWorker?: () => Worker;
   /** The terrain's tiles (with meta): the terrain as drawn round the stations is read from them (drawnGround.ts). */
   terrain?: TerrainIndex;
-  /** Loads a terrain tile; default from data/. */
+  /** Loads a terrain tile; default from data/ (the app's: data/sharedTiles.ts, shared with the terrain). */
   loadTile?: (level: number, tx: number, tz: number) => Promise<Uint16Array>;
+  /** The terrain's tiles are asked for only once this resolves (the app: after the map's first complete frame). */
+  tilesAfter?: Promise<void>;
 }
 
 /** A 12-bit seed from an id. */
@@ -369,7 +372,7 @@ export class LiftView {
   /** What the stats list, made as the lifts are placed. */
   private lists: Pick<LiftStats, 'chalets' | 'stations' | 'crowded' | 'fits' | 'clipped' | 'unfit' | 'build'> = {
     chalets: [], stations: [], crowded: [], fits: [], clipped: [], unfit: [],
-    build: { mode: '', fallback: '', lifts: 0, of: 0, startMs: 0, tasks: 0, maxPieces: 0, maxTaskMs: 0, maxPieceMs: 0, slices: 0, steps: 0, maxSteps: 0, maxReads: 0, maxSliceMs: 0,
+    build: { mode: '', fallback: '', tiles: { tiles: 0, maxInFlight: 0, firstAt: NaN }, lifts: 0, of: 0, startMs: 0, tasks: 0, maxPieces: 0, maxTaskMs: 0, maxPieceMs: 0, slices: 0, steps: 0, maxSteps: 0, maxReads: 0, maxSliceMs: 0,
       workerMs: 0, ms: 0 },
   };
   private readonly frame: LiftFrame = { triangles: 0, pending: true, animating: false };
@@ -461,7 +464,12 @@ export class LiftView {
     if (!opts.terrain || !this.meta) return [];
     const points = this.features!.lifts.flatMap((l) => [l.supports[0], l.supports[l.supports.length - 1]]);
     try {
-      return await loadStationPatches(this.meta, opts.terrain, points, opts.loadTile ?? ((l, x, z) => fetchTerrainTile(l, x, z)));
+      // Not before the map's first frame (and its own tiles) is in; then in a task of its own, after that frame's
+      // waiters.
+      await opts.tilesAfter;
+      await new Promise((r) => setTimeout(r, 0));
+      return await loadStationPatches(this.meta, opts.terrain, points, opts.loadTile ?? ((l, x, z) => fetchTerrainTile(l, x, z)),
+        this.lists.build.tiles);
     } catch (e) {
       console.warn(`Lift stations are fitted without the terrain as drawn: ${(e as Error).message}`);
       return [];

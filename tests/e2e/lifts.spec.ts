@@ -3,6 +3,7 @@ import { PNG } from 'pngjs';
 import type { CameraState } from '../../src/camera/mapCamera';
 import { SLICE, WORKER_SILENCE_MS } from '../../src/lifts/liftView';
 import { STEP_READS } from '../../src/lifts/profile';
+import { PATCH_TILES_IN_FLIGHT } from '../../src/lifts/drawnGround';
 import { consoleErrors, open } from './helpers';
 
 // The lifts (src/lifts): cables, pylons, moving carriers, stations and chalets; within their share of the frame budget.
@@ -321,6 +322,47 @@ test.describe('real map', () => {
     expect(b.maxPieces).toBeLessThanOrEqual(SLICE.pieces);
     expect(s.unfit.map((u) => u.lift)).toEqual(['lift:w176076149']);
     expect(b.lifts).toBe(b.of - 1);
+  });
+
+  test('the lifts ask for their terrain tiles only after the map\'s first complete frame, PATCH_TILES_IN_FLIGHT at a time, and no tile is fetched twice', async ({ page }) => {
+    test.setTimeout(300_000);
+    // From the page's start: every terrain tile fetched (when), and when the map was ready (its first complete frame).
+    await page.addInitScript(() => {
+      const log = { fetches: [] as { url: string; t: number }[], readyAt: -1 };
+      (window as unknown as { __tileLog: typeof log }).__tileLog = log;
+      const real = window.fetch.bind(window);
+      window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (/\/terrain\/\d\/[-\d_]+\.bin$/.test(url)) log.fetches.push({ url, t: performance.now() });
+        return real(input, init);
+      }) as typeof window.fetch;
+      const wait = () => {
+        const g = (window as unknown as { __garmisch?: Window['__garmisch'] }).__garmisch;
+        if (g) g.ready.then(() => { log.readyAt = performance.now(); }, () => {});
+        else requestAnimationFrame(wait);
+      };
+      requestAnimationFrame(wait);
+    });
+    await page.goto(`/?${new URLSearchParams({ snow: 'baked', live: 'off', quality: 'medium', time: TEN })}`);
+    await page.waitForFunction(() => window.__garmisch !== undefined);
+    await page.evaluate(() => window.__garmisch.ready);
+    await page.waitForFunction(() => !window.__garmisch.liftStats().pending, undefined, { timeout: 240_000, polling: 500 });
+    const inAt = await page.evaluate(() => performance.now());
+    const log = await page.evaluate(() => (window as unknown as { __tileLog: { fetches: { url: string; t: number }[]; readyAt: number } }).__tileLog);
+    const counts = new Map<string, number>();
+    for (const f of log.fetches) counts.set(f.url, (counts.get(f.url) ?? 0) + 1);
+    const twice = [...counts].filter(([, n]) => n > 1).map(([u]) => u);
+    const early = log.fetches.filter((f) => f.t < log.readyAt).length;
+    console.log(`the map ready at ${log.readyAt.toFixed(0)} ms, the lifts all in by ${inAt.toFixed(0)} ms; ${log.fetches.length} terrain tiles `
+      + `fetched, ${early} before the map was ready, ${twice.length} of them twice`);
+    expect(log.readyAt).toBeGreaterThan(0);
+    // No tile fetched twice: the lifts read the terrain's own (data/sharedTiles.ts).
+    expect(twice).toEqual([]);
+    const t = (await page.evaluate(() => window.__garmisch.liftStats())).build.tiles;
+    console.log(`the lifts' tiles: ${t.tiles}, at most ${t.maxInFlight} at once, the first ${(t.firstAt - log.readyAt).toFixed(0)} ms after the map was ready`);
+    expect(t.tiles).toBeGreaterThan(0);
+    expect(t.firstAt).toBeGreaterThan(log.readyAt);
+    expect(t.maxInFlight).toBeLessThanOrEqual(PATCH_TILES_IN_FLIGHT);
   });
 
   // In live mode the lifts arrive over many frames, several between two frames: every one of them must reach the
