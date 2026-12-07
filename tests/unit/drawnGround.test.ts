@@ -93,10 +93,10 @@ describe('a station whose bare terminal would be over its limits', () => {
   const ground = (x: number, z: number) => (z > -2 ? (x > 2 ? 995 : 1000) : 1000 + z / 4);
   const { lift: drawn, fits } = drawnLift(l, [null, null], ground, CHAIRS);
 
-  test('the terrain alone would make it bare; it keeps its full model rather than the lift be left out', () => {
+  test('the terrain makes it bare, and its bare terminal is over its limits: the lift is left out', () => {
     expect(drawn.supports[2].topY - drawn.supports[2].groundY).toBeCloseTo(10.5, 6);
     expect(stationDrawn(drawn, 1, fits[1], false, false, ground)).toBe('bare');
-    expect(stationOverLimits('chair_lift', 10.5, 'bare', false)).not.toBeNull();
-    expect(stationModelFor(drawn, 1, fits, false, false, CHAIRS, ground)).toEqual({ model: 'full', need: false });
+    expect(stationModelFor(drawn, 1, fits, false, false, CHAIRS, ground)).toEqual({ model: 'bare', need: false });
+    expect(stationOverLimits('chair_lift', 10.5, 'bare', false)).toMatch(/over 8 m/);
   });
 });

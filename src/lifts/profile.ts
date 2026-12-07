@@ -92,20 +92,13 @@ export function stationOverLimits(type: LiftType, h: number, model: 'full' | 'ba
 
 /**
  * The station model drawn at end `end` of the lift as drawn (stations.ts stationDrawn, with the terrain as drawn there),
- * and whether its bare terminal may be as tall as its carriers need (carriersNeedHeight). Where only the drawn terrain
- * makes the model bare and the bare terminal would be over its limits, the full model stays (the lift is not left out
- * for the terrain's sake; the audit reports such a station).
+ * and whether its bare terminal may be as tall as its carriers need (carriersNeedHeight). A model the terrain rejects is
+ * the bare terminal, whatever its height: where that is over its limits the lift is left out (stationOverLimits).
  */
 export function stationModelFor(lift: Lift, end: 0 | 1, fits: readonly StationFit[], matched: boolean, crowdedNear: boolean,
   carriers: readonly CarrierShape[], drawn: Ground): { model: 'full' | 'bare' | null; need: boolean } {
   const model = stationDrawn(lift, end, fits[end], matched, crowdedNear, drawn);
-  if (model !== 'bare') return { model, need: false };
-  const need = carriersNeedHeight(lift, end, fits, carriers, drawn);
-  const s = lift.supports[end === 0 ? 0 : lift.supports.length - 1];
-  if (stationOverLimits(lift.type, s.topY - s.groundY, 'bare', need) && stationDrawn(lift, end, fits[end], matched, crowdedNear) === 'full') {
-    return { model: 'full', need: false };
-  }
-  return { model, need };
+  return { model, need: model === 'bare' && carriersNeedHeight(lift, end, fits, carriers, drawn) };
 }
 
 /**
