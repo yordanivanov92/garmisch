@@ -300,7 +300,7 @@ test('live mode: a round every 30 min while visible, no timer while hidden, a ro
     const now = performance.now.bind(performance);
     performance.now = () => now() + w.skew;
     const Base = w.Worker;
-    // The snow's workers only: the lifts' worker (liftWorker.ts) ends itself once the lifts are fitted.
+    // The snow's workers only: the page also ends the lifts' worker (liftWorker.ts) once the lifts are fitted.
     w.Worker = class extends Base {
       private readonly lifts: boolean;
       constructor(url: string | URL, options?: WorkerOptions) {

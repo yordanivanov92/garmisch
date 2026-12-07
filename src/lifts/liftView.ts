@@ -28,7 +28,8 @@
  * changes smoothly with the camera, and a resting camera shows a resting picture.
  *
  * Fitting the lifts to their stations' buildings and the ground (profile.ts) is work of the order of a second in all:
- * it runs in the lifts' worker (liftWorker.ts), or where there is none on the page in slices off the frame loop, none
+ * it runs in the lifts' worker (liftWorker.ts), or where there is none (or it fails, or falls silent for
+ * WORKER_SILENCE_MS) on the page in slices off the frame loop, none
  * longer than SLICE allows (run). The lifts appear in turn as they are fitted, each whole (its cables, models and
  * carriers together) in a task of its own that adds it to the meshes, which grow as they need.
  *
@@ -96,6 +97,9 @@ const ALPHA_EPS = 0.01;
  * reads of the ground, or this long.
  */
 export const SLICE = { ms: 4, pieces: 8, steps: 64, reads: 4000 } as const;
+/** How long the lifts' worker may stay silent (after the hand-over, or between two lifts) before the page fits the rest
+ *  itself, ms. The whole fit takes it of the order of a second; a lift, tens of ms. */
+export const WORKER_SILENCE_MS = 15_000;
 
 /** A static model to place: where it stands and its shape (by its key). */
 type Item = Omit<StaticItem, 'instance' | 'sphere' | 'triangles' | 'alpha' | 'sink' | 'shown'> & { key: string; m: ModelData };
@@ -249,12 +253,13 @@ export interface LiftStats {
   clipped: string[];
   unfit: { lift: string; why: string }[];
   /**
-   * The lifts' build: their fit in the lifts' worker or on the page; the lifts drawn so far, of all; its start (making
+   * The lifts' build: their fit in the lifts' worker or on the page, and why on the page (no worker could be made; it
+   * failed; it fell silent for WORKER_SILENCE_MS); the lifts drawn so far, of all; its start (making
    * the worker; the lifts and their ground are handed to it in a piece of work of their own), ms; the page's tasks for it (SLICE), the most pieces of work in one, the longest task and
    * the longest piece, ms; of those, the slices of the fit on the page,
    * their steps, the most steps and reads of the ground in one and the longest, ms; the worker's time and the whole, ms.
    */
-  build: { mode: 'worker' | 'slices' | ''; lifts: number; of: number; startMs: number; tasks: number; maxPieces: number; maxTaskMs: number;
+  build: { mode: 'worker' | 'slices' | ''; fallback: '' | 'refused' | 'failed' | 'silent'; lifts: number; of: number; startMs: number; tasks: number; maxPieces: number; maxTaskMs: number;
     maxPieceMs: number; slices: number; steps: number; maxSteps: number; maxReads: number; maxSliceMs: number; workerMs: number; ms: number };
   pending: boolean; animating: boolean;
   /** The lifts' clock at the frame's time, s. */
@@ -357,7 +362,7 @@ export class LiftView {
   /** What the stats list, made as the lifts are placed. */
   private lists: Pick<LiftStats, 'chalets' | 'stations' | 'crowded' | 'fits' | 'clipped' | 'unfit' | 'build'> = {
     chalets: [], stations: [], crowded: [], fits: [], clipped: [], unfit: [],
-    build: { mode: '', lifts: 0, of: 0, startMs: 0, tasks: 0, maxPieces: 0, maxTaskMs: 0, maxPieceMs: 0, slices: 0, steps: 0, maxSteps: 0, maxReads: 0, maxSliceMs: 0,
+    build: { mode: '', fallback: '', lifts: 0, of: 0, startMs: 0, tasks: 0, maxPieces: 0, maxTaskMs: 0, maxPieceMs: 0, slices: 0, steps: 0, maxSteps: 0, maxReads: 0, maxSliceMs: 0,
       workerMs: 0, ms: 0 },
   };
   private readonly frame: LiftFrame = { triangles: 0, pending: true, animating: false };
@@ -571,39 +576,55 @@ export class LiftView {
       console.warn(`Lifts: no worker (${(e as Error).message}); fitting them on the page`);
     }
     if (!worker) {
+      b.fallback = 'refused';
       onPage();
       b.startMs = performance.now() - t0;
       return;
     }
     b.mode = 'worker';
     const w = worker;
+    // Once the worker is done, has failed or has been given up on, nothing more comes from it.
+    let over = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const giveUp = (why: string, fallback: 'failed' | 'silent') => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      w.terminate();
+      console.warn(`Lifts: the worker ${why}; fitting the rest on the page`);
+      b.fallback = fallback;
+      tasks.push(onPage);
+    };
+    // A worker that falls silent for WORKER_SILENCE_MS (from the hand-over, or from its last answer) is given up on.
+    const listen = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => giveUp(`did not answer in ${WORKER_SILENCE_MS / 1000} s`, 'silent'), WORKER_SILENCE_MS);
+    };
     w.onmessage = (e: MessageEvent<FitReply>) => {
+      if (over) return;
       const r = e.data;
       if ('index' in r) {
+        listen();
         const job = jobs[r.index];
         const fits: StationFit[] = r.fits.map((f) => ({ ...f, house: f.house ? job.houses[f.end] : null }));
         place(r.index, r.lift, fits);
-      } else {
+      } else if ('done' in r) {
+        over = true;
+        clearTimeout(timer);
         w.terminate();
-        if ('done' in r) {
-          b.workerMs = r.ms;
-          tasks.push(finish);
-        } else {
-          console.warn(`Lifts: the worker failed (${r.error}); fitting the rest on the page`);
-          tasks.push(onPage);
-        }
-      }
+        b.workerMs = r.ms;
+        tasks.push(finish);
+      } else giveUp(`failed (${r.error})`, 'failed');
     };
     w.onerror = (e) => {
       e.preventDefault();
-      w.terminate();
-      console.warn(`Lifts: the worker failed (${e.message}); fitting the rest on the page`);
-      tasks.push(onPage);
+      giveUp(`failed (${e.message})`, 'failed');
     };
     // The ground goes as each lift's window of the logic grid, handed over (not copied): a piece of work of its own.
     tasks.push(() => {
       const windows = groundWindows(this.meta!, opts.logic!, jobs.map((j) => j.lift));
       w.postMessage({ meta: this.meta!, windows, jobs } satisfies FitRequest, windows.map((g) => g.data.buffer));
+      listen();
     });
     b.startMs = performance.now() - t0;
   }
@@ -741,16 +762,15 @@ export class LiftView {
       } else this.cables.geometry = g;
       this.cableBuffers = buf = next;
     } else {
-      // Only what is added goes up to the graphics chip.
+      // Only what is added goes up to the graphics chip. The range is added to those not yet uploaded (several lifts
+      // can come in between two frames); three.js uploads them all at the next frame, then clears them.
       const g = buf.geometry;
       for (const [name, size] of [['position', 3], ['aPrev', 3], ['aNext', 3], ['aSide', 1], ['aCable', 3]] as const) {
         const a = g.getAttribute(name) as BufferAttribute;
-        a.clearUpdateRanges();
         a.addUpdateRange(buf.vertices * size, add * size);
         a.needsUpdate = true;
       }
       const ix = g.getIndex()!;
-      ix.clearUpdateRanges();
       ix.addUpdateRange(buf.indices, c.index.length);
       ix.needsUpdate = true;
     }

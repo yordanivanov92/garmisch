@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type { CameraState } from '../../src/camera/mapCamera';
-import { SLICE } from '../../src/lifts/liftView';
+import { SLICE, WORKER_SILENCE_MS } from '../../src/lifts/liftView';
 import { STEP_READS } from '../../src/lifts/profile';
 import { consoleErrors, open } from './helpers';
 
@@ -87,6 +87,86 @@ test('carriers are not drawn in the overview, and the lifts there cost little', 
 const BUDGET = { low: { triangles: 420_000, calls: 70 }, medium: { triangles: 1_050_000, calls: 105 }, high: { triangles: 2_100_000, calls: 150 } } as const;
 const LIFT_SHARE = 0.08;
 const LIFT_CALLS = 10;
+
+/**
+ * Before the page loads: keeps the three.js scenes (through the devtools hook) and, for each array three.js hands to
+ * the graphics chip in full (bufferData), the chip's buffer, so a test can read back what the chip holds.
+ */
+async function watchBuffers(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __THREE_DEVTOOLS__: EventTarget; __scenes: { traverse(f: (o: unknown) => void): void }[];
+      __bufOf: WeakMap<ArrayBufferView, WebGLBuffer | null> };
+    const hook = new EventTarget();
+    w.__THREE_DEVTOOLS__ = hook;
+    w.__scenes = [];
+    hook.addEventListener('observe', (e) => {
+      const d = (e as CustomEvent).detail as { isScene?: boolean };
+      if (d?.isScene) w.__scenes.push(d as unknown as (typeof w.__scenes)[number]);
+    });
+    w.__bufOf = new WeakMap();
+    const P = WebGL2RenderingContext.prototype;
+    const bound = new Map<number, WebGLBuffer | null>();
+    const bind = P.bindBuffer;
+    P.bindBuffer = function (target: number, buffer: WebGLBuffer | null) {
+      bound.set(target, buffer);
+      return bind.call(this, target, buffer);
+    };
+    const data = P.bufferData as (this: WebGL2RenderingContext, target: number, src: unknown, ...rest: unknown[]) => void;
+    P.bufferData = function (this: WebGL2RenderingContext, target: number, src: unknown, ...rest: unknown[]) {
+      if (src && ArrayBuffer.isView(src)) w.__bufOf.set(src, bound.get(target) ?? null);
+      return data.call(this, target, src, ...rest);
+    } as typeof P.bufferData;
+  });
+}
+
+/**
+ * For each mesh of the lifts (cables, models, carriers), each of its vertex attributes and its index: how many of its
+ * values on the graphics chip differ from the page's own array (read back from the chip).
+ */
+async function buffersOff(page: Page): Promise<Record<string, number>> {
+  return page.evaluate(() => {
+    type Attr = { array: ArrayLike<number> & ArrayBufferView & { length: number; constructor: new (n: number) => ArrayLike<number> & ArrayBufferView } };
+    type Mesh = { name: string; geometry: { attributes: Record<string, Attr>; index: Attr | null } };
+    const w = window as unknown as { __scenes: { traverse(f: (o: unknown) => void): void }[]; __bufOf: WeakMap<ArrayBufferView, WebGLBuffer | null> };
+    const gl = document.querySelector('canvas')!.getContext('webgl2')!;
+    const vao = gl.getParameter(gl.VERTEX_ARRAY_BINDING) as WebGLVertexArrayObject | null;
+    gl.bindVertexArray(null);
+    const out: Record<string, number> = {};
+    const meshes: Mesh[] = [];
+    for (const scene of w.__scenes) scene.traverse((o) => { if (/^lift-(cables|models|carriers)$/.test((o as Mesh).name)) meshes.push(o as Mesh); });
+    for (const m of meshes) {
+      const parts: [string, Attr, number][] = Object.entries(m.geometry.attributes).map(([k, a]) => [k, a, gl.ARRAY_BUFFER]);
+      if (m.geometry.index) parts.push(['index', m.geometry.index, gl.ELEMENT_ARRAY_BUFFER]);
+      for (const [k, a, target] of parts) {
+        const buf = w.__bufOf.get(a.array);
+        if (!buf) {
+          out[`${m.name}.${k}`] = -1;
+          continue;
+        }
+        const chip = new a.array.constructor(a.array.length);
+        gl.bindBuffer(target, buf);
+        gl.getBufferSubData(target, 0, chip);
+        gl.bindBuffer(target, null);
+        let off = 0;
+        for (let i = 0; i < a.array.length; i++) if (chip[i] !== a.array[i]) off++;
+        out[`${m.name}.${k}`] = off;
+      }
+    }
+    gl.bindVertexArray(vao);
+    return out;
+  });
+}
+
+/** Refuses the lifts' worker: the page fits the lifts itself. */
+async function noLiftWorker(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const Real = window.Worker;
+    window.Worker = function (url: string | URL, options?: WorkerOptions) {
+      if (String(url).includes('liftWorker')) throw new Error('no worker here');
+      return new Real(url, options);
+    } as unknown as typeof Worker;
+  });
+}
 
 test.describe('real map', () => {
   // Views of the real map: the camera presets, the Classic area close to its lifts, the Zugspitzplatt.
@@ -206,6 +286,7 @@ test.describe('real map', () => {
     // The page's work for the lifts comes in bounded tasks: SLICE's pieces of work at most (a lift's models made, its
     // cables made, it added to the meshes), and none of the fit on the page (the worker does it).
     expect(b.mode).toBe('worker');
+    expect(b.fallback).toBe('');
     expect(b.maxPieces).toBeLessThanOrEqual(SLICE.pieces);
     expect(b.slices).toBe(0);
     // Every lift drawn but the one over the limits: the Laber-Bergbahn (the map's edge cuts it, and its top station's
@@ -233,6 +314,7 @@ test.describe('real map', () => {
       + `and ${b.maxReads} reads of the ground a slice, the longest ${b.maxSliceMs.toFixed(1)} ms; ${b.tasks} tasks, at most `
       + `${b.maxPieces} pieces in one, the longest ${b.maxTaskMs.toFixed(1)} ms (piece ${b.maxPieceMs.toFixed(1)} ms); its start ${b.startMs.toFixed(1)} ms`);
     expect(b.mode).toBe('slices');
+    expect(b.fallback).toBe('refused');
     expect(b.slices).toBeGreaterThan(10);
     expect(b.maxSteps).toBeLessThanOrEqual(SLICE.steps);
     expect(b.maxReads).toBeLessThanOrEqual(SLICE.reads + STEP_READS);
@@ -241,7 +323,34 @@ test.describe('real map', () => {
     expect(b.lifts).toBe(b.of - 1);
   });
 
-  test('the map\'s frames do not wait for the lifts: with a worker that never answers, the map is drawn, the lifts pending', async ({ page }) => {
+  // In live mode the lifts arrive over many frames, several between two frames: every one of them must reach the
+  // graphics chip (each lift's ropes are added to the uploaded buffers in place, appendCables).
+  for (const worker of [true, false]) {
+    test(`in live mode every lift's ropes, models and carriers reach the graphics chip (${worker ? 'worker' : 'fitted on the page'})`, async ({ page }) => {
+      test.setTimeout(300_000);
+      await watchBuffers(page);
+      if (!worker) await noLiftWorker(page);
+      await page.goto(`/?${new URLSearchParams({ snow: 'baked', live: 'off', quality: 'medium', time: TEN })}`);
+      await page.waitForFunction(() => window.__garmisch !== undefined);
+      await page.evaluate(() => window.__garmisch.ready);
+      await page.waitForFunction(() => !window.__garmisch.liftStats().pending, undefined, { timeout: 240_000, polling: 500 });
+      await page.evaluate(() => window.__garmisch.frame());
+      await page.evaluate(() => window.__garmisch.frame());
+      const s = await page.evaluate(() => window.__garmisch.liftStats());
+      expect(s.build.mode).toBe(worker ? 'worker' : 'slices');
+      expect(s.build.lifts).toBe(s.build.of - 1);
+      const off = await buffersOff(page);
+      console.log(`live, ${worker ? 'worker' : 'on the page'}: values on the chip that differ from the page's, by buffer: ${JSON.stringify(off)}`);
+      expect(Object.keys(off).filter((k) => k.startsWith('lift-cables.')).sort()).toEqual(
+        ['aCable', 'aNext', 'aPrev', 'aSide', 'index', 'position'].map((k) => `lift-cables.${k}`));
+      expect(Object.keys(off).some((k) => k.startsWith('lift-models.'))).toBe(true);
+      expect(Object.keys(off).some((k) => k.startsWith('lift-carriers.'))).toBe(true);
+      expect(Object.entries(off).filter(([, n]) => n !== 0)).toEqual([]);
+    });
+  }
+
+  test('the map\'s frames do not wait for the lifts; a worker that never answers is given up on after WORKER_SILENCE_MS, and the page fits them', async ({ page }) => {
+    test.setTimeout(360_000);
     await page.addInitScript(() => {
       const Real = window.Worker;
       window.Worker = function (url: string | URL, options?: WorkerOptions) {
@@ -249,14 +358,36 @@ test.describe('real map', () => {
         return new Real(url, options);
       } as unknown as typeof Worker;
     });
+    // Every animation frame: the frames the map has drawn while the lifts were not all in.
+    await page.addInitScript(() => {
+      const log = { early: 0 };
+      (window as unknown as { __early: typeof log }).__early = log;
+      const tick = () => {
+        try {
+          const g = window.__garmisch;
+          if (g.liftStats().pending) log.early = g.stats().renders;
+        } catch {
+          // Not ready yet.
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
     await page.goto('/?snow=baked&live=off&quality=medium');
     await page.waitForFunction(() => window.__garmisch !== undefined);
     await page.evaluate(() => window.__garmisch.ready);
-    // Frames keep coming (the terrain settles, the lifts do not come): several frames drawn, the lifts still pending.
-    await page.waitForFunction(() => window.__garmisch.stats().renders >= 5 && window.__garmisch.liftStats().pending, undefined, { timeout: 120_000 });
+    // The page gives the worker up and fits the lifts itself: all in, and the loop goes to sleep.
+    await page.waitForFunction(() => !window.__garmisch.liftStats().pending, undefined, { timeout: 300_000, polling: 1000 });
     const s = await page.evaluate(() => window.__garmisch.liftStats());
-    expect(s.pending).toBe(true);
-    expect(s.build.lifts).toBe(0);
+    const early = await page.evaluate(() => (window as unknown as { __early: { early: number } }).__early.early);
+    console.log(`a silent worker: given up on after ${WORKER_SILENCE_MS} ms; the page fitted the lifts in ${s.build.slices} slices, all in `
+      + `${s.build.ms.toFixed(0)} ms; ${early} frames drawn while the lifts were not all in`);
+    // Frames came while the lifts did not.
+    expect(early).toBeGreaterThan(0);
+    expect(s.build.fallback).toBe('silent');
+    expect(s.build.mode).toBe('slices');
+    expect(s.build.lifts).toBe(s.build.of - 1);
+    expect(s.build.ms).toBeGreaterThan(WORKER_SILENCE_MS);
   });
 });
 
