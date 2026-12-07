@@ -3,7 +3,7 @@ import { TILE_SAMPLES } from '../../src/data/formats';
 import { HANGER } from '../../src/lifts/carriers';
 import { patchGround, STATION_PATCH_M, stationPatches, tileGround } from '../../src/lifts/drawnGround';
 import { carrierModel, carrierVariant, modelBounds } from '../../src/lifts/models';
-import { carriersNeedHeight, drawnLift, MAX_BARE_CARRIERS_M, stationOverLimits, type CarrierShape } from '../../src/lifts/profile';
+import { carriersNeedHeight, drawnLift, MAX_BARE_CARRIERS_M, stationModelFor, stationOverLimits, type CarrierShape } from '../../src/lifts/profile';
 import { fitsTerrain, stationDrawn } from '../../src/lifts/stations';
 import { lift } from './lifts';
 
@@ -82,5 +82,21 @@ describe('a station on a ridge', () => {
     expect(stationOverLimits('cable_car', h, 'bare', false)).toMatch(/over 12 m/);
     expect(stationOverLimits('cable_car', h, 'bare', true)).toBeNull();
     expect(stationOverLimits('cable_car', 16.5, 'bare', true)).toMatch(/over 16 m/);
+  });
+});
+
+describe('a station whose bare terminal would be over its limits', () => {
+  // A chair lift's top station 10.5 m high (the map's height) on a bank: its model's downhill half hangs 5 m over the
+  // drawn terrain (a hall's walls: 4 m at most), and a bare terminal of 10.5 m is over a chair lift's 8 m.
+  const CHAIRS: CarrierShape[] = [{ kind: 'chair', hanger: HANGER.chair, box: modelBounds(carrierModel(carrierVariant('chair', null, 'chair_lift'), HANGER.chair)) }];
+  const l = lift('chair_lift', [[0, -400, 900, 6], [0, -200, 950, 11], [0, 0, 1000, 10.5]]);
+  const ground = (x: number, z: number) => (z > -2 ? (x > 2 ? 995 : 1000) : 1000 + z / 4);
+  const { lift: drawn, fits } = drawnLift(l, [null, null], ground, CHAIRS);
+
+  test('the terrain alone would make it bare; it keeps its full model rather than the lift be left out', () => {
+    expect(drawn.supports[2].topY - drawn.supports[2].groundY).toBeCloseTo(10.5, 6);
+    expect(stationDrawn(drawn, 1, fits[1], false, false, ground)).toBe('bare');
+    expect(stationOverLimits('chair_lift', 10.5, 'bare', false)).not.toBeNull();
+    expect(stationModelFor(drawn, 1, fits, false, false, CHAIRS, ground)).toEqual({ model: 'full', need: false });
   });
 });

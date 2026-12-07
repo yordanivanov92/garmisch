@@ -36,7 +36,7 @@ import type { Lift, LiftType, Support } from '../data/formats';
 import { cableTop, cableY, lineY, spanOf, supportAxis, TRACK_HALF_GAUGE } from './cable';
 import { carrierKind, shuttles, type CarrierKind } from './carriers';
 import {
-  APPROACH_M, CLEAR_M, clippedFit, finish, fitSteps, fittedLift, hiddenBy, minCableHeight, type Edge, type HouseShape, type StationFit,
+  APPROACH_M, CLEAR_M, clippedFit, finish, fitSteps, fittedLift, hiddenBy, minCableHeight, stationDrawn, type Edge, type HouseShape, type StationFit,
 } from './stations';
 
 /**
@@ -88,6 +88,24 @@ export function stationOverLimits(type: LiftType, h: number, model: 'full' | 'ba
   const bare = carriersNeed ? MAX_BARE_CARRIERS_M : Math.max(MAX_BARE_M, d);
   if (model === 'bare' && h > bare + 1e-6) return `its bare terminal ${h.toFixed(1)} m high (over ${bare} m)`;
   return null;
+}
+
+/**
+ * The station model drawn at end `end` of the lift as drawn (stations.ts stationDrawn, with the terrain as drawn there),
+ * and whether its bare terminal may be as tall as its carriers need (carriersNeedHeight). Where only the drawn terrain
+ * makes the model bare and the bare terminal would be over its limits, the full model stays (the lift is not left out
+ * for the terrain's sake; the audit reports such a station).
+ */
+export function stationModelFor(lift: Lift, end: 0 | 1, fits: readonly StationFit[], matched: boolean, crowdedNear: boolean,
+  carriers: readonly CarrierShape[], drawn: Ground): { model: 'full' | 'bare' | null; need: boolean } {
+  const model = stationDrawn(lift, end, fits[end], matched, crowdedNear, drawn);
+  if (model !== 'bare') return { model, need: false };
+  const need = carriersNeedHeight(lift, end, fits, carriers, drawn);
+  const s = lift.supports[end === 0 ? 0 : lift.supports.length - 1];
+  if (stationOverLimits(lift.type, s.topY - s.groundY, 'bare', need) && stationDrawn(lift, end, fits[end], matched, crowdedNear) === 'full') {
+    return { model: 'full', need: false };
+  }
+  return { model, need };
 }
 
 /**

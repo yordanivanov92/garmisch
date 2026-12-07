@@ -3,8 +3,8 @@ import { describe, expect, test } from 'vitest';
 import { modelBounds, type ModelData } from '../../src/lifts/models';
 import type { TerrainIndex } from '../../src/data/formats';
 import { patchGround, stationPatches } from '../../src/lifts/drawnGround';
-import { carriersNeedHeight, drawnLift, stationOverLimits } from '../../src/lifts/profile';
-import { clippedEnds, hiddenBy, stationDrawn } from '../../src/lifts/stations';
+import { carriersNeedHeight, drawnLift, stationModelFor, stationOverLimits } from '../../src/lifts/profile';
+import { clippedEnds, hiddenBy } from '../../src/lifts/stations';
 import { drawnTerrain } from './drawnTerrain';
 import { auditFailures, auditLifts, auditTable, bendTable, edgeTable, realMap, type AuditImpl, type AuditRow, type BendRow } from './liftAudit';
 
@@ -34,7 +34,7 @@ const impl: AuditImpl = {
     if (!b) boxes.set(m, (b = modelBounds(m)));
     return hiddenBy(fits, x, y, z, yaw, b);
   },
-  model: (lift, end, fit, matched, crowded) => stationDrawn(lift, end, fit, matched, crowded, near),
+  model: (lift, end, fits, matched, crowded, carriers) => stationModelFor(lift, end, fits, matched, crowded, carriers, near).model,
 };
 
 describe.skipIf(map === null)('every lift on the real map', () => {

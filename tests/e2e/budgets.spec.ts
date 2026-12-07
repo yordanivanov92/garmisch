@@ -20,6 +20,8 @@ for (const q of ['low', 'medium', 'high'] as const) {
       await page.evaluate(() => window.__garmisch.frame());
       const s = await page.evaluate(() => window.__garmisch.stats());
       const b = BUDGET[q];
+      console.log(`budget ${q} ${v}: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls}; parts ${JSON.stringify(s.parts)}, `
+        + `lifts ${((100 * s.parts.lifts) / s.triangles).toFixed(1)} %`);
       expect(s.triangles).toBeLessThanOrEqual(b.triangles);
       expect(s.calls).toBeLessThanOrEqual(b.calls);
       expect(s.pixels).toBeLessThanOrEqual(b.maxPixels);
@@ -39,6 +41,8 @@ test.describe('at a phone\'s pixel density (2.625)', () => {
         await page.evaluate(() => window.__garmisch.frame());
         const s = await page.evaluate(() => window.__garmisch.stats());
         const b = BUDGET[q];
+        console.log(`budget ${q} ${v} at 2.625: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls}; parts ${JSON.stringify(s.parts)}, `
+          + `lifts ${((100 * s.parts.lifts) / s.triangles).toFixed(1)} %`);
         expect(s.triangles).toBeLessThanOrEqual(b.triangles);
         expect(s.calls).toBeLessThanOrEqual(b.calls);
         expect(s.pixels).toBeLessThanOrEqual(b.maxPixels);

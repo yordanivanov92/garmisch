@@ -27,7 +27,8 @@ export interface AuditImpl {
   drawn(lift: Lift, houses: (HouseShape | null)[], ground: (x: number, z: number) => number,
     carriers: { kind: CarrierKind; hanger: number; box: ArrayLike<number> }[], others: HouseShape[][], meta: MapMeta): { lift: Lift; fits: StationFit[] };
   hidden(fits: StationFit[], x: number, y: number, z: number, yaw: number, model: ModelData): boolean;
-  model(lift: Lift, end: 0 | 1, fit: StationFit, matched: boolean, crowded: boolean): 'full' | 'bare' | null;
+  model(lift: Lift, end: 0 | 1, fits: StationFit[], matched: boolean, crowded: boolean,
+    carriers: { kind: CarrierKind; hanger: number; box: ArrayLike<number> }[]): 'full' | 'bare' | null;
   /** Why the view leaves the lift out for a station model of this height (null: it draws it); need: carriersNeed's. */
   limits(type: Lift['type'], h: number, model: 'full' | 'bare', need: boolean): string | null;
   /** Whether the carriers coming in to the station need it over the bare limit to clear the drawn terrain. */
@@ -360,7 +361,7 @@ export function auditLifts(map: NonNullable<ReturnType<typeof realMap>>, impl: A
         const h = Math.max(1, sm.topY - sm.groundY);
         crowdedHere = a.some((x) => crowded(sm.x, sm.z, stationModel(lift.type, h).width, x.boxes, CROWD_M.station));
       }
-      return impl.model(drawn, end, fits[end], matched, crowdedHere);
+      return impl.model(drawn, end, fits, matched, crowdedHere, shapes);
     });
     const needs = models.map((m, end) => m === 'bare' && impl.need(drawn, end as 0 | 1, fits, shapes));
     const whys = models.map((m, end) => {

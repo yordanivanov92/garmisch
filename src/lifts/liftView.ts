@@ -56,10 +56,10 @@ import {
   stationModel, trackModel, variantKind, type HutKind, type ModelData,
 } from './models';
 import {
-  boxesOf, cableRuns, clippedEnds, CROWD_M, crowded, hiddenBy, housesOf, neighboursOf, stationDrawn, type HouseShape, type StationFit,
+  boxesOf, cableRuns, clippedEnds, CROWD_M, crowded, hiddenBy, housesOf, neighboursOf, type HouseShape, type StationFit,
 } from './stations';
 import { groundWindows, type FitJob, type FitReply, type FitRequest } from './liftWorker';
-import { carriersNeedHeight, drawnSteps, stationOverLimits, type CarrierShape } from './profile';
+import { drawnSteps, stationModelFor, stationOverLimits, type CarrierShape } from './profile';
 import { loadStationPatches, patchGround, type GroundPatch } from './drawnGround';
 
 /**
@@ -842,13 +842,13 @@ export class LiftView {
       const fit = fits[end];
       const own = matched.has(stationId) && fit.house !== null;
       const crowdedHere = !own && crowdedAt(p.x, p.z, stationModel(lift.type, h).width, CROWD_M.station);
-      const drawn = stationDrawn(lift, end, fit, own, crowdedHere, this.drawn);
+      const { model: drawn, need } = stationModelFor(lift, end, fits, own, crowdedHere, this.shapesOf(lift.id), this.drawn);
       if (!drawn) continue;
-      const need = drawn === 'bare' && carriersNeedHeight(lift, end, fits, this.shapesOf(lift.id), this.drawn);
       const why = stationOverLimits(lift.type, p.topY - p.groundY, drawn, need);
       if (why) return { items: [], crowded: [], why: `${end === 0 ? 'bottom' : 'top'} station: ${why}` };
       const bare = drawn === 'bare';
-      if (!own && bare) crowdedIds.push(stationId);
+      // Listed as crowded only where a building near made it bare (not the terrain).
+      if (!own && bare && crowdedHere) crowdedIds.push(stationId);
       // +z into the line: uphill at the bottom station, downhill at the top one.
       const into = i === 0 ? 1 : -1;
       const { key, m } = this.shape(`station:${lift.type}:${h.toFixed(1)}:${bare ? 'bare' : 'full'}`, () => stationModel(lift.type, h, bare));

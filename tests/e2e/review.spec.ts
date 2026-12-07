@@ -752,6 +752,16 @@ test.describe('lifts', () => {
     'lifts-8b-hexenkessel-top-b': { tx: -457, tz: 2399, distance: 120, azimuthDeg: 144, tiltDeg: 12 },
     'lifts-8b-draglift-top-a': { tx: 3530, tz: -5337, distance: 80, azimuthDeg: 237, tiltDeg: 12 },
     'lifts-8b-draglift-top-b': { tx: 3530, tz: -5337, distance: 80, azimuthDeg: 57, tiltDeg: 12 },
+    // Task 8b, the lifts and the paint together: the Hausberg and Kreuzeck valley stations with their car parks, access
+    // streets and buildings (and the Hausberg's at night); a T-bar's track across a piste (the Trögllift); a lift over a
+    // street (the Wankbahn) and over the railway (the Seilbahn Zugspitze); the Kandahar-Express's shadows on the piste.
+    'lifts-8b-hausberg-valley': { tx: 1480, tz: -1060, distance: 450, azimuthDeg: 180, tiltDeg: 35 },
+    'lifts-8b-hausberg-valley-night': { tx: 1480, tz: -1060, distance: 450, azimuthDeg: 180, tiltDeg: 35, time: '2026-12-21T18:00:00Z' },
+    'lifts-8b-kreuzeck-valley': { tx: -780, tz: 100, distance: 450, azimuthDeg: 180, tiltDeg: 35 },
+    'lifts-8b-tbar-piste': { tx: 1010, tz: 1400, distance: 300, azimuthDeg: 270, tiltDeg: 30 },
+    'lifts-8b-wank-street': { tx: 2600, tz: -3490, distance: 350, azimuthDeg: 0, tiltDeg: 30 },
+    'lifts-8b-zugspitze-railway': { tx: -6236, tz: 3456, distance: 500, azimuthDeg: 90, tiltDeg: 30 },
+    'lifts-8b-kandahar-shadows': { tx: 150, tz: 1150, distance: 300, azimuthDeg: 270, tiltDeg: 40 },
   };
   const ONLY = process.env.LIFT_VIEWS?.split(',') ?? null;
   const state = (v: View) => ({ tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG });
@@ -765,6 +775,29 @@ test.describe('lifts', () => {
       const s = await page.evaluate(() => ({ f: window.__garmisch.stats(), l: window.__garmisch.liftStats() }));
       console.log(`${name}-${info.project.name}: frame ${s.f.triangles} triangles ${s.f.calls} calls; lifts ${s.f.parts.lifts} triangles, `
         + `${s.l.modelsDrawn} models, ${s.l.carriersInView} carriers in view (${s.l.carriers} drawn)`);
+    });
+  }
+  // Task 8b: live mode (not still), the lifts arriving over several frames: three lifts ten seconds after the map is
+  // ready, their ropes there.
+  const LIVE: Record<string, View> = {
+    'seilbahn-zugspitze': { tx: -6250, tz: 3000, distance: 900, azimuthDeg: 90, tiltDeg: 20 },
+    'gletscherbahn': { tx: -6672, tz: 6350, distance: 500, azimuthDeg: 296, tiltDeg: 20 },
+    'kandahar-express': { tx: 300, tz: 1600, distance: 500, azimuthDeg: 253, tiltDeg: 25 },
+  };
+  for (const [name, v] of Object.entries(LIVE)) {
+    test(`review screenshot lifts-8b-live-${name}`, async ({ page }, info) => {
+      test.skip(ONLY !== null && !ONLY.includes(`lifts-8b-live-${name}`), 'not asked for');
+      test.skip(info.project.name !== 'portrait', 'portrait only');
+      test.setTimeout(600_000);
+      await page.goto(`/?${new URLSearchParams({ snow: 'baked', live: 'off', quality: 'medium', time: NOON })}`);
+      await page.waitForFunction(() => window.__garmisch !== undefined);
+      await page.evaluate(() => window.__garmisch.ready);
+      const t0 = Date.now();
+      await page.evaluate((cam) => window.__garmisch.setCamera(cam), state(v));
+      await page.waitForTimeout(Math.max(0, t0 + 10_000 - Date.now()));
+      const s = await page.evaluate(() => window.__garmisch.liftStats());
+      await page.screenshot({ path: `${dir}/lifts-8b-live-${name}-${info.project.name}.png` });
+      console.log(`live ${name}, ${((Date.now() - t0) / 1000).toFixed(1)} s after ready: lifts ${s.pending ? 'pending' : 'in'} (${s.build.lifts} of ${s.build.of})`);
     });
   }
   // Fix round 5: the Classic preset as it comes up, not in still mode: when the map is ready (its first frame), and 1 s
