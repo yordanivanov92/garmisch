@@ -45,8 +45,8 @@ import {
   BatchedMesh, BufferAttribute, BufferGeometry, Frustum, Group, Matrix4, Mesh, Sphere, Vector2, Vector3, Vector4,
   type Camera, type OrthographicCamera, type PerspectiveCamera,
 } from 'three';
-import { CHUNK_SIZE, type BuildingIndex, type Lift, type LiftType, type MapFeatures, type MapMeta, type Poi } from '../data/formats';
-import { fetchBuildingChunk, loadBuildingIndex, type BuildingChunk } from '../data/load';
+import { CHUNK_SIZE, type BuildingIndex, type Lift, type LiftType, type MapFeatures, type MapMeta, type Poi, type TerrainIndex } from '../data/formats';
+import { fetchBuildingChunk, fetchTerrainTile, loadBuildingIndex, type BuildingChunk } from '../data/load';
 import type { Quality } from '../quality';
 import { RAIL_M, supportAxis } from './cable';
 import { forEachCarrier, funicularPath, HANGER, liftClock, liftsRunning, type CarrierKind } from './carriers';
@@ -59,7 +59,8 @@ import {
   boxesOf, cableRuns, clippedEnds, CROWD_M, crowded, hiddenBy, housesOf, neighboursOf, stationDrawn, type HouseShape, type StationFit,
 } from './stations';
 import { groundWindows, type FitJob, type FitReply, type FitRequest } from './liftWorker';
-import { drawnSteps, stationOverLimits, type CarrierShape } from './profile';
+import { carriersNeedHeight, drawnSteps, stationOverLimits, type CarrierShape } from './profile';
+import { loadStationPatches, patchGround, type GroundPatch } from './drawnGround';
 
 /**
  * On-screen sizes, device pixels, over which things fade out: fully drawn above the upper bound, not drawn below the
@@ -279,6 +280,10 @@ export interface LiftViewOptions {
   logic?: Uint16Array;
   /** Makes the lifts' worker (liftWorker.ts); default a module worker. */
   makeWorker?: () => Worker;
+  /** The terrain's tiles (with meta): the terrain as drawn round the stations is read from them (drawnGround.ts). */
+  terrain?: TerrainIndex;
+  /** Loads a terrain tile; default from data/. */
+  loadTile?: (level: number, tx: number, tz: number) => Promise<Uint16Array>;
 }
 
 /** A 12-bit seed from an id. */
@@ -355,6 +360,8 @@ export class LiftView {
   private cableBuffers: CableBuffers | null = null;
   /** Reads of the ground by the lifts' fit (a slice's work), and the ground so counted. */
   private reads = 0;
+  /** The terrain as drawn round the stations (drawnGround.ts patchGround; NaN elsewhere), once the tiles are in. */
+  private drawn: (x: number, z: number) => number = () => NaN;
   private readonly counted = (x: number, z: number): number => {
     this.reads++;
     return this.groundAt(x, z);
@@ -416,12 +423,13 @@ export class LiftView {
         r: Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + 10, body: seed % BODY_COLOURS.length, seed, variant, ready: false });
     }
     for (const poi of features.pois) this.huts.set(poi.id, { poi, instance: null });
+    const patches = this.patches(opts);
     (opts.loadIndex ?? (() => loadBuildingIndex()))().then(async (index) => {
-      const { houses, neighbours, boxes } = await this.survey(index, opts);
-      this.build(new Set(Object.keys(index.matches)), houses, neighbours, boxes, opts);
-    }, (e: unknown) => {
+      const [{ houses, neighbours, boxes }, near] = await Promise.all([this.survey(index, opts), patches]);
+      this.build(new Set(Object.keys(index.matches)), houses, neighbours, boxes, near, opts);
+    }, async (e: unknown) => {
       console.warn(`Lift stations and huts are drawn without their buildings' matches: ${(e as Error).message}`);
-      this.build(new Set(), new Map(), new Map(), null, opts);
+      this.build(new Set(), new Map(), new Map(), null, await patches, opts);
     });
   }
 
@@ -439,6 +447,26 @@ export class LiftView {
   }
 
   // ------------------------------------------------------------------ building
+
+  /** The lift's carriers' shapes (every kind it has). */
+  private shapesOf(id: string): CarrierShape[] {
+    const r = this.reach.find((q) => q.id === id);
+    const carriers: CarrierShape[] = [];
+    for (const [k, v] of Object.entries(r?.variant ?? {})) carriers.push({ kind: k as CarrierKind, hanger: HANGER[k as CarrierKind], box: this.variants.get(v!)!.box });
+    return carriers;
+  }
+
+  /** The terrain as drawn round every station (drawnGround.ts); none without the terrain's tiles, or where they fail. */
+  private async patches(opts: LiftViewOptions): Promise<GroundPatch[]> {
+    if (!opts.terrain || !this.meta) return [];
+    const points = this.features!.lifts.flatMap((l) => [l.supports[0], l.supports[l.supports.length - 1]]);
+    try {
+      return await loadStationPatches(this.meta, opts.terrain, points, opts.loadTile ?? ((l, x, z) => fetchTerrainTile(l, x, z)));
+    } catch (e) {
+      console.warn(`Lift stations are fitted without the terrain as drawn: ${(e as Error).message}`);
+      return [];
+    }
+  }
 
   /**
    * The buildings the lifts need from the chunks: the matched stations' shapes (by station id), and the footprints of
@@ -520,8 +548,9 @@ export class LiftView {
    * (profile.ts stationOverLimits) is not drawn at all; the stats list it.
    */
   private build(matched: Set<string>, houses: Map<string, HouseShape>, neighbours: Map<string, HouseShape[]>,
-    boxes: Float32Array[] | null, opts: LiftViewOptions): void {
+    boxes: Float32Array[] | null, patches: GroundPatch[], opts: LiftViewOptions): void {
     const b = this.lists.build;
+    this.drawn = patchGround(patches);
     const t0 = performance.now();
     const crowdedAt = (x: number, z: number, r: number, margin: number) => boxes !== null && boxes.some((q) => crowded(x, z, r, q, margin));
     const tasks = new Tasks(b);
@@ -536,9 +565,7 @@ export class LiftView {
     tasks.push(() => {
       jobs = this.features!.lifts.map((lift) => {
         // Its carriers' shapes, its stations' buildings and their neighbours, and where the map's edge cuts it.
-        const r = this.reach.find((q) => q.id === lift.id);
-        const carriers: CarrierShape[] = [];
-        for (const [k, v] of Object.entries(r?.variant ?? {})) carriers.push({ kind: k as CarrierKind, hanger: HANGER[k as CarrierKind], box: this.variants.get(v!)!.box });
+        const carriers = this.shapesOf(lift.id);
         const edges = clippedEnds(lift, this.meta);
         if (edges[0] || edges[1]) this.lists.clipped.push(lift.id);
         return { lift, houses: lift.stationIds.map((id) => (matched.has(id) ? houses.get(id) ?? null : null)),
@@ -561,7 +588,7 @@ export class LiftView {
       this.run(tasks, (function* (): Generator<'place' | void, void, void> {
         for (const [index, job] of jobs.entries()) {
           if (placed.has(index)) continue;
-          const { lift: shown, fits } = yield* drawnSteps(job.lift, job.houses, self.counted, job.carriers, job.others, job.edges);
+          const { lift: shown, fits } = yield* drawnSteps(job.lift, job.houses, self.counted, job.carriers, job.others, job.edges, self.drawn);
           yield 'place';
           place(index, shown, fits);
         }
@@ -623,7 +650,7 @@ export class LiftView {
     // The ground goes as each lift's window of the logic grid, handed over (not copied): a piece of work of its own.
     tasks.push(() => {
       const windows = groundWindows(this.meta!, opts.logic!, jobs.map((j) => j.lift));
-      w.postMessage({ meta: this.meta!, windows, jobs } satisfies FitRequest, windows.map((g) => g.data.buffer));
+      w.postMessage({ meta: this.meta!, windows, patches, jobs } satisfies FitRequest, windows.map((g) => g.data.buffer));
       listen();
     });
     b.startMs = performance.now() - t0;
@@ -815,9 +842,10 @@ export class LiftView {
       const fit = fits[end];
       const own = matched.has(stationId) && fit.house !== null;
       const crowdedHere = !own && crowdedAt(p.x, p.z, stationModel(lift.type, h).width, CROWD_M.station);
-      const drawn = stationDrawn(lift, end, fit, own, crowdedHere);
+      const drawn = stationDrawn(lift, end, fit, own, crowdedHere, this.drawn);
       if (!drawn) continue;
-      const why = stationOverLimits(lift.type, p.topY - p.groundY, drawn);
+      const need = drawn === 'bare' && carriersNeedHeight(lift, end, fits, this.shapesOf(lift.id), this.drawn);
+      const why = stationOverLimits(lift.type, p.topY - p.groundY, drawn, need);
       if (why) return { items: [], crowded: [], why: `${end === 0 ? 'bottom' : 'top'} station: ${why}` };
       const bare = drawn === 'bare';
       if (!own && bare) crowdedIds.push(stationId);

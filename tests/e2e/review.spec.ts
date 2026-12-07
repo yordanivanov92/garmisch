@@ -741,13 +741,24 @@ test.describe('lifts', () => {
     'lifts-f5-laengenfelder-top': { tx: -1151, tz: 3272, distance: 120, azimuthDeg: 311, tiltDeg: 12 },
     'lifts-f5-hexenkessel-top': { tx: -457, tz: 2399, distance: 120, azimuthDeg: 324, tiltDeg: 12 },
     'lifts-f5-draglift-top': { tx: 3530, tz: -5337, distance: 80, azimuthDeg: 237, tiltDeg: 12 },
+    // Task 8b: the station models the drawn terrain turned bare: the Tiroler Zugspitzbahn's top from either side and from
+    // the line, the Längenfelderbahn's bottom, the Hexenkesselbahn's top and the drag lift's top, each from both sides.
+    'lifts-8b-tiroler-top-s': { tx: -6592, tz: 5895, distance: 150, azimuthDeg: 189, tiltDeg: 12, time: '2026-12-21T10:10:44Z' },
+    'lifts-8b-tiroler-top-n': { tx: -6592, tz: 5895, distance: 150, azimuthDeg: 9, tiltDeg: 12, time: '2026-12-21T10:10:44Z' },
+    'lifts-8b-tiroler-top-line': { tx: -6592, tz: 5895, distance: 120, azimuthDeg: 99, tiltDeg: 10, time: '2026-12-21T10:10:44Z' },
+    'lifts-8b-laengenfelder-bot-a': { tx: -649, tz: 2691, distance: 120, azimuthDeg: 131, tiltDeg: 12 },
+    'lifts-8b-laengenfelder-bot-b': { tx: -649, tz: 2691, distance: 120, azimuthDeg: 311, tiltDeg: 12 },
+    'lifts-8b-hexenkessel-top-a': { tx: -457, tz: 2399, distance: 120, azimuthDeg: 324, tiltDeg: 12 },
+    'lifts-8b-hexenkessel-top-b': { tx: -457, tz: 2399, distance: 120, azimuthDeg: 144, tiltDeg: 12 },
+    'lifts-8b-draglift-top-a': { tx: 3530, tz: -5337, distance: 80, azimuthDeg: 237, tiltDeg: 12 },
+    'lifts-8b-draglift-top-b': { tx: 3530, tz: -5337, distance: 80, azimuthDeg: 57, tiltDeg: 12 },
   };
   const ONLY = process.env.LIFT_VIEWS?.split(',') ?? null;
   const state = (v: View) => ({ tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG });
   for (const [name, v] of Object.entries(VIEWS)) {
     test(`review screenshot ${name}`, async ({ page }, info) => {
       test.skip(ONLY !== null && !ONLY.includes(name), 'not asked for');
-      test.skip(info.project.name === 'landscape' && /-(10s|low|high|night|low-sun|[123])$|cable-[38]km|-f[45]-/.test(name), 'portrait only');
+      test.skip(info.project.name === 'landscape' && /-(10s|low|high|night|low-sun|[123])$|cable-[38]km|-f[45]-|-8b-/.test(name), 'portrait only');
       await open(page, { still: '1', quality: v.quality ?? 'medium', time: v.time ?? NOON });
       await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, state(v));
       await page.screenshot({ path: `${dir}/${name}-${info.project.name}.png` });

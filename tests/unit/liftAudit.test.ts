@@ -1,8 +1,11 @@
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import { modelBounds, type ModelData } from '../../src/lifts/models';
-import { drawnLift, stationOverLimits } from '../../src/lifts/profile';
+import type { TerrainIndex } from '../../src/data/formats';
+import { patchGround, stationPatches } from '../../src/lifts/drawnGround';
+import { carriersNeedHeight, drawnLift, stationOverLimits } from '../../src/lifts/profile';
 import { clippedEnds, hiddenBy, stationDrawn } from '../../src/lifts/stations';
+import { drawnTerrain } from './drawnTerrain';
 import { auditFailures, auditLifts, auditTable, bendTable, edgeTable, realMap, type AuditImpl, type AuditRow, type BendRow } from './liftAudit';
 
 // The real map's every lift, audited as drawn (liftAudit.ts): how the ropes end, which station models are drawn,
@@ -12,15 +15,26 @@ import { auditFailures, auditLifts, auditTable, bendTable, edgeTable, realMap, t
 
 const map = realMap();
 const boxes = new WeakMap<ModelData, Float32Array>();
+// The terrain as drawn round the stations, as the view reads it (drawnGround.ts): patches from the baked tiles.
+const near = (() => {
+  if (!map) return () => NaN;
+  const seen = drawnTerrain(map.meta, () => NaN);
+  if (!seen) return () => NaN;
+  const index = JSON.parse(readFileSync(new URL('../../public/data/terrain/index.json', import.meta.url), 'utf8')) as TerrainIndex;
+  const keys = new Set(index.tiles.map(([level, tx, tz]) => `${level}/${tx}_${tz}`));
+  const points = map.features.lifts.flatMap((l) => [l.supports[0], l.supports[l.supports.length - 1]]);
+  return patchGround(stationPatches(map.meta, (k) => keys.has(k), points, seen));
+})();
 const impl: AuditImpl = {
-  drawn: (lift, houses, ground, carriers, others, meta) => drawnLift(lift, houses, ground, carriers, others, clippedEnds(lift, meta)),
+  drawn: (lift, houses, ground, carriers, others, meta) => drawnLift(lift, houses, ground, carriers, others, clippedEnds(lift, meta), near),
   limits: stationOverLimits,
+  need: (lift, end, fits, carriers) => carriersNeedHeight(lift, end, fits, carriers, near),
   hidden(fits, x, y, z, yaw, m) {
     let b = boxes.get(m);
     if (!b) boxes.set(m, (b = modelBounds(m)));
     return hiddenBy(fits, x, y, z, yaw, b);
   },
-  model: stationDrawn,
+  model: (lift, end, fit, matched, crowded) => stationDrawn(lift, end, fit, matched, crowded, near),
 };
 
 describe.skipIf(map === null)('every lift on the real map', () => {
@@ -96,10 +110,19 @@ describe.skipIf(map === null)('every lift on the real map', () => {
     expect(fails['a lift left out within the limits']).toEqual([]);
     expect([...new Set(rows.filter((r) => !r.shown).map((r) => r.lift))]).toEqual(['Laber-Bergbahn']);
   });
-  test('no drawn carrier comes into the terrain as drawn, away from where they are boarded (but in the Tiroler Zugspitzbahn\'s top hall, bounded: TERRAIN_STATIONS)', () => {
+  test('a station model that does not fit the drawn terrain is its bare terminal: the Tiroler Zugspitzbahn\'s top as tall as its cabins need (16 m at most), the Längenfelderbahn\'s bottom, the Hexenkesselbahn\'s top, the drag lift\'s top', () => {
+    const row = (id: string) => rows.find((r) => r.station === id)!;
+    const tiroler = row('station:n4985695634');
+    expect([tiroler.shown, tiroler.model, tiroler.carriersNeed]).toEqual([true, 'bare', true]);
+    expect(tiroler.modelH).toBeGreaterThan(12);
+    expect(tiroler.modelH).toBeLessThanOrEqual(16);
+    expect(tiroler.drawnLow).toBeGreaterThanOrEqual(0.5);
+    for (const id of ['station:n294251655', 'station:n2154998959', 'station:n7057824719']) expect([id, row(id).model]).toEqual([id, 'bare']);
+  });
+  test('no drawn carrier comes into the terrain as drawn, away from where they are boarded', () => {
     expect(fails['a carrier into the drawn terrain']).toEqual([]);
   });
-  test('no station model is sunk into the drawn terrain by over half its height, nor hangs over it by more than its height (but four on steep ground, bounded: TERRAIN_STATIONS)', () => {
+  test('no station model is sunk into the drawn terrain by over half its height or 3 m, nor hangs over it by more than its height (a hall: or 4 m)', () => {
     expect(fails['a station model sunk into the ground or hanging over it']).toEqual([]);
   });
 });

@@ -922,14 +922,63 @@ export function hiddenBy(fits: readonly StationFit[], x: number, y: number, z: n
   return false;
 }
 
+/** A station model fits the terrain as drawn under it (modelOnTerrain) where that rises over its ground by no more than
+ *  half its height and MODEL_SUNK_M, and falls under it by no more than its height and (a hall's walls) MODEL_HANG_M;
+ *  a bare terminal's legs reach down as far as its height. */
+export const MODEL_SUNK_M = 3;
+export const MODEL_HANG_M = 4;
+
+/**
+ * How far the terrain as drawn (terrain; NaN where unknown) rises over the ground of station end `end`'s model (bare:
+ * its terminal) and falls under it, at worst over the model's footprint on a 1 m grid, m (NaN: unknown).
+ */
+export function modelOnTerrain(lift: Lift, end: 0 | 1, bare: boolean, terrain: (x: number, z: number) => number): { sunk: number; hang: number } {
+  const i = stationIndex(lift, end);
+  const s = lift.supports[i];
+  const h = Math.max(1, s.topY - s.groundY);
+  const b = modelBounds(stationModel(lift.type, h, bare));
+  const { dx, dz } = supportAxis(lift, i);
+  const into = end === 0 ? 1 : -1;
+  const yaw = Math.atan2(into * dx, into * dz);
+  const c = Math.cos(yaw);
+  const sn = Math.sin(yaw);
+  let lo = Infinity;
+  let hi = -Infinity;
+  const nx = Math.max(1, Math.ceil(b[3] - b[0]));
+  const nz = Math.max(1, Math.ceil(b[5] - b[2]));
+  for (let a = 0; a <= nx; a++) {
+    for (let k = 0; k <= nz; k++) {
+      const lx = b[0] + ((b[3] - b[0]) * a) / nx;
+      const lz = b[2] + ((b[5] - b[2]) * k) / nz;
+      const t = terrain(s.x + lx * c + lz * sn, s.z - lx * sn + lz * c);
+      if (Number.isNaN(t)) return { sunk: NaN, hang: NaN };
+      lo = Math.min(lo, t);
+      hi = Math.max(hi, t);
+    }
+  }
+  return { sunk: hi - s.groundY, hang: s.groundY - lo };
+}
+
+/** Whether station end `end`'s model (bare: its terminal) fits the terrain as drawn (see MODEL_SUNK_M); unknown: it does. */
+export function fitsTerrain(lift: Lift, end: 0 | 1, bare: boolean, terrain?: (x: number, z: number) => number): boolean {
+  if (!terrain) return true;
+  const s = lift.supports[stationIndex(lift, end)];
+  const h = Math.max(1, s.topY - s.groundY);
+  const { sunk, hang } = modelOnTerrain(lift, end, bare, terrain);
+  if (Number.isNaN(sunk)) return true;
+  return sunk <= Math.min(h / 2, MODEL_SUNK_M) + 1e-6 && hang <= (bare ? h : Math.min(h, MODEL_HANG_M)) + 1e-6;
+}
+
 /**
  * Which station model is drawn at station end `end` of the lift as drawn (fit: its fitStation; matched: it has a
- * building of the map; crowded: a building of the map stands near, crowded's): none in its building; beside it, a
- * hall where its box clears the building, else the bare terminal where that clears it, else none (the building stands
- * where the terminal would: it houses the wheel); without a building of its own, the full model, bare where crowded
- * (but a hall: its cars would turn in the air). None at an end the map's edge cuts.
+ * building of the map; crowded: a building of the map stands near, crowded's; terrain: the terrain as drawn there,
+ * drawnGround.ts): none in its building; beside it, a hall where its box clears the building and fits the terrain,
+ * else the bare terminal where that clears it, else none (the building stands where the terminal would: it houses the
+ * wheel); without a building of its own, the full model where it fits the terrain, else the bare terminal; bare where
+ * crowded (but a hall: its cars would turn in the air). None at an end the map's edge cuts.
  */
-export function stationDrawn(lift: Lift, end: 0 | 1, fit: StationFit, matched: boolean, crowdedNear: boolean): 'full' | 'bare' | null {
+export function stationDrawn(lift: Lift, end: 0 | 1, fit: StationFit, matched: boolean, crowdedNear: boolean,
+  terrain?: (x: number, z: number) => number): 'full' | 'bare' | null {
   if (fit.inside || fit.clipped) return null;
   const hall = lift.type === 'cable_car' || lift.type === 'gondola' || lift.type === 'mixed_lift' || lift.type === 'funicular';
   const house = fit.house;
@@ -941,11 +990,12 @@ export function stationDrawn(lift: Lift, end: 0 | 1, fit: StationFit, matched: b
     const into = end === 0 ? 1 : -1;
     const yaw = Math.atan2(into * dx, into * dz);
     const clear = (bare: boolean) => !boxInBuilding(house, s.x, s.groundY, s.z, yaw, modelBounds(stationModel(lift.type, h, bare)));
-    if (hall && clear(false)) return 'full';
+    if (hall && clear(false) && fitsTerrain(lift, end, false, terrain)) return 'full';
     return clear(true) ? 'bare' : null;
   }
   void matched;
-  return !hall && crowdedNear ? 'bare' : 'full';
+  if (!hall && crowdedNear) return 'bare';
+  return fitsTerrain(lift, end, false, terrain) ? 'full' : 'bare';
 }
 
 /**

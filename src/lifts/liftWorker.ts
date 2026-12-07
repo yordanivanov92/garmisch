@@ -8,6 +8,7 @@
  * WINDOW_MARGIN_M of its line; a read outside its window throws, and the page then fits the rest itself.
  */
 import type { Lift, MapMeta } from '../data/formats';
+import { patchGround, type GroundPatch } from './drawnGround';
 import { drawnLift, type CarrierShape } from './profile';
 import type { Edge, HouseShape, StationFit } from './stations';
 
@@ -17,8 +18,11 @@ export interface FitJob {
 }
 /** A window of the logic grid: its columns i … i + w − 1 and rows j … j + h − 1, row-major. */
 export interface GroundWindow { i: number; j: number; w: number; h: number; data: Uint16Array }
-/** The map's size, and the lifts with their windows of the logic grid (the ground they are fitted to), by index. */
-export interface FitRequest { meta: MapMeta; windows: GroundWindow[]; jobs: FitJob[] }
+/**
+ * The map's size, and the lifts with their windows of the logic grid (the ground they are fitted to), by index; and the
+ * terrain as drawn round the stations (drawnGround.ts), which their carriers clear too.
+ */
+export interface FitRequest { meta: MapMeta; windows: GroundWindow[]; patches: GroundPatch[]; jobs: FitJob[] }
 /** A station's fit as sent back: its building as whether it has one (the page has its shape). */
 export type SentFit = Omit<StationFit, 'house'> & { house: boolean };
 export type FitReply =
@@ -27,8 +31,8 @@ export type FitReply =
   | { error: string };
 
 /** One lift's fit, as sent back. */
-export function fitJob(job: FitJob, ground: (x: number, z: number) => number): { lift: Lift; fits: SentFit[] } {
-  const { lift, fits } = drawnLift(job.lift, job.houses, ground, job.carriers, job.others, job.edges);
+export function fitJob(job: FitJob, ground: (x: number, z: number) => number, drawn?: (x: number, z: number) => number): { lift: Lift; fits: SentFit[] } {
+  const { lift, fits } = drawnLift(job.lift, job.houses, ground, job.carriers, job.others, job.edges, drawn);
   return { lift, fits: fits.map((f) => ({ ...f, house: f.house !== null })) };
 }
 
@@ -95,10 +99,11 @@ if (typeof self !== 'undefined' && typeof window === 'undefined') {
   scope.onmessage = (e) => {
     const t0 = performance.now();
     try {
-      const { meta, windows, jobs } = e.data;
+      const { meta, windows, patches, jobs } = e.data;
+      const drawn = patchGround(patches);
       jobs.forEach((job, index) => {
         const t = performance.now();
-        scope.postMessage({ index, ...fitJob(job, windowedGround(meta, windows[index])), ms: performance.now() - t });
+        scope.postMessage({ index, ...fitJob(job, windowedGround(meta, windows[index]), drawn), ms: performance.now() - t });
       });
       scope.postMessage({ done: true, ms: performance.now() - t0 });
     } catch (err) {

@@ -28,8 +28,10 @@ export interface AuditImpl {
     carriers: { kind: CarrierKind; hanger: number; box: ArrayLike<number> }[], others: HouseShape[][], meta: MapMeta): { lift: Lift; fits: StationFit[] };
   hidden(fits: StationFit[], x: number, y: number, z: number, yaw: number, model: ModelData): boolean;
   model(lift: Lift, end: 0 | 1, fit: StationFit, matched: boolean, crowded: boolean): 'full' | 'bare' | null;
-  /** Why the view leaves the lift out for a station model of this height (null: it draws it). */
-  limits(type: Lift['type'], h: number, model: 'full' | 'bare'): string | null;
+  /** Why the view leaves the lift out for a station model of this height (null: it draws it); need: carriersNeed's. */
+  limits(type: Lift['type'], h: number, model: 'full' | 'bare', need: boolean): string | null;
+  /** Whether the carriers coming in to the station need it over the bare limit to clear the drawn terrain. */
+  need(lift: Lift, end: 0 | 1, fits: StationFit[], carriers: { kind: CarrierKind; hanger: number; box: ArrayLike<number> }[]): boolean;
 }
 
 export interface AuditRow {
@@ -81,6 +83,8 @@ export interface AuditRow {
   modelH: number; stretch: number;
   /** Under the station model's box, the drawn terrain's highest point over its ground and lowest under it, m. */
   sunk: number; hang: number;
+  /** A bare terminal its carriers need over the bare limit, to clear the drawn terrain (up to AUDIT_LIMITS.bareCarriersM). */
+  carriersNeed: boolean;
   /** Carriers drawn past the map's edge (their middle over a metre beyond it); rope points past it (half a metre). */
   pastEdge: number; ropePast: number;
 }
@@ -358,9 +362,10 @@ export function auditLifts(map: NonNullable<ReturnType<typeof realMap>>, impl: A
       }
       return impl.model(drawn, end, fits[end], matched, crowdedHere);
     });
+    const needs = models.map((m, end) => m === 'bare' && impl.need(drawn, end as 0 | 1, fits, shapes));
     const whys = models.map((m, end) => {
       const sd = drawn.supports[end === 0 ? 0 : last];
-      return m ? impl.limits(lift.type, sd.topY - sd.groundY, m) : null;
+      return m ? impl.limits(lift.type, sd.topY - sd.groundY, m, needs[end]) : null;
     });
     const why = whys.map((w, end) => (w ? `${end === 0 ? 'bottom' : 'top'} station: ${w}` : '')).filter(Boolean).join('; ');
     const shown = why === '';
@@ -669,7 +674,7 @@ export function auditLifts(map: NonNullable<ReturnType<typeof realMap>>, impl: A
         drawnLow: r1(drawnLow[end]), drawnLowBoarding: r1(drawnLowBoarding[end]), clipped: cut[end], fitClipped: fit.clipped,
         shown, why, modelH: model ? r1(sd.topY - sd.groundY) : NaN,
         stretch: model ? Math.round(((sd.topY - sd.groundY) / DEFAULTS.station[lift.type]) * 100) / 100 : NaN,
-        sunk: r1(sunk), hang: r1(hang), pastEdge: pastEdge[end], ropePast: ropePast[end],
+        sunk: r1(sunk), hang: r1(hang), pastEdge: pastEdge[end], ropePast: ropePast[end], carriersNeed: needs[end],
       });
     }
   }
@@ -698,20 +703,23 @@ function mapHeight(lift: Lift, i: number): boolean {
  * the angle between the straight pieces its sag is drawn in; the most a rope breaks at a support next to a station,
  * and at any support.
  */
-export const AUDIT_LIMITS = { bend: 10, kink: 0.5, stationBend: 20, supportBend: 30, stretch: 1.75, bareM: 8, sunk: 0.5, hang: 1 } as const;
+export const AUDIT_LIMITS = { bend: 10, kink: 0.5, stationBend: 20, supportBend: 30, stretch: 1.75, bareM: 8, bareCarriersM: 16,
+  sunk: 0.5, sunkM: 3, hang: 1, hangM: 4 } as const;
 /**
  * A station model's limits: its height (its cable over its ground) no more than AUDIT_LIMITS.stretch times its type's
- * default height, and a bare terminal no taller than AUDIT_LIMITS.bareM (or the type's default, where that is taller);
- * the drawn terrain under its box no higher over its ground than AUDIT_LIMITS.sunk of its height (sunk into a slope),
- * nor lower than AUDIT_LIMITS.hang of it (hanging over a drop: its foot reaches down to the ground). Why a model is
- * over them ('' where it is not).
+ * default height, and a bare terminal no taller than AUDIT_LIMITS.bareM (or the type's default, where that is taller;
+ * AUDIT_LIMITS.bareCarriersM where its carriers need it to clear the drawn terrain); the drawn terrain under its box no
+ * higher over its ground than AUDIT_LIMITS.sunk of its height and AUDIT_LIMITS.sunkM (sunk into a slope), nor lower than
+ * its height and (a full model's walls) AUDIT_LIMITS.hangM (hanging over a drop: its foot reaches down to the ground).
+ * Why a model is over its height limits ('' where it is not).
  */
-export function overLimits(r: Pick<AuditRow, 'model' | 'modelH' | 'type'>): string {
+export function overLimits(r: Pick<AuditRow, 'model' | 'modelH' | 'type' | 'carriersNeed'>): string {
   if (!r.model) return '';
   const d = DEFAULTS.station[r.type];
   const out: string[] = [];
   if (r.modelH > AUDIT_LIMITS.stretch * d + 0.05) out.push(`${r.modelH} m, ${(r.modelH / d).toFixed(2)} times its default ${d} m`);
-  if (r.model === 'bare' && r.modelH > Math.max(AUDIT_LIMITS.bareM, d) + 0.05) out.push(`a bare terminal ${r.modelH} m high`);
+  const bare = r.carriersNeed ? AUDIT_LIMITS.bareCarriersM : Math.max(AUDIT_LIMITS.bareM, d);
+  if (r.model === 'bare' && r.modelH > bare + 0.05) out.push(`a bare terminal ${r.modelH} m high`);
   return out.join(', ');
 }
 
@@ -728,18 +736,6 @@ export const TERRAIN_BENDS: Record<string, { support: number; max: number; why: 
   'lift:w24952444': { support: 12, max: 30.5, why: 'Hausbergbahn: the top station\'s building is 6.7 m high, its cable comes in 2–3 m under the bake\'s height; lowering the pylon breaks the rope over 25° at the one before' },
   'lift:w30100450': { support: 6, max: 31.5, why: 'Sonnenkar: a 29° slope meets the flat top station in its building; 20° needs both pylons at the ends of their range, where the chairs come within 1.5 m of the slope' },
   'lift:w51036445': { support: 8, max: 31, why: 'Gaistal: a crest; its pylon is raised 5 m for the chairs to clear the ground, raising the one before instead breaks the rope at 38° there' },
-};
-
-/**
- * Station models without a building of their own that stand on steeper or rougher drawn terrain than the rule allows
- * (fix round 5: found by it), by station id: each bounded by what it is now (sunk, hang, m; and the lowest carrier
- * over the drawn terrain there, m, where that is under 0).
- */
-export const TERRAIN_STATIONS: Record<string, { sunk: number; hang: number; carrier?: number; why: string }> = {
-  'station:n4985695634': { sunk: 6.4, hang: 5.4, carrier: -2.3, why: 'Tiroler Zugspitzbahn top: a 12 m hall on the summit ridge, the 10 m logic grid 5–8 m under the drawn rock; its cabin waits in the hall with the rock 2.3 m over its floor' },
-  'station:n294251655': { sunk: 3.6, hang: 6, why: 'Längenfelderbahn bottom: on a steep bank, its foot reaches 6 m down to the drawn ground' },
-  'station:n2154998959': { sunk: 4.6, hang: 0.6, why: 'Hexenkesselbahn top: built into a slope, the drawn ground 4.6 m up its 7.5 m on the uphill side' },
-  'station:n7057824719': { sunk: 0.7, hang: 3.1, why: 'Drag lift (w208146099) top: a 3 m terminal on a bank, its foot reaches 3.1 m down' },
 };
 
 /** The audit's failures, by rule: one line per station (or support) that breaks it. */
@@ -770,10 +766,9 @@ export function auditFailures({ rows, bends }: { rows: AuditRow[]; bends: BendRo
     }
     if (r.pastEdge > 0) out['a carrier drawn past the map\'s edge'].push(`${name(r)}: ${r.pastEdge} samples`);
     if (r.ropePast > 0) out['rope past the map\'s edge'].push(`${name(r)}: ${r.ropePast} points`);
-    const known = TERRAIN_STATIONS[r.station];
-    if (r.drawnLow < Math.min(0, known?.carrier ?? 0)) out['a carrier into the drawn terrain'].push(`${name(r)}: ${r.drawnLow} m`);
-    const sunkMax = Math.max(AUDIT_LIMITS.sunk * r.modelH, known?.sunk ?? 0);
-    const hangMax = Math.max(AUDIT_LIMITS.hang * r.modelH, known?.hang ?? 0);
+    if (r.drawnLow < 0) out['a carrier into the drawn terrain'].push(`${name(r)}: ${r.drawnLow} m`);
+    const sunkMax = Math.min(AUDIT_LIMITS.sunk * r.modelH, AUDIT_LIMITS.sunkM) + 0.05;
+    const hangMax = (r.model === 'bare' ? AUDIT_LIMITS.hang * r.modelH : Math.min(AUDIT_LIMITS.hang * r.modelH, AUDIT_LIMITS.hangM)) + 0.05;
     if (r.model && (r.sunk > sunkMax || r.hang > hangMax)) {
       out['a station model sunk into the ground or hanging over it'].push(`${name(r)}: ${r.model} ${r.modelH} m, the drawn terrain ${r.sunk} m over its ground, ${r.hang} m under it`);
     }

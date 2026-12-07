@@ -255,7 +255,9 @@ export function stationModel(type: LiftType, h: number, bare = false): ModelData
         if (shuttle) {
           for (const s of [1, -1]) b.box(s * (g + 0.5) - 0.25, s * (g + 0.5) + 0.25, -1, h + 0.6, -0.25, 0.25, '+x -x +z -z', dark);
           b.box(-(g + 0.75), g + 0.75, h - 0.3, h + 0.6, -0.4, 0.4, '+y -y +z -z', dark);
-          return b.build(g + 0.75);
+          // Its foot: a short concrete base under the frame, from post to post (the car docks over it).
+          b.box(-(g + 1.1), g + 1.1, -1, 2, -0.9, 0.9, '+x -x +y +z -z', wall);
+          return b.build(g + 1.1);
         }
         b.wheel(h, g + 0.15, 0.4, dark);
         b.column(0, 0, -1, h + 1.3, 0.45, 0.35, 6, { part: PART.steel });

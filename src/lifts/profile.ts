@@ -57,6 +57,12 @@ export const GROUND_CLEAR_M: Record<CarrierKind, number> = { cabin_large: 1.5, c
  * less nine times in ten). The spans are raised for it where that makes no rope break more (see above).
  */
 export const DRAWN_TERRAIN_M = 0.5;
+/**
+ * Room kept between a carrier's lowest point and the terrain as drawn where that is known (round the stations,
+ * drawnGround.ts) and the carriers are not boarded, m (a drag bar: its own GROUND_CLEAR_M); where they are boarded, none:
+ * not into it.
+ */
+export const DRAWN_CLEAR_M = 0.5;
 /** The most a rope may break at a support next to a station, degrees; and at the next one, for a correction of that. */
 export const MAX_STATION_BEND_DEG = 20;
 export const MAX_NEXT_BEND_DEG = 25;
@@ -66,17 +72,60 @@ export const MAX_LOWER = 0.5;
 /** A station model's limits: its height over its type's default height, at most; a bare terminal's height, m. */
 export const MAX_STRETCH = 1 + MAX_RAISE.station;
 export const MAX_BARE_M = 8;
+/** A bare terminal may be taller than MAX_BARE_M (and its type's default) where its carriers need it to clear the drawn
+ *  terrain by it (carriersNeedHeight); never taller than this, m. */
+export const MAX_BARE_CARRIERS_M = 16;
 
 /**
  * Why a station model of the lift's type, h m high (its cable height over its ground), cannot be drawn: stretched over
  * MAX_STRETCH times its type's default height, or a bare terminal over MAX_BARE_M (or the type's default, where that
- * is taller); null where it can.
+ * is taller; where its carriers need it taller to clear the drawn terrain, carriersNeed, MAX_BARE_CARRIERS_M); null
+ * where it can.
  */
-export function stationOverLimits(type: LiftType, h: number, model: 'full' | 'bare'): string | null {
+export function stationOverLimits(type: LiftType, h: number, model: 'full' | 'bare', carriersNeed = false): string | null {
   const d = DEFAULT_HEIGHT.station[type];
   if (h > MAX_STRETCH * d + 1e-6) return `its ${model === 'bare' ? 'bare terminal' : 'station'} ${h.toFixed(1)} m high, ${(h / d).toFixed(2)} times its default ${d} m (over ${MAX_STRETCH})`;
-  if (model === 'bare' && h > Math.max(MAX_BARE_M, d) + 1e-6) return `its bare terminal ${h.toFixed(1)} m high (over ${Math.max(MAX_BARE_M, d)} m)`;
+  const bare = carriersNeed ? MAX_BARE_CARRIERS_M : Math.max(MAX_BARE_M, d);
+  if (model === 'bare' && h > bare + 1e-6) return `its bare terminal ${h.toFixed(1)} m high (over ${bare} m)`;
   return null;
+}
+
+/**
+ * Whether the carriers coming in to the lift's station at `end` (lift: as drawn) would come too near the drawn terrain
+ * (drawn: NaN where unknown) with the station's cable at the bare limit (MAX_BARE_M or its type's default): then its bare
+ * terminal may be as tall as they need (stationOverLimits).
+ */
+export function carriersNeedHeight(lift: Lift, end: 0 | 1, fits: readonly StationFit[], carriers: readonly CarrierShape[],
+  drawn: Ground): boolean {
+  const last = lift.supports.length - 1;
+  const i = end === 0 ? 0 : last;
+  const s = lift.supports[i];
+  const limit = s.groundY + Math.max(MAX_BARE_M, DEFAULT_HEIGHT.station[lift.type]);
+  if (s.topY <= limit + 1e-6 || carriers.length === 0) return false;
+  const low: Lift = { ...lift, supports: lift.supports.map((p, k) => (k === i ? { ...p, topY: limit } : p)) };
+  const anchors = [[s.x, s.z]];
+  const boarding = (x: number, z: number) => anchors.some(([ax, az]) => Math.hypot(x - ax, z - az) < APPROACH_M);
+  const hidden = (x: number, y: number, z: number, yaw: number, b: ArrayLike<number>) => hiddenBy(fits, x, y, z, yaw, b);
+  // The drawn terrain alone (the logic grid's rule is the fit's own).
+  const deficit = carrierDeficit(carriers, () => -Infinity, hidden, boarding, 0, drawn);
+  const span = end === 0 ? 0 : last - 1;
+  const a = low.supports[span];
+  const b = low.supports[span + 1];
+  const len = spanOf(a, b);
+  const g = TRACK_HALF_GAUGE[lift.type];
+  for (let d = 0; d <= Math.min(len, 2 * APPROACH_M + 40); d += 1) {
+    const t = end === 0 ? d / len : 1 - d / len;
+    const x = a.x + (b.x - a.x) * t;
+    const z = a.z + (b.z - a.z) * t;
+    const y = cableY(low.type, a, b, t);
+    const ux = (b.x - a.x) / len;
+    const uz = (b.z - a.z) / len;
+    for (const side of g > 0 ? [1, -1] : [0]) {
+      const yaw = Math.atan2(ux, uz) + (side < 0 ? Math.PI : 0);
+      if (deficit(x - uz * g * side, y, z + ux * g * side, yaw) > 1e-6) return true;
+    }
+  }
+  return false;
 }
 /** Steps along the line at which the clearance is checked, m; and of the corrections of a bend, m. */
 const STEP_M = 2;
@@ -148,7 +197,7 @@ export function planBendAt(lift: Lift, i: number): number {
  */
 export function carrierDeficit(carriers: readonly CarrierShape[], ground: Ground,
   hidden?: (x: number, y: number, z: number, yaw: number, box: ArrayLike<number>) => boolean, boarding?: (x: number, z: number) => boolean,
-  margin = DRAWN_TERRAIN_M) {
+  margin = DRAWN_TERRAIN_M, drawn?: Ground) {
   return (x: number, y: number, z: number, yaw: number): number => {
     const near = boarding?.(x, z) ?? false;
     const c = Math.cos(yaw);
@@ -167,6 +216,16 @@ export function carrierDeficit(carriers: readonly CarrierShape[], ground: Ground
       }
       const room = GROUND_CLEAR_M[cs.kind] + (cs.kind === 'car' ? 0 : margin);
       worst = Math.max(worst, top + (near ? Math.min(CLEAR_M, room) : room) - (fy + b[1]));
+      // The terrain as drawn, where it is known (round the stations): never into it, and DRAWN_CLEAR_M over it where
+      // the carriers are not boarded.
+      if (drawn && cs.kind !== 'car') {
+        let seen = drawn(x, z);
+        for (const [lx, lz] of [[-ax, -az], [ax, -az], [-ax, az], [ax, az]]) {
+          const y = drawn(x + lx * c + lz * sn, z - lx * sn + lz * c);
+          if (!(y <= seen)) seen = Number.isNaN(seen) ? y : Math.max(seen, y);
+        }
+        if (Number.isFinite(seen)) worst = Math.max(worst, seen + (near ? 0 : Math.min(DRAWN_CLEAR_M, GROUND_CLEAR_M[cs.kind])) - (fy + b[1]));
+      }
     }
     return worst;
   };
@@ -180,13 +239,16 @@ interface Deficit { worst: number; at: number; t: number }
  * kind it has). The lift itself where nothing changes.
  */
 export function settledLift(lift: Lift, raw: Lift, fits: readonly StationFit[], ground: Ground,
-  carriers: readonly CarrierShape[]): Lift {
-  return finish(settledSteps(lift, raw, fits, ground, carriers));
+  carriers: readonly CarrierShape[], drawn?: Ground): Lift {
+  return finish(settledSteps(lift, raw, fits, ground, carriers, drawn));
 }
 
-/** settledLift in steps: it yields after every SAMPLES_PER_STEP carrier positions or BEND_TRIALS_PER_STEP trials. */
+/**
+ * settledLift in steps: it yields after every SAMPLES_PER_STEP carrier positions or BEND_TRIALS_PER_STEP trials. drawn:
+ * the terrain as drawn round the stations (drawnGround.ts; NaN elsewhere), which the carriers clear too.
+ */
 export function* settledSteps(lift: Lift, raw: Lift, fits: readonly StationFit[], ground: Ground,
-  carriers: readonly CarrierShape[]): Generator<void, Lift, void> {
+  carriers: readonly CarrierShape[], drawn?: Ground): Generator<void, Lift, void> {
   const kind = carrierKind(lift.type);
   if (!kind || kind === 'car' || carriers.length === 0 || lift.supports.length < 2) return lift;
   const last = lift.supports.length - 1;
@@ -213,8 +275,8 @@ export function* settledSteps(lift: Lift, raw: Lift, fits: readonly StationFit[]
   const boarding = (x: number, z: number) => anchors.some(([ax, az]) => Math.hypot(x - ax, z - az) < APPROACH_M);
   const hidden = (x: number, y: number, z: number, yaw: number, b: ArrayLike<number>) => hiddenBy(fits, x, y, z, yaw, b);
   // With the room for the drawn terrain (raising spans), and without it (correcting a bend next to a station).
-  const withMargin = carrierDeficit(carriers, ground, hidden, boarding);
-  const noMargin = carrierDeficit(carriers, ground, hidden, boarding, 0);
+  const withMargin = carrierDeficit(carriers, ground, hidden, boarding, DRAWN_TERRAIN_M, drawn);
+  const noMargin = carrierDeficit(carriers, ground, hidden, boarding, 0, drawn);
 
   // Carrier positions checked so far (a step every SAMPLES_PER_STEP).
   let sampled = 0;
@@ -406,16 +468,19 @@ const ROUNDS = 3;
  * The lift as the view draws it: its stations fitted to their buildings (houses: by end, null where none), its default
  * heights corrected (settledLift), and its stations fitted again from the map's points on the corrected line, until
  * the correction changes nothing more. carriers: its carriers' shapes; others: by end, the other buildings near the
- * station (stations.ts neighboursOf); clipped: by end, where the map's edge cuts the lift (clippedEnds; null: not).
+ * station (stations.ts neighboursOf); clipped: by end, where the map's edge cuts the lift (clippedEnds; null: not);
+ * drawn: the terrain as drawn round the stations (drawnGround.ts patchGround; NaN elsewhere).
  */
 export function drawnLift(lift: Lift, houses: readonly (HouseShape | null)[], ground: Ground,
-  carriers: readonly CarrierShape[], others: readonly (readonly HouseShape[])[] = [], clipped: readonly (Edge | null)[] = []): { lift: Lift; fits: StationFit[] } {
-  return finish(drawnSteps(lift, houses, ground, carriers, others, clipped));
+  carriers: readonly CarrierShape[], others: readonly (readonly HouseShape[])[] = [], clipped: readonly (Edge | null)[] = [],
+  drawn?: Ground): { lift: Lift; fits: StationFit[] } {
+  return finish(drawnSteps(lift, houses, ground, carriers, others, clipped, drawn));
 }
 
 /** drawnLift in steps, each a bounded piece of work (SAMPLES_PER_STEP, BEND_TRIALS_PER_STEP, stations.ts fitSteps). */
 export function* drawnSteps(lift: Lift, houses: readonly (HouseShape | null)[], ground: Ground,
-  carriers: readonly CarrierShape[], others: readonly (readonly HouseShape[])[] = [], clipped: readonly (Edge | null)[] = []): Generator<void, { lift: Lift; fits: StationFit[] }, void> {
+  carriers: readonly CarrierShape[], others: readonly (readonly HouseShape[])[] = [], clipped: readonly (Edge | null)[] = [],
+  drawn?: Ground): Generator<void, { lift: Lift; fits: StationFit[] }, void> {
   let depth = 0;
   for (const c of carriers) depth = Math.max(depth, -c.box[1]);
   const minCable = minCableHeight(lift, depth);
@@ -434,7 +499,7 @@ export function* drawnSteps(lift: Lift, houses: readonly (HouseShape | null)[], 
   for (let round = 0; round < ROUNDS; round++) {
     const fits = yield* fitAll(base);
     const fitted = fittedLift(base, fits);
-    const settled = yield* settledSteps(fitted, lift, fits, ground, carriers);
+    const settled = yield* settledSteps(fitted, lift, fits, ground, carriers, drawn);
     out = { lift: settled, fits };
     if (settled === fitted) break;
     // Again from the map's stations, on the corrected pylons (and the corrected heights of the stations not in a
