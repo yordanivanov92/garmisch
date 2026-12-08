@@ -4,7 +4,7 @@
  * pistes outside the detail areas lie on 5 m Bavarian terrain and which on 30 m Copernicus terrain.
  *
  * Reads the DGM5 tiles of the manifest from .cache/sources/dgm5 and, for the tiles the manifest has only in DGM1, the
- * decoded DGM1 cache in .cache/work/dgm1 (written by bake:terrain). Returns null when those files are not there, so
+ * decoded DGM1 cache in .cache/work/dgm1 (written by bake:pyramid). Returns null when those files are not there, so
  * the report then says "unknown" instead of guessing: the committed report's `side` column is reproducible only with
  * those tiles in .cache (features.json never depends on them). The test is the 5 m cell (or 1 m pixel) nearest the point; the
  * terrain bake's closing of small gaps and seams is not repeated, so a point in a closed gap counts as outside.
@@ -42,7 +42,7 @@ export function bavarianDataAt(root: string): BavariaAt | null {
     } else if (dgm1Only.includes(stem)) {
       const buf = readFileSync(join(dgm1Work, `${stem}.f32`));
       const data = new Float32Array(DGM1_PX * DGM1_PX);
-      if (buf.length !== data.byteLength) throw new Error(`${stem}.f32: ${buf.length} bytes, expected ${data.byteLength}; run npm run bake:terrain`);
+      if (buf.length !== data.byteLength) throw new Error(`${stem}.f32: ${buf.length} bytes, expected ${data.byteLength}; run npm run bake:pyramid`);
       new Uint8Array(data.buffer).set(buf);
       t = { step: 1, px: DGM1_PX, data };
     }

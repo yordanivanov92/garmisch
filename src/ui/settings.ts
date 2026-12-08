@@ -68,25 +68,13 @@ const LEVELS: { q: Quality; label: string }[] = [
   { q: 'high', label: 'High' },
 ];
 /**
- * Credits. The terrain is Mapzen's Terrain Tiles (Tilezen, on AWS Open Data); their attribution
- * list (github.com/tilezen/joerd, docs/attribution.md) asks for Mapzen and each source used. These
- * are the sources covering this map; the full list ships in data/NOTICE.md.
+ * Credits: the software, then the map data's lines (attribution.json, or the built-in ones), the tree models' and the
+ * weather credit in #attribution.
  */
-const TERRAIN_SOURCES = [
-  'Austria terrain data © offene Daten Österreichs – Digitales Geländemodell (DGM) Österreich (CC BY 3.0 AT).',
-  'Europe terrain data produced using Copernicus data and information funded by the European Union - EU-DEM layers.',
-  'Global ETOPO1 terrain data U.S. National Oceanic and Atmospheric Administration.',
-  'Global GMTED2010 and SRTM terrain data courtesy of the U.S. Geological Survey.',
-];
-// The app still ships the first version's heights (data/height.bin, made from these tiles), so their credits stay.
-// The map-data lines of attribution.json and the weather credit follow them in #attribution.
 const CREDITS = `
   <h3 class="group-title">Credits</h3>
   <p>Software: three.js (MIT licence, © three.js authors) and Capacitor (MIT licence, © Drifty Co.).
     Licence texts: LICENSES.txt in the app.</p>
-  <p>Terrain: Terrain Tiles by Mapzen (Tilezen), from AWS Open Data; stitched and rounded to 0.1 m
-    for this map.</p>
-  <ul>${TERRAIN_SOURCES.map((t) => `<li>${t}</li>`).join('')}</ul>
   <div id="attribution"></div>`;
 /** With "Now" on, the clock is read this often (ms); the sun moves on each new minute. */
 const CLOCK_MS = 10_000;

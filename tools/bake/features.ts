@@ -251,7 +251,7 @@ export function bakeFeatures(): void {
 
 /** The terrain bake's lake levels by lake id; throws when its report is missing or holds none, rather than label lakes without a level. */
 export function lakeLevels(terrainReport: string): Map<string, number> {
-  if (!existsSync(terrainReport)) throw new Error(`${terrainReport} is missing: run npm run bake:terrain first`);
+  if (!existsSync(terrainReport)) throw new Error(`${terrainReport} is missing: run npm run bake:pyramid first`);
   const lakes = (JSON.parse(readFileSync(terrainReport, 'utf8')) as { lakes?: unknown }).lakes;
   if (!Array.isArray(lakes)) throw new Error(`${terrainReport} has no lake levels (lakes: ${JSON.stringify(lakes)}): re-bake the terrain with the water extract`);
   return new Map((lakes as { id: string; level: number }[]).map((l) => [l.id, l.level]));
