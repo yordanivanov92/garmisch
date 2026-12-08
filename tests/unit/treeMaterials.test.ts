@@ -2,7 +2,7 @@ import { DataTexture, DoubleSide, FrontSide, ShaderLib, type Material } from 'th
 import { describe, expect, it } from 'vitest';
 import {
   createTreeImpostorDepthMaterial, createTreeImpostorMaterial, createTreeMeshMaterial, createTreeUniforms, SURFACE_GLSL,
-  treeAlbedoOf, TREE_SNOW_DEFAULT, TREE_SNOW_SPREAD,
+  spruceTopView, treeAlbedoOf, TREE_SNOW_DEFAULT, TREE_SNOW_SPREAD,
 } from '../../src/forest/trees/treeMaterials';
 import { atlasLayout } from '../../src/forest/trees/textureMemory';
 
@@ -134,5 +134,19 @@ describe('tree materials', () => {
     }
     expect(depth.vertexShader).not.toContain('treeInstance.y >= treeInstance.z');
     expect(depth.fragmentShader).not.toContain('treeInWindow');
+  });
+});
+
+describe('spruce snow seen from above', () => {
+  it('goes by the camera\'s tilt alone, the same for every tree in a frame: none up to 60°, all of it from 85°, smooth between', () => {
+    expect(spruceTopView(12)).toBe(0);
+    expect(spruceTopView(60)).toBe(0);
+    expect(spruceTopView(85)).toBe(1);
+    expect(spruceTopView(90)).toBe(1);
+    let last = 0;
+    for (let t = 60; t <= 85; t += 0.5) { const v = spruceTopView(t); expect(v).toBeGreaterThanOrEqual(last); last = v; }
+    // No per-pixel view direction in the needles' snow: the cards and the meshes read the uniform.
+    const mesh = createTreeUniforms();
+    expect(mesh.uTreeTopView.value).toBe(0);
   });
 });

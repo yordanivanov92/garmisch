@@ -69,6 +69,8 @@ export const TREE_SNOW_DEFAULT = 0.5;
 export interface TreeUniforms {
   /** 0 green, 1 fully laden. */
   uTreeSnow: IUniform<number>;
+  /** How far the view looks straight down, 0 to 1, the same for every tree in a frame (spruceTopView). */
+  uTreeTopView: IUniform<number>;
   uTreeNeedle: IUniform<Color>;
   uTreeBark: IUniform<Color>;
   uTreeSnowColour: IUniform<Color>;
@@ -78,6 +80,7 @@ export interface TreeUniforms {
 export function createTreeUniforms(): TreeUniforms {
   return {
     uTreeSnow: { value: TREE_SNOW_DEFAULT },
+    uTreeTopView: { value: 0 },
     // A dark winter blue-green; the kit's needles are a saturated summer green.
     uTreeNeedle: { value: new Color('#2b4a36') },
     // A calm grey-brown, nearer the app's rock than the kit's warm bark (warmer, lit by a low sun, it read as maroon).
@@ -105,6 +108,7 @@ const f = (v: number) => v.toFixed(6);
 /** Surface shading shared by meshes, impostors and the bake. */
 export const SURFACE_GLSL = /* glsl */ `
 uniform float uTreeSnow;
+uniform float uTreeTopView;
 uniform vec3 uTreeNeedle;
 uniform vec3 uTreeBark;
 uniform vec3 uTreeSnowColour;
@@ -291,9 +295,8 @@ diffuseColor = vec4(treeAlbedo(treeBright, treeLeaf ? 1.0 : 0.0) * vTreeShade, t
 vec3 treeObjN = normalize(vTreeObjNormal) * faceDirection;
 // Snow lies along the tops of bare limbs: bark facing up catches more than its shade alone would give.
 float treeBarkTop = treeLeaf ? 0.0 : ${f(TREE_BARK_SNOW)} * smoothstep(0.35, 0.8, treeObjN.y);
-// Seen from high above, needles catch less (TREE_SPRUCE_TOP_CATCH, as on the cards): the eye's height over the point.
-float treeEyeUp = dot(normalize(vViewPosition), normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz));
-float treeTopCatch = treeLeaf ? ${f(TREE_SPRUCE_TOP_CATCH)} * smoothstep(${f(TREE_SPRUCE_TOP_VIEW[0])}, ${f(TREE_SPRUCE_TOP_VIEW[1])}, treeEyeUp) : 0.0;
+// Looking down from high above, needles catch less (TREE_SPRUCE_TOP_CATCH, as on the cards).
+float treeTopCatch = treeLeaf ? ${f(TREE_SPRUCE_TOP_CATCH)} * uTreeTopView : 0.0;
 diffuseColor.rgb = treeSnowy(diffuseColor.rgb, treeSnowCatch(treeObjN, vTreeObjPos, treeBright) + treeBarkTop - treeTopCatch, vTreeSnowOffset);`);
   };
   m.customProgramCacheKey = () => `garmisch-tree-mesh${hook.key}`;
@@ -402,13 +405,22 @@ export const TREE_BARK_SNOW = 0.14;
 /** Catch taken from a bare tree's card seen from straight above (its limbs all face up there). */
 export const TREE_BARE_TOP_CATCH = 0.25;
 /**
- * Catch taken from a spruce's needles seen from straight above, cards and meshes alike: from overhead the needles all
- * face up and the frame is mostly snow, a flat pale star with no crown to it; with less of it white the crown's dark
- * mass and its lit and shaded sides show, snow dusting its tiers.
+ * Catch taken from a spruce's needles when the view looks down from high above, cards and meshes alike: from overhead
+ * the needles all face up and the frame is mostly snow, a flat pale star with no crown to it; with less of it white the
+ * crown's dark mass and its lit and shaded sides show, snow dusting its tiers. It goes by the camera's tilt
+ * (uTreeTopView, spruceTopView), the same for every tree in a frame, so a stand never shades from snowy far trees to
+ * green ones under the eye.
  */
 export const TREE_SPRUCE_TOP_CATCH = 0.07;
-/** The eye's height over the needles (sine of its elevation) over which TREE_SPRUCE_TOP_CATCH comes in: only looking nearly straight down. */
-export const TREE_SPRUCE_TOP_VIEW: readonly [number, number] = [0.75, 0.95];
+/** The camera's tilt (degrees above the horizon, seen from its target) over which TREE_SPRUCE_TOP_CATCH comes in. */
+export const TREE_SPRUCE_TOP_TILT_DEG: readonly [number, number] = [60, 85];
+
+/** uTreeTopView for a camera tilt (degrees): 0 up to TREE_SPRUCE_TOP_TILT_DEG[0], 1 from the second, smooth between. */
+export function spruceTopView(tiltDeg: number): number {
+  const [a, b] = TREE_SPRUCE_TOP_TILT_DEG;
+  const t = Math.min(1, Math.max(0, (tiltDeg - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
 
 /** Which card program: far (read on the plane), near (walk, depth written), shadow (coverage only, on the plane). */
 export type CardPass = 'far' | 'near' | 'shadow';
@@ -509,7 +521,7 @@ if (!treeWalk) treeCover = min(1.0, treeCover * ${f(TREE_BARE_COVER_GAIN)});
 ${surface ? `// Seen from high above, every limb of a bare tree faces up and its frame is nearly all snow: a white star on the
 // ground. Its catch is lowered as the view steepens, so the limbs stay mostly bark.
 // A spruce's needles likewise, less (see TREE_SPRUCE_TOP_CATCH).
-treeCatch -= treeWalk ? ${f(TREE_SPRUCE_TOP_CATCH)} * smoothstep(${f(TREE_SPRUCE_TOP_VIEW[0])}, ${f(TREE_SPRUCE_TOP_VIEW[1])}, -normalize(vTreeRayDir).y)
+treeCatch -= treeWalk ? ${f(TREE_SPRUCE_TOP_CATCH)} * uTreeTopView
   : ${f(TREE_BARE_TOP_CATCH)} * smoothstep(0.5, 0.9, -normalize(vTreeRayDir).y);` : ''}
 ${pass === 'near' ? 'treeX /= treeSum;' : ''}
 ${surface ? 'treeAlbedoValue /= treeSum; treeCatch /= treeSum;' : ''}
