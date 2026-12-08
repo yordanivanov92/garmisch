@@ -325,7 +325,11 @@ test.describe('lifts', () => {
     await open(page, { quality: 'low' });
     await page.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.settle(); }, CHAIRLIFT);
     await settle(page);
-    expect(await rendersOver(page, 60)).toBe(0);
+    // Nothing is drawn at rest, but the sun's step when the clock turns a minute (settings.ts followClock) if it does.
+    const minute = () => page.evaluate(() => Math.floor(Date.now() / 60_000));
+    const m0 = await minute();
+    const renders = await rendersOver(page, 60);
+    expect(renders).toBeLessThanOrEqual((await minute()) === m0 ? 0 : 1);
     const s = await page.evaluate(() => window.__garmisch.liftStats());
     expect(s.carriersInView).toBeGreaterThan(0);
     expect(s.animating).toBe(false);
