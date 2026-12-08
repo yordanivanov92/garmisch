@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import type { TreeIndex } from '../../src/data/formats';
 import { CHUNK_SIZE } from '../../src/data/formats';
-import { chooseChunks, chunkShare, FADE_S, FadeLag, meanOpacity, takeOf, treeOpacity } from '../../src/forest/thinning';
+import { chooseChunks, chunkShare, FADE_S, FadeLag, meanOpacity, shadowSweep, takeOf, treeOpacity } from '../../src/forest/thinning';
 
 test('chunkShare is continuous and monotone', () => {
   const td = 2000;
@@ -145,4 +145,27 @@ test('Σ count ≤ most, nearest first, whole chunks', () => {
     const z0 = -map.halfZ + tz * CHUNK_SIZE;
     return Math.hypot(Math.max(x0 - eye.x, 0, eye.x - x0 - CHUNK_SIZE), Math.max(z0 - eye.z, 0, eye.z - z0 - CHUNK_SIZE));
   }
+});
+
+test('shadowSweep: the box a chunk\'s shadows can fall in runs along the light down to the floor', () => {
+  // Light travelling north (−z) and down at 45°: from a box 100 m over the floor, shadows reach 100 m further north.
+  const s = 1 / Math.SQRT2;
+  const sw = shadowSweep([0, 100, 0], [50, 200, 50], [0, -s, -s], 0);
+  expect(sw.min).toEqual([0, 0, -200]);
+  expect(sw.max).toEqual([50, 200, 50]);
+  // Light from the north-east, low: the box grows south-west only, and never upward or towards the light.
+  const l = [-0.6, -0.28, 0.75];
+  const n = Math.hypot(...l);
+  const d = l.map((v) => v / n) as [number, number, number];
+  const b = shadowSweep([0, 1000, 0], [10, 1030, 10], d, 700);
+  const t = (1030 - 700) / -d[1];
+  expect(b.min[0]).toBeCloseTo(d[0] * t, 6);
+  expect(b.max[0]).toBe(10);
+  expect(b.min[2]).toBe(0);
+  expect(b.max[2]).toBeCloseTo(10 + d[2] * t, 6);
+  expect(b.min[1]).toBe(700);
+  expect(b.max[1]).toBe(1030);
+  // A light from below the horizon (never the sun drawn) is treated as grazing at the floor sine, not as no sweep.
+  const flat = shadowSweep([0, 100, 0], [1, 101, 1], [0, 0, -1], 0, 0.05);
+  expect(flat.min[2]).toBeCloseTo(-101 / 0.05, 6);
 });

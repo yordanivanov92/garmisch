@@ -323,3 +323,54 @@ function motion(q: 'low' | 'medium' | 'high') {
     await handClockBack(page);
   });
 }
+
+test.describe('after many jumps', () => {
+  // A phone's drawing buffer (device scale 2), as the review found it.
+  test.use({ deviceScaleFactor: 2 });
+  /** Views a page may have shown before: chunks loaded for them stay resident (up to RESIDENT_TREES). */
+  const JUMPS = [
+    { tx: 4200, tz: -3000, distance: 3500, azimuth: 0.7854, tilt: 0.4 },
+    { tx: 1747, tz: -2012, distance: 300, azimuth: 2.9671, tilt: 0.7854 },
+    { tx: 1747, tz: -2012, distance: 600, azimuth: 2.9671, tilt: 0.7854 },
+    { tx: 1588, tz: -1313, distance: 250, azimuth: 3.4907, tilt: 0.8727 },
+    { tx: 1636, tz: -2225, distance: 600, azimuth: 3.4, tilt: 0.6 },
+    { tx: 1636, tz: -2225, distance: 1500, azimuth: 3.4, tilt: 0.45 },
+    { tx: 3350.3, tz: 184.2, distance: 250, azimuth: 3.4, tilt: 0.7 },
+    { tx: 3350.3, tz: 184.2, distance: 250, azimuth: 3.4, tilt: 1.4 },
+    { tx: -578.2, tz: 1233.75, distance: 500, azimuth: 0.1477, tilt: 1.45 },
+    { tx: 1636, tz: -2225, distance: 6000, azimuth: 3.4, tilt: 0.35 },
+    { tx: 2691, tz: -6424, distance: 6000, azimuth: 3.4, tilt: 0.35 },
+  ];
+  const farchant = async (page: Page) => {
+    await page.evaluate(() => window.__garmisch.flyTo('farchant', false));
+    await page.evaluate(() => window.__garmisch.settle());
+    await page.evaluate(() => window.__garmisch.frame());
+    return figures(page);
+  };
+
+  test('a view after a history of jumps draws the forest a fresh page draws there: the same reach and trees, within the budgets', async ({ page, browser }, info) => {
+    test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+    test.setTimeout(1_800_000);
+    await open(page, { still: '1', quality: 'medium', view: 'classic', time: WORST_TIME });
+    for (const cam of JUMPS) {
+      await page.evaluate((c) => window.__garmisch.setCamera(c), cam);
+      await page.evaluate(() => window.__garmisch.settle());
+    }
+    const after = await farchant(page);
+    const freshPage = await browser.newPage({ viewport: page.viewportSize()!, deviceScaleFactor: 2 });
+    await open(freshPage, { still: '1', quality: 'medium', view: 'farchant', time: WORST_TIME });
+    const fresh = await farchant(freshPage);
+    await freshPage.close();
+    const line = (n: string, x: typeof after) => `${n}: reach ${Math.round(x.f.reach)} m, ${x.s.trees} trees, ${x.s.treeCalls} tree calls, `
+      + `${x.s.calls} calls, ${x.s.triangles} triangles, ${x.f.chunks} chunks`;
+    console.log(line('after the jumps', after));
+    console.log(line('fresh', fresh));
+    expect(Math.abs(after.f.reach / fresh.f.reach - 1), 'reach against a fresh page').toBeLessThan(0.03);
+    expect(Math.abs(after.s.trees / fresh.s.trees - 1), 'trees against a fresh page').toBeLessThan(0.03);
+    for (const x of [after, fresh]) {
+      expect(x.s.triangles).toBeLessThanOrEqual(BUDGET.medium.triangles);
+      expect(x.s.calls).toBeLessThanOrEqual(BUDGET.medium.calls);
+      expect(x.s.treeCalls).toBeLessThanOrEqual(TREE_CALLS.medium);
+    }
+  });
+});

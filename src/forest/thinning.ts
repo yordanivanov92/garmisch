@@ -107,3 +107,19 @@ export function chooseChunks(index: TreeIndex, eye: { x: number; z: number }, re
   while (n < near.length && near[n].count <= left) left -= near[n++].count;
   return near.slice(0, n);
 }
+
+/**
+ * The box a chunk's shadows can fall in: its box (min, max) swept along the light's travel (dir, a unit vector) down
+ * to floorY, the lowest ground. A light lower than minSine (sine of its elevation) is taken as that low, as the shadow
+ * box takes it (skyRig.ts). Only what lies in this box can be shaded by the chunk's trees.
+ */
+export function shadowSweep(min: readonly [number, number, number], max: readonly [number, number, number],
+  dir: readonly [number, number, number], floorY: number, minSine = 0.05): { min: [number, number, number]; max: [number, number, number] } {
+  const t = Math.max(max[1] - floorY, 0) / Math.max(-dir[1], minSine);
+  const dx = dir[0] * t;
+  const dz = dir[2] * t;
+  return {
+    min: [min[0] + Math.min(dx, 0), Math.min(min[1], floorY), min[2] + Math.min(dz, 0)],
+    max: [max[0] + Math.max(dx, 0), max[1], max[2] + Math.max(dz, 0)],
+  };
+}

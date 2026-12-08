@@ -393,8 +393,12 @@ describe('the forest', () => {
         before = now;
       }
       console.log(`${q}: at most ${most} tree calls turning, ${left} chunk-frames fading out, ${cutFrames} frames with trees cut (at most ${cutMost})`);
-      expect(most, q).toBeGreaterThan(TREE_CALLS[q] - 8);
-      expect(left, q).toBeGreaterThan(0);
+      // The calls bind (the exercise): at low and medium. At high this map no longer fills 64 calls, since a chunk is
+      // drawn in the shadow pass only if its shadows can fall into the view (shadowSweep): only the bound is checked.
+      if (q !== 'high') {
+        expect(most, q).toBeGreaterThan(TREE_CALLS[q] - 8);
+        expect(left, q).toBeGreaterThan(0);
+      }
       f.dispose();
     }
   });

@@ -98,7 +98,7 @@ import {
 } from './chunkPrep';
 import type { ChunkJob } from './chunkWorker';
 import { CARD_BYTES, cardContext, createCards, releaseInstanced, type CardBuffers, type CardPart } from './cardStore';
-import { chooseChunks, chunkShare, FADE_S, FadeLag, FULL_SHARE_DISTANCE, takeOf, treeOpacity } from './thinning';
+import { chooseChunks, chunkShare, FADE_S, FadeLag, FULL_SHARE_DISTANCE, shadowSweep, takeOf, treeOpacity } from './thinning';
 import {
   fadeWindow, LEVEL_FAR, LEVEL_MESH, LEVEL_MIDDLE, LEVEL_NEAR, planFloorPx, planTreeLevels, stepTreeFade, treeLevelOf,
   treeMiddleMinPx, TREE_MIDDLE_BAND, TREE_MIDDLE_STEEP_PX, TREE_NEAR_BAND, TREE_NEAR_SHARE, TREE_PLAN_EASE,
@@ -106,7 +106,7 @@ import {
 } from './trees/levels';
 import { TREE_PLANS, type TreePlan } from './trees/textureMemory';
 import { loadTreeAssets, type TreeAssets } from './trees/treeAssets';
-import type { TreeShaderHook } from './trees/treeMaterials';
+import { spruceTopView, type TreeShaderHook } from './trees/treeMaterials';
 import { IMPOSTOR_TRIANGLES, TREE_VARIANTS } from './trees/variants';
 
 export { CARD_BYTES } from './cardStore';
@@ -566,6 +566,8 @@ const _m = new Matrix4();
 const _eye = new Vector3();
 const _sphere = new Sphere();
 const _point = new Vector3();
+const _lightDir = new Vector3();
+const _swept = new Box3();
 
 /** Grows a typed array to hold at least n, keeping its contents. */
 function grown<T extends Float64Array | Float32Array | Int32Array | Uint8Array>(a: T, n: number): T {
@@ -898,6 +900,8 @@ export class ForestView {
       this.shadowTexel.value = (sc.right - sc.left) / sc.zoom / shadow.mapSize;
       sc.updateMatrixWorld();
       _shadowFrustum.setFromProjectionMatrix(_m.multiplyMatrices(sc.projectionMatrix, sc.matrixWorldInverse));
+      // The shadow camera looks along the light's travel.
+      sc.getWorldDirection(_lightDir);
     }
     this.measureReset();
 
@@ -914,6 +918,8 @@ export class ForestView {
     }
     if (this.assets && !this.sets && (this.assetState === 'preparing' || this.assetState === 'ready')) this.buildSets();
 
+    // Snow on the spruces seen from high above goes by the camera's tilt, alike for every tree in the frame.
+    if (this.assets) this.assets.uniforms.uTreeTopView.value = spruceTopView(input.pitchDeg);
     const focal = input.heightPx / (2 * Math.tan((camera.fov * Math.PI) / 360));
     _frustum.setFromProjectionMatrix(_m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const pending = this.choose(focal, shadow !== null);
@@ -1211,14 +1217,30 @@ export class ForestView {
       }
     }
     this.order.length = 0;
+    // A chunk is drawn in the shadow pass only if a fresh page at this view would hold it (wanted: not one left from
+    // earlier views) and its shadows can fall into the view (its box swept along the light down to the lowest ground
+    // meets the view's frustum): a chunk behind the eye whose shadows fall away from the view costs the frame calls and
+    // triangles the trees in view would otherwise have.
+    const wantedKeys = new Set(wanted.map((w) => w.key));
     for (const c of this.loaded) {
       c.dNow = this.nearest(c, _eye.x, _eye.y, _eye.z);
       c.inView = _frustum.intersectsSphere(c.sphere);
-      c.inShadow = shadows && c.count > 0 && this.castsShadow(c) && _shadowFrustum.intersectsBox(c.box);
+      c.inShadow = shadows && c.count > 0 && wantedKeys.has(c.key) && this.castsShadow(c) && _shadowFrustum.intersectsBox(c.box)
+        && this.shadowInView(c);
       if (c.inView || c.inShadow) { c.seen = this.frameNo; this.order.push(c); }
     }
     this.order.sort(byNear);
     return pending;
+  }
+
+  /** Whether a chunk's shadows can fall into the view: its box swept along the light (shadowSweep) meets the frustum. */
+  private shadowInView(c: Chunk): boolean {
+    const b = c.box;
+    const sw = shadowSweep([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z], [_lightDir.x, _lightDir.y, _lightDir.z],
+      this.meta.minElev);
+    _swept.min.set(sw.min[0], sw.min[1], sw.min[2]);
+    _swept.max.set(sw.max[0], sw.max[1], sw.max[2]);
+    return _frustum.intersectsBox(_swept);
   }
 
   /** The distance from a point to a chunk's nearest tree base or top could be at (its box). */
