@@ -150,6 +150,11 @@ const TOWN_STRENGTH = 0.45;
 /** How much paler the roofs (share 1) and greyer the gaps (share 0) are than the town's mean tone, as a share of it. */
 const TOWN_ROOFS = 0.6;
 const TOWN_STEEP_DEG = [20, 35];
+/**
+ * A gap in a town's outline (a park, a sports ground, a yard) of at most this many cells (about a 150 m disc) is filled:
+ * from afar it would read as a small white hole. Larger open land inside a town, and land open to the outside, stay.
+ */
+const TOWN_HOLE_CELLS = Math.round((Math.PI * 75 * 75) / 100);
 
 /** The block's wall colour at the top and at the floor (linear), shaded by the square root of the height above the floor. */
 const WALL_TOP = [0.3, 0.255, 0.22];
@@ -543,7 +548,7 @@ export function boxBlur(src: Uint8Array, W: number, H: number, r: number): Uint8
 /**
  * The far town's shares per cell, from the built-up share (0 to 255): outline, its mean over TOWN_OUTLINE_CELLS (a box
  * blur twice), kept only as far as the place is a town (its mean over TOWN_AREA_CELLS, between the TOWN_GATE shares);
- * fine, its mean over one cell each way.
+ * fine, its mean over one cell each way. Holes in the outline of at most TOWN_HOLE_CELLS are filled (fillTownHoles).
  */
 export function townShares(builtUp: Uint8Array, W: number, H: number): { outline: Uint8Array; fine: Uint8Array } {
   const area = boxBlur(boxBlur(builtUp, W, H, TOWN_AREA_CELLS), W, H, TOWN_AREA_CELLS);
@@ -553,7 +558,57 @@ export function townShares(builtUp: Uint8Array, W: number, H: number): { outline
     const t = Math.min(1, Math.max(0, (area[k] / 255 - g0) / (g1 - g0)));
     outline[k] = Math.round(outline[k] * t * t * (3 - 2 * t));
   }
-  return { outline, fine: boxBlur(builtUp, W, H, 1) };
+  const fine = boxBlur(builtUp, W, H, 1);
+  fillTownHoles(outline, fine, area, W, H);
+  return { outline, fine };
+}
+
+/**
+ * Fills each hole in the town's outline (cells under TOWN_EDGE, connected side by side, that touch neither the map's
+ * edge nor more than TOWN_HOLE_CELLS cells): its cells take the mean outline of the town cells round it, at least clearly
+ * past the edge, so the hole is drawn as town and no edge is drawn round it; and as roof share the town's mean built-up
+ * share there (area: over TOWN_AREA_CELLS), the tone the town averages to from afar.
+ */
+function fillTownHoles(outline: Uint8Array, fine: Uint8Array, area: Uint8Array, W: number, H: number): void {
+  const edge = Math.round(TOWN_EDGE * 255);
+  const least = Math.round((TOWN_EDGE + 2 * TOWN_EDGE_HALF) * 255);
+  const seen = new Uint8Array(W * H);
+  const cells: number[] = [];
+  const stack: number[] = [];
+  for (let k0 = 0; k0 < W * H; k0++) {
+    if (outline[k0] >= edge || seen[k0]) continue;
+    // The hole (or open land) k0 is in, while it may still be a hole; then the rest of it, only marked as seen.
+    cells.length = 0;
+    stack.length = 0;
+    stack.push(k0);
+    seen[k0] = 1;
+    let hole = true;
+    let ringOutline = 0;
+    let ring = 0;
+    while (stack.length > 0) {
+      const k = stack.pop()!;
+      const i = k % W;
+      const j = (k - i) / W;
+      if (hole) cells.push(k);
+      if (i === 0 || j === 0 || i === W - 1 || j === H - 1 || cells.length > TOWN_HOLE_CELLS) hole = false;
+      for (const q of [i > 0 ? k - 1 : -1, i < W - 1 ? k + 1 : -1, j > 0 ? k - W : -1, j < H - 1 ? k + W : -1]) {
+        if (q < 0) continue;
+        if (outline[q] >= edge) {
+          ringOutline += outline[q];
+          ring++;
+        } else if (!seen[q]) {
+          seen[q] = 1;
+          stack.push(q);
+        }
+      }
+    }
+    if (!hole || ring === 0) continue;
+    const o = Math.max(least, Math.round(ringOutline / ring));
+    for (const k of cells) {
+      outline[k] = o;
+      fine[k] = area[k];
+    }
+  }
 }
 
 /**

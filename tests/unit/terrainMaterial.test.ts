@@ -204,6 +204,32 @@ describe('the whole-map cover texture', () => {
   });
 });
 
+describe('the far town', () => {
+  it('has no small holes: a gap under about 150 m across inside a town is filled, a larger one and the land round it stay', () => {
+    const W = 200, H = 100;
+    const built = new Uint8Array(W * H);
+    // Two towns built up at 60 %: one 500 m square with a 130 m square park in it, one 700 m square with a 250 m one.
+    const town = (i0: number, j0: number, side: number, hole: number) => {
+      const h0 = Math.floor((side - hole) / 2);
+      for (let j = j0; j < j0 + side; j++) for (let i = i0; i < i0 + side; i++) {
+        const inHole = i - i0 >= h0 && i - i0 < h0 + hole && j - j0 >= h0 && j - j0 < h0 + hole;
+        built[j * W + i] = inHole ? 0 : 153;
+      }
+    };
+    town(10, 20, 50, 13);
+    town(100, 10, 70, 25);
+    const { outline, fine } = townShares(built, W, H);
+    const edge = 0.12 * 255;
+    // The small park is town all through: its middle is past the edge, and its tone is the town's round it.
+    expect(outline[45 * W + 35]).toBeGreaterThan(edge);
+    expect(fine[45 * W + 35]).toBeGreaterThan(0.3 * 255);
+    // The large one stays open in its middle, and the land round both towns stays outside.
+    expect(outline[45 * W + 135]).toBeLessThan(edge);
+    expect(outline[45 * W + 3]).toBeLessThan(edge);
+    expect(outline[45 * W + 85]).toBeLessThan(edge);
+  });
+});
+
 describe('the box blur', () => {
   it('is the mean over 2r + 1 cells each way, edges clamped, whatever r', () => {
     const W = 23, H = 17;
