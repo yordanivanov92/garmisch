@@ -12,6 +12,8 @@ import { DataError, loadCore, loadFeatures, loadLandcover, type CoreData } from 
 import { sharedTiles } from './data/sharedTiles';
 import { ForestView } from './forest/forestView';
 import { Heightfield } from './geo/heightfield';
+import type { PlacedLabel } from './labels/labelModel';
+import { LabelView, type LabelStats } from './labels/labelView';
 import { LiftView } from './lifts/liftView';
 import type { LiveClient } from './live/client';
 import { lateLive, type LiveContext } from './live/late';
@@ -43,6 +45,8 @@ export interface AppOptions {
   snow?: SnowClient;
   /** Makes the live client over the app's hooks and height grid (src/live/late.ts); off when not given. */
   live?: (ctx: LiveContext) => LiveClient;
+  /** The name labels: the layer they are drawn in, and whether they start shown; none when not given. */
+  labels?: { layer: HTMLElement; on: boolean };
 }
 
 /** Share of the triangle budget terrain and trees may take together (buildings, lifts and huts take the rest). */
@@ -133,6 +137,7 @@ export class App {
   private readonly forest: ForestView;
   private readonly buildings: BuildingView;
   private readonly lifts: LiftView;
+  private readonly labelView: LabelView | null;
   /** Triangles of the last frame's parts, both passes. */
   private parts = { terrain: 0, trees: 0, buildings: 0, lifts: 0 };
   /**
@@ -177,6 +182,8 @@ export class App {
   /** The drawing buffer was resized (which clears it) and nothing has been drawn into it since. */
   private cleared = false;
   private readonly bufferSize = new Vector2();
+  /** The view's size in CSS px, for the labels. */
+  private readonly cssSize = new Vector2();
   /** Trees drawn in the last frame (an upper bound, see ForestFrame). */
   private lastTrees = 0;
   /** Set once the level-0 terrain tiles are in: until then nothing schedules a frame (see create). */
@@ -242,6 +249,9 @@ export class App {
     this.lifts = new LiftView(features, this.level, { groundAt: (x, z) => hf.heightAt(x, z), meta: core.meta, logic: core.logic, terrain: core.terrain,
       loadTile: tiles.load, tilesAfter: new Promise((r) => { this.mapDrawn = r; }), requestFrame: () => this.invalidate() });
     this.scene.add(this.terrain.object, this.forest.object, this.buildings.object, this.lifts.object);
+    // The labels come from the features; the huts' and lifts' wait until those are placed (only drawn lifts are labelled).
+    this.labelView = opts.labels && this.debug !== 'cracks' ? new LabelView(opts.labels.layer, features,
+      { still: this.still, on: opts.labels.on, heightAt: (x, z) => hf.heightAt(x, z), models: this.lifts }) : null;
     if (this.debug === 'cracks') {
       this.buildings.object.visible = false;
       this.lifts.object.visible = false;
@@ -391,6 +401,25 @@ export class App {
   /** The lifts as drawn: their statistics, their per-lift and per-hut instances, and their scene object. */
   get liftView(): Pick<LiftView, 'stats' | 'lifts' | 'huts' | 'carrierOwner' | 'object'> {
     return this.lifts;
+  }
+
+  /** Whether the name labels are shown. */
+  get labelsOn(): boolean {
+    return this.labelView?.enabled ?? false;
+  }
+
+  /** Shows or hides the name labels (they are DOM text over the map: no frame is drawn for it). */
+  setLabels(on: boolean): void {
+    this.labelView?.setEnabled(on);
+  }
+
+  /** The labels shown, as placed in the last frame (CSS px boxes); and the placements' figures. */
+  labels(): PlacedLabel[] {
+    return this.labelView?.labels() ?? [];
+  }
+
+  labelStats(): LabelStats | null {
+    return this.labelView?.stats() ?? null;
   }
 
   /** Where world point (x, y, z) appears in the view, in CSS pixels; visible: in front of the camera and on screen. */
@@ -564,6 +593,9 @@ export class App {
     if (this.post) this.post.render(this.state.distance, lighting.isNight, this.state.tilt);
     else this.renderer.render(this.scene, this.view);
     this.renders++;
+    // The labels follow the frame just drawn (placed again only if the camera or the view changed).
+    const css = this.renderer.getSize(this.cssSize);
+    this.labelView?.update(this.view, css.x, css.y);
     return { settled: complete, busy, animating: lifts.animating };
   }
 }

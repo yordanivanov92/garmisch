@@ -980,3 +980,77 @@ test.describe('task 5b part 2 fix 1 at phone density', () => {
     });
   }
 });
+
+/**
+ * Labels (task 9) at twice the pixel density, as on a phone; portrait, and landscape where named (-l): the four presets;
+ * Garmisch from 1500 m; Farchant from 1 km; the Hausberg, Kreuzeck and Eibsee valley stations and their car parks from
+ * 450 m, and the Hausberg's from 1.2 and 2.5 km; the Wankbahn's and Eckbauerbahn's car parks in Partenkirchen from 900 m; the Zugspitze summit; the Classic preset at night and with the labels off; and
+ * a slow orbit at Classic, six frames 1° apart, logging the labels that come or go. Each picture logs the labels shown
+ * and the placement's cost. Run with the name filter "labels".
+ */
+test.describe('labels', () => {
+  test.use({ deviceScaleFactor: 2 });
+  const NIGHT = '2026-12-21T21:00:00Z';
+  type View = { tx: number; tz: number; distance: number; azimuthDeg: number; tiltDeg: number; time?: string };
+  const state = (v: View) => ({ tx: v.tx, tz: v.tz, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG });
+  const log = async (page: Page, name: string) => {
+    const [labels, st] = await page.evaluate(() => [window.__garmisch.labels(), window.__garmisch.labelStats()] as const);
+    console.log(`LABELS ${name}: ${labels.length} shown, placed in ${st!.lastMs.toFixed(2)} ms (worst ${st!.worstMs.toFixed(2)} ms, `
+      + `${st!.placements} placements): ${labels.map((l) => l.text).join(' | ')}`);
+  };
+  for (const view of ['overview', 'classic', 'zugspitze', 'farchant']) {
+    test(`review screenshot labels-preset-${view}`, async ({ page }, info) => {
+      await open(page, { still: '1', quality: 'medium', time: TIME, view, labels: 'on' });
+      await log(page, `${view}-${info.project.name}`);
+      await page.screenshot({ path: `${dir}/labels-preset-${view}-${info.project.name}.png` });
+    });
+  }
+  const VIEWS: Record<string, View> = {
+    'labels-garmisch-1500': { tx: 800, tz: -2100, distance: 1500, azimuthDeg: 200, tiltDeg: 35 },
+    'labels-farchant-1000': { tx: 2720, tz: -6560, distance: 1000, azimuthDeg: 200, tiltDeg: 30 },
+    'labels-hausberg-450': { tx: 1470, tz: -1060, distance: 450, azimuthDeg: 160, tiltDeg: 40 },
+    'labels-hausberg-1200': { tx: 1470, tz: -1060, distance: 1200, azimuthDeg: 160, tiltDeg: 35 },
+    'labels-hausberg-2500': { tx: 1500, tz: -1060, distance: 2500, azimuthDeg: 180, tiltDeg: 30 },
+    'labels-kreuzeck-450': { tx: -790, tz: 120, distance: 450, azimuthDeg: 180, tiltDeg: 40 },
+    'labels-eibsee-450': { tx: -6050, tz: 1980, distance: 450, azimuthDeg: 180, tiltDeg: 40 },
+    'labels-wankbahn-900': { tx: 2350, tz: -3550, distance: 900, azimuthDeg: 180, tiltDeg: 40 },
+    'labels-eckbauerbahn-900': { tx: 3340, tz: -1240, distance: 900, azimuthDeg: 180, tiltDeg: 40 },
+    'labels-zugspitze-summit': { tx: -6497, tz: 5928, distance: 800, azimuthDeg: 30, tiltDeg: 25 },
+  };
+  for (const [name, v] of Object.entries(VIEWS)) {
+    test(`review screenshot ${name}`, async ({ page }, info) => {
+      test.skip(info.project.name === 'landscape' && name !== 'labels-garmisch-1500', 'portrait, and Garmisch in landscape');
+      await open(page, { still: '1', quality: 'medium', time: v.time ?? TIME, labels: 'on' });
+      await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, state(v));
+      await log(page, `${name}-${info.project.name}`);
+      await page.screenshot({ path: `${dir}/${name}-${info.project.name}.png` });
+    });
+  }
+  test('review screenshot labels-classic-night', async ({ page }, info) => {
+    test.skip(info.project.name === 'landscape', 'portrait');
+    await open(page, { still: '1', quality: 'medium', time: NIGHT, view: 'classic', labels: 'on' });
+    await log(page, `classic-night-${info.project.name}`);
+    await page.screenshot({ path: `${dir}/labels-classic-night-${info.project.name}.png` });
+  });
+  test('review screenshot labels-off', async ({ page }, info) => {
+    test.skip(info.project.name === 'landscape', 'portrait');
+    await open(page, { still: '1', quality: 'medium', time: TIME, view: 'classic', labels: 'on' });
+    await page.evaluate(() => window.__garmisch.setLabels(false));
+    await page.screenshot({ path: `${dir}/labels-off-${info.project.name}.png` });
+  });
+  test('review screenshots labels-orbit (six frames 1° apart at Classic)', async ({ page }, info) => {
+    test.skip(info.project.name === 'landscape', 'portrait');
+    test.setTimeout(400_000);
+    await open(page, { still: '1', quality: 'medium', time: TIME, view: 'classic', labels: 'on' });
+    const home = await page.evaluate(() => window.__garmisch.getCamera());
+    let before: string[] = [];
+    for (let k = 0; k < 6; k++) {
+      await page.evaluate((a) => { window.__garmisch.setCamera({ azimuth: a }); return window.__garmisch.settle(); }, home.azimuth + k * DEG);
+      const ids = (await page.evaluate(() => window.__garmisch.labels())).map((l) => l.text);
+      if (k > 0) console.log(`ORBIT ${k}: gone ${before.filter((t) => !ids.includes(t)).join(', ') || '-'}; came ${ids.filter((t) => !before.includes(t)).join(', ') || '-'}`);
+      before = ids;
+      await log(page, `orbit-${k}`);
+      await page.screenshot({ path: `${dir}/labels-orbit-${k}-${info.project.name}.png` });
+    }
+  });
+});

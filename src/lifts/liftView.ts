@@ -56,7 +56,7 @@ import {
   stationModel, trackModel, variantKind, type HutKind, type ModelData,
 } from './models';
 import {
-  boxesOf, cableRuns, clippedEnds, CROWD_M, crowded, hiddenBy, housesOf, neighboursOf, type HouseShape, type StationFit,
+  boxesOf, cableRuns, clippedEnds, CROWD_M, crowded, hiddenBy, housesOf, neighboursOf, topsOf, type HouseShape, type StationFit,
 } from './stations';
 import { groundWindows, type FitJob, type FitReply, type FitRequest } from './liftWorker';
 import { drawnSteps, stationModelFor, stationOverLimits, type CarrierShape } from './profile';
@@ -152,6 +152,13 @@ class Tasks {
 }
 
 const yawOf = (dx: number, dz: number) => Math.atan2(dx, dz);
+
+/** A model's highest point over its foot, m. */
+function topOf(m: ModelData): number {
+  let top = 0;
+  for (let k = 1; k < m.position.length; k += 3) top = Math.max(top, m.position[k]);
+  return top;
+}
 
 /** A lift's cables as drawn (cableRuns) as screen-aligned strips. */
 function cablesOf(lift: Lift, fits: readonly StationFit[]): Strips {
@@ -359,6 +366,9 @@ export class LiftView {
     seed: number; variant: Partial<Record<CarrierKind, string>>; ready: boolean }[] = [];
   /** Every lift is fitted and placed (or none can be). */
   private done = false;
+  /** The huts' tops as drawn, by poi id, once they are placed (hutsPlaced). */
+  private readonly tops = new Map<string, number>();
+  private hutsPlaced = false;
   private readonly meta: MapMeta | undefined;
   /** The static models' shapes by key, made once; their geometry ids in the mesh, and its vertices used and room. */
   private readonly shapes = new Map<string, ModelData>();
@@ -414,6 +424,7 @@ export class LiftView {
 
     if (!features) {
       this.done = true;
+      this.hutsPlaced = true;
       return;
     }
     this.lists.build.of = features.lifts.length;
@@ -436,11 +447,11 @@ export class LiftView {
     for (const poi of features.pois) this.huts.set(poi.id, { poi, instance: null });
     const patches = this.patches(opts);
     (opts.loadIndex ?? (() => loadBuildingIndex()))().then(async (index) => {
-      const [{ houses, neighbours, boxes }, near] = await Promise.all([this.survey(index, opts), patches]);
-      this.build(new Set(Object.keys(index.matches)), houses, neighbours, boxes, near, opts);
+      const [{ houses, neighbours, boxes, hutTops }, near] = await Promise.all([this.survey(index, opts), patches]);
+      this.build(new Set(Object.keys(index.matches)), houses, neighbours, boxes, near, opts, hutTops);
     }, async (e: unknown) => {
       console.warn(`Lift stations and huts are drawn without their buildings' matches: ${(e as Error).message}`);
-      this.build(new Set(), new Map(), new Map(), null, await patches, opts);
+      this.build(new Set(), new Map(), new Map(), null, await patches, opts, new Map());
     });
   }
 
@@ -450,6 +461,29 @@ export class LiftView {
 
   stats(): LiftStats {
     return this.last;
+  }
+
+  /**
+   * Whether the huts are placed (with their chalets, or in their buildings): from then on hutTop answers. True at once
+   * without features.
+   */
+  get hutsKnown(): boolean {
+    return this.hutsPlaced;
+  }
+
+  /** The height of a hut's top as drawn, m: its chalet's chimney or its building's highest point; null where neither is drawn. */
+  hutTop(id: string): number | null {
+    return this.tops.get(id) ?? null;
+  }
+
+  /** Whether every lift is placed (drawn, or listed as not drawn): from then on liftDrawn answers. */
+  get liftsKnown(): boolean {
+    return this.done;
+  }
+
+  /** Whether a lift is drawn (once liftsKnown): false for a lift left out (LiftStats.unfit). */
+  liftDrawn(id: string): boolean {
+    return !this.lists.unfit.some((u) => u.lift === id);
   }
 
   /** Which lift's carrier a carrier instance showed in the last frame, or null. */
@@ -485,24 +519,26 @@ export class LiftView {
   }
 
   /**
-   * The buildings the lifts need from the chunks: the matched stations' shapes (by station id), and the footprints of
-   * every building near a station or hut without a match (null without the map's size). A chunk that fails to load
-   * leaves its buildings out.
+   * The buildings the lifts need from the chunks: the matched stations' shapes (by station id), the footprints of
+   * every building near a station or hut without a match (null without the map's size), and the matched huts' buildings'
+   * tops (by poi id: the huts' labels stand over them). A chunk that fails to load leaves its buildings out.
    */
   private async survey(index: BuildingIndex, opts: LiftViewOptions): Promise<{ houses: Map<string, HouseShape>;
-    neighbours: Map<string, HouseShape[]>; boxes: Float32Array[] | null }> {
+    neighbours: Map<string, HouseShape[]>; boxes: Float32Array[] | null; hutTops: Map<string, number> }> {
     const features = this.features!;
     const want = new Map<string, Map<number, string[]>>();
-    for (const lift of features.lifts) {
-      for (const id of lift.stationIds) {
-        const m = index.matches[id];
-        if (!m) continue;
-        let byBuilding = want.get(m.chunk);
-        if (!byBuilding) want.set(m.chunk, (byBuilding = new Map()));
-        byBuilding.set(m.index, [...(byBuilding.get(m.index) ?? []), id]);
-      }
-    }
-    const keys = new Set(want.keys());
+    // The matched huts' buildings, for their tops (the labels stand over them).
+    const hutWant = new Map<string, Map<number, string[]>>();
+    const wanted = (into: Map<string, Map<number, string[]>>, id: string) => {
+      const m = index.matches[id];
+      if (!m) return;
+      let byBuilding = into.get(m.chunk);
+      if (!byBuilding) into.set(m.chunk, (byBuilding = new Map()));
+      byBuilding.set(m.index, [...(byBuilding.get(m.index) ?? []), id]);
+    };
+    for (const lift of features.lifts) for (const id of lift.stationIds) wanted(want, id);
+    for (const poi of features.pois) wanted(hutWant, poi.id);
+    const keys = new Set([...want.keys(), ...hutWant.keys()]);
     const near = new Set<string>();
     if (opts.meta) {
       const have = new Set(index.chunks.map((c) => c.key));
@@ -536,6 +572,7 @@ export class LiftView {
     const points = new Map<string, { x: number; z: number }>();
     for (const lift of features.lifts) lift.stationIds.forEach((id, end) => points.set(id, lift.supports[end === 0 ? 0 : lift.supports.length - 1]));
     const boxes: Float32Array[] = [];
+    const hutTops = new Map<string, number>();
     [...keys].forEach((key, k) => {
       const chunk = chunks[k];
       if (!chunk) return;
@@ -550,8 +587,10 @@ export class LiftView {
         }
       }
       if (near.has(key)) boxes.push(boxesOf(chunk.near));
+      const huts = hutWant.get(key);
+      if (huts) for (const [b, top] of topsOf(chunk.near, huts.keys())) for (const id of huts.get(b)!) hutTops.set(id, top);
     });
-    return { houses, neighbours, boxes: opts.meta ? boxes : null };
+    return { houses, neighbours, boxes: opts.meta ? boxes : null, hutTops };
   }
 
   /**
@@ -564,7 +603,7 @@ export class LiftView {
    * (profile.ts stationOverLimits) is not drawn at all; the stats list it.
    */
   private build(matched: Set<string>, houses: Map<string, HouseShape>, neighbours: Map<string, HouseShape[]>,
-    boxes: Float32Array[] | null, patches: GroundPatch[], opts: LiftViewOptions): void {
+    boxes: Float32Array[] | null, patches: GroundPatch[], opts: LiftViewOptions, hutTops: Map<string, number>): void {
     const b = this.lists.build;
     this.drawn = patchGround(patches);
     const t0 = performance.now();
@@ -575,6 +614,9 @@ export class LiftView {
       this.addItems(huts.items);
       this.lists.chalets = huts.items.map((i) => i.owner);
       this.lists.crowded.push(...huts.crowded);
+      for (const [id, top] of hutTops) if (matched.has(id)) this.tops.set(id, top);
+      for (const i of huts.items) this.tops.set(i.owner, i.groundY + topOf(i.m));
+      this.hutsPlaced = true;
       this.shown();
     });
     // The lifts to fit, made in a piece of work of their own (they are read only from the pieces after it).

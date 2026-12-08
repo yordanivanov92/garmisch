@@ -1,5 +1,5 @@
 /**
- * The settings sheet: quality, time of day, diagnostics, attribution. Also the map's local time:
+ * The settings sheet: quality, time of day, labels, diagnostics, attribution. Also the map's local time:
  * Europe/Berlin, whatever zone the phone is set to.
  */
 
@@ -52,6 +52,16 @@ export function formatMinutes(minutes: number): string {
 }
 
 const QUALITY_KEY = 'garmisch.quality';
+const LABELS_KEY = 'garmisch.labels';
+
+/** Whether the name labels are shown, as last chosen ('on' / 'off'; on until chosen). */
+export function storedLabels(): boolean {
+  try {
+    return localStorage.getItem(LABELS_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
 const LEVELS: { q: Quality; label: string }[] = [
   { q: 'low', label: 'Low' },
   { q: 'medium', label: 'Medium' },
@@ -127,6 +137,7 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
       </div>
     </div>
     <div class="group">
+      ${toggle('labels-toggle', 'Labels')}
       ${toggle('diag-toggle', 'Diagnostics')}
     </div>
     <div class="attribution credits">${CREDITS}</div>`;
@@ -137,6 +148,7 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
   const slider = $<HTMLInputElement>('#time-slider');
   const label = $<HTMLOutputElement>('#time-label');
   const diag = $<HTMLInputElement>('#diag-toggle');
+  const labels = $<HTMLInputElement>('#labels-toggle');
 
   // Quality.
   const showQuality = () => {
@@ -219,6 +231,13 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
     showAttribution(credits.lines);
     if (credits.builtIn.length > 0) console.info(`attribution.json gives no line for ${credits.builtIn.join(', ')}: showing the built-in ones`);
   }, (e: unknown) => console.info(`Showing the built-in credit lines: ${(e as Error).message}`));
+
+  // Labels.
+  labels.checked = app.labelsOn;
+  labels.addEventListener('change', () => {
+    app.setLabels(labels.checked);
+    try { localStorage.setItem(LABELS_KEY, labels.checked ? 'on' : 'off'); } catch { /* storage unavailable: this session only */ }
+  });
 
   // Diagnostics.
   diag.checked = opts.diag;

@@ -14,7 +14,8 @@ export function consoleErrors(page: Page): string[] {
  * Opens the app with these URL parameters, waits until it is ready and settled, and fails on console errors.
  * With fixture: true the app's data requests are answered from the fixture map (tests/fixtures/makeFixtures.ts).
  * The snow shows only its baked state (snow=baked) unless params names another snow mode; the live data is off
- * (live=off) unless params names another live mode.
+ * (live=off) unless params names another live mode; the name labels are off (labels=off: the map's pixels are tested
+ * unhidden) unless params says labels=on, or labels='' for the saved setting.
  */
 export async function open(page: Page, params: Record<string, string> = {}, opts: { fixture?: boolean } = {}): Promise<void> {
   const errors: string[] = [];
@@ -22,7 +23,7 @@ export async function open(page: Page, params: Record<string, string> = {}, opts
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push(e.message));
   if (opts.fixture) await serveFixture(page);
-  const query = new URLSearchParams({ snow: 'baked', live: 'off', ...params }).toString();
+  const query = new URLSearchParams({ snow: 'baked', live: 'off', labels: 'off', ...params }).toString();
   await page.goto(query ? `/?${query}` : '/');
   await page.waitForFunction(() => window.__garmisch !== undefined);
   await page.evaluate(() => window.__garmisch.ready);

@@ -67,6 +67,12 @@ export interface TestApi {
   snow(): App['snow'];
   /** The live client. */
   live(): App['live'];
+  /** The name labels shown, as placed in the last frame (CSS px boxes). */
+  labels(): ReturnType<App['labels']>;
+  /** Shows or hides the name labels (not saved; the settings' switch saves). */
+  setLabels(on: boolean): void;
+  /** How many labels there are and are shown, placements so far, the last and slowest placement (ms); null without labels. */
+  labelStats(): ReturnType<App['labelStats']>;
 }
 
 declare global {
@@ -147,5 +153,8 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     get overlays() { return need().overlays; },
     snow: () => need().snow,
     live: () => need().live,
+    labels: () => need().labels(),
+    setLabels: (on) => need().setLabels(on),
+    labelStats: () => need().labelStats(),
   };
 }

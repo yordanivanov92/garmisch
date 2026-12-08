@@ -113,6 +113,57 @@ body.settings-open #hud > * { pointer-events: none; }
   box-shadow: 0 1px 3px rgba(20, 50, 110, 0.3);
 }
 
+/* ---- Name labels (src/labels/labelView.ts): dark text in a white halo, over the map and under the controls ---- */
+
+/* Under the controls: #hud and #diag share z-index 1 and come after #labels in the page (index.html has #labels; the
+   controls are appended to the body after the first frame), so they are drawn over it. */
+#labels { position: fixed; inset: 0; z-index: 1; pointer-events: none; overflow: hidden; contain: strict; }
+/* Holds the safe-area insets for the labels to read. */
+.label-safe-probe {
+  position: absolute;
+  visibility: hidden;
+  padding: var(--inset-top) var(--inset-right) var(--inset-bottom) var(--inset-left);
+}
+.label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  padding: 0 3px;
+  white-space: nowrap;
+  font: 600 13px/17px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  letter-spacing: 0.01em;
+  color: #17212e;
+  text-shadow: 0 0 1px #fff, 0 0 1px #fff, 0 0 2px #fff, 0 0 2px #fff, 0 0 3px rgba(255, 255, 255, 0.95), 0 0 6px rgba(255, 255, 255, 0.55);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 200ms ease-out, visibility 0s linear 200ms;
+}
+.label.on { opacity: 1; visibility: visible; transition: opacity 200ms ease-out, visibility 0s; will-change: transform, opacity; }
+#labels.still .label { transition: none; }
+@media (prefers-reduced-motion: reduce) { .label, .label.on { transition-duration: 0s; } }
+.label-peak { font-size: 14px; line-height: 18px; }
+.label-peak .ele { font-weight: 500; color: #38475a; }
+.label-place { font-size: 14px; line-height: 18px; font-weight: 700; letter-spacing: 0.02em; }
+.label-town { font-size: 15px; line-height: 19px; font-weight: 750; letter-spacing: 0.03em; }
+.label-hamlet { font-size: 13px; line-height: 17px; font-weight: 600; }
+.label-lake { font-style: italic; color: #174a85; }
+.label-parking .p {
+  display: inline-block;
+  min-width: 11px;
+  height: 15px;
+  padding: 0 2px;
+  border-radius: 3px;
+  background: #2b62c4;
+  color: #fff;
+  font-size: 12px;
+  line-height: 15px;
+  font-weight: 800;
+  text-align: center;
+  text-shadow: none;
+  box-shadow: 0 0 0 1.5px #fff;
+  vertical-align: 0;
+}
+
 /* ---- Settings sheet ---- */
 
 .scrim {
