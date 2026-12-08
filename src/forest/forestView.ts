@@ -2429,7 +2429,8 @@ export class ForestView {
 
   /**
    * For tests: the last frame's figures; the reach, the reach fitReach aims for and the one the screen asks for; chunks
-   * part way through arriving; chunks loaded; planned trees part way through a change of level; whether the trees'
+   * part way through arriving; chunks loaded, the trees they hold and their bound (RESIDENT_TREES); planned trees part
+   * way through a change of level; whether the trees'
    * thinning is still fading (the eye or reach of FADE_S ago differs from now); bytes of the chunks' card buffers and
    * their bound, and how many buffers there are and were made again larger; the trees cut at once, the cards written and
    * the trees planned in the last frame, the bytes it sent to the graphics chip and how long its update took (ms); the
@@ -2437,7 +2438,8 @@ export class ForestView {
    * the share drawn within NEAR_FULL_M, what of it the frame took away, and how many trees there stepped by more than a
    * half (nearShare).
    */
-  stats(): ForestFrame & { reach: number; reachTarget: number; reachWant: number; arriving: number; chunks: number; partial: number;
+  stats(): ForestFrame & { reach: number; reachTarget: number; reachWant: number; arriving: number; chunks: number; held: number;
+    heldBound: number; partial: number;
     planned: number; lagging: boolean; cardBytes: number; cardBound: number; cardBuffers: number; cardGrowths: number; cut: number;
     wrote: number; plannedNow: number; uploaded: number; updateMs: number; visited: number; scanned: number; cellsSeen: number;
     compared: number; nearShare: number; nearLoss: number; nearPopped: number } {
@@ -2451,7 +2453,7 @@ export class ForestView {
     const lagging = t[0] !== _eye.x || t[1] !== _eye.y || t[2] !== _eye.z || t[3] !== this.reach;
     const near = this.nearShare();
     return { ...this.lastFrame, reach: this.reach, reachTarget: this.reachTarget, reachWant: this.reachWant, arriving,
-      chunks: this.loaded.length, partial: this.partialLevels, planned: this.planned, lagging, cardBytes: this.cardBytes,
+      chunks: this.loaded.length, held: this.loaded.reduce((n, c) => n + c.count, 0), heldBound: RESIDENT_TREES, partial: this.partialLevels, planned: this.planned, lagging, cardBytes: this.cardBytes,
       cardBound: QUALITY[this.quality].treeCardBytes, cardBuffers, cardGrowths: this.cardGrowths, cut: this.cut, wrote: this.wrote,
       plannedNow: this.plannedNow, uploaded: this.uploaded, updateMs: this.updateMs, visited: this.visited, scanned: this.scanned,
       cellsSeen: this.cellsSeen, compared: this.compared, nearShare: near.share, nearLoss: near.loss,

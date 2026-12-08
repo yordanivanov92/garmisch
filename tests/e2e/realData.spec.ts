@@ -1,0 +1,171 @@
+import { readFileSync } from 'node:fs';
+import { expect, test, type Page } from '@playwright/test';
+import type { MapFeatures } from '../../src/data/formats';
+import { liftMidpoint } from '../../src/labels/labelModel';
+import { consoleErrors, open, touchscreen, type Point } from './helpers';
+import { KANDAHAR, NOON, openView, PRESET_NAMES } from './views';
+
+// The real map (public/data), end to end: the name labels at each preset, taps on the Kandahar and on the Zugspitze's
+// cable car, and a flight between the three areas that stays within every cache's cap.
+
+const f = JSON.parse(readFileSync('public/data/features.json', 'utf8')) as MapFeatures;
+const CONTROLS = ['#go-classic', '#go-zugspitze', '#go-farchant', '#compass', '#open-settings'];
+/** Labels are drawn at whole device pixels: their boxes on the page may lie this far from where they were placed. */
+const SNAP = 0.5;
+type Rect = { text: string; x: number; y: number; w: number; h: number };
+
+const shown = (page: Page): Promise<Rect[]> => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('#labels .label')]
+  .filter((el) => getComputedStyle(el).visibility === 'visible')
+  .map((el) => {
+    const r = el.getBoundingClientRect();
+    return { text: el.textContent ?? '', x: r.left, y: r.top, w: r.width, h: r.height };
+  }));
+const overlap = (a: Omit<Rect, 'text'>, b: Omit<Rect, 'text'>, pad: number) =>
+  a.x - pad < b.x + b.w && b.x < a.x + a.w + pad && a.y - pad < b.y + b.h && b.y < a.y + a.h + pad;
+
+async function tap(page: Page, p: Point): Promise<void> {
+  const touch = await touchscreen(page);
+  await touch.send({ 0: p });
+  await touch.send({});
+  await touch.detach();
+  await page.evaluate(() => window.__garmisch.frame());
+}
+
+const cardShown = async (page: Page) => ({
+  title: (await page.locator('#card-title').textContent()) ?? '',
+  sub: (await page.locator('#card-sub').textContent()) ?? '',
+});
+
+test.afterEach(async ({ page }) => { expect(consoleErrors(page)).toEqual([]); });
+
+/** The peak each preset must name: the Zugspitze over its platt, the Alpspitze over the classic area. */
+const MUST: Partial<Record<string, { name: string; text: RegExp }>> = {
+  zugspitze: { name: 'Zugspitze', text: /^Zugspitze( |$)/ }, classic: { name: 'Alpspitze', text: /^Alpspitze( |$)/ },
+};
+/** A label's height, its gap over its point and the screen margin (labelModel.ts): a point nearer the top has no room. */
+const ROOM_ABOVE = 20 + 4 + 8;
+
+for (const v of PRESET_NAMES) {
+  test(`labels on the real map: ${v}, none overlapping, clipped or under a control`, async ({ page }) => {
+    await openView(page, open, v, { quality: 'medium', labels: 'on' });
+    const rects = await shown(page);
+    console.log(`${v}: ${rects.map((r) => r.text).join(' | ')}`);
+    expect(rects.length).toBeGreaterThanOrEqual(1);
+    const size = page.viewportSize()!;
+    for (const [i, a] of rects.entries()) {
+      expect(a.x, a.text).toBeGreaterThanOrEqual(8 - SNAP);
+      expect(a.y, a.text).toBeGreaterThanOrEqual(8 - SNAP);
+      expect(a.x + a.w, a.text).toBeLessThanOrEqual(size.width - 8 + SNAP);
+      expect(a.y + a.h, a.text).toBeLessThanOrEqual(size.height - 8 + SNAP);
+      for (const b of rects.slice(i + 1)) expect(overlap(a, b, 6 - 2 * SNAP), `${a.text} / ${b.text}`).toBe(false);
+      for (const id of CONTROLS) {
+        const c = (await page.locator(id).boundingBox())!;
+        expect(overlap(a, { x: c.x, y: c.y, w: c.width, h: c.height }, 0), `${a.text} / ${id}`).toBe(false);
+      }
+    }
+    const must = MUST[v];
+    if (!must) return;
+    if (rects.some((r) => must.text.test(r.text))) return;
+    // Not named: then only because its point is where no label may stand (its label would be clipped at the top or lie
+    // under a control). The classic preset frames the Alpspitze's summit in the top right corner: under the compass
+    // upright, 30 px from the top on its side.
+    const peak = f.peaks.find((p) => p.name === must.name)!;
+    const p = await page.evaluate(([a, b, c]) => window.__garmisch.project(a, b, c), [peak.x, peak.y, peak.z]);
+    const under: string[] = [];
+    for (const id of CONTROLS) {
+      const c = (await page.locator(id).boundingBox())!;
+      if (p.x >= c.x - 40 && p.x <= c.x + c.width + 40 && p.y >= c.y - ROOM_ABOVE && p.y <= c.y + c.height + 8) under.push(id);
+    }
+    console.log(`${v}: ${must.name} not named: its point at ${p.x.toFixed(0)}, ${p.y.toFixed(0)}${under.length ? `, by ${under.join(', ')}` : ''}`);
+    expect(p.visible && (p.y < ROOM_ABOVE || under.length > 0), `${v} names ${must.name}, or its point has no room for a label`).toBe(true);
+  });
+}
+
+test('tap Kandahar: five points of its centreline close up, in the forest, each pick the Kandahar', async ({ page }) => {
+  await openView(page, open, 'classic-close', { quality: 'medium' });
+  // Points every 25 m along the centreline of its ribbons, on screen, nearest the middle first: five of them.
+  const size = page.viewportSize()!;
+  const along: [number, number][] = [];
+  for (const i of KANDAHAR.segments) {
+    const seg = f.segments[i];
+    if (seg.area) continue;
+    for (let k = 0; k + 5 < seg.line.length; k += 3) {
+      const [ax, az, bx, bz] = [seg.line[k], seg.line[k + 2], seg.line[k + 3], seg.line[k + 5]];
+      const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 25));
+      for (let j = 0; j < n; j++) along.push([ax + ((bx - ax) * j) / n, az + ((bz - az) * j) / n]);
+    }
+  }
+  const placed = await page.evaluate((pts) => pts.map(([x, z]) => {
+    const y = window.__garmisch.heightAt(x, z);
+    return { at: [x, y, z], p: window.__garmisch.project(x, y, z) };
+  }), along);
+  const points = placed.filter(({ p }) => p.visible && p.x > 30 && p.x < size.width - 30 && p.y > 100 && p.y < size.height - 140);
+  points.sort((a, b) => Math.hypot(a.p.x - size.width / 2, a.p.y - size.height / 2) - Math.hypot(b.p.x - size.width / 2, b.p.y - size.height / 2));
+  expect(points.length).toBeGreaterThanOrEqual(5);
+  for (const { p, at } of points.slice(0, 5)) {
+    await tap(page, p);
+    await expect(page.locator('#card')).toBeVisible();
+    const c = await cardShown(page);
+    expect(c.title, `at ${at.map((v) => v.toFixed(0)).join(', ')}`).toMatch(/Kandahar/);
+    expect(c.sub.startsWith('Black piste'), c.sub).toBe(true);
+  }
+});
+
+test('tap the Zugspitze cable car: mid-span, from the zugspitze preset', async ({ page }) => {
+  await openView(page, open, 'zugspitze', { quality: 'medium' });
+  const size = page.viewportSize()!;
+  let tapped = false;
+  for (const lift of f.lifts.filter((l) => l.type === 'cable_car' && /Zugspitz/.test(l.name))) {
+    const [x, y, z] = liftMidpoint(lift);
+    const p = await page.evaluate(([a, b, c]) => window.__garmisch.project(a, b, c), [x, y, z]);
+    if (!p.visible || p.x < 30 || p.x > size.width - 30 || p.y < 100 || p.y > size.height - 140) continue;
+    await tap(page, p);
+    await expect(page.locator('#card')).toBeVisible();
+    expect(await cardShown(page)).toEqual({ title: lift.name, sub: 'Cable car' });
+    tapped = true;
+    break;
+  }
+  expect(tapped, 'a Zugspitze cable car mid-span on screen').toBe(true);
+});
+
+test.describe('three-area flight', () => {
+  for (const q of ['low', 'high'] as const) {
+    test(`three-area flight stays within caps, ${q}: classic, zugspitze, farchant, three times`, async ({ page }, info) => {
+      test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+      test.setTimeout(3_600_000);
+      await open(page, { still: '1', quality: q, view: 'classic', time: NOON });
+      // Garbage is collected before the heap is read, so only what is kept counts.
+      const cdp = await page.context().newCDPSession(page);
+      // The page's JS heap, exact (performance.memory.usedJSHeapSize is rounded and refreshed only now and then).
+      const heap = async () => {
+        await cdp.send('HeapProfiler.collectGarbage');
+        return (await cdp.send('Runtime.getHeapUsage')).usedSize;
+      };
+      const first = await heap();
+      let last = first;
+      for (let round = 1; round <= 3; round++) {
+        for (const v of ['zugspitze', 'farchant', 'classic'] as const) {
+          await page.evaluate((name) => window.__garmisch.flyTo(name), v);
+          await page.evaluate(() => window.__garmisch.settle());
+          const t = await page.evaluate(() => window.__garmisch.terrainStats());
+          const b = await page.evaluate(() => window.__garmisch.buildingStats());
+          const tr = await page.evaluate(() => window.__garmisch.forestStats());
+          last = await heap();
+          const where = `${q} round ${round} at ${v}`;
+          console.log(`${where}: terrain layers ${t.layersUsed}/${t.layersCap}, masks ${t.masks.used}/${t.masks.cap}; buildings `
+            + `${(b.dataBytes / 1e6).toFixed(1)}/${(b.dataCap / 1e6).toFixed(1)} MB, near ${b.nearVertices}/${b.nearCap}, far ${b.farVertices}/${b.farCap}; `
+            + `trees ${tr.held}/${tr.heldBound} in ${tr.chunks} chunks, cards ${(tr.cardBytes / 1e6).toFixed(1)}/${(tr.cardBound / 1e6).toFixed(1)} MB; `
+            + `heap ${(last / 1e6).toFixed(1)} MB (${((last - first) / 1e6).toFixed(1)} MB more)`);
+          expect(t.layersUsed, where).toBeLessThanOrEqual(t.layersCap);
+          expect(t.masks.used, where).toBeLessThanOrEqual(t.masks.cap);
+          expect(b.dataBytes, where).toBeLessThanOrEqual(b.dataCap);
+          expect(b.nearVertices, where).toBeLessThanOrEqual(b.nearCap);
+          expect(b.farVertices, where).toBeLessThanOrEqual(b.farCap);
+          expect(tr.held, where).toBeLessThanOrEqual(tr.heldBound);
+          expect(tr.cardBytes, where).toBeLessThanOrEqual(tr.cardBound);
+        }
+      }
+      expect(last - first, 'heap growth over the flight').toBeLessThan(60e6);
+    });
+  }
+});
