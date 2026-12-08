@@ -128,7 +128,8 @@ test('the camera still, the reach swept from 800 m to 6 km: where the tint stand
 for (const [name, cam] of [['Kreuzeck 400 m', KREUZECK], ['Hausberg 150 m', HAUSBERG]] as const) {
   test(`at rest over ${name}, the live loop shows no tree part way: no fade, no level change, no arrival left`, async ({ page }, info) => {
     test.skip(info.project.name !== 'portrait', 'one orientation is enough');
-    test.setTimeout(300_000);
+    // (Opening in the live loop waits for the trees, the buildings and the lifts: in software rendering, minutes.)
+    test.setTimeout(1_200_000);
     // The app's clock in steps of 0.1 s whatever a frame of software rendering takes, so the fades are seen part way.
     await virtualClock(page);
     await open(page, { quality: 'medium', view: 'classic', time: WORST_TIME });

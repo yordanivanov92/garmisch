@@ -116,9 +116,13 @@ for (const [name, view] of Object.entries(VIEWS)) {
 // (0.4 s) soon after: then the buildings stop asking for frames, with no building part-way.
 test('in the app, turning, the ranges follow the fit over about 0.75 s, and the buildings settle whole', async ({ page }, info) => {
   test.skip(info.project.name === 'landscape', 'portrait');
-  test.setTimeout(300_000);
+  // (Opening and settling the live loop with the trees, buildings and lifts in one frame: minutes in software rendering.)
+  test.setTimeout(1_200_000);
   await page.clock.install();
   await open(page, { quality: 'medium', time: NOON });
+  // The trees held to a 1 m reach (none drawn): this is the buildings' timing, and a frame of software rendering with
+  // the forest takes seconds, 180 of them here.
+  await page.evaluate(() => window.__garmisch.forestReach(1));
   const start = { tx: 2800, tz: -2350, distance: 400, azimuth: 45 * DEG, tilt: 15 * DEG };
   await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, start);
   for (let quiet = 0, k = 0; quiet < 20 && k < 2000; k++) {

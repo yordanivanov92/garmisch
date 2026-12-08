@@ -8,6 +8,13 @@ import { advanceClock, centre, consoleErrors, handClockBack, open, setHidden, ta
 
 const TIME = '2026-12-21T12:30:00Z';
 
+// The live loop in software rendering, with the trees, the buildings and the lifts in one frame: a frame of the whole
+// map takes about a second, opening at medium (the first complete frame) about three minutes, a settle after a jump
+// minutes more. The tests wait as long as that takes: up to SETTLE_MS for a settle, LIVE_TEST_MS for a test.
+const SETTLE_MS = 450_000;
+const LIVE_TEST_MS = 1_200_000;
+test.describe.configure({ timeout: LIVE_TEST_MS });
+
 /** Renders the app made while the page ran n animation frames. */
 function rendersOver(page: Page, n: number): Promise<number> {
   return page.evaluate(async (frames) => {
@@ -19,7 +26,7 @@ function rendersOver(page: Page, n: number): Promise<number> {
 
 /** Waits until the map has stopped drawing by itself: 20 animation frames in a row without a render. */
 async function settle(page: Page): Promise<void> {
-  await expect.poll(() => rendersOver(page, 20), { timeout: 150_000, intervals: [0] }).toBe(0);
+  await expect.poll(() => rendersOver(page, 20), { timeout: SETTLE_MS, intervals: [0] }).toBe(0);
 }
 
 const canvasShot = async (page: Page) => PNG.sync.read(await page.locator('canvas').screenshot());
@@ -63,7 +70,6 @@ test('once settled, the map draws nothing until something changes; then it draws
 });
 
 test('following the clock, the sun moves on by itself each minute', async ({ page }) => {
-  test.setTimeout(240_000);
   await open(page, { quality: 'low', view: 'classic' }); // no time: "Now"
   await settle(page);
   const before = await page.evaluate(() => window.__garmisch.stats().renders);
@@ -101,7 +107,6 @@ test('the last frame drawn after a flight and the forest fading in is the settle
 
 test('the last frame drawn after the trees fade back in is the settled picture', async ({ page }) => {
   // Three settles of the whole Classic view, two of them after a 6 km jump: slow in software rendering.
-  test.setTimeout(300_000);
   await open(page, { quality: 'medium', view: 'classic', time: TIME });
   await settle(page);
   const home = await page.evaluate(() => window.__garmisch.getCamera());
@@ -184,7 +189,6 @@ test('trees streaming in and fading in keep the loop drawing until all have arri
 });
 
 test('a short pan over the forest at rest: its thinning fades keep the loop drawing until they are done; then it rests with none part way', async ({ page }) => {
-  test.setTimeout(600_000);
   // The app's clock in steps of 0.1 s, so the thinning's fade (0.4 s) is seen part way.
   await virtualClock(page);
   await open(page, { quality: 'medium', view: 'classic', time: TIME });
@@ -266,7 +270,7 @@ test('after a pan over the whole map, the terrain holds the preset\'s layers and
   // (The forest reaches 8 km: at each of the 64 points its chunks stream in and fade in, and software rendering draws
   // the trees slowly, seconds a frame on a busy machine. A frame writes at most CARDS_MOST cards, however long it took:
   // the pan itself takes a minute or two. The look at a chairlift first adds a settle or two.)
-  test.setTimeout(720_000);
+  test.setTimeout(1_800_000);
   await open(page, { quality: 'medium', view: 'classic', time: TIME });
   // The lifts' carriers hold their few textures on the graphics chip once they draw one (the pan below passes some):
   // a look at a chairlift first, so that they are counted from the start.
@@ -326,7 +330,6 @@ test('after a pan over the whole map, the terrain holds the preset\'s layers and
 });
 
 test('tile loads and level fades keep the loop drawing until they are done; the last frame is the settled picture', async ({ page }) => {
-  test.setTimeout(240_000);
   await open(page, { quality: 'medium', view: 'classic', time: TIME });
   await settle(page);
   const home = await page.evaluate(() => window.__garmisch.getCamera());
@@ -372,7 +375,6 @@ test('tile loads and level fades keep the loop drawing until they are done; the 
 // Buildings (buildingView.ts): chunks arrive from the worker, cells upload a few per frame and fade in, the ranges grow
 // towards the fit. Each keeps the loop drawing while it lasts, and the loop rests only on the finished picture.
 test('building loads, uploads and fades keep the loop drawing until they are done; the last frame is the settled picture', async ({ page }) => {
-  test.setTimeout(240_000);
   // Over Garmisch, settled facing one way, then the other, then back: the terrain and the trees hold both views. Then
   // turned round again: what the buildings do (cells arriving, fading in; the ranges growing back towards their fit
   // for the new view) is about all that keeps the loop going.
