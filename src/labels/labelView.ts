@@ -13,13 +13,12 @@
 import { Vector3, type PerspectiveCamera } from 'three';
 import type { MapFeatures } from '../data/formats';
 import {
-  LABEL_GAP, LABEL_MARGIN, LABEL_MAX, labelCandidates, labelLeft, occludedOn, placeLabels, type LabelCandidate, type LabelKind, type PlacedLabel, type ScreenBox,
+  LABEL_GAP, LABEL_MARGIN, LABEL_MAX, labelCandidates, labelLeft, modelledLabels, occludedOn, placeLabels, type LabelCandidate,
+  type LabelKind, type LabelModels, type PlacedLabel, type ScreenBox,
 } from './labelModel';
 
 /** The controls labels keep clear of: the preset buttons, the round buttons (settings, compass), diagnostics, a card. */
 const OBSTACLES = '#hud .presets, #hud .round, #diag, #card';
-/** A hut's label stands this far over the top of its chalet or building, m. */
-const HUT_CLEAR_M = 2;
 /** How long a label fades, ms (styles.css .label). */
 const FADE_MS = 200;
 /** Labels made and measured ahead per idle moment. */
@@ -32,8 +31,8 @@ export interface LabelViewOptions {
   on: boolean;
   /** The ground's height at x, z (the logic grid), for occlusion. */
   heightAt: (x: number, z: number) => number;
-  /** The huts' tops as drawn (lifts/liftView.ts): until known, huts are not labelled. */
-  huts: { readonly hutsKnown: boolean; hutTop(id: string): number | null };
+  /** The drawn models (lifts/liftView.ts): huts' and lifts' labels wait for them (labelModel.ts modelledLabels). */
+  models: Readonly<LabelModels>;
 }
 
 export interface LabelStats {
@@ -46,11 +45,11 @@ interface Shown { el: HTMLElement; w: number; h: number; c: LabelCandidate; on: 
 export class LabelView {
   private readonly layer: HTMLElement;
   private readonly heightAt: (x: number, z: number) => number;
-  private readonly huts: LabelViewOptions['huts'];
-  /** Every label, huts withheld until their tops are known. */
+  private readonly models: LabelViewOptions['models'];
+  /** Every label the features give, and those to place given what is drawn (modelledLabels; known: for which state). */
   private candidates: LabelCandidate[];
   private readonly all: LabelCandidate[];
-  private hutsIn = false;
+  private known = '';
   /** Labels' elements and sizes, made the first time a label comes within its distance. */
   private readonly items = new Map<string, Shown>();
   /** Their sizes by kind and text (what placeLabels measures by), CSS px. */
@@ -76,10 +75,10 @@ export class LabelView {
   constructor(layer: HTMLElement, features: MapFeatures | null, opts: LabelViewOptions) {
     this.layer = layer;
     this.heightAt = opts.heightAt;
-    this.huts = opts.huts;
+    this.models = opts.models;
     this.on = opts.on;
     this.all = features ? labelCandidates(features) : [];
-    this.candidates = this.all.filter((c) => c.kind !== 'hut');
+    this.candidates = [];
     this.st.candidates = this.all.length;
     for (const p of features?.places ?? []) this.placeKinds.set(p.id, p.kind);
     layer.classList.toggle('still', opts.still);
@@ -117,13 +116,10 @@ export class LabelView {
    */
   update(camera: PerspectiveCamera, width: number, height: number): void {
     this.camera = camera;
-    if (!this.hutsIn && this.huts.hutsKnown) {
-      this.hutsIn = true;
-      this.candidates = this.all.flatMap((c) => {
-        if (c.kind !== 'hut') return [c];
-        const top = this.huts.hutTop(c.id);
-        return [top === null ? c : { ...c, y: Math.max(c.y, top + HUT_CLEAR_M) }];
-      });
+    const known = `${this.models.hutsKnown} ${this.models.liftsKnown}`;
+    if (known !== this.known) {
+      this.known = known;
+      this.candidates = modelledLabels(this.all, this.models);
       // Elements made ahead keep the label they show up to date (a hut's label fading out follows its raised anchor).
       for (const c of this.candidates) {
         const it = this.items.get(c.id);
@@ -262,8 +258,10 @@ export class LabelView {
     const peak = c.kind === 'peak' ? /^(.*) (\d+ m)$/.exec(c.text) : null;
     if (peak) {
       el.append(`${peak[1]} `, span('ele', peak[2]));
-    } else if (c.kind === 'parking' && c.text.startsWith('P ')) {
-      el.append(span('p', 'P'), ` ${c.text.slice(2)}`);
+    } else if (c.kind === 'parking' && /^P\d*[a-z]? /.test(c.text)) {
+      // The P (or the lot's number, P1) in a badge.
+      const cut = c.text.indexOf(' ');
+      el.append(span('p', c.text.slice(0, cut)), c.text.slice(cut));
     } else {
       el.textContent = c.text;
     }

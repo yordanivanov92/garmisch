@@ -1,8 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import type { CarPark, Lift, MapFeatures, Piste, Poi, Support } from '../../src/data/formats';
 import { cableY } from '../../src/lifts/cable';
 import {
-  labelCandidates, occludedOn, placeLabels, type LabelCandidate, type LabelKind, type PlaceOptions, type PlacedLabel,
+  GENERIC_NAMES, labelCandidates, modelledLabels, occludedOn, placeLabels, type LabelCandidate, type LabelKind, type PlaceOptions, type PlacedLabel,
 } from '../../src/labels/labelModel';
 
 // ------------------------------------------------------------------ candidates
@@ -42,6 +43,7 @@ const FEATURES: MapFeatures = {
     { id: 'peak:fixture', name: 'Fixture Peak', x: 800, y: 1797.6, z: -600, ele: 1800, rank: 1 },
     { id: 'peak:noele', name: 'Ridge', x: -1200, y: 1652.4, z: 0, ele: null, rank: 12 },
     { id: 'peak:low', name: 'Hill', x: -1300, y: 900, z: 0, ele: 900, rank: 150 },
+    { id: 'peak:half', name: 'Half', x: -1400, y: 2351, z: 0, ele: 2351.5, rank: 40 },
   ],
   places: [
     { id: 'place:town', name: 'Town', kind: 'town', x: 0, y: 700, z: 0 },
@@ -57,6 +59,9 @@ const FEATURES: MapFeatures = {
     carPark('parking:lift-c', null, 4900, 100, ['lift:long'], 10),
     carPark('parking:generic', null, 9000, 30, ['lift:generic']),
     carPark('parking:two-lifts', null, 20, -40, ['lift:g', 'lift:long']),
+    carPark('parking:lift-named', 'Parkplatz Volksfest', 5000, -80, ['lift:long']),
+    carPark('parking:lot-word', 'Parkplatz 1', 5200, 0, ['lift:long']),
+    carPark('parking:bare', 'P3', 7000, 7000),
   ],
   waters: [{ id: 'water:lake', name: 'Fixture Lake', kind: 'lake', x: 1, y: 690, z: 2, level: 690 },
     { id: 'water:river', name: 'Fixture River', kind: 'river', x: 1, y: 690, z: 2, level: null }],
@@ -75,6 +80,8 @@ describe('candidates', () => {
     expect(byId.get('peak:noele')).toMatchObject({ text: 'Ridge 1652 m', priority: 88, maxDistance: 12_000 });
     // Priority 100 − rank, but never under 60.
     expect(byId.get('peak:low')).toMatchObject({ priority: 60, maxDistance: 12_000 });
+    // A height given to the half metre is rounded.
+    expect(byId.get('peak:half')?.text).toBe('Half 2352 m');
     expect(byId.get('place:town')).toMatchObject({ kind: 'place', text: 'Town', priority: 90, maxDistance: 30_000, y: 703 });
     expect(byId.get('place:village')).toMatchObject({ priority: 70, maxDistance: 20_000 });
     expect(byId.get('place:hamlet')).toMatchObject({ priority: 40, maxDistance: 8_000 });
@@ -106,16 +113,62 @@ describe('candidates', () => {
     expect(g.y).toBeCloseTo(cableY('gondola', gondola.supports[1], gondola.supports[2], 200 / 700), 6);
   });
 
-  test('car parks: one label per name close by; those serving lifts are one label named after their cable cars and gondolas', () => {
+  test('car parks keep a usable name of their own; a bare lot number or no name takes the lift\'s name', () => {
     const parking = c.filter((l) => l.kind === 'parking');
-    expect(parking.filter((l) => l.text === 'P Loisachstraße')).toHaveLength(1);
-    const lifts = parking.filter((l) => l.text === 'P Long Bahn');
-    expect(lifts).toHaveLength(1);
-    expect(parking.some((l) => l.text === 'P P2' || l.text === 'P2')).toBe(false);
-    // Anchored on the member nearest the group's middle.
-    expect([lifts[0].x, lifts[0].z]).toEqual([4980, 30]);
-    // Two main lifts served: both named, the longer first.
-    expect(byId.get('parking:two-lifts')?.text).toBe('P Long Bahn / Fixture Gondola');
+    const text = (t: string) => parking.filter((l) => l.text === t);
+    // Their own name, "Parkplatz " left off; one label for two lots of one name close together.
+    expect(text('P Loisachstraße')).toHaveLength(1);
+    expect(text('P Volksfest')).toHaveLength(1);
+    // No name of their own, serving the same lift close together: one label, after the longest cable car or gondola
+    // they serve (one name only), on the member nearest their middle.
+    const lifts = text('P Long Bahn');
+    expect(lifts.map((l) => [l.x, l.z])).toEqual(expect.arrayContaining([[4980, 30], [20, -40]]));
+    expect(lifts).toHaveLength(2);
+    // A bare lot number stays in front of the lift's name.
+    expect(text('P2 Long Bahn')).toHaveLength(1);
+    expect(text('P1 Long Bahn')).toHaveLength(1);
+    // A bare lot number serving no lift: no label.
+    expect(byId.has('parking:bare')).toBe(false);
+    expect(parking.some((l) => /^P{1,2} ?P?\d$/.test(l.text))).toBe(false);
+  });
+
+  test('car parks serving a lift have priority 52, the others 20', () => {
+    const parking = c.filter((l) => l.kind === 'parking');
+    for (const l of parking) {
+      expect(l.priority, l.text).toBe(['P Loisachstraße'].includes(l.text) ? 20 : 52);
+      expect(l.maxDistance).toBe(3_000);
+    }
+    expect(parking.map((l) => l.text).sort()).toEqual(
+      ['P Long Bahn', 'P Long Bahn', 'P Loisachstraße', 'P Volksfest', 'P1 Long Bahn', 'P2 Long Bahn'].sort());
+  });
+
+  test('lift labels wait until the lifts are placed and show only lifts that are drawn; hut labels wait for the huts', () => {
+    const before = modelledLabels(c, { hutsKnown: false, hutTop: () => null, liftsKnown: false, liftDrawn: () => true });
+    expect(before.filter((l) => l.kind === 'lift' || l.kind === 'hut')).toEqual([]);
+    expect(before).toHaveLength(c.filter((l) => l.kind !== 'lift' && l.kind !== 'hut').length);
+    const after = modelledLabels(c, { hutsKnown: true, hutTop: (id) => (id === 'poi:hut' ? 1512 : null), liftsKnown: true,
+      liftDrawn: (id) => id !== 'lift:long' });
+    const ids = new Set(after.map((l) => l.id));
+    expect(ids.has('lift:long')).toBe(false);
+    expect(ids.has('lift:g')).toBe(true);
+    expect(ids.has('lift:short')).toBe(true);
+    // A hut's label stands 2 m over its model's top.
+    expect(after.find((l) => l.id === 'poi:hut')?.y).toBe(1514);
+    // Everything else as it was.
+    expect(after.filter((l) => l.kind !== 'lift' && l.kind !== 'hut')).toEqual(before);
+  });
+
+  test('the generic names are exactly those the data step gives what has no name', () => {
+    const tables: [string, string][] = [['lifts.ts', 'TYPE_NAME'], ['pistes.ts', 'FALLBACK_NAME'], ['points.ts', 'KIND_NAME']];
+    const names = new Set<string>();
+    for (const [file, table] of tables) {
+      const src = readFileSync(new URL(`../../tools/bake/features/${file}`, import.meta.url), 'utf8');
+      const body = new RegExp(`const ${table}[^=]*=\\s*\\{([^}]*)\\}`).exec(src);
+      expect(body, `${file} ${table}`).not.toBeNull();
+      for (const m of body![1].matchAll(/:\s*'([^']*)'/g)) names.add(m[1]);
+    }
+    expect(names.size).toBeGreaterThan(15);
+    expect([...names].sort()).toEqual([...GENERIC_NAMES].sort());
   });
 });
 

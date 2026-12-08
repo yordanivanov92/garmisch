@@ -476,6 +476,16 @@ export class LiftView {
     return this.tops.get(id) ?? null;
   }
 
+  /** Whether every lift is placed (drawn, or listed as not drawn): from then on liftDrawn answers. */
+  get liftsKnown(): boolean {
+    return this.done;
+  }
+
+  /** Whether a lift is drawn (once liftsKnown): false for a lift left out (LiftStats.unfit). */
+  liftDrawn(id: string): boolean {
+    return !this.lists.unfit.some((u) => u.lift === id);
+  }
+
   /** Which lift's carrier a carrier instance showed in the last frame, or null. */
   carrierOwner(instance: number): { liftId: string; index: number } | null {
     return this.owners[instance] ?? null;

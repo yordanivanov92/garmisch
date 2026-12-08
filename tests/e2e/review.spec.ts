@@ -984,7 +984,7 @@ test.describe('task 5b part 2 fix 1 at phone density', () => {
 /**
  * Labels (task 9) at twice the pixel density, as on a phone; portrait, and landscape where named (-l): the four presets;
  * Garmisch from 1500 m; Farchant from 1 km; the Hausberg, Kreuzeck and Eibsee valley stations and their car parks from
- * 450 m, and the Hausberg's from 1.2 and 2.5 km; the Zugspitze summit; the Classic preset at night and with the labels off; and
+ * 450 m, and the Hausberg's from 1.2 and 2.5 km; the Wankbahn's and Eckbauerbahn's car parks in Partenkirchen from 900 m; the Zugspitze summit; the Classic preset at night and with the labels off; and
  * a slow orbit at Classic, six frames 1° apart, logging the labels that come or go. Each picture logs the labels shown
  * and the placement's cost. Run with the name filter "labels".
  */
@@ -1013,6 +1013,8 @@ test.describe('labels', () => {
     'labels-hausberg-2500': { tx: 1500, tz: -1060, distance: 2500, azimuthDeg: 180, tiltDeg: 30 },
     'labels-kreuzeck-450': { tx: -790, tz: 120, distance: 450, azimuthDeg: 180, tiltDeg: 40 },
     'labels-eibsee-450': { tx: -6050, tz: 1980, distance: 450, azimuthDeg: 180, tiltDeg: 40 },
+    'labels-wankbahn-900': { tx: 2350, tz: -3550, distance: 900, azimuthDeg: 180, tiltDeg: 40 },
+    'labels-eckbauerbahn-900': { tx: 3340, tz: -1240, distance: 900, azimuthDeg: 180, tiltDeg: 40 },
     'labels-zugspitze-summit': { tx: -6497, tz: 5928, distance: 800, azimuthDeg: 30, tiltDeg: 25 },
   };
   for (const [name, v] of Object.entries(VIEWS)) {

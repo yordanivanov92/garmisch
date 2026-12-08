@@ -226,9 +226,9 @@ export class App {
     this.lifts = new LiftView(features, this.level, { groundAt: (x, z) => hf.heightAt(x, z), meta: core.meta, logic: core.logic, terrain: core.terrain,
       loadTile: tiles.load, tilesAfter: new Promise((r) => { this.mapDrawn = r; }), requestFrame: () => this.invalidate() });
     this.scene.add(this.terrain.object, this.forest.object, this.buildings.object, this.lifts.object);
-    // The labels need only the features (the lifts' at once); the huts' wait for their models' heights.
+    // The labels come from the features; the huts' and lifts' wait until those are placed (only drawn lifts are labelled).
     this.labelView = opts.labels && this.debug !== 'cracks' ? new LabelView(opts.labels.layer, features,
-      { still: this.still, on: opts.labels.on, heightAt: (x, z) => hf.heightAt(x, z), huts: this.lifts }) : null;
+      { still: this.still, on: opts.labels.on, heightAt: (x, z) => hf.heightAt(x, z), models: this.lifts }) : null;
     if (this.debug === 'cracks') {
       this.buildings.object.visible = false;
       this.lifts.object.visible = false;

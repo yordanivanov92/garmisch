@@ -65,12 +65,14 @@ export const LABEL_RULES = {
   piste: { priority: 45, distance: 6_000 },
   parking: { priority: 20, distance: 3_000 },
 } as const;
+/** Car parks that serve a lift: above huts (50) and pistes (45), so a valley station's car park keeps its label. */
+export const LIFT_PARKING_PRIORITY = 52;
 
 /**
  * The names the bake gives a lift, a piste or a hut that has none (tools/bake/features: lifts.ts TYPE_NAME, pistes.ts
  * FALLBACK_NAME, points.ts KIND_NAME): such features are not labelled.
  */
-const GENERIC_NAMES = new Set(['Cable car', 'Gondola', 'Mixed lift', 'Chair lift', 'Drag lift', 'T-bar', 'J-bar', 'Platter lift',
+export const GENERIC_NAMES: ReadonlySet<string> = new Set(['Cable car', 'Gondola', 'Mixed lift', 'Chair lift', 'Drag lift', 'T-bar', 'J-bar', 'Platter lift',
   'Rope tow', 'Magic carpet', 'Funicular', 'Blue run', 'Red run', 'Black run', 'Ski route', 'Piste',
   'Alpine hut', 'Shelter', 'Restaurant', 'Café', 'Bar', 'Beer garden', 'Snack bar']);
 const named = (name: string | null): name is string => !!name && name.trim() !== '' && !GENERIC_NAMES.has(name.trim());
@@ -85,7 +87,7 @@ export function labelCandidates(f: MapFeatures): LabelCandidate[] {
   for (const p of f.peaks) {
     if (!named(p.name)) continue;
     const top = p.rank <= R.peak.topRank;
-    out.push({ id: p.id, kind: 'peak', text: `${p.name} ${p.ele ?? Math.round(p.y)} m`, x: p.x, y: p.y + ANCHOR_RISE_M, z: p.z,
+    out.push({ id: p.id, kind: 'peak', text: `${p.name} ${Math.round(p.ele ?? p.y)} m`, x: p.x, y: p.y + ANCHOR_RISE_M, z: p.z,
       priority: Math.max(R.peak.minPriority, 100 - p.rank), maxDistance: top ? R.peak.topDistance : R.peak.distance });
   }
   for (const p of f.places) {
@@ -140,29 +142,43 @@ export function liftMidpoint(lift: Lift): [number, number, number] {
   return [s[0].x, s[0].topY, s[0].z];
 }
 
-/** Lifts a valley station is known by: the cable cars and gondolas (a car park's label names up to two of them). */
+/** Lifts a valley station is known by: the cable cars and gondolas (a car park without a name is named after one). */
 const MAIN_LIFTS = new Set<Lift['type']>(['cable_car', 'gondola', 'mixed_lift', 'funicular']);
 
+/** A car park's name that is only a lot number ("P1", "PP 2", "Parkplatz 3"): its number as "P{n}". */
+function lotNumber(name: string): string | null {
+  const m = /^\s*(?:P|PP|Parkplatz)\s*(\d+[a-z]?)\s*$/i.exec(name);
+  return m ? `P${m[1]}` : null;
+}
+
 /**
- * Car parks: "P {name}" ("Parkplatz " left off the name: the P says it). Car parks serving a lift (nearLiftIds) are
- * labelled after the lifts they serve, whatever their own names (in the valley a car park is known by its lift, and most
- * of those have no name of their own): car parks close together (chained within PARKING_GROUP_M) that serve a lift in
- * common are one group, named after its cable cars and gondolas (the two longest, the longest first), or else its
- * longest named lift. Car parks with one text close together are one label, standing on the member nearest their
- * middle. An unnamed car park serving no named lift has none.
+ * Car parks. A usable name of its own (not empty, not one the data step invents, not a bare lot number) is kept:
+ * "P {name}", a leading "Parkplatz " left off (the P says it). A car park serving a lift (nearLiftIds) without a usable
+ * name is named after the lift: "P {lift}", or "P1 {lift}" where its name is the lot number P1. The lift is the longest
+ * cable car or gondola served by its group (car parks chained within PARKING_GROUP_M that serve a lift in common), else
+ * the group's longest named lift, so the lots of one valley station share one name. Car parks with one text close
+ * together (chained within PARKING_GROUP_M) are one label, standing on the member nearest their middle. A car park
+ * serving a lift has priority LIFT_PARKING_PRIORITY (it must hold its own against the huts round a valley station);
+ * the others LABEL_RULES.parking. Unusable and serving no lift: no label.
  */
 function parkingCandidates(f: MapFeatures): LabelCandidate[] {
   const lifts = new Map(f.lifts.map((l) => [l.id, l]));
   const serving = f.carParks.filter((c) => c.nearLiftIds.some((id) => named(lifts.get(id)?.name ?? null)));
-  const text = new Map<CarPark, string>();
+  const liftName = new Map<CarPark, string>();
   for (const group of chained(serving, PARKING_GROUP_M, (a, b) => a.nearLiftIds.some((id) => b.nearLiftIds.includes(id)))) {
     const served = [...new Set(group.flatMap((c) => c.nearLiftIds))].map((id) => lifts.get(id))
       .filter((l): l is Lift => !!l && named(l.name)).sort((a, b) => runOf(b) - runOf(a));
-    const main = [...new Set(served.filter((l) => MAIN_LIFTS.has(l.type)).map((l) => l.name))].slice(0, 2);
-    const name = main.length > 0 ? main.join(' / ') : served[0].name;
-    for (const c of group) text.set(c, `P ${name}`);
+    const name = (served.find((l) => MAIN_LIFTS.has(l.type)) ?? served[0]).name;
+    for (const c of group) liftName.set(c, name);
   }
-  for (const c of f.carParks) if (!text.has(c) && named(c.name)) text.set(c, `P ${c.name.replace(/^Parkplatz\s+/, '')}`);
+  const text = new Map<CarPark, string>();
+  for (const c of f.carParks) {
+    const lot = c.name ? lotNumber(c.name) : null;
+    const own = named(c.name) && !lot ? c.name.trim().replace(/^Parkplatz\s+/, '') : null;
+    const lift = liftName.get(c);
+    const t = own ? `P ${own}` : lift ? `${lot ?? 'P'} ${lift}` : null;
+    if (t) text.set(c, t);
+  }
   const byText = new Map<string, CarPark[]>();
   for (const [c, t] of text) byText.set(t, [...(byText.get(t) ?? []), c]);
   const out: LabelCandidate[] = [];
@@ -172,7 +188,40 @@ function parkingCandidates(f: MapFeatures): LabelCandidate[] {
       const mz = group.reduce((s, c) => s + c.z, 0) / group.length;
       const at = group.reduce((a, c) => (Math.hypot(c.x - mx, c.z - mz) < Math.hypot(a.x - mx, a.z - mz) ? c : a));
       out.push({ id: at.id, kind: 'parking', text: t, x: at.x, y: at.y + ANCHOR_RISE_M, z: at.z,
-        priority: LABEL_RULES.parking.priority, maxDistance: LABEL_RULES.parking.distance });
+        priority: group.some((c) => liftName.has(c)) ? LIFT_PARKING_PRIORITY : LABEL_RULES.parking.priority,
+        maxDistance: LABEL_RULES.parking.distance });
+    }
+  }
+  return out;
+}
+
+/** What the drawn models tell the labels: the huts' tops (lifts/liftView.ts) and which lifts are drawn. */
+export interface LabelModels {
+  /** The huts are placed: hutTop answers (a hut's top as drawn, m; null where no model is drawn). */
+  hutsKnown: boolean; hutTop(id: string): number | null;
+  /** The lifts are placed: liftDrawn answers. */
+  liftsKnown: boolean; liftDrawn(id: string): boolean;
+}
+
+/** A hut's label stands this far over the top of its chalet or building, m. */
+export const HUT_CLEAR_M = 2;
+
+/**
+ * The labels to place given what is drawn: huts' labels only once the huts are placed, standing HUT_CLEAR_M over their
+ * model's top (never under their point + ANCHOR_RISE_M); lifts' labels only once the lifts are placed, and only for
+ * lifts that are drawn.
+ */
+export function modelledLabels(all: readonly LabelCandidate[], m: LabelModels): LabelCandidate[] {
+  const out: LabelCandidate[] = [];
+  for (const c of all) {
+    if (c.kind === 'hut') {
+      if (!m.hutsKnown) continue;
+      const top = m.hutTop(c.id);
+      out.push(top === null ? c : { ...c, y: Math.max(c.y, top + HUT_CLEAR_M) });
+    } else if (c.kind === 'lift') {
+      if (m.liftsKnown && m.liftDrawn(c.id)) out.push(c);
+    } else {
+      out.push(c);
     }
   }
   return out;
