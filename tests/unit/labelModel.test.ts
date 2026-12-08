@@ -132,6 +132,16 @@ describe('candidates', () => {
     expect(parking.some((l) => /^P{1,2} ?P?\d$/.test(l.text))).toBe(false);
   });
 
+  test('a name that starts with a lot token gets no second P: the token is the badge', () => {
+    const names = ['Parkplatz P1 Zugspitzstraße', 'PP BUS', 'P3 Neuneralmweg', 'P 4 Hotel', 'Pfarrhof', 'Gemeindehaus/Friedhof - P2'];
+    const f: MapFeatures = { ...FEATURES, lifts: [], carParks: names.map((n, i) => carPark(`parking:${i}`, n, i * 1000, 0)) };
+    const texts = labelCandidates(f).filter((l) => l.kind === 'parking').map((l) => l.text);
+    expect(texts.sort()).toEqual(
+      ['P1 Zugspitzstraße', 'P BUS', 'P3 Neuneralmweg', 'P4 Hotel', 'P Pfarrhof', 'P Gemeindehaus/Friedhof - P2'].sort());
+    // The badge (the label view's /^P\d*[a-z]? /) is never followed by another lot token.
+    for (const t of texts) expect(t, t).not.toMatch(/^P\d*[a-z]? +P{1,2}\s*\d*[a-z]?(\s|$)/);
+  });
+
   test('car parks serving a lift have priority 52, the others 20', () => {
     const parking = c.filter((l) => l.kind === 'parking');
     for (const l of parking) {

@@ -152,6 +152,17 @@ function lotNumber(name: string): string | null {
 }
 
 /**
+ * A car park's own name as its label: "P {name}", a leading "Parkplatz " left off (the P says it). A name that itself
+ * starts with a lot token ("P1 Zugspitzstraße", "P 4 Hotel", "PP BUS") gets no second P: the token is the badge
+ * ("P1 Zugspitzstraße", "P4 Hotel", "P BUS").
+ */
+function ownParkingText(name: string): string {
+  const own = name.trim().replace(/^Parkplatz\s+/, '');
+  const m = /^PP?\s*(\d+[a-z]?)?\s+(\S.*)$/.exec(own);
+  return m ? `P${m[1] ?? ''} ${m[2]}` : `P ${own}`;
+}
+
+/**
  * Car parks. A usable name of its own (not empty, not one the data step invents, not a bare lot number) is kept:
  * "P {name}", a leading "Parkplatz " left off (the P says it). A car park serving a lift (nearLiftIds) without a usable
  * name is named after the lift: "P {lift}", or "P1 {lift}" where its name is the lot number P1. The lift is the longest
@@ -174,9 +185,9 @@ function parkingCandidates(f: MapFeatures): LabelCandidate[] {
   const text = new Map<CarPark, string>();
   for (const c of f.carParks) {
     const lot = c.name ? lotNumber(c.name) : null;
-    const own = named(c.name) && !lot ? c.name.trim().replace(/^Parkplatz\s+/, '') : null;
+    const own = c.name && named(c.name) && !lot ? ownParkingText(c.name) : null;
     const lift = liftName.get(c);
-    const t = own ? `P ${own}` : lift ? `${lot ?? 'P'} ${lift}` : null;
+    const t = own ?? (lift ? `${lot ?? 'P'} ${lift}` : null);
     if (t) text.set(c, t);
   }
   const byText = new Map<string, CarPark[]>();
