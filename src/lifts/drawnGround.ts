@@ -107,10 +107,15 @@ export const PATCH_TILES_IN_FLIGHT = 2;
 /** What loading the patches' tiles did: tiles asked for, the most on their way at once, when the first was asked (ms). */
 export interface PatchLoad { tiles: number; maxInFlight: number; firstAt: number }
 
+/** A tile whose load fails is asked for again this many times (as the terrain's own tiles are: tileCache.ts). */
+export const PATCH_TILE_RETRIES = 3;
+
 /**
  * Loads the baked tiles the patches round these points need (the finest level at each node, from the terrain's index),
  * PATCH_TILES_IN_FLIGHT at a time, and makes the patches. load: the app's tile loader (data/sharedTiles.ts: a tile the
- * terrain has loaded or is loading is not fetched again); report: filled in as it goes.
+ * terrain has loaded or is loading is not fetched again); report: filled in as it goes. A tile that fails is retried
+ * PATCH_TILE_RETRIES times; one that still fails is left out with a console.warn, and only the patches over it lose
+ * their drawn ground there (NaN: the lifts fall back to the logic grid at those stations alone).
  */
 export async function loadStationPatches(meta: Size, index: TerrainIndex, points: readonly { x: number; z: number }[],
   load: (level: number, tx: number, tz: number) => Promise<Uint16Array>,
@@ -141,7 +146,16 @@ export async function loadStationPatches(meta: Size, index: TerrainIndex, points
       inFlight++;
       report.maxInFlight = Math.max(report.maxInFlight, inFlight);
       try {
-        tiles.set(key, await load(Number(level), tx, tz));
+        for (let attempt = 0; ; attempt++) {
+          try {
+            tiles.set(key, await load(Number(level), tx, tz));
+            break;
+          } catch (e) {
+            if (attempt < PATCH_TILE_RETRIES) continue;
+            console.warn(`Lift stations: terrain tile ${key} not loaded (${(e as Error).message}); the stations over it are fitted without the terrain as drawn`);
+            break;
+          }
+        }
       } finally {
         inFlight--;
       }

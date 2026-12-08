@@ -1,6 +1,6 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { sharedTiles } from '../../src/data/sharedTiles';
-import { loadStationPatches, PATCH_TILES_IN_FLIGHT } from '../../src/lifts/drawnGround';
+import { loadStationPatches, patchGround, PATCH_TILE_RETRIES, PATCH_TILES_IN_FLIGHT } from '../../src/lifts/drawnGround';
 import { TILE_SAMPLES, type TerrainIndex } from '../../src/data/formats';
 
 // One loader of terrain tiles for the terrain and the lifts (data/sharedTiles.ts), and the lifts' patches loading
@@ -56,5 +56,49 @@ describe('the patches\' tiles', () => {
     expect(report.tiles).toBe(16);
     expect(most).toBe(PATCH_TILES_IN_FLIGHT);
     expect(report.maxInFlight).toBe(PATCH_TILES_IN_FLIGHT);
+  });
+});
+
+describe('a patch tile that fails', () => {
+  const meta = { W: 256, H: 256, mPerPx: 10 };
+  // Two level-3 tiles side by side, a station in each.
+  const index = { tiles: [[3, 0, 0, 0, 0, 0], [3, 1, 0, 0, 0, 0]] } as unknown as TerrainIndex;
+  const points = [{ x: -1280 + 320, z: -1280 + 320 }, { x: -1280 + 640 + 320, z: -1280 + 320 }];
+  const tile = () => new Uint16Array(TILE_SAMPLES * TILE_SAMPLES).fill(10000);
+
+  test('is asked for again: a tile that fails a few times still comes in, and every station gets its drawn ground', async () => {
+    const asked: string[] = [];
+    let failures = 0;
+    const patches = await loadStationPatches(meta, index, points, async (l, x, z) => {
+      asked.push(`${l}/${x}_${z}`);
+      if (x === 1 && failures < PATCH_TILE_RETRIES) {
+        failures++;
+        throw new Error('offline');
+      }
+      return tile();
+    });
+    expect(asked.filter((k) => k === '3/1_0')).toHaveLength(PATCH_TILE_RETRIES + 1);
+    const ground = patchGround(patches);
+    for (const p of points) expect(ground(p.x, p.z)).toBeCloseTo(1000, 6);
+  });
+
+  test('for good: only the station over it loses its drawn ground, with a warning; the other keeps it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const asked: string[] = [];
+      const patches = await loadStationPatches(meta, index, points, async (l, x, z) => {
+        asked.push(`${l}/${x}_${z}`);
+        if (x === 1) throw new Error('offline');
+        return tile();
+      });
+      expect(asked.filter((k) => k === '3/1_0')).toHaveLength(PATCH_TILE_RETRIES + 1);
+      const ground = patchGround(patches);
+      expect(ground(points[0].x, points[0].z)).toBeCloseTo(1000, 6);
+      expect(ground(points[1].x, points[1].z)).toBeNaN();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain('3/1_0');
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
