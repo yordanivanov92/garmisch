@@ -53,6 +53,13 @@ export interface QualityPreset {
    * chunks out of view longest go (forestView.ts).
    */
   treeCardBytes: number;
+  /**
+   * Buildings: range in metres of the near level (LoD2 roofs) and of the far level (blocks); each fades out over the
+   * last 15% of its range (src/buildings/lod.ts), and both shrink where needed to keep the buildings within their
+   * share of the budget.
+   */
+  buildingNear: number;
+  buildingFar: number;
   /** Post-processing on or off. */
   post: boolean;
   /** Whole-frame budget, shadow pass included. */
@@ -61,13 +68,13 @@ export interface QualityPreset {
 
 export const QUALITY: Record<Quality, QualityPreset> = {
   low: { maxPixels: 1_200_000, shadowMap: 1024, lodD0: 200, terrainGrid: 16, terrainLevels: 7, terrainLayers: 96, maskLayers: 64,
-    treeCap: 36_000, treeDistance: 8000, treeCalls: 24, treeCardBytes: 16_000_000, post: false,
+    treeCap: 36_000, treeDistance: 8000, treeCalls: 24, treeCardBytes: 16_000_000, buildingNear: 1200, buildingFar: 3500, post: false,
     budget: { triangles: 420_000, calls: 70 } },
   medium: { maxPixels: 2_500_000, shadowMap: 2048, lodD0: 280, terrainGrid: 16, terrainLevels: 8, terrainLayers: 160, maskLayers: 96,
-    treeCap: 90_000, treeDistance: 8000, treeCalls: 44, treeCardBytes: 32_000_000, post: true,
+    treeCap: 90_000, treeDistance: 8000, treeCalls: 44, treeCardBytes: 32_000_000, buildingNear: 2000, buildingFar: 6000, post: true,
     budget: { triangles: 1_050_000, calls: 105 } },
   high: { maxPixels: 4_000_000, shadowMap: 4096, lodD0: 480, terrainGrid: 16, terrainLevels: 8, terrainLayers: 256, maskLayers: 128,
-    treeCap: 180_000, treeDistance: 8000, treeCalls: 64, treeCardBytes: 64_000_000, post: true,
+    treeCap: 180_000, treeDistance: 8000, treeCalls: 64, treeCardBytes: 64_000_000, buildingNear: 3500, buildingFar: 10_000, post: true,
     budget: { triangles: 2_100_000, calls: 150 } },
 };
 

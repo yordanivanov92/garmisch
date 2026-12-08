@@ -2,7 +2,7 @@
   "builtAt": "2026-12-05T06:13:27.175Z",
   "computedUntil": "2026-12-05T05:00:00.000Z",
   "seasonStart": "2026-10-01T00:00:00.000Z",
-  "runSeconds": 19.7,
+  "runSeconds": 20.3,
   "grid": {
     "w": 512,
     "h": 640,
@@ -11,26 +11,26 @@
     "maxElevM": 2947,
     "forestShare": 0.46,
     "pisteCells": 7488,
-    "snowmakingCells": 988,
+    "snowmakingCells": 989,
     "paintPixels": {
-      "piste": 116867,
-      "snowmaking": 36367,
-      "nordic": 24002,
+      "piste": 117083,
+      "snowmaking": 36424,
+      "nordic": 24874,
       "ungroomed": 6560
     }
   },
   "files": {
-    "grid.zl": 5065330,
+    "grid.zl": 5065519,
     "start.json": 543,
-    "start/current.zl": 4249912,
-    "start/snap-1796104800000-3b322c39.zl": 4226803,
-    "start/snap-1796191200000-3d2b8683.zl": 4251393,
-    "start/snap-1796277600000-a1c170e3.zl": 4235235,
-    "start/snap-1796364000000-bda81662.zl": 4222812,
+    "start/current.zl": 4250085,
+    "start/snap-1796104800000-84040bca.zl": 4226957,
+    "start/snap-1796191200000-6b2f97f7.zl": 4251581,
+    "start/snap-1796277600000-7d27dbae.zl": 4235469,
+    "start/snap-1796364000000-6f8460c8.zl": 4222977,
     "start/rows.json.gz": 42436,
     "start/frame.bin": 1310720
   },
-  "totalBytes": 27605184,
+  "totalBytes": 27606287,
   "status": {
     "observedUntil": "2026-12-05T05:00:00.000Z",
     "lastReadingAt": "2026-12-05T05:00:00.000Z",

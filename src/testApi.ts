@@ -26,7 +26,7 @@ export interface TestApi {
   setTime(iso: string | null): void;
   stats(): ReturnType<App['stats']>;
   frame(): Promise<void>;
-  /** Draws frames until the terrain (later: every view) has nothing pending and no fade running. */
+  /** Draws frames until the terrain (later: every view) has nothing pending and no fade running, and the lifts are in. */
   settle(): Promise<void>;
   terrainStats(): ReturnType<App['terrainView']['stats']>;
   /** The forest's figures: its last frame, the trees' reach, chunks part way through arriving, chunks held, and more. */
@@ -38,11 +38,21 @@ export interface TestApi {
    * (255, 0, 255) where its chunk's trees are drawn, cyan (0, 255, 255) elsewhere (the terrain's program is made again).
    */
   forestProbe(on: boolean): void;
+  /** The buildings' ranges, cells, memory and update times; reset: start a new worst update time. */
+  buildingStats(reset?: boolean): ReturnType<App['buildingView']['stats']>;
+  /** Shows or hides the buildings (still chosen and counted as before); resolves once a frame is drawn so. */
+  showBuildings(shown: boolean): Promise<void>;
+  /** The lifts' models, carriers, triangles, chalets and stations drawn, and whether they keep the loop going. */
+  liftStats(): ReturnType<App['liftView']['stats']>;
+  /** Shows or hides the lifts (cables, models, carriers); resolves once a frame is drawn so. */
+  showLifts(shown: boolean): Promise<void>;
   /**
    * Scales the terrain's level-of-detail ranges (1: the quality's), leaving the camera where it is; resolves once a
    * frame is drawn with them, and rejects if it throws.
    */
   setTerrainLodScale(k: number): Promise<void>;
+  /** Scales the streets' reach (1: the quality's); resolves once a frame is drawn with it. */
+  setStreetReachScale(k: number): Promise<void>;
   /** Height of the terrain as drawn at world (x, z). */
   heightAt(x: number, z: number): number;
   /**
@@ -97,15 +107,38 @@ export function createTestApi(appReady: Promise<App>): TestApi {
       // A frame resolves once the scene is complete (still mode draws only then); one more draws what settled.
       await a.frame();
       await a.terrainView.whenSettled();
+      // The lifts come in after the first frames (fitted off the frame loop): until they are all in.
+      while (a.liftView.stats().pending) await a.frame();
       await a.frame();
     },
     terrainStats: () => need().terrainView.stats(),
     forestStats: () => need().forestView.stats(),
     forestReach: (m) => need().forestView.setReachLimit(m),
     forestProbe: (on) => setForestProbe(on),
+    buildingStats: (reset = false) => {
+      const s = need().buildingView.stats();
+      if (reset) need().buildingView.resetWorst();
+      return s;
+    },
+    showBuildings: async (shown) => {
+      const a = need();
+      a.buildingView.object.visible = shown;
+      await a.frame();
+    },
+    liftStats: () => need().liftView.stats(),
+    showLifts: async (shown) => {
+      const a = need();
+      a.liftView.object.visible = shown;
+      await a.frame();
+    },
     setTerrainLodScale: async (k) => {
       const a = need();
       a.terrainView.lodScale = k;
+      await a.frame();
+    },
+    setStreetReachScale: async (k) => {
+      const a = need();
+      a.terrainView.streetReachScale = k;
       await a.frame();
     },
     heightAt: (x, z) => need().terrainView.heightAt(x, z),

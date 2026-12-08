@@ -147,7 +147,7 @@ describe('the real forest', () => {
       const k = paintAt(t.x + 37, t.z + 23);
       if (k) kinds.set(k, (kinds.get(k) ?? 0) + 1);
     }
-    expect([...kinds.keys()].sort()).toEqual(['lake', 'nordic', 'parking', 'piste', 'railway', 'river', 'road_major', 'road_minor']);
+    expect([...kinds.keys()].sort()).toEqual(['lake', 'nordic', 'parking', 'piste', 'railway', 'river', 'road_major', 'road_minor', 'road_street']);
   });
 
   // Over the Kandahar run and the Kreuzeck slopes, the Eibsee, the Hausberg car parks, and the railway at Farchant.
