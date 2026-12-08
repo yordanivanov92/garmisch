@@ -8,6 +8,7 @@ import type { Quality } from './quality';
 import { loadSnowClient } from './snow/client';
 import { createTestApi } from './testApi';
 import { createBackStack } from './ui/back';
+import { createCard } from './ui/card';
 import { createDiagnostics } from './ui/diagnostics';
 import { createHud } from './ui/hud';
 import { createSettings, storedLabels } from './ui/settings';
@@ -79,12 +80,18 @@ function showError(message: string): void {
 /** The controls over the map: touch navigation, the HUD, the settings sheet and diagnostics. */
 function startControls(app: App): void {
   const diag = params.get('diag') === '1';
-  attachGestures(app.canvas, app);
+  const card = createCard(app);
+  attachGestures(app.canvas, app, { onTap: (x, y) => card.tapAt(x, y) });
   const diagnostics = createDiagnostics(app, diag);
   const settings = createSettings(app, { time, diag, onDiag: (on) => diagnostics.show(on) });
   createHud(app, { openSettings: () => settings.open() });
-  // Android Back: close the settings sheet if it is open; otherwise leave Back to the system.
+  // Android Back: close the settings sheet if it is open, else the card; otherwise leave Back to the system.
   const back = createBackStack();
+  back.add(() => {
+    if (!card.isOpen()) return false;
+    card.hide();
+    return true;
+  });
   back.add(() => {
     if (!settings.isOpen()) return false;
     settings.close();

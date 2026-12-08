@@ -164,6 +164,62 @@ body.settings-open #hud > * { pointer-events: none; }
   vertical-align: 0;
 }
 
+/* ---- Tap card (src/ui/card.ts): above the preset views, bottom-centre upright, bottom-right on its side ---- */
+
+#card {
+  position: fixed;
+  z-index: 1;
+  left: calc(16px + var(--inset-left));
+  right: calc(16px + var(--inset-right));
+  bottom: calc(16px + 48px + 12px + var(--inset-bottom));
+  max-width: 400px;
+  margin: 0 auto;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 10px 14px 16px;
+  border-radius: 20px;
+  background: var(--panel-strong);
+  -webkit-backdrop-filter: var(--frost);
+  backdrop-filter: var(--frost);
+  box-shadow: var(--shadow), inset 0 0 0 1px var(--panel-edge);
+  color: var(--ink);
+  animation: card-in 160ms var(--ease);
+  transition: opacity 200ms var(--ease);
+}
+/* Opacity only: the labels keep clear of the card's box as it will stay. */
+@keyframes card-in { from { opacity: 0; } }
+.card-text { flex: 1; min-width: 0; padding-top: 4px; }
+#card-title {
+  margin: 0;
+  font-size: 18px;
+  line-height: 23px;
+  font-weight: 650;
+  letter-spacing: 0.005em;
+  overflow-wrap: anywhere;
+}
+.card-kind { display: flex; align-items: flex-start; gap: 7px; margin: 2px 0 0; font-size: 14px; line-height: 19px; color: var(--ink-soft); }
+/* Centred on the first line of the subtitle (19 px), also when it wraps. */
+.card-dot { flex: none; width: 9px; height: 9px; margin-top: 5px; border-radius: 50%; box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.9); }
+#card-facts { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
+#card-facts:empty { display: none; }
+#card-facts li {
+  padding: 3px 10px;
+  border-radius: 12px;
+  background: rgba(29, 42, 58, 0.07);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#card .icon-button { flex: none; margin: 0; }
+body.settings-open #card { opacity: 0; pointer-events: none; }
+@media (orientation: landscape) {
+  #card { left: auto; width: 340px; max-width: calc(50% - 24px - var(--inset-right)); margin: 0; }
+}
+
 /* ---- Settings sheet ---- */
 
 .scrim {
@@ -349,5 +405,6 @@ body.settings-open #hud > * { pointer-events: none; }
 #diag p { margin: 4px 0 0; color: var(--ink-soft); overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) {
-  #hud, .sheet, .sheet.open, .scrim, .scrim.open, .round, .switch .track, .switch .track::after { transition-duration: 0s; }
+  #hud, .sheet, .sheet.open, .scrim, .scrim.open, .round, .switch .track, .switch .track::after, #card { transition-duration: 0s; }
+  #card { animation: none; }
 }

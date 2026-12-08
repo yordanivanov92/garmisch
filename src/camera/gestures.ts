@@ -14,6 +14,11 @@
  * every finger has lifted, and lifting them does not glide (which would stop the flight). On a
  * slow device the flight can land before the last move of the gesture is applied; that move
  * must not pan the camera off the place it flew to. The next touch starts afresh.
+ *
+ * A tap is one finger (or the mouse's main button) down and up again within TAP.px of where it landed and within
+ * TAP.ms, with no other finger down meanwhile and nothing moving the map when it landed (a tap that stops a glide or a
+ * flight only stops it). It is reported where the finger lifted (what it moved panned the map with it), and it never
+ * glides.
  */
 import type { App } from '../app';
 import { animate, flightsStarted, isMoving, stopMotion } from './flyTo';
@@ -33,6 +38,8 @@ const MIN_ZOOM_RATE = 0.25;
 const MAX_ZOOM_RATE = 3;
 /** Mouse wheel: e-folds of zoom per pixel of wheel travel. */
 const WHEEL_ZOOM = 0.002;
+/** A tap: down and up within this many pixels and milliseconds. */
+export const TAP = { px: 8, ms: 400 } as const;
 
 interface Finger { x: number; y: number; ax: number; ay: number }
 /** Movement applied in one go, from time t0 to t1 (event times, ms): pan pixels and zoom e-folds. */
@@ -53,8 +60,11 @@ function turn(from: number, to: number): number {
 
 const clampAbs = (v: number, max: number) => Math.max(-max, Math.min(max, v));
 
-/** Starts touch and mouse navigation on el, the element that shows the map. Returns a function that ends it. */
-export function attachGestures(el: HTMLElement, app: App): () => void {
+/**
+ * Starts touch and mouse navigation on el, the element that shows the map; onTap is told of taps (client coordinates).
+ * Returns a function that ends it.
+ */
+export function attachGestures(el: HTMLElement, app: App, opts: { onTap?: (clientX: number, clientY: number) => void } = {}): () => void {
   const fingers = new Map<number, Finger>();
   let orbit = false; // mouse right-button drag: turn and tilt
   let pending = false; // fingers moved since the gesture was last applied
@@ -66,6 +76,8 @@ export function attachGestures(el: HTMLElement, app: App): () => void {
   let flightsSeen = 0; // flights started on the app, as of the last time the fingers were applied
   let flewDuringGesture = false;
   const glideOwner = {}; // marks this gesture's glides, so detaching stops them and nothing else
+  // The finger that may be tapping: where and when it landed (null: this gesture is no tap).
+  let tap: { id: number; x: number; y: number; t: number } | null = null;
 
   const reanchor = () => { for (const f of fingers.values()) { f.ax = f.x; f.ay = f.y; } };
 
@@ -172,6 +184,7 @@ export function attachGestures(el: HTMLElement, app: App): () => void {
     const mouse = e.pointerType === 'mouse';
     if (mouse && (fingers.size > 0 || (e.button !== 0 && e.button !== 2))) return;
     e.preventDefault();
+    const moving = isMoving(app);
     stopMotion(app);
     apply();
     if (fingers.size === 0) {
@@ -179,6 +192,7 @@ export function attachGestures(el: HTMLElement, app: App): () => void {
       flightsSeen = flightsStarted(app);
       flewDuringGesture = false;
     }
+    tap = fingers.size === 0 && !moving && (!mouse || e.button === 0) ? { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp } : null;
     orbit = mouse && e.button === 2;
     const p = local(e);
     fingers.set(e.pointerId, { x: p.x, y: p.y, ax: p.x, ay: p.y });
@@ -193,6 +207,7 @@ export function attachGestures(el: HTMLElement, app: App): () => void {
     if (p.x === f.x && p.y === f.y) return;
     f.x = p.x;
     f.y = p.y;
+    if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > TAP.px) tap = null;
     eventTime = e.timeStamp;
     pending = true;
     if (raf === 0) raf = requestAnimationFrame(() => { raf = 0; apply(); });
@@ -203,9 +218,20 @@ export function attachGestures(el: HTMLElement, app: App): () => void {
    * the position a lifting finger reports is not always where it last was.
    */
   function onEnd(e: PointerEvent, cancelled: boolean): void {
-    if (!fingers.has(e.pointerId)) return;
+    const f = fingers.get(e.pointerId);
+    if (!f) return;
     apply();
     fingers.delete(e.pointerId);
+    const tapped = !cancelled && tap !== null && tap.id === e.pointerId && fingers.size === 0 && e.timeStamp - tap.t <= TAP.ms;
+    tap = null;
+    if (tapped) {
+      // A tap moves the map by what it moved, and no more: it never glides.
+      samples = [];
+      if (opts.onTap) {
+        const r = el.getBoundingClientRect();
+        opts.onTap(f.x + r.left, f.y + r.top);
+      }
+    }
     if (fingers.size > 0) return;
     orbit = false;
     if (cancelled || flewDuringGesture) samples = [];

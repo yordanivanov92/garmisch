@@ -706,6 +706,8 @@ if (vWall > 0.5) {
   terrainCover *= 1.0 - paintCover;
   diffuseColor.rgb *= terrainAlbedo;
 }`)
+      // What was tapped, over the finished picture and under the haze (paint.ts paintPickOverlay).
+      .replace('#include <colorspace_fragment>', '#include <colorspace_fragment>\ngl_FragColor.rgb = paintPickOverlay(gl_FragColor.rgb);')
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize((viewMatrix * vec4(terrainN, 0.0)).xyz);')
       // Forest shades its floor from the sun (see forestFloor). A canopy has no sheen: the sun's glancing reflection would turn its dark green khaki.
       .replace('#include <aomap_fragment>', `#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= terrainOpen;\nreflectedLight.directDiffuse *= 1.0 - terrainForestShade;\nreflectedLight.directSpecular *= 1.0 - terrainCover;`)

@@ -22,6 +22,7 @@
 import { Color, DoubleSide, FrontSide, MeshDepthMaterial, MeshStandardMaterial, ShaderMaterial, UniformsLib, UniformsUtils, Vector2 } from 'three';
 import { DARK_BUILDINGS, ROOF_SNOW_COLOUR, ROOF_SNOW_MIN_NY, WALL_COLOURS, WINDOW, WINDOW_COLOUR, WOOD_COLOUR } from '../buildings/buildingMaterial';
 import { CHALET_PITCH, PART, PATTERN } from './models';
+import { PICK_COLOURS } from '../terrain/paint';
 
 /**
  * Colours per part, chosen by how they render after tone mapping against snow, forest and sky: steel mid grey (it
@@ -42,6 +43,8 @@ const WINDOW_INTENSITY = 1.6;
 export const MIN_CABLE_PX = 1.25;
 /** Cables' colour: a dark steel grey, darker than anything it crosses but the night. */
 const CABLE_COLOUR = '#1d1f21';
+/** A picked lift's cables are drawn this wide, device pixels (in the pick colour, terrain/paint.ts PICK_COLOURS). */
+export const PICKED_CABLE_PX = 5;
 
 export interface LiftUniforms {
   /** How far night has come for lit windows (buildingView.ts windowLight). */
@@ -273,9 +276,12 @@ attribute float aSide;
 attribute vec3 aCable;   // the cable's diameter (m), and the distances (m) its line fades out between
 uniform vec2 uResolution;
 uniform float uMinPx;
+// The picked lift's vertices [first, end): drawn wider, in the pick colour, unfaded.
+uniform vec2 uPicked;
 varying float vEdge;
 varying float vHalf;
 varying float vFade;
+varying float vPicked;
 #include <fog_pars_vertex>
 void main() {
   vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
@@ -291,26 +297,32 @@ void main() {
   dir = length(dir) > 1e-9 ? normalize(dir) : vec2(1.0, 0.0);
   // Its own width in device pixels there, at least uMinPx; pushed out by half of it plus a pixel for the antialiasing.
   float px = aCable.x * projectionMatrix[1][1] * half_.y / max(clip.w, 1e-3);
-  vHalf = 0.5 * max(px, uMinPx);
+  float id = float(gl_VertexID);
+  vPicked = id >= uPicked.x && id < uPicked.y ? 1.0 : 0.0;
+  vHalf = 0.5 * max(px, mix(uMinPx, ${PICKED_CABLE_PX.toFixed(1)}, vPicked));
   float out_ = vHalf + 1.0;
   vEdge = aSide * out_;
   clip.xy += vec2(-dir.y, dir.x) * aSide * out_ / half_ * clip.w;
   gl_Position = clip;
-  vFade = 1.0 - smoothstep(aCable.y, aCable.z, dist);
+  vFade = max(1.0 - smoothstep(aCable.y, aCable.z, dist), vPicked);
   #include <fog_vertex>
 }`;
 
 const CABLE_FRAGMENT = /* glsl */ `
 uniform vec3 uColour;
+uniform vec3 uPickColour;
 varying float vEdge;
 varying float vHalf;
 varying float vFade;
+varying float vPicked;
 #include <common>
 #include <fog_pars_fragment>
 void main() {
   float cover = clamp(vHalf + 0.5 - abs(vEdge), 0.0, 1.0) * vFade;
   if (cover < 0.004) discard;
-  gl_FragColor = vec4(uColour, cover);
+  // Picked: the pick colour inside a dark rim of about a pixel, which keeps it clear over snow and sky alike.
+  float rim = smoothstep(vHalf - 1.5, vHalf - 0.5, abs(vEdge));
+  gl_FragColor = vec4(mix(uColour, mix(uPickColour, uColour, rim), vPicked), cover);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
   #include <fog_fragment>
@@ -321,6 +333,7 @@ export function createCableMaterial(): ShaderMaterial {
   return new ShaderMaterial({
     uniforms: UniformsUtils.merge([UniformsLib.fog, {
       uResolution: { value: new Vector2(1, 1) }, uMinPx: { value: MIN_CABLE_PX }, uColour: { value: new Color(CABLE_COLOUR) },
+      uPicked: { value: new Vector2(0, 0) }, uPickColour: { value: new Color(PICK_COLOURS.ring) },
     }]),
     vertexShader: CABLE_VERTEX, fragmentShader: CABLE_FRAGMENT,
     // Both faces: a ribbon's winding on screen depends on which way its cable runs across the view.

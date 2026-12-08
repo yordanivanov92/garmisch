@@ -24,7 +24,7 @@ import {
   FloatType, NearestFilter, RedIntegerFormat, RGBAFormat, RGFormat, UnsignedByteType, UnsignedShortType, Vector2, Vector3, type Camera,
   type OrthographicCamera,
 } from 'three';
-import { levelSpacing, MASK_SAMPLES, tileSize, TILE_SAMPLES, type MapFeatures, type MapMeta, type TerrainIndex } from '../data/formats';
+import { levelSpacing, MASK_LEVELS, MASK_SAMPLES, tileSize, TILE_SAMPLES, type MapFeatures, type MapMeta, type TerrainIndex } from '../data/formats';
 import { DataError, fetchMaskTile, fetchTerrainTile, type CoreData } from '../data/load';
 import { Heightfield } from '../geo/heightfield';
 import { QUALITY, type Quality } from '../quality';
@@ -33,7 +33,7 @@ import {
   selectNodes, type NodeSel, type Selection, type TileRef,
 } from './cdlod';
 import { CDLOD_INSTANCE_ATTRIBUTES } from './cdlodShader';
-import { FREERIDE_MAX_SEGMENTS, PAINT_INSTANCE_ATTRIBUTES, freerideDashLines, paintInfo, streetReach } from './paint';
+import { drawnSnowId, FREERIDE_MAX_SEGMENTS, PAINT_INSTANCE_ATTRIBUTES, freerideDashLines, paintInfo, streetReach } from './paint';
 import {
   buildMapTextures, createTerrainDepthMaterial, createTerrainMaterial, type CdlodUniforms, type ForestTint, type PaintUniforms,
 } from './terrainMaterial';
@@ -413,6 +413,10 @@ export class TerrainRenderer {
   private readonly maskBorn = new Map<number, number>();
   private masks: DataArrayTexture;
   private readonly paintInfoTexture: DataTexture;
+  /** The paint-info table's bytes (its alpha the highlight), the features it was made from, and the ids highlighted. */
+  private readonly paintInfoData: Uint8Array;
+  private readonly paintFeatures: MapFeatures | null;
+  private highlighted: readonly number[] = [];
   private readonly freerideTexture: DataTexture;
   private readonly paintUniforms: PaintUniforms;
   /** The main pass's nodes' masks this frame. */
@@ -440,6 +444,8 @@ export class TerrainRenderer {
     const paint = opts.paint ?? null;
     const info = paint ? paintInfo(paint) : { width: 1, height: 1, data: new Uint8Array(4) };
     this.paintInfoTexture = makePaintInfoTexture(info);
+    this.paintInfoData = info.data;
+    this.paintFeatures = paint;
     const freeride = paint ? freerideDashLines(paint) : { count: 0, data: new Float32Array(8), overCap: false };
     if (freeride.overCap) console.warn(`freeride pistes exceed ${FREERIDE_MAX_SEGMENTS} segments: their bands are drawn even, without dashes`);
     this.freerideTexture = makeFreerideTexture(freeride.data);
@@ -666,6 +672,44 @@ export class TerrainRenderer {
     const m = this.maskCache?.stats() ?? { resident: 0, capacity: 0, pending: 0, failed: 0 };
     return { nodes: this.plan?.drawn.length ?? 0, perLevel, instances: this.mainMesh.geometry.instanceCount, fading, layersUsed: s.resident, layersCap: s.capacity, inUsePerLevel, residentPerLevel,
       pending: s.pending, failed: s.failed, masks: { used: m.resident, cap: m.capacity, pending: m.pending, failed: m.failed } };
+  }
+
+  /**
+   * The snow paint id drawn at world (x, z) (an index into MapFeatures.paint; 0: none), read from the CPU copy of the
+   * finest mask resident there (paint.ts drawnSnowId): level 2 where its tile is in, else level 1, else level 0. A tile
+   * with no mask holds no paint: 0. Without paint, or where no mask is in yet: 0.
+   */
+  paintIdAt(x: number, z: number): number {
+    const cache = this.maskCache;
+    const f = this.paintFeatures;
+    if (!cache || !f) return 0;
+    const x0 = -(this.meta.W * this.meta.mPerPx) / 2;
+    const z0 = -(this.meta.H * this.meta.mPerPx) / 2;
+    const bytesPerTile = MASK_SAMPLES * MASK_SAMPLES * 4;
+    for (let level = MASK_LEVELS - 1; level >= 0; level--) {
+      const size = tileSize(level);
+      const ref = { level, tx: Math.floor((x - x0) / size), tz: Math.floor((z - z0) / size) };
+      if (!this.maskExists.has(tileKeyOf(ref))) return 0;
+      const slot = cache.slotOf(ref);
+      if (slot < 0) continue;
+      return drawnSnowId(this.masks.image.data as Uint8Array, slot * bytesPerTile, levelSpacing(level), x0 + ref.tx * size,
+        z0 + ref.tz * size, x, z, (id) => f.paint[id]?.kind ?? 'none');
+    }
+    return 0;
+  }
+
+  /**
+   * Highlights a picked piste or track: its snow paint ids (the paint-info table's alpha, paint.ts), none for []. Drawn
+   * from the next frame on (the caller asks for it).
+   */
+  highlight(paintIds: readonly number[]): void {
+    const data = this.paintInfoData;
+    const ids = this.paintFeatures ? paintIds.filter((id) => id > 0 && 4 * id + 3 < data.length) : [];
+    if (ids.join() === this.highlighted.join()) return;
+    for (const id of this.highlighted) data[4 * id + 3] = 0;
+    for (const id of ids) data[4 * id + 3] = 255;
+    this.highlighted = ids;
+    this.paintInfoTexture.needsUpdate = true;
   }
 
   /** Height in metres of the surface drawn at world (x, z) as of the last update (NaN before the first or off the map). */
