@@ -3,8 +3,15 @@ import { DataUtils, OrthographicCamera, PerspectiveCamera, Scene, type Instanced
 import { describe, expect, it, vi } from 'vitest';
 import type { MapMeta, TreeIndex } from '../../src/data/formats';
 import type { TreeChunk } from '../../src/data/load';
+// Counts the trees whose opacity the forest works out (each tree measured), to bound the planning's work per frame.
+const measured = vi.hoisted(() => ({ n: 0 }));
+vi.mock('../../src/forest/thinning', async (original) => {
+  const m = await original<typeof import('../../src/forest/thinning')>();
+  return { ...m, treeOpacity: (...a: Parameters<typeof m.treeOpacity>) => { measured.n++; return m.treeOpacity(...a); } };
+});
+
 import {
-  ARRIVAL_S, bareShare, CARDS_MOST, LEAVE_S, PLAN_MOST, BARE_HIGH_M, BARE_LOW_M, BARE_SHARE, CROWN_MAX_M, CROWN_PER_HEIGHT, crownRadius, ForestView, MIN_PLAN_PX, TREE_SNOW, treeGirth, treeVariant,
+  ARRIVAL_S, bareShare, CARDS_MOST, CELLS_MOST, SCAN_MOST, UPTAKE_S, LEAVE_S, PLAN_MOST, BARE_HIGH_M, BARE_LOW_M, BARE_SHARE, CROWN_MAX_M, CROWN_PER_HEIGHT, crownRadius, ForestView, MIN_PLAN_PX, TREE_SNOW, treeGirth, treeVariant,
   type ForestSource,
 } from '../../src/forest/forestView';
 import { FADE_S } from '../../src/forest/thinning';
@@ -94,6 +101,12 @@ const TREE_CALLS = { low: 24, medium: 44, high: 64 } as const;
 const CARD_BYTES = { low: 16_000_000, medium: 32_000_000, high: 64_000_000 } as const;
 /** The reach that keeps every tree within 1 km whole (forestView.ts NEAR_REACH_M, 1000 m / 0.6). */
 const NEAR_REACH = 1000 / 0.6;
+/**
+ * At low over the dense forest, in motion (the test of that name): the most trees within 1 km that may step by more than
+ * a half in a frame, and the least share of them drawn (about twice the measured worst, 15 popped, and 0.169 least).
+ */
+const NEAR_POPPED_MOST = 30;
+const NEAR_SHARE_LEAST = 0.15;
 
 // A map of 12 x 12 chunks (15,360 m square), world x and z from −7680 to 7680, forest all over it.
 const bigMeta: MapMeta = { ...meta, W: 1536, H: 1536 };
@@ -444,6 +457,7 @@ describe('the forest', () => {
       let hi = 0;
       let prev = f.stats().nearShare;
       let worstStep = 0;
+      let poppedMost = 0;
       for (let k = 1; k <= 40; k++) {
         await tick();
         const fr = go(at(k));
@@ -456,7 +470,8 @@ describe('the forest', () => {
         expect(fr.trees, where).toBeLessThanOrEqual(QUALITY.low.treeCap);
         // Cross-faded: a frame takes away little of what was drawn within 1 km, and few trees there step by more than half.
         expect(s.nearLoss, where).toBeLessThanOrEqual(0.03);
-        expect(s.nearPopped, where).toBeLessThanOrEqual(200);
+        expect(s.nearPopped, where).toBeLessThanOrEqual(NEAR_POPPED_MOST);
+        poppedMost = Math.max(poppedMost, s.nearPopped);
         // No swing: the share drawn within 1 km stays in a narrow band and moves a little a frame.
         lo = Math.min(lo, s.nearShare);
         hi = Math.max(hi, s.nearShare);
@@ -464,10 +479,81 @@ describe('the forest', () => {
         expect(Math.abs(s.nearShare - prev), where).toBeLessThanOrEqual(0.05);
         prev = s.nearShare;
       }
-      console.log(`low ${name}: near share ${lo.toFixed(3)} to ${hi.toFixed(3)}, worst step ${worstStep.toFixed(3)} a frame`);
+      console.log(`low ${name}: near share ${lo.toFixed(3)} to ${hi.toFixed(3)}, worst step ${worstStep.toFixed(3)} a frame, at most ${poppedMost} popped`);
       expect(hi - lo, name).toBeLessThanOrEqual(0.25);
-      expect(lo, name).toBeGreaterThan(0.1);
+      expect(lo, name).toBeGreaterThan(NEAR_SHARE_LEAST);
     }
+    f.dispose();
+  });
+
+  it('the stand-in\'s crown pattern gives way only under chunks taken up: a chunk\'s uptake (the tint\'s A) reaches 1 before its trees arrive and leaves after they have gone, never by a step; one left to the tint within the reach keeps 0', async () => {
+    // The dense forest at low, looked at from 1 km: the chunks beyond 1 km are left to the tint, within the reach.
+    const f = new ForestView(bigMeta, 'low', false, bigSource(7));
+    const dt = 1 / 20;
+    const view = (az: number, x = 0) => camera([x + Math.sin(az) * 866, 1500, Math.cos(az) * 866], [x, 1000, 0]);
+    const texel = () => {
+      const data = f.tint.arrival.value.image.data as Uint16Array;
+      return (id: number) => [DataUtils.fromHalfFloat(data[id * 4]), DataUtils.fromHalfFloat(data[id * 4 + 3])];
+    };
+    const ids = 144;
+    let last: number[] | null = null;
+    let rose = 0;
+    let fell = 0;
+    const check = (label: string) => {
+      const at = texel();
+      const now: number[] = [];
+      for (let id = 0; id < ids; id++) {
+        const [arrival, uptake] = at(id);
+        now.push(uptake);
+        // Its trees show only where the pattern under them has given way.
+        if (arrival > 0) expect(uptake, `${label}: chunk ${id} arriving ${arrival.toFixed(3)}`).toBe(1);
+        // And the pattern comes and goes as a fade, never at once.
+        if (last) {
+          expect(Math.abs(uptake - last[id]), `${label}: chunk ${id}, uptake ${last[id]} -> ${uptake}`).toBeLessThanOrEqual(dt / UPTAKE_S + 1e-3);
+          if (uptake > last[id]) rose++;
+          if (uptake < last[id]) fell++;
+        }
+      }
+      last = now;
+    };
+    let frames = 0;
+    for (let i = 0; i < 1200; i++) {
+      await tick();
+      const fr = f.update({ camera: view(0), renderer, scene, heightPx: 915, dt, pitchDeg: 30 });
+      check(`arriving, frame ${i}`);
+      frames++;
+      if (!fr.pending && !fr.changing) break;
+    }
+    // At rest: the chunks within the reach and in view that draw no tree are not taken up (their pattern is the far
+    // forest's), and those that draw trees are wholly.
+    const s = f.stats();
+    const at = texel();
+    const eye = view(0).position;
+    let left = 0;
+    let drawn = 0;
+    for (let id = 0; id < ids; id++) {
+      const [arrival, uptake] = at(id);
+      const tx = id % 12;
+      const tz = Math.floor(id / 12);
+      const dx = Math.max(-7680 + tx * 1280 - eye.x, 0, eye.x - (-7680 + (tx + 1) * 1280));
+      const dz = Math.max(-7680 + tz * 1280 - eye.z, 0, eye.z - (-7680 + (tz + 1) * 1280));
+      const d = Math.hypot(dx, dz, eye.y - 1000);
+      if (arrival > 0) { drawn++; expect(uptake).toBe(1); }
+      else if (d < s.reach && d > 1000) { expect(uptake, `chunk ${id} at ${Math.round(d)} m, left to the tint`).toBe(0); left++; }
+    }
+    console.log(`at rest after ${frames} frames: reach ${Math.round(s.reach)} m, ${drawn} chunks drawn, ${left} left to the tint within the reach; uptake rose in ${rose} steps, fell in ${fell}`);
+    expect(drawn).toBeGreaterThan(0);
+    expect(left).toBeGreaterThan(0);
+    // Backing away, 2.4 km in 6 s: chunks come into view and are taken up, and the farther ones are left to the tint
+    // (their uptake falls once their trees have gone).
+    for (let k = 1; k <= 120; k++) {
+      await tick();
+      f.update({ camera: view(Math.PI / 2, 20 * k), renderer, scene, heightPx: 915, dt, pitchDeg: 30 });
+      check(`backing away, frame ${k}`);
+    }
+    console.log(`after backing away: uptake rose in ${rose} steps, fell in ${fell}`);
+    expect(rose).toBeGreaterThan(0);
+    expect(fell).toBeGreaterThan(0);
     f.dispose();
   });
 
@@ -541,6 +627,61 @@ describe('the forest', () => {
     expect(bound.planned).toBeLessThanOrEqual(PLAN_MOST);
     expect(bound.levels.length).toBeGreaterThan(100);
     expect(bound.levels).toEqual(all.levels);
+  });
+
+  it('the planning\'s work, counted per frame, live, as a dense stand arrives and in motion over it: at most SCAN_MOST trees looked at and measured besides those planned last time, CELLS_MOST cells, a bounded number of comparisons, PLAN_MOST planned', async () => {
+    // The stand of the test above (a tree to 4 m square, 79,000 in one chunk) arriving, then flown over 60 m up at 30 m
+    // a second and turned: tens of thousands of trees larger on screen than MIN_PLAN_PX; the first plan (with no last
+    // plan to bound the sizes that matter) meets over 20,000 of them.
+    const trees = stand(-1270, -1270, -10, -10, 4, flat, 29);
+    const at = (k: number) => camera([-900 + 0.5 * k, 1060, -100], [-900 + 0.5 * k + 400 * Math.sin(k / 120), 1000, -100 - 400 * Math.cos(k / 120)]);
+    // Comparisons: the runs (two to a cell) sorted by a heap sort (twice the runs to make the heap, two a level for each
+    // taken off it); then per run one test whether to stop, and per tree looked at one more, and one to keep it and a
+    // sift down or up the kept heap (two comparisons a level).
+    const levels = (n: number) => Math.ceil(Math.log2(n));
+    const runs = 2 * CELLS_MOST;
+    const compareMost = 2 * runs + 2 * runs * levels(runs) + runs + SCAN_MOST * (2 + 2 * levels(PLAN_MOST));
+    const run = async (most: number) => {
+      const f = new ForestView(meta, 'medium', false, source(trees));
+      f.setPlanMost(most);
+      const worst = { measured: 0, scanned: 0, cells: 0, compared: 0, planned: 0, plans: 0 };
+      const frame = (k: number, label: string) => {
+        measured.n = 0;
+        const fr = step(f, at(k), 1 / 60);
+        const n = measured.n;
+        const s = f.stats();
+        const where = `${label} ${k}: ${n} trees measured, ${s.scanned} looked at by the scan (${s.visited} in all), ${s.cellsSeen} cells, ${s.compared} comparisons, ${s.plannedNow} planned, ${s.wrote} cards, ${s.uploaded} bytes`;
+        if (most !== Infinity) {
+          expect.soft(n, where).toBeLessThanOrEqual(SCAN_MOST + PLAN_MOST);
+          expect.soft(s.scanned, where).toBeLessThanOrEqual(SCAN_MOST);
+          expect.soft(s.visited - s.scanned, where).toBeLessThanOrEqual(PLAN_MOST);
+          expect.soft(s.cellsSeen, where).toBeLessThanOrEqual(CELLS_MOST);
+          expect.soft(s.compared, where).toBeLessThanOrEqual(compareMost);
+          expect.soft(s.plannedNow, where).toBeLessThanOrEqual(PLAN_MOST);
+          expect.soft(s.wrote, where).toBeLessThanOrEqual(CARDS_MOST);
+          expect.soft(s.uploaded, where).toBeLessThanOrEqual(512 * 1024);
+        }
+        worst.measured = Math.max(worst.measured, n);
+        worst.scanned = Math.max(worst.scanned, s.scanned ?? 0);
+        worst.cells = Math.max(worst.cells, s.cellsSeen ?? 0);
+        worst.compared = Math.max(worst.compared, s.compared ?? 0);
+        worst.planned = Math.max(worst.planned, s.plannedNow);
+        if (s.plannedNow > 0) worst.plans++;
+        return fr;
+      };
+      for (let i = 0; i < 1200; i++) { await tick(); const fr = frame(i, 'arriving, frame'); if (!fr.pending && !fr.changing) break; }
+      const settled = worst.plans;
+      for (let k = 1; k <= 240; k++) { await tick(); frame(k, 'in motion, frame'); }
+      f.dispose();
+      return { ...worst, moving: worst.plans - settled };
+    };
+    // Exercised: with no bound, a frame measures more trees than the bound allows.
+    const all = await run(Infinity);
+    console.log(`no bound, a frame at most: ${all.measured} trees measured, ${all.scanned} looked at, ${all.planned} planned`);
+    expect(all.measured).toBeGreaterThan(SCAN_MOST + PLAN_MOST);
+    const bound = await run(PLAN_MOST);
+    console.log(`bounded, a frame at most: ${bound.measured} trees measured, ${bound.scanned} looked at by the scan, ${bound.cells} cells, ${bound.compared} comparisons (bound ${compareMost}), ${bound.planned} planned; planned in ${bound.moving} of 240 frames in motion`);
+    expect(bound.moving).toBeGreaterThan(60);
   });
 
   it("a chunk's cards are written a slice a frame, and it fades in once written as far as it needs", async () => {

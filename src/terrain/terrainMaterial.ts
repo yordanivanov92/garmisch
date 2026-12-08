@@ -53,9 +53,10 @@ const FOREST_CANOPY_SHADE = 0.15;
  */
 const FOREST_DETAIL_CELLS = [0.15, 0.5];
 /**
- * The crown pattern belongs to the forest beyond the trees' reach: within it (now, or FADE_S ago), where the stand-in
- * shows for trees not drawn (arriving, thinned, limited), it draws the crowns' mean only; the pattern fades in from the
- * reach to this many times it.
+ * The crown pattern belongs to the forest whose trees are not drawn: beyond their reach, and under the chunks within it
+ * that are not taken up (left to the tint, or not loaded: forestTakenUp). Under a chunk taken up within the reach (now,
+ * or FADE_S ago), where the stand-in shows for trees not drawn (arriving, thinned, limited), it draws the crowns' mean
+ * only; the pattern fades in from the reach to this many times it.
  */
 const FOREST_PATTERN_BEYOND = 1.15;
 /**
@@ -68,10 +69,21 @@ const FOREST_VEIL_SPREAD_M = [0.3, 1.5];
 const FOREST_GAP_LIGHT = 1.0;
 
 /**
- * For tests: while its value is 1, every terrain pixel where the stand-in draws its crown pattern within the trees'
- * reach (closer to the eye than the reach now) is drawn magenta, (255, 0, 255), instead of its colour.
+ * For tests (setForestProbe): while on, every terrain pixel where the stand-in draws its crown pattern within the trees'
+ * reach (closer to the eye than the reach now) is drawn magenta, (255, 0, 255), where its chunk's trees are drawn (its
+ * arrival above 0), and cyan, (0, 255, 255), elsewhere. Off, the terrain's program carries none of it.
  */
-export const forestPatternProbe = { value: 0 };
+let forestProbeOn = false;
+const terrainMaterials = new Set<MeshStandardMaterial>();
+export function setForestProbe(on: boolean): void {
+  if (on === forestProbeOn) return;
+  forestProbeOn = on;
+  for (const m of terrainMaterials) {
+    if (on) m.defines = { ...m.defines, FOREST_PROBE: '' };
+    else delete m.defines!.FOREST_PROBE;
+    m.needsUpdate = true;
+  }
+}
 
 /** Land-cover forest share at which ground counts as forest (the cover's edge). */
 const FOREST_COVER_EDGE = 0.35;
@@ -124,9 +136,11 @@ uniform vec3 uForestFloor;
 uniform vec3 uForestCanopy;
 // Share of the sunlight kept off the ground here by the forest, set by forestFloor.
 float terrainForestShade = 0.0;
-// For tests (forestPatternProbe): 1 where the stand-in draws its crown pattern within the trees' reach.
-uniform float uForestProbe;
+#ifdef FOREST_PROBE
+// For tests (setForestProbe): where the stand-in draws its crown pattern within the trees' reach, 1 where its chunk's
+// trees are drawn, 2 elsewhere.
 float forestProbeHit = 0.0;
+#endif
 
 float terrainHash(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -301,7 +315,8 @@ vec3 forestStandIn(vec3 base, float cover, vec3 n, vec3 L) {
   float beyond = min(
     smoothstep(uForestFade.y, ${FOREST_PATTERN_BEYOND.toFixed(2)} * uForestFade.y, distance(vTerrainPos, uForestEye)),
     smoothstep(uForestFade.w, ${FOREST_PATTERN_BEYOND.toFixed(2)} * uForestFade.w, distance(vTerrainPos, uForestEyeThen)));
-  float patternWeight = detail * beyond;
+  // Within the reach, under a chunk not taken up, the far forest's pattern all the same.
+  float patternWeight = detail * max(beyond, 1.0 - forestTakenUp(vTerrainPos.xz));
   if (patternWeight <= 0.0) return meanColour;
 
   // The nearest crown kept, among the 3 x 3 cells round this one.
@@ -331,7 +346,9 @@ vec3 forestStandIn(vec3 base, float cover, vec3 n, vec3 L) {
     float snow = ${FOREST_CROWN_SNOW.toFixed(3)} * 2.0 * terrainNoise(vTerrainPos.xz / 1.3 + 7.0 * terrainHash(home));
     patternColour = mix(uForestCanopy, uSnowB * 0.85, snow) * lit;
   }
-  if (uForestProbe > 0.5 && patternWeight > 0.0 && distance(vTerrainPos, uForestEye) < uForestFade.y) forestProbeHit = 1.0;
+#ifdef FOREST_PROBE
+  if (distance(vTerrainPos, uForestEye) < uForestFade.y) forestProbeHit = forestChunkTexel(vTerrainPos.xz).r > 0.0 ? 1.0 : 2.0;
+#endif
   return mix(meanColour, patternColour, patternWeight);
 }
 `;
@@ -507,9 +524,9 @@ export function createTerrainMaterial(hf: Heightfield, cdlod: CdlodUniforms, map
     uForestEyeThen: forest?.eyeThen ?? { value: new Vector3() },
     uForestFloor: { value: new Color('#dce6f2') },
     uForestCanopy: { value: new Color('#2b4a36') },
-    uForestProbe: forestPatternProbe,
   };
-  material.defines = { CDLOD_NORMALS: '' };
+  material.defines = forestProbeOn ? { CDLOD_NORMALS: '', FOREST_PROBE: '' } : { CDLOD_NORMALS: '' };
+  terrainMaterials.add(material);
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
@@ -549,10 +566,14 @@ if (vWall > 0.5) {
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize((viewMatrix * vec4(terrainN, 0.0)).xyz);')
       // Forest shades its floor from the sun (see forestFloor). A canopy has no sheen: the sun's glancing reflection would turn its dark green khaki.
       .replace('#include <aomap_fragment>', `#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= terrainOpen;\nreflectedLight.directDiffuse *= 1.0 - terrainForestShade;\nreflectedLight.directSpecular *= 1.0 - terrainCover;`)
-      .replace('#include <dithering_fragment>', '#include <dithering_fragment>\nif (forestProbeHit > 0.5) gl_FragColor = vec4(1.0, 0.0, 1.0, 1.0);');
+      .replace('#include <dithering_fragment>', `#include <dithering_fragment>
+#ifdef FOREST_PROBE
+if (forestProbeHit > 1.5) gl_FragColor = vec4(0.0, 1.0, 1.0, 1.0);
+else if (forestProbeHit > 0.5) gl_FragColor = vec4(1.0, 0.0, 1.0, 1.0);
+#endif`);
   };
   material.customProgramCacheKey = () => 'garmisch-terrain-cdlod';
-  material.addEventListener('dispose', () => noTrees?.dispose());
+  material.addEventListener('dispose', () => { noTrees?.dispose(); terrainMaterials.delete(material); });
   return material;
 }
 

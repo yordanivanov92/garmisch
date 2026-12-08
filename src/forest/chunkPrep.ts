@@ -18,6 +18,18 @@ export const COVER_PER_CHUNK = CHUNK_SIZE / TREE_COVER_M;
 export const TREE_STRIDE = 10;
 /** Per tree in a cell's order: x, y, z, height. */
 export const CELL_TREE_STRIDE = 4;
+/** Per cell: x0, z0, lowest base, highest top, tallest tree, how many of its trees are bare (the first run). */
+export const CELL_STRIDE = 6;
+
+/** Bare (leafless broadleaf) trees: at most this share at or below BARE_LOW_M, falling linearly to none at BARE_HIGH_M. */
+export const BARE_SHARE = 0.15;
+export const BARE_LOW_M = 800;
+export const BARE_HIGH_M = 1300;
+
+/** The bare share at a trunk base this high above sea level (a tree is bare where its first hash is below it). */
+export function bareShare(y: number): number {
+  return BARE_SHARE * Math.min(Math.max((BARE_HIGH_M - y) / (BARE_HIGH_M - BARE_LOW_M), 0), 1);
+}
 
 /**
  * Crown width. The models' crowns reach crownRadius (0.33–0.44) of their height from the axis; drawn at that they would
@@ -127,11 +139,15 @@ export interface PreparedTrees {
   count: number;
   /** TREE_STRIDE floats per tree, in the chunk's (rank) order. */
   trees: Float32Array;
-  /** Per cell with trees: x0, z0, lowest base, highest top, tallest tree (5 floats). */
+  /**
+   * Per cell with trees (CELL_STRIDE floats): x0, z0, lowest base, highest top, tallest tree, how many of its trees are
+   * bare (bareShare): its trees come in two runs, the bare ones and then the rest, each
+   * tallest first (the levels look for them down to different sizes).
+   */
   cells: Float32Array;
   /** Per cell, where its trees start in `order` (one more than the cells: the end). */
   cellStart: Uint32Array;
-  /** The trees of each cell, tallest first. */
+  /** The trees of each cell: its bare trees tallest first, then the rest tallest first. */
   order: Uint32Array;
   /** Their x, y, z and height (CELL_TREE_STRIDE floats each), in the same order: read in sequence while looking for the
    * trees large on screen, not tree by tree across the chunk. */
@@ -207,15 +223,16 @@ export function prepareTrees(c: TreeChunk, req: PrepRequest): PreparedTrees {
     if (y + h > cellMax[k]) cellMax[k] = y + h;
     if (h > cellH[k]) cellH[k] = h;
   }
-  // The cells with trees, each one's trees tallest first.
+  // The cells with trees, each one's bare trees tallest first, then the rest tallest first.
+  const bare = (i: number) => trees[i * TREE_STRIDE + 5] < bareShare(trees[i * TREE_STRIDE + 1]);
   const used: number[] = [];
   for (let k = 0; k < N * N; k++) if (perCell[k] > 0) used.push(k);
-  const cells = new Float32Array(used.length * 5);
+  const cells = new Float32Array(used.length * CELL_STRIDE);
   const cellStart = new Uint32Array(used.length + 1);
   const slot = new Int32Array(N * N).fill(-1);
   used.forEach((k, u) => {
     slot[k] = u;
-    cells.set([x0 + (k % N) * CELL_M, z0 + Math.floor(k / N) * CELL_M, cellMin[k], cellMax[k], cellH[k]], u * 5);
+    cells.set([x0 + (k % N) * CELL_M, z0 + Math.floor(k / N) * CELL_M, cellMin[k], cellMax[k], cellH[k], 0], u * CELL_STRIDE);
     cellStart[u + 1] = cellStart[u] + perCell[k];
   });
   const order = new Uint32Array(n);
@@ -223,7 +240,10 @@ export function prepareTrees(c: TreeChunk, req: PrepRequest): PreparedTrees {
   for (let i = 0; i < n; i++) order[fill[slot[cellOf[i]]]++] = i;
   for (let u = 0; u < used.length; u++) {
     const part = order.subarray(cellStart[u], cellStart[u + 1]);
-    part.sort((p, q) => trees[q * TREE_STRIDE + 3] - trees[p * TREE_STRIDE + 3] || p - q);
+    part.sort((p, q) => Number(bare(q)) - Number(bare(p)) || trees[q * TREE_STRIDE + 3] - trees[p * TREE_STRIDE + 3] || p - q);
+    let nb = 0;
+    while (nb < part.length && bare(part[nb])) nb++;
+    cells[u * CELL_STRIDE + 5] = nb;
   }
   const cellTrees = new Float32Array(n * CELL_TREE_STRIDE);
   for (let k = 0; k < n; k++) cellTrees.set(trees.subarray(order[k] * TREE_STRIDE, order[k] * TREE_STRIDE + 4), k * CELL_TREE_STRIDE);
