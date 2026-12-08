@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MapMeta } from '../../src/data/formats';
 import { Heightfield } from '../../src/geo/heightfield';
-import { buildMapTextures, builtUpRows, classificationSteepness, snowPaintSlope, SNOW_SLOPE_FULL_DEG } from '../../src/terrain/terrainMaterial';
+import { boxBlur, buildMapTextures, classificationSteepness, snowPaintSlope, SNOW_SLOPE_FULL_DEG, townShares } from '../../src/terrain/terrainMaterial';
 
 const meta: MapMeta = {
   format: 'garmisch-map-2', W: 9, H: 4, mPerPx: 10, originE: 0, originN: 0, utmZone: 32, minElev: 1000, maxElev: 1040,
@@ -171,39 +171,56 @@ describe('the slope snow paint ends by: the steepest within 10 m, smoothed', () 
 });
 
 describe('the whole-map cover texture', () => {
-  it('carries the land cover\'s forest share in green and its built-up share in blue, for the far town', () => {
-    const hf = new Heightfield(meta, new Uint16Array(meta.W * meta.H).fill(10000));
-    const landcover = new Uint8Array(meta.W * meta.H * 2);
-    for (let k = 0; k < meta.W * meta.H; k++) { landcover[k * 2] = k; landcover[k * 2 + 1] = k % meta.W === 4 ? 250 : 0; }
+  it('carries the land cover\'s forest share in green, and the far town in blue (its outline) and alpha (its roofs)', () => {
+    const wide = { ...meta, W: 120, H: 60 };
+    const hf = new Heightfield(wide, new Uint16Array(wide.W * wide.H).fill(10000));
+    const landcover = new Uint8Array(wide.W * wide.H * 2);
+    // A town, 30 x 30 cells (300 m) built up at 60 %, and a lone farmstead far from it.
+    const builtAt = (i: number, j: number) => (i >= 20 && i < 50 && j >= 15 && j < 45 ? 153 : i === 95 && j === 30 ? 255 : 0);
+    for (let j = 0; j < wide.H; j++) for (let i = 0; i < wide.W; i++) {
+      const k = j * wide.W + i;
+      landcover[k * 2] = k % 256;
+      landcover[k * 2 + 1] = builtAt(i, j);
+    }
     const data = buildMapTextures(hf, landcover).cover.image.data as Uint8Array;
-    // The built-up share blurred (a tent of 2 * TOWN_BLUR_CELLS + 1 cells across): a line of it along column 4 spreads
-    // to its neighbours, less with distance, and holds its sum.
-    for (let k = 0; k < meta.W * meta.H; k++) expect(data[k * 4 + 1]).toBe(k);
-    const row = Array.from({ length: meta.W }, (_, i) => data[(1 * meta.W + i) * 4 + 2]);
-    expect(row[4]).toBeGreaterThan(row[3]);
-    expect(row[3]).toBeGreaterThan(row[2]);
-    expect(row[3]).toBe(row[5]);
-    expect(row.reduce((a, b) => a + b, 0)).toBeGreaterThan(230);
-    expect(row.reduce((a, b) => a + b, 0)).toBeLessThan(270);
+    for (let k = 0; k < wide.W * wide.H; k++) expect(data[k * 4 + 1]).toBe(k % 256);
+    const blue = (i: number, j: number) => data[(j * wide.W + i) * 4 + 2] / 255;
+    const alpha = (i: number, j: number) => data[(j * wide.W + i) * 4 + 3] / 255;
+    // Inside the town the outline is well past its edge (0.12), and falls below it a few cells out from the town's side.
+    expect(blue(35, 30)).toBeGreaterThan(0.5);
+    expect(blue(20, 30)).toBeGreaterThan(0.12);
+    expect(blue(15, 30)).toBeLessThan(0.12);
+    // The farmstead is no town: no outline, though it is built up.
+    for (let i = 85; i < 105; i++) expect(blue(i, 30), `${i}`).toBe(0);
+    // The roofs: the share blurred over one cell.
+    expect(alpha(35, 30)).toBeCloseTo(0.6, 2);
+    expect(alpha(95, 30)).toBeCloseTo(1 / 9, 2);
+    // townShares is what the texture holds.
+    const shares = townShares(Uint8Array.from({ length: wide.W * wide.H }, (_, k) => landcover[k * 2 + 1]), wide.W, wide.H);
+    expect(shares.outline[30 * wide.W + 35]).toBe(data[(30 * wide.W + 35) * 4 + 2]);
     // Without land cover: neither.
     const none = buildMapTextures(hf).cover.image.data as Uint8Array;
-    for (let k = 0; k < meta.W * meta.H; k++) expect([none[k * 4 + 1], none[k * 4 + 2]]).toEqual([0, 0]);
+    for (let k = 0; k < wide.W * wide.H; k++) expect([none[k * 4 + 1], none[k * 4 + 2], none[k * 4 + 3]]).toEqual([0, 0, 0]);
   });
 });
 
-describe('the built-up share\'s missing rows', () => {
-  it('are filled between the rows that hold it, linearly, and faded out past the last; rows with a value keep it', () => {
-    const W = 3, H = 12;
-    const lc = new Uint8Array(W * H * 2);
-    const set = (i: number, j: number, v: number) => { lc[(j * W + i) * 2 + 1] = v; };
-    // Column 0: the bake's one row in four (rows 3, 7), then nothing.
-    set(0, 3, 200); set(0, 7, 100);
-    // Column 1: every row given.
-    for (let j = 0; j < H; j++) set(1, j, 10 + j);
-    const out = builtUpRows(lc, W, H);
-    const col = (i: number) => Array.from({ length: H }, (_, j) => out[j * W + i]);
-    expect(col(0)).toEqual([50, 100, 150, 200, 175, 150, 125, 100, 75, 50, 25, 0]);
-    expect(col(1)).toEqual(Array.from({ length: H }, (_, j) => 10 + j));
-    expect(col(2)).toEqual(new Array(H).fill(0));
+describe('the box blur', () => {
+  it('is the mean over 2r + 1 cells each way, edges clamped, whatever r', () => {
+    const W = 23, H = 17;
+    const src = Uint8Array.from({ length: W * H }, (_, k) => (k * 37) % 256);
+    for (const r of [1, 3, 8]) {
+      const out = boxBlur(src, W, H, r);
+      const at = (i: number, j: number) => src[Math.min(Math.max(j, 0), H - 1) * W + Math.min(Math.max(i, 0), W - 1)];
+      for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+        // Along x (rounded), then along z of that.
+        let sum = 0;
+        for (let b = -r; b <= r; b++) {
+          let row = 0;
+          for (let a = -r; a <= r; a++) row += at(i + a, j + b);
+          sum += Math.round(row / (2 * r + 1));
+        }
+        expect(out[j * W + i], `r ${r} at ${i}, ${j}`).toBe(Math.round(sum / (2 * r + 1)));
+      }
+    }
   });
 });
