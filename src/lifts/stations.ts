@@ -185,6 +185,17 @@ export function neighboursOf(lod: HouseLod, own: number, x: number, z: number, r
 /** Whether two shapes are the same building (one merged with the other: the same triangles). */
 const sameHouse = (a: HouseShape, b: HouseShape) => a.tris.length === b.tris.length && a.box.every((v, k) => v === b.box[k]);
 
+/** The highest point of each wanted building (by its index in the chunk), m. */
+export function topsOf(lod: Pick<HouseLod, 'position' | 'building'>, wanted: Iterable<number>): Map<number, number> {
+  const want = new Set(wanted);
+  const tops = new Map<number, number>();
+  for (let v = 0; v < lod.building.length; v++) {
+    const b = lod.building[v];
+    if (want.has(b)) tops.set(b, Math.max(tops.get(b) ?? -Infinity, lod.position[3 * v + 1]));
+  }
+  return tops;
+}
+
 export function boxesOf(lod: Pick<HouseLod, 'position' | 'building'>): Float32Array {
   const boxes = new Map<number, number[]>();
   for (let v = 0; v < lod.building.length; v++) {

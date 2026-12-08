@@ -10,7 +10,7 @@ import { createTestApi } from './testApi';
 import { createBackStack } from './ui/back';
 import { createDiagnostics } from './ui/diagnostics';
 import { createHud } from './ui/hud';
-import { createSettings } from './ui/settings';
+import { createSettings, storedLabels } from './ui/settings';
 import './ui/styles.css';
 
 const MESSAGES = {
@@ -64,6 +64,9 @@ const postPath = postParam === 'copy' || postParam === 'target' ? postParam : 'a
 const debug = params.get('debug') === 'cracks' ? 'cracks' : null;
 // For tests: shadows=off draws no shadows.
 const shadows = params.get('shadows') !== 'off';
+// For tests: labels=on|off shows or hides the name labels for this visit (not saved); otherwise the saved setting.
+const labelsParam = params.get('labels');
+const labelsOn = labelsParam === 'on' ? true : labelsParam === 'off' ? false : storedLabels();
 const loading = document.getElementById('loading')!;
 const errorBox = document.getElementById('error')!;
 
@@ -93,7 +96,7 @@ function startControls(app: App): void {
 async function boot(): Promise<App> {
   try {
     const app = await App.create(document.getElementById('map')!, { quality, still: params.get('still') === '1', time, postPath, debug, shadows, snow,
-      live: (ctx) => lateLive(liveMode, ctx, { features: liveFeatures }) });
+      live: (ctx) => lateLive(liveMode, ctx, { features: liveFeatures }), labels: { layer: document.getElementById('labels')!, on: labelsOn } });
     app.setCamera(presetState(view, app.hf));
     app.onContextChange((lost) => { loading.hidden = !lost; });
     await app.frame();

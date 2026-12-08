@@ -1,0 +1,307 @@
+/**
+ * The name labels over the map: DOM text in the #labels layer, placed by labelModel.ts. They are placed again only when
+ * the camera, the view's size, the controls they keep clear of or the labels themselves change: a frame that only moves
+ * the lifts' carriers or fades the trees places nothing, and nothing here asks for a frame. A label fades in and out
+ * over 200 ms (CSS, on the compositor: the frame loop does not run for it), at once in still mode.
+ *
+ * Steadiness while the camera moves: a label's box is recomputed from its anchor every frame the camera moves, drawn at
+ * whole device pixels in the same animation frame as the map, so it stays on its point; and among labels of one
+ * priority those already shown are placed first (PlaceOptions.kept), so a shown label goes only when it must (it leaves
+ * the screen or its distance, the terrain hides it, or a label of higher priority needs its place), never because a
+ * newcomer of its own rank came along.
+ */
+import { Vector3, type PerspectiveCamera } from 'three';
+import type { MapFeatures } from '../data/formats';
+import {
+  LABEL_GAP, LABEL_MARGIN, LABEL_MAX, labelCandidates, labelLeft, occludedOn, placeLabels, type LabelCandidate, type LabelKind, type PlacedLabel, type ScreenBox,
+} from './labelModel';
+
+/** The controls labels keep clear of: the preset buttons, the round buttons (settings, compass), diagnostics, a card. */
+const OBSTACLES = '#hud .presets, #hud .round, #diag, #card';
+/** A hut's label stands this far over the top of its chalet or building, m. */
+const HUT_CLEAR_M = 2;
+/** How long a label fades, ms (styles.css .label). */
+const FADE_MS = 200;
+/** Labels made and measured ahead per idle moment. */
+const MEASURE_BATCH = 40;
+
+export interface LabelViewOptions {
+  /** Still mode: labels appear and go at once. */
+  still: boolean;
+  /** Whether labels are shown. */
+  on: boolean;
+  /** The ground's height at x, z (the logic grid), for occlusion. */
+  heightAt: (x: number, z: number) => number;
+  /** The huts' tops as drawn (lifts/liftView.ts): until known, huts are not labelled. */
+  huts: { readonly hutsKnown: boolean; hutTop(id: string): number | null };
+}
+
+export interface LabelStats {
+  /** Labels the features give; shown now; placements so far; the last and the slowest placement, ms. */
+  candidates: number; shown: number; placements: number; lastMs: number; worstMs: number;
+}
+
+interface Shown { el: HTMLElement; w: number; h: number; c: LabelCandidate; on: boolean; offAt: number }
+
+export class LabelView {
+  private readonly layer: HTMLElement;
+  private readonly heightAt: (x: number, z: number) => number;
+  private readonly huts: LabelViewOptions['huts'];
+  /** Every label, huts withheld until their tops are known. */
+  private candidates: LabelCandidate[];
+  private readonly all: LabelCandidate[];
+  private hutsIn = false;
+  /** Labels' elements and sizes, made the first time a label comes within its distance. */
+  private readonly items = new Map<string, Shown>();
+  /** Their sizes by kind and text (what placeLabels measures by), CSS px. */
+  private readonly sizes = new Map<string, { w: number; h: number }>();
+  /** Place kinds by id (their labels are sized by it). */
+  private readonly placeKinds = new Map<string, string>();
+  private on: boolean;
+  /** The camera and view size of the last placement (16 + 16 + 2 numbers), and whether something else changed since. */
+  private readonly key = new Float64Array(34);
+  private dirty = true;
+  private camera: PerspectiveCamera | null = null;
+  private width = 0;
+  private height = 0;
+  private obstacleKey = '';
+  private obstacles: ScreenBox[] = [];
+  private safe = { top: 0, right: 0, bottom: 0, left: 0 };
+  private safeFor = '';
+  private readonly probe: HTMLElement;
+  private placed: PlacedLabel[] = [];
+  private readonly v = new Vector3();
+  private readonly st: LabelStats = { candidates: 0, shown: 0, placements: 0, lastMs: 0, worstMs: 0 };
+
+  constructor(layer: HTMLElement, features: MapFeatures | null, opts: LabelViewOptions) {
+    this.layer = layer;
+    this.heightAt = opts.heightAt;
+    this.huts = opts.huts;
+    this.on = opts.on;
+    this.all = features ? labelCandidates(features) : [];
+    this.candidates = this.all.filter((c) => c.kind !== 'hut');
+    this.st.candidates = this.all.length;
+    for (const p of features?.places ?? []) this.placeKinds.set(p.id, p.kind);
+    layer.classList.toggle('still', opts.still);
+    // Reads the safe-area insets (display cut-outs, system bars) as the CSS resolves them.
+    this.probe = document.createElement('div');
+    this.probe.className = 'label-safe-probe';
+    layer.appendChild(this.probe);
+    if (!opts.still) this.measureAhead();
+  }
+
+  get enabled(): boolean {
+    return this.on;
+  }
+
+  /** Shows or hides the labels; placed at once from the last frame's camera. */
+  setEnabled(on: boolean): void {
+    if (on === this.on) return;
+    this.on = on;
+    this.dirty = true;
+    if (this.camera) this.update(this.camera, this.width, this.height);
+  }
+
+  /** The labels shown, as placed (CSS px boxes). */
+  labels(): PlacedLabel[] {
+    return this.placed.map((p) => ({ ...p }));
+  }
+
+  stats(): LabelStats {
+    return { ...this.st };
+  }
+
+  /**
+   * After a frame is drawn with this camera, in a view of this size (CSS px): places the labels again if anything they
+   * depend on changed since the last placement; otherwise does nothing.
+   */
+  update(camera: PerspectiveCamera, width: number, height: number): void {
+    this.camera = camera;
+    if (!this.hutsIn && this.huts.hutsKnown) {
+      this.hutsIn = true;
+      this.candidates = this.all.flatMap((c) => {
+        if (c.kind !== 'hut') return [c];
+        const top = this.huts.hutTop(c.id);
+        return [top === null ? c : { ...c, y: Math.max(c.y, top + HUT_CLEAR_M) }];
+      });
+      // Elements made ahead keep the label they show up to date (a hut's label fading out follows its raised anchor).
+      for (const c of this.candidates) {
+        const it = this.items.get(c.id);
+        if (it) it.c = c;
+      }
+      this.dirty = true;
+    }
+    // Off, and taken off already: nothing to place until they are turned on (setEnabled places them then).
+    if (!this.on && !this.dirty) return;
+    // The controls are read before anything here is written: one layout at most.
+    this.readObstacles(width, height);
+    const k = this.key;
+    const m = camera.matrixWorld.elements;
+    const p = camera.projectionMatrix.elements;
+    let moved = k[32] !== width || k[33] !== height;
+    for (let i = 0; i < 16; i++) moved ||= k[i] !== m[i] || k[16 + i] !== p[i];
+    if (!moved && !this.dirty) return;
+    for (let i = 0; i < 16; i++) { k[i] = m[i]; k[16 + i] = p[i]; }
+    k[32] = width;
+    k[33] = height;
+    this.width = width;
+    this.height = height;
+    this.dirty = false;
+    this.place(camera);
+  }
+
+  private place(camera: PerspectiveCamera): void {
+    const t0 = performance.now();
+    const eye = camera.position;
+    const { width, height } = this;
+    let placed: PlacedLabel[] = [];
+    if (this.on) {
+      this.measureNew(eye);
+      placed = placeLabels(this.candidates, {
+        project: (x, y, z) => this.project(camera, x, y, z),
+        distance: (x, y, z) => Math.hypot(x - eye.x, y - eye.y, z - eye.z),
+        occluded: (x, y, z) => occludedOn(this.heightAt, eye, { x, y, z }),
+        measure: (text, kind) => this.sizes.get(sizeKey(kind, text)) ?? UNMEASURED,
+        width, height, safe: this.safe, obstacles: this.obstacles,
+        max: height >= width ? LABEL_MAX.portrait : LABEL_MAX.landscape,
+        kept: new Set(this.placed.map((l) => l.id)),
+      });
+    }
+    this.show(camera, placed, t0);
+    this.placed = placed;
+    const ms = performance.now() - t0;
+    this.st.shown = placed.length;
+    this.st.placements++;
+    this.st.lastMs = ms;
+    this.st.worstMs = Math.max(this.st.worstMs, ms);
+  }
+
+  /** Writes the placed labels' positions and turns labels on and off; those fading out follow their points meanwhile. */
+  private show(camera: PerspectiveCamera, placed: PlacedLabel[], now: number): void {
+    const dpr = window.devicePixelRatio || 1;
+    // Whole device pixels: crisp text that steps with the map, not across it.
+    const at = (x: number, y: number) => `translate(${Math.round(x * dpr) / dpr}px, ${Math.round(y * dpr) / dpr}px)`;
+    const showing = new Set<string>();
+    for (const l of placed) {
+      showing.add(l.id);
+      const it = this.items.get(l.id)!;
+      it.el.style.transform = at(l.x, l.y);
+      if (!it.on) {
+        it.on = true;
+        it.el.classList.add('on');
+      }
+    }
+    for (const it of this.items.values()) {
+      if (showing.has(it.c.id)) continue;
+      if (it.on) {
+        it.on = false;
+        it.offAt = now;
+        it.el.classList.remove('on');
+      }
+      if (now - it.offAt < FADE_MS + 50) {
+        const p = this.project(camera, it.c.x, it.c.y, it.c.z);
+        const left = this.safe.left + LABEL_MARGIN;
+        const right = this.width - this.safe.right - LABEL_MARGIN;
+        if (p.inFront) it.el.style.transform = at(labelLeft(p.x, it.w, left, right), p.y - it.h - LABEL_GAP);
+      }
+    }
+  }
+
+  /** Where a world point appears, CSS px; visible: in front of the camera and on screen. */
+  private project(camera: PerspectiveCamera, x: number, y: number, z: number): { x: number; y: number; visible: boolean; inFront: boolean } {
+    const v = this.v.set(x, y, z).project(camera);
+    const inFront = v.z >= -1 && v.z <= 1;
+    return { x: ((v.x + 1) / 2) * this.width, y: ((1 - v.y) / 2) * this.height, visible: inFront && Math.abs(v.x) <= 1 && Math.abs(v.y) <= 1, inFront };
+  }
+
+  /** Makes and measures the elements of the labels within their distance that have none yet (measured while idle, mostly). */
+  private measureNew(eye: Vector3): void {
+    this.measure(this.candidates.filter((c) => !this.items.has(c.id) && Math.hypot(c.x - eye.x, c.y - eye.y, c.z - eye.z) <= c.maxDistance));
+  }
+
+  /**
+   * Out of still mode, every label's element is made and measured ahead, a few dozen at a time while the page is idle, so
+   * that a frame that brings many labels into view (a flight to another valley) does not wait for their layout.
+   */
+  private measureAhead(): void {
+    const idle = window.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 50));
+    let next = 0;
+    const step = () => {
+      const batch = this.all.slice(next, next + MEASURE_BATCH).filter((c) => !this.items.has(c.id));
+      next += MEASURE_BATCH;
+      this.measure(batch);
+      if (next < this.all.length) idle(step);
+    };
+    idle(step);
+  }
+
+  /** Makes the labels' elements and reads their sizes: all appended first, then all read, so that the page lays them out once. */
+  private measure(list: LabelCandidate[]): void {
+    const fresh: Shown[] = [];
+    for (const c of list) {
+      const it: Shown = { el: this.element(c), w: 0, h: 0, c, on: false, offAt: -Infinity };
+      this.items.set(c.id, it);
+      fresh.push(it);
+    }
+    if (fresh.length === 0) return;
+    this.layer.append(...fresh.map((it) => it.el));
+    for (const it of fresh) {
+      const r = it.el.getBoundingClientRect();
+      it.w = r.width;
+      it.h = r.height;
+      this.sizes.set(sizeKey(it.c.kind, it.c.text), { w: it.w, h: it.h });
+    }
+  }
+
+  /** A label's element: its text, with the parts its kind sets apart (a peak's height, a car park's P). */
+  private element(c: LabelCandidate): HTMLElement {
+    const el = document.createElement('div');
+    el.className = `label label-${c.kind}`;
+    const place = this.placeKinds.get(c.id);
+    if (place) el.classList.add(`label-${place}`);
+    const peak = c.kind === 'peak' ? /^(.*) (\d+ m)$/.exec(c.text) : null;
+    if (peak) {
+      el.append(`${peak[1]} `, span('ele', peak[2]));
+    } else if (c.kind === 'parking' && c.text.startsWith('P ')) {
+      el.append(span('p', 'P'), ` ${c.text.slice(2)}`);
+    } else {
+      el.textContent = c.text;
+    }
+    el.style.transform = 'translate(-9999px, -9999px)';
+    return el;
+  }
+
+  /** The controls' boxes, and the safe-area insets when the view's size changed; a change to either places again. */
+  private readObstacles(width: number, height: number): void {
+    const boxes: ScreenBox[] = [];
+    for (const el of document.querySelectorAll<HTMLElement>(OBSTACLES)) {
+      if (el.hidden || el.getClientRects().length === 0) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) boxes.push({ x: r.left, y: r.top, w: r.width, h: r.height });
+    }
+    const key = boxes.map((b) => `${b.x},${b.y},${b.w},${b.h}`).join(';');
+    if (key !== this.obstacleKey) {
+      this.obstacleKey = key;
+      this.obstacles = boxes;
+      this.dirty = true;
+    }
+    const size = `${width}x${height}`;
+    if (size !== this.safeFor) {
+      this.safeFor = size;
+      const cs = getComputedStyle(this.probe);
+      this.safe = { top: parseFloat(cs.paddingTop) || 0, right: parseFloat(cs.paddingRight) || 0,
+        bottom: parseFloat(cs.paddingBottom) || 0, left: parseFloat(cs.paddingLeft) || 0 };
+    }
+  }
+}
+
+const sizeKey = (kind: LabelKind, text: string) => `${kind}\n${text}`;
+/** The size of a label not measured yet: it fits nowhere. */
+const UNMEASURED = { w: Infinity, h: Infinity };
+
+function span(className: string, text: string): HTMLSpanElement {
+  const s = document.createElement('span');
+  s.className = className;
+  s.textContent = text;
+  return s;
+}
