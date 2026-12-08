@@ -17,7 +17,8 @@
  *
  * A tap is one finger (or the mouse's main button) down and up again within TAP.px of where it landed and within
  * TAP.ms, with no other finger down meanwhile and nothing moving the map when it landed (a tap that stops a glide or a
- * flight only stops it). It is reported where the finger lifted (what it moved panned the map with it).
+ * flight only stops it). It is reported where the finger lifted (what it moved panned the map with it), and it never
+ * glides.
  */
 import type { App } from '../app';
 import { animate, flightsStarted, isMoving, stopMotion } from './flyTo';
@@ -223,9 +224,13 @@ export function attachGestures(el: HTMLElement, app: App, opts: { onTap?: (clien
     fingers.delete(e.pointerId);
     const tapped = !cancelled && tap !== null && tap.id === e.pointerId && fingers.size === 0 && e.timeStamp - tap.t <= TAP.ms;
     tap = null;
-    if (tapped && opts.onTap) {
-      const r = el.getBoundingClientRect();
-      opts.onTap(f.x + r.left, f.y + r.top);
+    if (tapped) {
+      // A tap moves the map by what it moved, and no more: it never glides.
+      samples = [];
+      if (opts.onTap) {
+        const r = el.getBoundingClientRect();
+        opts.onTap(f.x + r.left, f.y + r.top);
+      }
     }
     if (fingers.size > 0) return;
     orbit = false;

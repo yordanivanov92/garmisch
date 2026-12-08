@@ -1076,6 +1076,10 @@ test.describe('cards', () => {
   const chalet = f.pois.find((p) => p.name === 'Trögelhütte')!;
   const track = f.nordic.find((t) => t.id === 'nordic:w1348482753')!;
   const j = 3 * Math.floor(track.line.length / 6);
+  // Rings on steep ground (polish round 1): a hut in a gorge, a station model and a station building on slopes of 30°.
+  const gorge = f.pois.find((p) => p.name === 'Höllentaleingangshütte')!;
+  const slopeModel = f.stations.find((s) => s.id === 'station:n294251655')!;
+  const slopeBuilding = f.stations.find((s) => s.id === 'station:n259598756')!;
   type Shot = { at: [number, number, number] | [number, number]; distance: number; azimuthDeg: number; tiltDeg: number; labels?: boolean;
     /** After the tap, the camera moves this far out. */
     then?: number };
@@ -1088,6 +1092,10 @@ test.describe('cards', () => {
     'card-chalet': { at: [chalet.x, chalet.y + 3, chalet.z], distance: 500, azimuthDeg: 200, tiltDeg: 35 },
     'card-nordic': { at: [track.line[j], track.line[j + 2]], distance: 1200, azimuthDeg: 200, tiltDeg: 40 },
     'card-labels': { at: mid, distance: 1500, azimuthDeg: 250, tiltDeg: 30, labels: true },
+    'ring-gorge': { at: [gorge.x, gorge.y + 3, gorge.z], distance: 700, azimuthDeg: 200, tiltDeg: 35 },
+    'ring-gorge-close': { at: [gorge.x, gorge.y + 3, gorge.z], distance: 300, azimuthDeg: 160, tiltDeg: 30 },
+    'ring-slope-model': { at: [slopeModel.x, slopeModel.y + 5, slopeModel.z], distance: 500, azimuthDeg: 200, tiltDeg: 35 },
+    'ring-slope-building': { at: [slopeBuilding.x, slopeBuilding.y + 5, slopeBuilding.z], distance: 600, azimuthDeg: 20, tiltDeg: 35 },
   };
   for (const [name, v] of Object.entries(SHOTS)) {
     test(`review screenshot ${name}`, async ({ page }, info) => {

@@ -199,8 +199,9 @@ body.settings-open #hud > * { pointer-events: none; }
   letter-spacing: 0.005em;
   overflow-wrap: anywhere;
 }
-.card-kind { display: flex; align-items: center; gap: 7px; margin: 2px 0 0; font-size: 14px; line-height: 19px; color: var(--ink-soft); }
-.card-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.9); }
+.card-kind { display: flex; align-items: flex-start; gap: 7px; margin: 2px 0 0; font-size: 14px; line-height: 19px; color: var(--ink-soft); }
+/* Centred on the first line of the subtitle (19 px), also when it wraps. */
+.card-dot { flex: none; width: 9px; height: 9px; margin-top: 5px; border-radius: 50%; box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.9); }
 #card-facts { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
 #card-facts:empty { display: none; }
 #card-facts li {

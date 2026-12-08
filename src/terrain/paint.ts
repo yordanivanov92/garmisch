@@ -1225,8 +1225,10 @@ uniform float uPaintDetail;
 // How far the paint has gone over to its night tones (paintNightShare): 0 by day, 1 at night.
 uniform float uPaintNight;
 uniform vec2 uStreetReach;
-// The ring round a picked hut or station: centre x, z, radius and half width (m); half width 0: none.
+// The ring round a picked hut or station: its centre on the ground (x, y, z) and radius, m; half its width and its rim's,
+// device pixels (half width 0: none), and the metres a device pixel spans per metre from the eye.
 uniform vec4 uPickRing;
+uniform vec3 uPickRingPx;
 // A node's fine and coarse mask: texture layer (-1: no paint), the tile's west x and north z, its pixel size (m).
 flat varying vec4 vMaskF;
 flat varying vec4 vMaskC;
@@ -2709,16 +2711,29 @@ vec4 paintInfraDraw(PaintLevel F, PaintLevel C, float k, float dy, float wy, flo
 // What was tapped, over the finished picture (display colours, after the lighting, before the haze), so it reads the
 // same in sun, shade and at night: a picked piste's or track's snow tinted PICK_FILL of the way to the pick colour, a
 // piste's band PICK_LINE (it keeps its difficulty's colour), a track's line PICK_TRACK (terrainPaint sets their shares);
-// the ring round a picked hut or station (uPickRing) in the ring colour with a rim about a pixel wide each side,
-// antialiased over a pixel.
-vec3 paintPickOverlay(vec3 c) {
+// the ring round a picked hut or station (uPickRing) in the ring colour with a rim each side. The ring is where the
+// ground meets a sphere round the centre, so on a slope it is a circle on the slope (in plan it would stretch downhill).
+// Its width is measured on screen, so it is even however steep the ground: the distance from the sphere over how much
+// it changes per pixel, worked out from the smooth ground normal n (no screen derivatives: those of the drawn triangles
+// jump at their edges and would fray the ring).
+vec3 paintPickOverlay(vec3 c, vec3 n) {
   c = mix(c, PAINT_PICK, ${glslFloat(PICK_FILL)} * paintPickFill + ${glslFloat(PICK_LINE)} * paintPickLine
     + ${glslFloat(+(PICK_TRACK - PICK_FILL).toFixed(3))} * paintPickTrack);
-  if (uPickRing.w <= 0.0 || vWall > 0.5) return c;
-  float off = abs(length(vTerrainPos.xz - uPickRing.xy) - uPickRing.z);
-  float aa = max(fwidth(off), 1e-3);
-  float rim = 1.0 - smoothstep(uPickRing.w + aa, uPickRing.w + 2.0 * aa, off);
-  float ring = 1.0 - smoothstep(uPickRing.w - 0.5 * aa, uPickRing.w + 0.5 * aa, off);
+  if (uPickRingPx.x <= 0.0 || vWall > 0.5) return c;
+  vec3 toP = vTerrainPos - uPickRing.xyz;
+  float sd = length(toP) - uPickRing.w;
+  // The distance's gradient along the ground, and the device pixels a metre along it spans as seen from the eye.
+  vec3 g = toP / max(length(toP), 1e-3);
+  g -= n * dot(g, n);
+  float gl = length(g);
+  vec3 eye = vTerrainPos - cameraPosition;
+  float along = dot(g / max(gl, 1e-4), normalize(eye));
+  float across = sqrt(max(1.0 - along * along, 0.0025));
+  float perPx = gl * uPickRingPx.z * length(eye) / across;
+  float px = abs(sd) / max(perPx, 1e-4);
+  float h = uPickRingPx.x;
+  float rim = 1.0 - smoothstep(h + uPickRingPx.y - 0.5, h + uPickRingPx.y + 0.5, px);
+  float ring = 1.0 - smoothstep(h - 0.5, h + 0.5, px);
   return mix(mix(c, PAINT_PICK_RIM, 0.85 * rim), PAINT_PICK_RING, ring);
 }
 

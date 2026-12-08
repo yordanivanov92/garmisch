@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
-import type { CameraState } from '../../src/camera/mapCamera';
-import type { MapFeatures } from '../../src/data/formats';
+import { pan, type CameraState } from '../../src/camera/mapCamera';
+import type { MapFeatures, MapMeta } from '../../src/data/formats';
+import { Heightfield } from '../../src/geo/heightfield';
 import { liftMidpoint } from '../../src/labels/labelModel';
 import { FIXTURE_VIEWS } from '../fixtures/makeFixtures';
 import { FIXTURE_DIR } from '../fixtures/serve';
@@ -13,6 +14,9 @@ import { consoleErrors, open, touchscreen, type Point } from './helpers';
 const NOON = '2026-12-21T12:30:00Z';
 const DEG = Math.PI / 180;
 const fixture: MapFeatures = JSON.parse(readFileSync(`${FIXTURE_DIR}/features.json`, 'utf8'));
+const fixtureMeta: MapMeta = JSON.parse(readFileSync(`${FIXTURE_DIR}/map.json`, 'utf8'));
+const logic = readFileSync(`${FIXTURE_DIR}/terrain/logic.bin`);
+const fixtureHf = new Heightfield(fixtureMeta, new Uint16Array(logic.buffer.slice(logic.byteOffset, logic.byteOffset + logic.length)));
 
 type Card = { title: string; sub: string; facts: string[] } | null;
 const card = (page: Page): Promise<Card> => page.evaluate(() => window.__garmisch.card());
@@ -162,13 +166,51 @@ test.describe('fixture', () => {
   });
 
   test('a card and its highlight draw one frame and leave the loop at rest', async ({ page }) => {
-    const before = await page.evaluate(() => window.__garmisch.stats().renders);
-    expect(await tapGround(page, 150, 500)).not.toBeNull();
-    expect(await page.evaluate(() => window.__garmisch.stats().renders)).toBeGreaterThan(before);
+    await lookAt(page, 150, 500);
+    const y = await page.evaluate(() => window.__garmisch.heightAt(150, 500));
+    const p = await onScreen(page, 150, y, 500);
     expect(await rendersOver(page, 30)).toBe(0);
+    const renders = () => page.evaluate(() => window.__garmisch.stats().renders);
+    // Opening: the tap alone (no frame asked for here) draws one frame, then nothing.
+    const before = await renders();
+    await tap(page, p);
+    await expect.poll(() => card(page)).not.toBeNull();
+    await expect.poll(renders).toBeGreaterThan(before);
+    expect(await rendersOver(page, 30)).toBe(0);
+    expect(await renders()).toBe(before + 1);
+    // Closing likewise.
+    const open = await renders();
     await page.locator('#card-close').click();
-    await expect.poll(() => rendersOver(page, 5)).toBe(0);
+    await expect.poll(() => card(page)).toBeNull();
+    await expect.poll(renders).toBeGreaterThan(open);
     expect(await rendersOver(page, 30)).toBe(0);
+    expect(await renders()).toBe(open + 1);
+  });
+});
+
+test.describe('fixture, live loop', () => {
+  test('a tap never glides: a tap that moved a few pixels pans by those pixels only', async ({ page }) => {
+    await open(page, { still: '0', quality: 'low', time: NOON }, { fixture: true });
+    // Open snow: the tap opens nothing.
+    const s: CameraState = { tx: -600, tz: -1200, distance: 1200, azimuth: 0, tilt: 60 * DEG };
+    await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, s);
+    const before = await page.evaluate(() => window.__garmisch.getCamera());
+    const v = page.viewportSize()!;
+    const c = { x: v.width / 2, y: v.height / 2 };
+    // Down, 6 px across in 30 ms (200 px/s: a release that fast glides after a pan), up 30 ms later.
+    const touch = await touchscreen(page);
+    const t0 = Date.now() / 1000;
+    await touch.send({ 0: c }, t0);
+    await touch.send({ 0: { x: c.x + 6, y: c.y } }, t0 + 0.03);
+    await touch.send({}, t0 + 0.06);
+    await touch.detach();
+    await rendersOver(page, 3);
+    await expect.poll(() => page.evaluate(() => window.__garmisch.moving()), { timeout: 60_000 }).toBe(false);
+    await rendersOver(page, 3);
+    const after = await page.evaluate(() => window.__garmisch.getCamera());
+    const expected = pan(before, 6, 0, v.height, fixtureHf);
+    expect(Math.hypot(after.tx - expected.tx, after.tz - expected.tz), JSON.stringify({ before, after, expected })).toBeLessThan(0.5);
+    expect(await card(page)).toBeNull();
   });
 });
 

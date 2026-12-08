@@ -64,9 +64,9 @@ const LIFT_FPS_SLACK_MS = 4;
 
 /**
  * The ring round a picked hut or station: its radius at least px CSS pixels at the point and minM metres, and marginM
- * clear of the building or model there; half its width halfPx CSS pixels, at least halfMinM metres.
+ * clear of the building or model there; half its width halfPx CSS pixels, its rim rimPx.
  */
-const PICK_RING = { px: 20, minM: 12, marginM: 6, halfPx: 1.6, halfMinM: 0.6 } as const;
+const PICK_RING = { px: 20, minM: 12, marginM: 6, halfPx: 1.6, rimPx: 1 } as const;
 
 /** Near plane as a share of the camera distance, and of the camera's height above the ground. */
 const NEAR_PER_DISTANCE = 0.04;
@@ -444,15 +444,16 @@ export class App {
    * The ring round a picked hut or station, sized for the camera as placed: round its building or model (LiftView
    * footprintOf) with PICK_RING.marginM to spare, and at least PICK_RING.px across on screen; null for anything else.
    */
-  private pickRing(cssHeight: number): { x: number; z: number; r: number; w: number } | null {
+  private pickRing(cssHeight: number): Parameters<TerrainRenderer['ring']>[0] {
     const hit = this.picked;
     const f = this.features;
     const p = hit && f ? (hit.kind === 'poi' ? f.pois : hit.kind === 'station' ? f.stations : []).find((q) => q.id === hit.id) : undefined;
     if (!p) return null;
     const metresPerPx = (this.view.position.distanceTo(new Vector3(p.x, p.y, p.z)) * 2 * Math.tan((FOV_DEG * Math.PI) / 360)) / cssHeight;
     const at = this.lifts.footprintOf(p.id) ?? { x: p.x, z: p.z, r: 0 };
-    return { x: at.x, z: at.z, r: Math.max(at.r + PICK_RING.marginM, PICK_RING.minM, PICK_RING.px * metresPerPx),
-      w: Math.max(PICK_RING.halfMinM, PICK_RING.halfPx * metresPerPx) };
+    const dpr = this.renderer.getPixelRatio();
+    return { x: at.x, y: this.hf.heightAt(at.x, at.z), z: at.z, r: Math.max(at.r + PICK_RING.marginM, PICK_RING.minM, PICK_RING.px * metresPerPx),
+      halfPx: PICK_RING.halfPx * dpr, rimPx: PICK_RING.rimPx * dpr, pixelAngle: (2 * Math.tan((FOV_DEG * Math.PI) / 360)) / (cssHeight * dpr) };
   }
 
   /** Where world point (x, y, z) appears in the view, in CSS pixels; visible: in front of the camera and on screen. */

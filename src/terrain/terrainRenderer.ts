@@ -455,7 +455,8 @@ export class TerrainRenderer {
     this.paintUniforms = { uMasks: { value: this.masks }, uPaintInfo: { value: this.paintInfoTexture },
       uPaintDetail: { value: paintDetail(quality) }, uPaintNight: { value: 0 },
       uStreetReach: { value: new Vector2(...streetReach(QUALITY[quality].buildingFar)) }, uFreeride: { value: this.freerideTexture },
-      uFreerideCount: { value: freeride.count }, uPickRing: { value: new Vector4(0, 0, 0, 0) } };
+      uFreerideCount: { value: freeride.count }, uPickRing: { value: new Vector4(0, 0, 0, 0) },
+      uPickRingPx: { value: new Vector3(0, 0, 0) } };
 
     const hf = new Heightfield(core.meta, core.logic);
     const map = buildMapTextures(hf);
@@ -710,11 +711,14 @@ export class TerrainRenderer {
     this.paintInfoTexture.needsUpdate = true;
   }
 
-  /** Draws a ring on the ground round a picked hut or station: its centre, radius and half its width, m; null: none. */
-  ring(r: { x: number; z: number; r: number; w: number } | null): void {
-    const v = this.paintUniforms.uPickRing.value;
-    if (r) v.set(r.x, r.z, r.r, r.w);
-    else v.set(0, 0, 0, 0);
+  /**
+   * Draws a ring on the ground round a picked hut or station (paint.ts paintPickOverlay): its centre on the ground and
+   * radius, m; half its width and its rim's width, device pixels; the metres a device pixel spans per metre from the eye;
+   * null: none.
+   */
+  ring(r: { x: number; y: number; z: number; r: number; halfPx: number; rimPx: number; pixelAngle: number } | null): void {
+    this.paintUniforms.uPickRing.value.set(r?.x ?? 0, r?.y ?? 0, r?.z ?? 0, r?.r ?? 0);
+    this.paintUniforms.uPickRingPx.value.set(r?.halfPx ?? 0, r?.rimPx ?? 0, r?.pixelAngle ?? 0);
   }
 
   /** Height in metres of the surface drawn at world (x, z) as of the last update (NaN before the first or off the map). */
