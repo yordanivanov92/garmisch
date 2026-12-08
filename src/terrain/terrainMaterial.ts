@@ -53,12 +53,11 @@ const FOREST_CANOPY_SHADE = 0.15;
  */
 const FOREST_DETAIL_CELLS = [0.15, 0.5];
 /**
- * The crown pattern belongs to the forest whose trees are not drawn: beyond their reach, and under the chunks within it
- * that are not taken up (left to the tint, or not loaded: forestTakenUp). Under a chunk taken up within the reach (now,
- * or FADE_S ago), where the stand-in shows for trees not drawn (arriving, thinned, limited), it draws the crowns' mean
- * only; the pattern fades in from the reach to this many times it.
+ * The crown pattern belongs to the forest whose trees are not drawn: as the trees thin out with distance (their share
+ * falls from 1 at FULL_SHARE_DISTANCE of the reach to none at the reach, now and FADE_S ago), the pattern takes their
+ * place, all of it beyond the reach; and under the chunks within it that are not taken up (left to the tint, or not
+ * loaded: forestTakenUp). Where the trees stand whole (near ones, arriving ones) the stand-in draws the crowns' mean only.
  */
-const FOREST_PATTERN_BEYOND = 1.15;
 /**
  * How far the crowns' mean veils the floor between drawn trees (times the share they would hide from this angle), once
  * a pixel spans between the two footprints (m): the cards leave more of it open than the real crowns do from afar.
@@ -69,9 +68,9 @@ const FOREST_VEIL_SPREAD_M = [0.3, 1.5];
 const FOREST_GAP_LIGHT = 1.0;
 
 /**
- * For tests (setForestProbe): while on, every terrain pixel where the stand-in draws its crown pattern within the trees'
- * reach (closer to the eye than the reach now) is drawn magenta, (255, 0, 255), where its chunk's trees are drawn (its
- * arrival above 0), and cyan, (0, 255, 255), elsewhere. Off, the terrain's program carries none of it.
+ * For tests (setForestProbe): while on, every terrain pixel where the stand-in draws its crown pattern where the trees
+ * stand whole (closer to the eye than FULL_SHARE_DISTANCE of the reach now) is drawn magenta, (255, 0, 255), where its
+ * chunk's trees are drawn (its arrival above 0), and cyan, (0, 255, 255), elsewhere. Off, the terrain's program carries none of it.
  */
 let forestProbeOn = false;
 const terrainMaterials = new Set<MeshStandardMaterial>();
@@ -139,8 +138,8 @@ uniform vec3 uForestCanopy;
 // Share of the sunlight kept off the ground here by the forest, set by forestFloor.
 float terrainForestShade = 0.0;
 #ifdef FOREST_PROBE
-// For tests (setForestProbe): where the stand-in draws its crown pattern within the trees' reach, 1 where its chunk's
-// trees are drawn, 2 elsewhere.
+// For tests (setForestProbe): where the stand-in draws its crown pattern where the trees stand whole, 1 where its
+// chunk's trees are drawn, 2 elsewhere.
 float forestProbeHit = 0.0;
 #endif
 
@@ -318,11 +317,10 @@ vec3 forestStandIn(vec3 base, float cover, vec3 n, vec3 L) {
   vec3 meanColour = forestMix(base * gapLight, crownMean, hidden * standIn, ${FOREST_GREY.toFixed(3)});
   float detail = 1.0 - smoothstep(${FOREST_DETAIL_CELLS[0].toFixed(2)} * ${FOREST_CROWN_CELL_M.toFixed(1)},
     ${FOREST_DETAIL_CELLS[1].toFixed(2)} * ${FOREST_CROWN_CELL_M.toFixed(1)}, spread);
-  float beyond = min(
-    smoothstep(uForestFade.y, ${FOREST_PATTERN_BEYOND.toFixed(2)} * uForestFade.y, distance(vTerrainPos, uForestEye)),
-    smoothstep(uForestFade.w, ${FOREST_PATTERN_BEYOND.toFixed(2)} * uForestFade.w, distance(vTerrainPos, uForestEyeThen)));
+  // The share of the trees thinned away by distance, now and FADE_S ago (whichever leaves more of them).
+  float beyond = 1.0 - max(forestShareNow(vTerrainPos), forestShareThen(vTerrainPos));
   // Within the reach, under a chunk not taken up, the far forest's pattern all the same.
-  float patternWeight = detail * max(beyond, 1.0 - forestTakenUp(vTerrainPos.xz));
+  float patternWeight = detail > 0.0 ? detail * max(beyond, 1.0 - forestTakenUp(vTerrainPos.xz)) : 0.0;
   if (patternWeight <= 0.0) return meanColour;
 
   // The nearest crown kept, among the 3 x 3 cells round this one.
@@ -353,7 +351,7 @@ vec3 forestStandIn(vec3 base, float cover, vec3 n, vec3 L) {
     patternColour = mix(uForestCanopy, uSnowB * 0.85, snow) * lit;
   }
 #ifdef FOREST_PROBE
-  if (distance(vTerrainPos, uForestEye) < uForestFade.y) forestProbeHit = forestChunkTexel(vTerrainPos.xz).r > 0.0 ? 1.0 : 2.0;
+  if (distance(vTerrainPos, uForestEye) < uForestFade.x) forestProbeHit = forestChunkTexel(vTerrainPos.xz).r > 0.0 ? 1.0 : 2.0;
 #endif
   return mix(meanColour, patternColour, patternWeight);
 }

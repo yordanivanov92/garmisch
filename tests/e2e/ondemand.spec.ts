@@ -259,6 +259,9 @@ test('the last frame drawn after a flick and its glide is the settled picture', 
 // there is nothing to release at rest. Checked here: the layers are the preset's, the pan fills
 // them (so eviction runs), the graphics chip holds no more textures after the pan nor after a
 // quality round trip (no arrays left behind), and nothing is drawn at rest.
+/** The most the whole-map pan waits at a point for the terrain's tiles. */
+const POINT_WAIT_MS = 6_000;
+
 test('after a pan over the whole map, the terrain holds the preset\'s layers and no more textures, and nothing is drawn at rest', async ({ page }) => {
   // (The forest reaches 8 km: at each of the 64 points its chunks stream in and fade in, and software rendering draws
   // the trees slowly, seconds a frame on a busy machine. A frame writes at most CARDS_MOST cards, however long it took:
@@ -279,14 +282,19 @@ test('after a pan over the whole map, the terrain holds the preset\'s layers and
     window.__garmisch.setCamera({ tx: 1e7, tz: 1e7 });
     return window.__garmisch.getCamera();
   });
-  // Low over a grid across the whole map, a frame or two at each point: the finest tiles everywhere.
+  // Low over a grid across the whole map, at each point until the terrain has no tile load pending (at most
+  // POINT_WAIT_MS; the tiles stream in real time, whatever a frame takes): the finest tiles everywhere.
   let most = 0;
   for (let i = 0; i < 8; i++) {
     for (let j = 0; j < 8; j++) {
       const tx = -edge.tx + (2 * edge.tx * (i + 0.5)) / 8;
       const tz = -edge.tz + (2 * edge.tz * (j + 0.5)) / 8;
       await page.evaluate((s) => window.__garmisch.setCamera(s), { tx, tz, distance: 800, tilt: 1.2 });
-      await rendersOver(page, 2);
+      await rendersOver(page, 1);
+      for (const until = Date.now() + POINT_WAIT_MS; Date.now() < until;) {
+        if ((await page.evaluate(() => window.__garmisch.terrainStats().pending)) === 0) break;
+        await page.waitForTimeout(100);
+      }
       most = Math.max(most, await page.evaluate(() => window.__garmisch.terrainStats().layersUsed));
     }
   }

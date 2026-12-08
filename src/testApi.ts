@@ -34,7 +34,8 @@ export interface TestApi {
   /** Holds the trees' reach at m metres (null: as the screen asks); the next frame drawn shows it. */
   forestReach(m: number | null): void;
   /**
-   * Marks every terrain pixel where the forest's stand-in draws its crown pattern within the trees' reach: magenta
+   * Marks every terrain pixel where the forest's stand-in draws its crown pattern where the trees stand whole (within
+   * 0.6 of their reach): magenta
    * (255, 0, 255) where its chunk's trees are drawn, cyan (0, 255, 255) elsewhere (the terrain's program is made again).
    */
   forestProbe(on: boolean): void;

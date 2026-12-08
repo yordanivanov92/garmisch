@@ -186,7 +186,7 @@ async function rest(page: Page) {
 }
 
 /**
- * Pixels the crown-pattern probe marked (forestProbe): within the trees' reach, magenta (255, 0, 255) where the chunk's
+ * Pixels the crown-pattern probe marked (forestProbe): where the trees stand whole (within 0.6 of their reach), magenta (255, 0, 255) where the chunk's
  * trees are drawn, cyan (0, 255, 255) where they are not.
  */
 function marked(png: PNG, colour: 'magenta' | 'cyan' = 'magenta'): number {
@@ -199,7 +199,7 @@ function marked(png: PNG, colour: 'magenta' | 'cyan' = 'magenta'): number {
 }
 
 for (const q of ['low', 'medium'] as const) {
-  test(`a fly-to into the Kreuzeck forest at ${q}: in no frame, while the chunks arrive close up, does a pixel within the trees' reach under a chunk whose trees are drawn draw the stand-in's crown pattern; under the chunks not drawn (not loaded, not taken up) it is drawn there, as beyond the reach; the near share counts the arriving chunks`, async ({ page }, info) => {
+  test(`a fly-to into the Kreuzeck forest at ${q}: in no frame, while the chunks arrive close up, does a pixel where the trees stand whole (within 0.6 of their reach) under a chunk whose trees are drawn draw the stand-in's crown pattern; under the chunks not drawn (not loaded, not taken up) it is drawn there, as beyond the reach; the near share counts the arriving chunks`, async ({ page }, info) => {
     test.skip(info.project.name !== 'portrait', 'one orientation is enough');
     test.setTimeout(1_200_000);
     await virtualClock(page);
@@ -225,7 +225,7 @@ for (const q of ['low', 'medium'] as const) {
       const n = marked(shot);
       const undrawn = marked(shot, 'cyan');
       patternUndrawn = Math.max(patternUndrawn, undrawn);
-      const at = `${q} fly-to frame ${k}: ${n} pixels of crown pattern within the reach (${Math.round(f.reach)} m) under trees drawn, ${undrawn} under chunks not drawn, ${f.arriving} chunks arriving, near share ${f.nearShare.toFixed(4)}, ${f.trees} trees`;
+      const at = `${q} fly-to frame ${k}: ${n} pixels of crown pattern within 0.6 of the reach (${Math.round(f.reach)} m) under trees drawn, ${undrawn} under chunks not drawn, ${f.arriving} chunks arriving, near share ${f.nearShare.toFixed(4)}, ${f.trees} trees`;
       log.push(at);
       worst = Math.max(worst, n);
       if (f.arriving > 0 && f.nearShare < 0.99) arrivingNear++;
@@ -237,8 +237,8 @@ for (const q of ['low', 'medium'] as const) {
     // The case is exercised: frames with chunks part way through arriving within 1 km (the near share counts them).
     expect(arrivingNear, 'frames with chunks arriving close up').toBeGreaterThan(0);
     expect(worst).toBe(0);
-    // No flat band: within the reach, a chunk whose trees are not drawn shows the far forest's crown pattern.
-    expect(patternUndrawn, 'most pixels of crown pattern within the reach under chunks not drawn, in a frame').toBeGreaterThan(1000);
+    // No flat band: where the trees would stand whole, a chunk whose trees are not drawn shows the far forest's crown pattern.
+    expect(patternUndrawn, 'most pixels of crown pattern within 0.6 of the reach under chunks not drawn, in a frame').toBeGreaterThan(1000);
   });
 }
 
