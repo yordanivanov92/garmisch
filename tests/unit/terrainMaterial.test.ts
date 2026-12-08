@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MapMeta } from '../../src/data/formats';
 import { Heightfield } from '../../src/geo/heightfield';
-import { buildMapTextures, classificationSteepness, snowPaintSlope, SNOW_SLOPE_FULL_DEG } from '../../src/terrain/terrainMaterial';
+import { buildMapTextures, builtUpRows, classificationSteepness, snowPaintSlope, SNOW_SLOPE_FULL_DEG } from '../../src/terrain/terrainMaterial';
 
 const meta: MapMeta = {
   format: 'garmisch-map-2', W: 9, H: 4, mPerPx: 10, originE: 0, originN: 0, utmZone: 32, minElev: 1000, maxElev: 1040,
@@ -167,5 +167,43 @@ describe('the slope snow paint ends by: the steepest within 10 m, smoothed', () 
       expect(mean).toBeLessThan(0);
       expect(mean).toBeGreaterThan(-20);
     }
+  });
+});
+
+describe('the whole-map cover texture', () => {
+  it('carries the land cover\'s forest share in green and its built-up share in blue, for the far town', () => {
+    const hf = new Heightfield(meta, new Uint16Array(meta.W * meta.H).fill(10000));
+    const landcover = new Uint8Array(meta.W * meta.H * 2);
+    for (let k = 0; k < meta.W * meta.H; k++) { landcover[k * 2] = k; landcover[k * 2 + 1] = k % meta.W === 4 ? 250 : 0; }
+    const data = buildMapTextures(hf, landcover).cover.image.data as Uint8Array;
+    // The built-up share blurred (a tent of 2 * TOWN_BLUR_CELLS + 1 cells across): a line of it along column 4 spreads
+    // to its neighbours, less with distance, and holds its sum.
+    for (let k = 0; k < meta.W * meta.H; k++) expect(data[k * 4 + 1]).toBe(k);
+    const row = Array.from({ length: meta.W }, (_, i) => data[(1 * meta.W + i) * 4 + 2]);
+    expect(row[4]).toBeGreaterThan(row[3]);
+    expect(row[3]).toBeGreaterThan(row[2]);
+    expect(row[3]).toBe(row[5]);
+    expect(row.reduce((a, b) => a + b, 0)).toBeGreaterThan(230);
+    expect(row.reduce((a, b) => a + b, 0)).toBeLessThan(270);
+    // Without land cover: neither.
+    const none = buildMapTextures(hf).cover.image.data as Uint8Array;
+    for (let k = 0; k < meta.W * meta.H; k++) expect([none[k * 4 + 1], none[k * 4 + 2]]).toEqual([0, 0]);
+  });
+});
+
+describe('the built-up share\'s missing rows', () => {
+  it('are filled between the rows that hold it, linearly, and faded out past the last; rows with a value keep it', () => {
+    const W = 3, H = 12;
+    const lc = new Uint8Array(W * H * 2);
+    const set = (i: number, j: number, v: number) => { lc[(j * W + i) * 2 + 1] = v; };
+    // Column 0: the bake's one row in four (rows 3, 7), then nothing.
+    set(0, 3, 200); set(0, 7, 100);
+    // Column 1: every row given.
+    for (let j = 0; j < H; j++) set(1, j, 10 + j);
+    const out = builtUpRows(lc, W, H);
+    const col = (i: number) => Array.from({ length: H }, (_, j) => out[j * W + i]);
+    expect(col(0)).toEqual([50, 100, 150, 200, 175, 150, 125, 100, 75, 50, 25, 0]);
+    expect(col(1)).toEqual(Array.from({ length: H }, (_, j) => 10 + j));
+    expect(col(2)).toEqual(new Array(H).fill(0));
   });
 });

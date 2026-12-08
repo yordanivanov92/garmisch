@@ -7,14 +7,16 @@
  * the edge between them thresholded on noise, crisp close up. Sky openness comes from a whole-map texture on the logic
  * grid. Land cover (landcover.zl's forest share, in the whole-map texture's green) says where forest is, cut away on
  * faces steeper than about 55°; where trees are drawn, their own cover (ForestTint.cover, trees per 20 m square)
- * counts too, cut only above about 64°, so the ground under every drawn tree is forest floor. On the
+ * counts too, cut only above about 64°, so the ground under every drawn tree is forest floor; and there land cover counts
+ * only as far as the trees' own cover bears it out, so ground cleared of trees (a lift's lane, a station) is not. On the
  * map's edge the node skirts are the block's walls: a cut through earth and rock, darker towards the floor.
  *
  * The fragment program runs in stages: terrainColour (the terrain's albedo: snow, rock) -> forestFloor (under forest
  * cover the ground is a snowy forest floor, rock or not, in the forest's shade) -> forestStandIn (the floor veiled
  * towards the crowns' mean colour where the canopy hides it; where the drawn trees do not stand for all of the forest,
  * the share the forest view works out per tree, crowns stand in for the rest, so the two add up to the same forest at
- * every moment) -> terrainPaint (paint.ts: snow paint over infrastructure, each with its own coverage), then three's
+ * every moment) -> townStandIn (beyond the buildings' range, built-up land in a subdued roof-and-street tone) ->
+ * terrainPaint (paint.ts: snow paint over infrastructure, each with its own coverage), then three's
  * lighting. Paint is cleared ground: the forest neither shades it nor takes its sheen.
  */
 import {
@@ -95,6 +97,11 @@ const FOREST_STEEP_DEG = [52, 58];
 const TREE_COVER_GAIN = 4;
 /** Where the trees stand (ForestTint.cover), the floor stays forest up to the first slope, and is rock by the second. */
 const TREE_STEEP_DEG = [60, 68];
+/**
+ * Where trees are drawn, land cover counts as forest only up to this many times the trees' own cover there: a square
+ * holding a single tree keeps land cover's edge, one the bake cleared of trees has no floor.
+ */
+const TREE_COVER_BEARS = 3;
 
 /** Least share of the sky light that reaches the deepest gullies. */
 const MIN_OPENNESS = 0.55;
@@ -116,6 +123,22 @@ export const SNOW_SLOPE_FULL_DEG = 90;
 /** Share of the openness darkening kept on steep faces (see the material's colour step). */
 const STEEP_OPENNESS = 0.35;
 
+/**
+ * The far town (townStandIn): beyond the buildings' range a town is not plain snow with roads. Where the land cover's
+ * built-up share (its missing rows filled, then blurred over a few cells: single houses' cells read as stains) passes
+ * TOWN_BUILT, the ground takes a subdued roof-and-street tone, up to TOWN_STRENGTH of it, mottled at about a house's
+ * size (TOWN_MOTTLE_M). It comes in over the eye distances the streets go out over (uStreetReach), which end where the
+ * buildings are half faded: close up the buildings and streets are the town, further out this; where both show, the
+ * roofs stand over it. Steep ground keeps none.
+ */
+const TOWN_BUILT = [0.03, 0.3];
+const TOWN_STRENGTH = 0.55;
+const TOWN_STEEP_DEG = [20, 35];
+/** The built-up share is blurred over this many cells each way, twice (boxBlur): a town's blocks, not its single houses. */
+const TOWN_BLUR_CELLS = 2;
+/** The size of the far town's mottle (m): about a house and its garden. */
+const TOWN_MOTTLE_M = 24;
+
 /** The block's wall colour at the top and at the floor (linear), shaded by the square root of the height above the floor. */
 const WALL_TOP = [0.3, 0.255, 0.22];
 const WALL_LOW = [0.09, 0.075, 0.07];
@@ -135,6 +158,7 @@ ${FOREST_GLSL}
 uniform sampler2D uForestCover;
 uniform vec3 uForestFloor;
 uniform vec3 uForestCanopy;
+uniform vec3 uTownTone;
 // Share of the sunlight kept off the ground here by the forest, set by forestFloor.
 float terrainForestShade = 0.0;
 #ifdef FOREST_PROBE
@@ -247,8 +271,12 @@ float forestCover(vec3 n) {
   // Land cover gives way to rock on cliffs; the trees' own cover only on ground too steep to stand on.
   float land = texture2D(uMapCover, terrainMapUv()).g
     * (1.0 - smoothstep(${FOREST_STEEP_DEG[0].toFixed(1)}, ${FOREST_STEEP_DEG[1].toFixed(1)}, slopeDeg));
-  float trees = texture2D(uForestCover, treeUv).r * min(1.0, ${TREE_COVER_GAIN.toFixed(1)} * forestTreeShare(vTerrainPos))
-    * (1.0 - smoothstep(${TREE_STEEP_DEG[0].toFixed(1)}, ${TREE_STEEP_DEG[1].toFixed(1)}, slopeDeg));
+  float drawn = min(1.0, ${TREE_COVER_GAIN.toFixed(1)} * forestTreeShare(vTerrainPos));
+  float treeCover = texture2D(uForestCover, treeUv).r;
+  float trees = treeCover * drawn * (1.0 - smoothstep(${TREE_STEEP_DEG[0].toFixed(1)}, ${TREE_STEEP_DEG[1].toFixed(1)}, slopeDeg));
+  // Where the trees are drawn, the floor follows where they stand: land cover counts (for its finer edge) only as far as
+  // the trees' own cover bears it out, so ground the trees were cleared from (a station, a lift's lane) is no forest floor.
+  land = mix(land, min(land, ${TREE_COVER_BEARS.toFixed(1)} * treeCover), drawn);
   float forest = max(land, trees) + 0.16 * (terrainNoise(vTerrainPos.xz / 13.0) - 0.5);
   // A crisp edge: over a narrow band of cover, or a pixel where the land cover is minified.
   float edge = max(0.08, fwidth(forest));
@@ -357,6 +385,20 @@ vec3 forestStandIn(vec3 base, float cover, vec3 n, vec3 L) {
 }
 `;
 
+/** The far town's stage (see TOWN_BUILT); after the paint's uniforms (uStreetReach). n: the logic grid's slope normal. */
+export const TOWN_FRAGMENT = /* glsl */ `
+vec3 townStandIn(vec3 ground, vec3 n) {
+  float far = smoothstep(uStreetReach.x, uStreetReach.y, length(vViewPosition));
+  if (far <= 0.0) return ground;
+  float built = smoothstep(${TOWN_BUILT[0].toFixed(3)}, ${TOWN_BUILT[1].toFixed(3)}, texture2D(uMapCover, terrainMapUv()).b);
+  float level = 1.0 - smoothstep(${TOWN_STEEP_DEG[0].toFixed(1)}, ${TOWN_STEEP_DEG[1].toFixed(1)}, degrees(acos(clamp(n.y, 0.0, 1.0))));
+  // Roofs and yards: a mottle of about a house's size, evened out where a pixel spans several (it would only sparkle).
+  float mottle = mix(terrainFbm(vTerrainPos.xz / ${TOWN_MOTTLE_M.toFixed(1)}), 0.5,
+    smoothstep(0.3 * ${TOWN_MOTTLE_M.toFixed(1)}, ${TOWN_MOTTLE_M.toFixed(1)}, length(fwidth(vTerrainPos.xz))));
+  return mix(ground, uTownTone, ${TOWN_STRENGTH.toFixed(3)} * built * far * level * (0.6 + 0.8 * mottle));
+}
+`;
+
 /** Mean height over the (2r+1) x (2r+1) samples around each sample, edges clamped, from a summed-area table. */
 function localMean(hf: Heightfield, r: number): Float32Array {
   const { W, H } = hf.meta;
@@ -461,6 +503,59 @@ export function snowPaintSlope(steep: Float32Array, W: number, H: number): Float
   return pass(pass(pass(pass(here, 1, 0, most), 0, 1, most), 1, 0, blur), 0, 1, blur);
 }
 
+/** Rows a built-up value is carried over to, up and down, where the rows between hold none (builtUpRows). */
+const BUILT_ROW_GAP = 4;
+
+/**
+ * The land cover's built-up share per cell (landcover.zl's second channel), with its missing rows filled. The bake gives
+ * it on only one row in four over much of the map (the rows between are 0), so drawn as it is a town reads as stripes,
+ * and filtered as squares. A cell with none takes the value between the nearest rows above and below that hold some,
+ * within BUILT_ROW_GAP, linearly; with such a row on one side only, that row's value fading out over BUILT_ROW_GAP. A
+ * cell with a value keeps it.
+ */
+export function builtUpRows(landcover: Uint8Array, W: number, H: number): Uint8Array {
+  const out = new Uint8Array(W * H);
+  for (let i = 0; i < W; i++) {
+    for (let j = 0; j < H; j++) {
+      const own = landcover[(j * W + i) * 2 + 1];
+      if (own > 0) { out[j * W + i] = own; continue; }
+      let up = 0, du = 0, down = 0, dd = 0;
+      for (let d = 1; d < BUILT_ROW_GAP && j - d >= 0; d++) {
+        const v = landcover[((j - d) * W + i) * 2 + 1];
+        if (v > 0) { up = v; du = d; break; }
+      }
+      for (let d = 1; d < BUILT_ROW_GAP && j + d < H; d++) {
+        const v = landcover[((j + d) * W + i) * 2 + 1];
+        if (v > 0) { down = v; dd = d; break; }
+      }
+      const v = up > 0 && down > 0 ? (up * dd + down * du) / (du + dd)
+        : up > 0 ? up * (1 - du / BUILT_ROW_GAP) : down > 0 ? down * (1 - dd / BUILT_ROW_GAP) : 0;
+      out[j * W + i] = Math.round(v);
+    }
+  }
+  return out;
+}
+
+/** A box blur of r cells each way, along x then z, edges clamped (applied twice for the far town: a tent). */
+export function boxBlur(src: Uint8Array, W: number, H: number, r: number): Uint8Array {
+  const pass = (from: Uint8Array, dx: number, dz: number) => {
+    const out = new Uint8Array(W * H);
+    for (let j = 0; j < H; j++) {
+      for (let i = 0; i < W; i++) {
+        let sum = 0;
+        for (let o = -r; o <= r; o++) {
+          const ii = Math.min(Math.max(i + o * dx, 0), W - 1);
+          const jj = Math.min(Math.max(j + o * dz, 0), H - 1);
+          sum += from[jj * W + ii];
+        }
+        out[j * W + i] = Math.round(sum / (2 * r + 1));
+      }
+    }
+    return out;
+  };
+  return pass(pass(src, 1, 0), 0, 1);
+}
+
 /**
  * Whole-map textures on the logic grid, one texel per cell. normal: red is the steepness of the ground as the east
  * component of a unit normal, mapped from [-1, 1] to [0, 255] (classificationSteepness; unsigned, so filtering never
@@ -469,7 +564,8 @@ export function snowPaintSlope(steep: Float32Array, W: number, H: number): Float
  * cover: red is how
  * open the ground is to the sky, 255 for ridges and plains, darker in gullies and narrow valleys (how far the cell lies
  * below the mean of its surroundings ~100 m and ~400 m out; it darkens only the sky light); green and blue are the land
- * cover's forest share (landcover.zl's first channel; 0 where it is not given); blue is not used.
+ * cover's forest share (landcover.zl's first channel; 0 where it is not given); blue is its built-up share (the second
+ * channel, its missing rows filled, builtUpRows, and blurred, TOWN_BLUR_CELLS), which the far town reads (townStandIn).
  */
 export function buildMapTextures(hf: Heightfield, landcover: Uint8Array | null = null): { normal: DataTexture; cover: DataTexture } {
   const { W, H } = hf.meta;
@@ -477,6 +573,7 @@ export function buildMapTextures(hf: Heightfield, landcover: Uint8Array | null =
   const wide = localMean(hf, 32);
   const steep = classificationSteepness(hf);
   const snowSlope = snowPaintSlope(steep, W, H);
+  const built = landcover ? boxBlur(boxBlur(builtUpRows(landcover, W, H), W, H, TOWN_BLUR_CELLS), W, H, TOWN_BLUR_CELLS) : null;
   const normal = new Uint8Array(W * H * 2);
   const cover = new Uint8Array(W * H * 4);
   for (let j = 0; j < H; j++) {
@@ -489,6 +586,7 @@ export function buildMapTextures(hf: Heightfield, landcover: Uint8Array | null =
       normal[k * 2 + 1] = Math.round((Math.min(snowSlope[k], SNOW_SLOPE_FULL_DEG) / SNOW_SLOPE_FULL_DEG) * 255);
       cover[k * 4] = Math.round(Math.min(Math.max(open, MIN_OPENNESS), 1) * 255);
       if (landcover) cover[k * 4 + 1] = landcover[k * 2];
+      if (built) cover[k * 4 + 2] = built[k];
       cover[k * 4 + 3] = 255;
     }
   }
@@ -565,6 +663,7 @@ export function createTerrainMaterial(hf: Heightfield, cdlod: CdlodUniforms, map
     uForestEyeThen: forest?.eyeThen ?? { value: new Vector3() },
     uForestFloor: { value: new Color('#dce6f2') },
     uForestCanopy: { value: new Color('#2b4a36') },
+    uTownTone: { value: new Color('#9a948f') },
   };
   material.defines = forestProbeOn ? { CDLOD_NORMALS: '', FOREST_PROBE: '' } : { CDLOD_NORMALS: '' };
   terrainMaterials.add(material);
@@ -575,7 +674,7 @@ export function createTerrainMaterial(hf: Heightfield, cdlod: CdlodUniforms, map
       .replace('#include <beginnormal_vertex>', CDLOD_BEGIN_NORMAL_LIT)
       .replace('#include <begin_vertex>', `${CDLOD_BEGIN_VERTEX_LIT}\n${PAINT_VERTEX}`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${CDLOD_NORMAL_PARS}\n${CDLOD_FRAGMENT_PARS}\n${PARS}\n${PAINT_FRAGMENT}`)
+      .replace('#include <common>', `#include <common>\n${CDLOD_NORMAL_PARS}\n${CDLOD_FRAGMENT_PARS}\n${PARS}\n${PAINT_FRAGMENT}\n${TOWN_FRAGMENT}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
 vec3 terrainN = terrainLitNormal();
 // The sun's direction (world, towards it): three puts the shadow-casting light first.
@@ -599,6 +698,7 @@ if (vWall > 0.5) {
   vec3 terrainAlbedo = terrainColour(slopeN, terrainN);
   terrainAlbedo = forestFloor(terrainAlbedo, terrainCover, terrainN);
   terrainAlbedo = forestStandIn(terrainAlbedo, terrainCover, terrainN, terrainSun);
+  terrainAlbedo = townStandIn(terrainAlbedo, slopeN);
   terrainAlbedo = terrainPaint(terrainAlbedo, slopeN, terrainSnowSlopeDeg(mapSlope));
   float paintCover = max(paintSnowCover, paintInfraCover);
   terrainForestShade *= 1.0 - paintCover;
