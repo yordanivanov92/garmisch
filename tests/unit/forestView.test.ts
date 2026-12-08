@@ -359,11 +359,13 @@ describe('the forest', () => {
 
   it('draw calls in motion, shadow pass included: never past 24 / 44 / 64; the farthest chunks fade to the tint, none cut at once', async () => {
     // An open forest (a tree to 40 m square) over a 12 x 12 chunk map, seen low from the middle of a chunk, turning a
-    // full circle in 12 s, with the sun's shadow pass over 6 km round the eye: far more chunks within the reach than
-    // the calls allow, and few enough trees that the cap does not bind first.
+    // full circle in 12 s, with the sun's shadow pass over 6 km round the eye (at high over 16 km, the whole map: every
+    // chunk in view casts too, as only a shadow box over the whole reach makes the 64 calls bind): far more chunks within
+    // the reach than the calls allow, and few enough trees that the cap does not bind first.
+    const SHADOW_SIDE = { low: 6000, medium: 6000, high: 16_000 } as const;
     for (const q of ['low', 'medium', 'high'] as Quality[]) {
       const f = new ForestView(bigMeta, q, false, bigSource(40));
-      const sun = shadowCamera([640, 1000, 640], 6000);
+      const sun = shadowCamera([640, 1000, 640], SHADOW_SIDE[q]);
       const dt = 1 / 30;
       const at = (deg: number) => {
         const a = (deg * Math.PI) / 180;
@@ -393,13 +395,9 @@ describe('the forest', () => {
         before = now;
       }
       console.log(`${q}: at most ${most} tree calls turning, ${left} chunk-frames fading out, ${cutFrames} frames with trees cut (at most ${cutMost})`);
-      // The calls bind (the exercise) at low and medium. At high this map no longer fills 64 calls while turning: a
-      // chunk is drawn in the shadow pass only if a fresh page here would hold it, not every chunk loaded on the way
-      // round. Only the bound is checked there.
-      if (q !== 'high') {
-        expect(most, q).toBeGreaterThan(TREE_CALLS[q] - 8);
-        expect(left, q).toBeGreaterThan(0);
-      }
+      // The calls bind (the exercise) at every quality: nearly all are used, and the farthest chunks fade out for them.
+      expect(most, q).toBeGreaterThan(TREE_CALLS[q] - 8);
+      expect(left, q).toBeGreaterThan(0);
       f.dispose();
     }
   });
