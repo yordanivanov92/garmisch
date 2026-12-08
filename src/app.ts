@@ -22,6 +22,7 @@ import { lateLive, type LiveContext } from './live/late';
 import type { Overlays } from './overlays/hooks';
 import { createOverlays } from './overlays/overlays';
 import { paintIdsOf, pickAt, type PickHit } from './pick/pick';
+import { RingView } from './pick/ringView';
 import { PostPipeline, type PostPath } from './post/pipeline';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { SkyRig } from './sky/skyRig';
@@ -63,10 +64,10 @@ const LIFT_FPS = 30;
 const LIFT_FPS_SLACK_MS = 4;
 
 /**
- * The ring round a picked hut or station: its radius at least px CSS pixels at the point and minM metres, and marginM
- * clear of the building or model there; half its width halfPx CSS pixels, its rim rimPx.
+ * The ring round a picked hut or station (pick/ringView.ts): its radius at least px CSS pixels at the point and minM
+ * metres, and marginM clear of the building or model there.
  */
-const PICK_RING = { px: 20, minM: 12, marginM: 6, halfPx: 1.6, rimPx: 1 } as const;
+const PICK_RING = { px: 20, minM: 12, marginM: 6 } as const;
 
 /** Near plane as a share of the camera distance, and of the camera's height above the ground. */
 const NEAR_PER_DISTANCE = 0.04;
@@ -123,6 +124,7 @@ export class App {
   private readonly buildings: BuildingView;
   private readonly lifts: LiftView;
   private readonly labelView: LabelView | null;
+  private readonly ring = new RingView();
   /** Triangles of the last frame's parts, both passes. */
   private parts = { terrain: 0, trees: 0, buildings: 0, lifts: 0 };
   /**
@@ -237,7 +239,7 @@ export class App {
       { multiDraw: this.renderer.extensions.has('WEBGL_multi_draw') });
     this.lifts = new LiftView(features, this.level, { groundAt: (x, z) => hf.heightAt(x, z), meta: core.meta, logic: core.logic, terrain: core.terrain,
       loadTile: tiles.load, tilesAfter: new Promise((r) => { this.mapDrawn = r; }), requestFrame: () => this.invalidate() });
-    this.scene.add(this.terrain.object, this.forest.object, this.buildings.object, this.lifts.object);
+    this.scene.add(this.terrain.object, this.forest.object, this.buildings.object, this.lifts.object, this.ring.object);
     // The labels come from the features; the huts' and lifts' wait until those are placed (only drawn lifts are labelled).
     this.labelView = opts.labels && this.debug !== 'cracks' ? new LabelView(opts.labels.layer, features,
       { still: this.still, on: opts.labels.on, heightAt: (x, z) => hf.heightAt(x, z), models: this.lifts }) : null;
@@ -444,16 +446,14 @@ export class App {
    * The ring round a picked hut or station, sized for the camera as placed: round its building or model (LiftView
    * footprintOf) with PICK_RING.marginM to spare, and at least PICK_RING.px across on screen; null for anything else.
    */
-  private pickRing(cssHeight: number): Parameters<TerrainRenderer['ring']>[0] {
+  private pickRing(cssHeight: number): { x: number; z: number; r: number } | null {
     const hit = this.picked;
     const f = this.features;
     const p = hit && f ? (hit.kind === 'poi' ? f.pois : hit.kind === 'station' ? f.stations : []).find((q) => q.id === hit.id) : undefined;
     if (!p) return null;
     const metresPerPx = (this.view.position.distanceTo(new Vector3(p.x, p.y, p.z)) * 2 * Math.tan((FOV_DEG * Math.PI) / 360)) / cssHeight;
     const at = this.lifts.footprintOf(p.id) ?? { x: p.x, z: p.z, r: 0 };
-    const dpr = this.renderer.getPixelRatio();
-    return { x: at.x, y: this.hf.heightAt(at.x, at.z), z: at.z, r: Math.max(at.r + PICK_RING.marginM, PICK_RING.minM, PICK_RING.px * metresPerPx),
-      halfPx: PICK_RING.halfPx * dpr, rimPx: PICK_RING.rimPx * dpr, pixelAngle: (2 * Math.tan((FOV_DEG * Math.PI) / 360)) / (cssHeight * dpr) };
+    return { x: at.x, z: at.z, r: Math.max(at.r + PICK_RING.marginM, PICK_RING.minM, PICK_RING.px * metresPerPx) };
   }
 
   /** Where world point (x, y, z) appears in the view, in CSS pixels; visible: in front of the camera and on screen. */
@@ -583,7 +583,6 @@ export class App {
       target, distance: this.state.distance, cameraPosition: this.view.position, domeRadius,
       minY: hf.meta.minElev, maxY: hf.meta.maxElev,
     });
-    this.terrain.ring(this.pickRing(this.renderer.getSize(this.cssSize).y));
     const ground = this.terrain.update(this.view, this.sky.shadowCamera, performance.now() / 1000, paintNightShare(sun.elevationRad));
     const houses = this.buildings.update(this.view, this.sky.shadowCamera, windowLight(sun.elevationRad), dt, this.state.distance);
     // The streets end before the buildings do, at the range the buildings are drawn to this frame.
@@ -603,8 +602,11 @@ export class App {
       pxPerRad: size.y / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), width: size.x, height: size.y,
       heightAt: (x, z) => this.terrain.heightAt(x, z),
     });
+    // The ring round a picked hut or station, on the terrain as drawn this frame.
+    this.ring.update(this.pickRing(this.renderer.getSize(this.cssSize).y), (x, z) => hf.heightAt(x, z),
+      (x, z) => this.terrain.heightAt(x, z), size.x, size.y, this.renderer.getPixelRatio());
     this.parts = { terrain: ground.triangles, trees: trees.triangles + trees.shadowTriangles, buildings: houses.triangles,
-      lifts: lifts.triangles };
+      lifts: lifts.triangles + this.ring.triangles };
     // The terrain is unsettled while a tile it asked for is loading or a level is fading or morphing in; the buildings
     // while a chunk or cell they need is on its way, or a cell that arrived in view fades in; the lifts until they know
     // which stations and huts have buildings and are fitted. The lifts come in after the map: a frame waits for them

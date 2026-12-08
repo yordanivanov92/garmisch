@@ -21,7 +21,7 @@ import {
   BufferAttribute, BufferGeometry, DataArrayTexture, DataTexture, DynamicDrawUsage, Frustum, Group, InstancedBufferAttribute,
   InstancedBufferGeometry, LinearMipmapLinearFilter, Box3, LinearFilter, Matrix4, Mesh, MeshBasicMaterial, MeshDepthMaterial,
   MeshStandardMaterial,
-  FloatType, NearestFilter, RedIntegerFormat, RGBAFormat, RGFormat, UnsignedByteType, UnsignedShortType, Vector2, Vector3, Vector4, type Camera,
+  FloatType, NearestFilter, RedIntegerFormat, RGBAFormat, RGFormat, UnsignedByteType, UnsignedShortType, Vector2, Vector3, type Camera,
   type OrthographicCamera,
 } from 'three';
 import { levelSpacing, MASK_LEVELS, MASK_SAMPLES, tileSize, TILE_SAMPLES, type MapFeatures, type MapMeta, type TerrainIndex } from '../data/formats';
@@ -455,8 +455,7 @@ export class TerrainRenderer {
     this.paintUniforms = { uMasks: { value: this.masks }, uPaintInfo: { value: this.paintInfoTexture },
       uPaintDetail: { value: paintDetail(quality) }, uPaintNight: { value: 0 },
       uStreetReach: { value: new Vector2(...streetReach(QUALITY[quality].buildingFar)) }, uFreeride: { value: this.freerideTexture },
-      uFreerideCount: { value: freeride.count }, uPickRing: { value: new Vector4(0, 0, 0, 0) },
-      uPickRingPx: { value: new Vector3(0, 0, 0) } };
+      uFreerideCount: { value: freeride.count } };
 
     const hf = new Heightfield(core.meta, core.logic);
     const map = buildMapTextures(hf);
@@ -709,16 +708,6 @@ export class TerrainRenderer {
     for (const id of ids) data[4 * id + 3] = 255;
     this.highlighted = ids;
     this.paintInfoTexture.needsUpdate = true;
-  }
-
-  /**
-   * Draws a ring on the ground round a picked hut or station (paint.ts paintPickOverlay): its centre on the ground and
-   * radius, m; half its width and its rim's width, device pixels; the metres a device pixel spans per metre from the eye;
-   * null: none.
-   */
-  ring(r: { x: number; y: number; z: number; r: number; halfPx: number; rimPx: number; pixelAngle: number } | null): void {
-    this.paintUniforms.uPickRing.value.set(r?.x ?? 0, r?.y ?? 0, r?.z ?? 0, r?.r ?? 0);
-    this.paintUniforms.uPickRingPx.value.set(r?.halfPx ?? 0, r?.rimPx ?? 0, r?.pixelAngle ?? 0);
   }
 
   /** Height in metres of the surface drawn at world (x, z) as of the last update (NaN before the first or off the map). */

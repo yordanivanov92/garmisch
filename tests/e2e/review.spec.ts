@@ -1076,10 +1076,19 @@ test.describe('cards', () => {
   const chalet = f.pois.find((p) => p.name === 'Trögelhütte')!;
   const track = f.nordic.find((t) => t.id === 'nordic:w1348482753')!;
   const j = 3 * Math.floor(track.line.length / 6);
-  // Rings on steep ground (polish round 1): a hut in a gorge, a station model and a station building on slopes of 30°.
+  // Rings (fix round 2): six places, each from two headings.
   const gorge = f.pois.find((p) => p.name === 'Höllentaleingangshütte')!;
   const slopeModel = f.stations.find((s) => s.id === 'station:n294251655')!;
   const slopeBuilding = f.stations.find((s) => s.id === 'station:n259598756')!;
+  const hausbergValley = f.stations.find((s) => s.id === 'station:n271150601')!;
+  const RING_PLACES: Record<string, { p: { x: number; y: number; z: number }; distance: number; headings: [number, number] }> = {
+    kreuzeck: { p: station, distance: 600, headings: [200, 40] },
+    hausberg: { p: hausbergValley, distance: 500, headings: [180, 300] },
+    gorge: { p: gorge, distance: 400, headings: [160, 330] },
+    'slope-model': { p: slopeModel, distance: 500, headings: [200, 60] },
+    'slope-building': { p: slopeBuilding, distance: 600, headings: [20, 230] },
+    'hut-gentle': { p: hut, distance: 600, headings: [200, 20] },
+  };
   type Shot = { at: [number, number, number] | [number, number]; distance: number; azimuthDeg: number; tiltDeg: number; labels?: boolean;
     /** After the tap, the camera moves this far out. */
     then?: number };
@@ -1092,11 +1101,10 @@ test.describe('cards', () => {
     'card-chalet': { at: [chalet.x, chalet.y + 3, chalet.z], distance: 500, azimuthDeg: 200, tiltDeg: 35 },
     'card-nordic': { at: [track.line[j], track.line[j + 2]], distance: 1200, azimuthDeg: 200, tiltDeg: 40 },
     'card-labels': { at: mid, distance: 1500, azimuthDeg: 250, tiltDeg: 30, labels: true },
-    'ring-gorge': { at: [gorge.x, gorge.y + 3, gorge.z], distance: 700, azimuthDeg: 200, tiltDeg: 35 },
-    'ring-gorge-close': { at: [gorge.x, gorge.y + 3, gorge.z], distance: 300, azimuthDeg: 160, tiltDeg: 30 },
-    'ring-slope-model': { at: [slopeModel.x, slopeModel.y + 5, slopeModel.z], distance: 500, azimuthDeg: 200, tiltDeg: 35 },
-    'ring-slope-building': { at: [slopeBuilding.x, slopeBuilding.y + 5, slopeBuilding.z], distance: 600, azimuthDeg: 20, tiltDeg: 35 },
   };
+  for (const [place, v] of Object.entries(RING_PLACES)) {
+    for (const h of v.headings) SHOTS[`ring-${place}-${h}`] = { at: [v.p.x, v.p.y + 3, v.p.z], distance: v.distance, azimuthDeg: h, tiltDeg: 35 };
+  }
   for (const [name, v] of Object.entries(SHOTS)) {
     test(`review screenshot ${name}`, async ({ page }, info) => {
       await open(page, { still: '1', quality: 'medium', time: TIME, labels: v.labels ? 'on' : 'off' });

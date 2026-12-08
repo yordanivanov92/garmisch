@@ -115,8 +115,8 @@ export const TRACK_COLOUR = '#ab3fc8';
 /**
  * What was tapped (pick/pick.ts), drawn over the lit picture (paintPickOverlay): a picked piste's or track's snow tinted
  * PICK_FILL of the way to fill, a piste's band PICK_LINE of the way (it keeps its difficulty's colour), a track's line
- * PICK_TRACK of the way (a thin violet line tinted less hardly changes); a ring on the ground round a picked hut or
- * station, in ring with a thin rim. Amber: no difficulty's colour, no road's, not the track's violet or the water's blue.
+ * PICK_TRACK of the way (a thin violet line tinted less hardly changes); a ring round a picked hut or station
+ * (pick/ringView.ts), in ring with a thin rim. Amber: no difficulty's colour, no road's, not the track's violet or the water's blue.
  */
 export const PICK_COLOURS = { fill: '#ffcd38', ring: '#ffb020', rim: '#4a3300' } as const;
 export const PICK_FILL = 0.55;
@@ -1225,10 +1225,6 @@ uniform float uPaintDetail;
 // How far the paint has gone over to its night tones (paintNightShare): 0 by day, 1 at night.
 uniform float uPaintNight;
 uniform vec2 uStreetReach;
-// The ring round a picked hut or station: its centre on the ground (x, y, z) and radius, m; half its width and its rim's,
-// device pixels (half width 0: none), and the metres a device pixel spans per metre from the eye.
-uniform vec4 uPickRing;
-uniform vec3 uPickRingPx;
 // A node's fine and coarse mask: texture layer (-1: no paint), the tile's west x and north z, its pixel size (m).
 flat varying vec4 vMaskF;
 flat varying vec4 vMaskC;
@@ -1297,8 +1293,6 @@ const vec3 PAINT_NORDIC = ${linear(PAINT_COLOURS.nordic)};
 const vec3 PAINT_TRACK = ${linear(TRACK_COLOUR)};
 // Display (sRGB) colours: the pick overlay is drawn over the finished picture.
 const vec3 PAINT_PICK = ${srgb(PICK_COLOURS.fill)};
-const vec3 PAINT_PICK_RING = ${srgb(PICK_COLOURS.ring)};
-const vec3 PAINT_PICK_RIM = ${srgb(PICK_COLOURS.rim)};
 const float PAINT_TRACK_LINE_HALF = ${glslFloat(TRACK_LINE_HALF)};
 const float PAINT_TRACK_FIT_SLACK = ${glslFloat(TRACK_FIT_SLACK)};
 const vec3 PAINT_SNOW_BANK = ${linear('#dfe6ee')};
@@ -2710,31 +2704,10 @@ vec4 paintInfraDraw(PaintLevel F, PaintLevel C, float k, float dy, float wy, flo
 
 // What was tapped, over the finished picture (display colours, after the lighting, before the haze), so it reads the
 // same in sun, shade and at night: a picked piste's or track's snow tinted PICK_FILL of the way to the pick colour, a
-// piste's band PICK_LINE (it keeps its difficulty's colour), a track's line PICK_TRACK (terrainPaint sets their shares);
-// the ring round a picked hut or station (uPickRing) in the ring colour with a rim each side. The ring is where the
-// ground meets a sphere round the centre, so on a slope it is a circle on the slope (in plan it would stretch downhill).
-// Its width is measured on screen, so it is even however steep the ground: the distance from the sphere over how much
-// it changes per pixel, worked out from the smooth ground normal n (no screen derivatives: those of the drawn triangles
-// jump at their edges and would fray the ring).
-vec3 paintPickOverlay(vec3 c, vec3 n) {
-  c = mix(c, PAINT_PICK, ${glslFloat(PICK_FILL)} * paintPickFill + ${glslFloat(PICK_LINE)} * paintPickLine
+// piste's band PICK_LINE (it keeps its difficulty's colour), a track's line PICK_TRACK (terrainPaint sets their shares).
+vec3 paintPickOverlay(vec3 c) {
+  return mix(c, PAINT_PICK, ${glslFloat(PICK_FILL)} * paintPickFill + ${glslFloat(PICK_LINE)} * paintPickLine
     + ${glslFloat(+(PICK_TRACK - PICK_FILL).toFixed(3))} * paintPickTrack);
-  if (uPickRingPx.x <= 0.0 || vWall > 0.5) return c;
-  vec3 toP = vTerrainPos - uPickRing.xyz;
-  float sd = length(toP) - uPickRing.w;
-  // The distance's gradient along the ground, and the device pixels a metre along it spans as seen from the eye.
-  vec3 g = toP / max(length(toP), 1e-3);
-  g -= n * dot(g, n);
-  float gl = length(g);
-  vec3 eye = vTerrainPos - cameraPosition;
-  float along = dot(g / max(gl, 1e-4), normalize(eye));
-  float across = sqrt(max(1.0 - along * along, 0.0025));
-  float perPx = gl * uPickRingPx.z * length(eye) / across;
-  float px = abs(sd) / max(perPx, 1e-4);
-  float h = uPickRingPx.x;
-  float rim = 1.0 - smoothstep(h + uPickRingPx.y - 0.5, h + uPickRingPx.y + 0.5, px);
-  float ring = 1.0 - smoothstep(h - 0.5, h + 0.5, px);
-  return mix(mix(c, PAINT_PICK_RIM, 0.85 * rim), PAINT_PICK_RING, ring);
 }
 
 // The paint stage: snow paint over infrastructure paint over the ground's colour (albedo); slopeN is the logic grid's
