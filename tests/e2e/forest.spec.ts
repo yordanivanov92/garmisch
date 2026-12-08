@@ -25,12 +25,15 @@ const NEAR_REACH_M = 1000 / 0.6;
  * In motion, of the trees within 1 km: the most whose opacity may step by more than a half in one frame (a cross-fade
  * takes FADE_S, 0.4 s, eight frames of 0.05 s, so only the few ranked within a step's width of a limit that stops
  * moving can: about twice the 11 measured at worst); and at low, where they are thinned to fit the cap, the most of their drawn share a frame may take away,
- * and the band their drawn share keeps to in the orbit and the pan over Kreuzeck: never below 0.45, and within 0.35 of
- * itself over each (the even limit follows the cap and the room as the chunks in view change, at the limits' rate).
+ * and the band their drawn share keeps to in the orbit and the pan over Kreuzeck: never below 0.45, and within 0.4 of
+ * itself over each (the even limit follows the cap and the room as the chunks in view change, at the limits' rate). The
+ * room follows the chunks in the shadow pass too, which are those a fresh page at each point would hold: the pan
+ * measured 0.37 (0.52 to 0.89); while every chunk loaded on the way cast as well, the room was smaller and steadier
+ * (0.30), and the forest after the pan differed from a fresh page's.
  */
 const NEAR_POPPED_MOST = 25;
 const LOW_NEAR_LOSS = 0.03;
-const LOW_NEAR_BAND = { least: 0.45, width: 0.35 };
+const LOW_NEAR_BAND = { least: 0.45, width: 0.4 };
 const WORST_TIME = '2026-12-21T12:00:00Z';
 /** Over the Kreuzeck slopes, looking up them at the forest from 400 m. */
 const KREUZECK = { tx: -210.9, tz: 1994.4, distance: 400, azimuth: 3.4907, tilt: 0.6109 };
