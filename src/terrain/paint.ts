@@ -92,7 +92,7 @@
 import { Color } from 'three';
 import {
   INFRA_KINDS, levelSpacing, MASK_LEVELS, MASK_SAMPLES, PAINT_MAX_PIXEL_M, PAINT_MIN_WIDTH_M, SDF_UNIT, SDF_ZERO,
-  paintedAt, tileSize, type Difficulty,
+  maskSnowId, paintedAt, paintThresholdM, tileSize, type Difficulty,
   type MapFeatures, type PaintKind,
 } from '../data/formats';
 import { DataError } from '../data/load';
@@ -112,6 +112,16 @@ export const PAINT_COLOURS = {
  * (trackAmount). Violet: no piste difficulty's colour, no road's grey, not the river's dark teal, not the forest's green.
  */
 export const TRACK_COLOUR = '#ab3fc8';
+/**
+ * What was tapped (pick/pick.ts), drawn over the lit picture (paintPickOverlay): a picked piste's or track's snow tinted
+ * PICK_FILL of the way to fill, a piste's band PICK_LINE of the way (it keeps its difficulty's colour), a track's line
+ * PICK_TRACK of the way (a thin violet line tinted less hardly changes); a ring on the ground round a picked hut or
+ * station, in ring with a thin rim. Amber: no difficulty's colour, no road's, not the track's violet or the water's blue.
+ */
+export const PICK_COLOURS = { fill: '#ffcd38', ring: '#ffb020', rim: '#4a3300' } as const;
+export const PICK_FILL = 0.55;
+export const PICK_LINE = 0.25;
+export const PICK_TRACK = 0.8;
 /** Difficulty-coloured band inside a piste's outer edge, in metres. */
 export const EDGE_BAND_M = 1.6;
 
@@ -204,6 +214,33 @@ export function knownInfraKind(code: number, pixelM: number = levelSpacing(MASK_
 /** A distance byte in metres, as the shader reads it. */
 export function decodeSdf(byte: number): number {
   return (byte - SDF_ZERO) * SDF_UNIT;
+}
+
+/**
+ * The snow paint id drawn at world (x, z) by one mask tile (formats.ts masks): its bytes from offset on, its pixel size s
+ * and its north-west corner (x0, z0). The code at the nearest pixel, where the bilinear sdfSnow exceeds that kind's
+ * drawing threshold (paintThresholdM; kindOf: a paint id's kind); 0 where no snow paint is drawn. (x, z) is clamped
+ * into the tile.
+ */
+export function drawnSnowId(bytes: Uint8Array, offset: number, s: number, x0: number, z0: number, x: number, z: number,
+  kindOf: (id: number) => PaintKind): number {
+  const n = MASK_SAMPLES - 2;
+  const at = (c: number, r: number) => offset + ((r + 1) * MASK_SAMPLES + (c + 1)) * 4;
+  const u = Math.min(Math.max((x - x0) / s, 0), n);
+  const v = Math.min(Math.max((z - z0) / s, 0), n);
+  const near = at(Math.min(Math.floor(u), n - 1), Math.min(Math.floor(v), n - 1));
+  const id = maskSnowId(bytes[near], bytes[near + 1]);
+  if (id === 0) return 0;
+  // Pixel c is centred at (c + 0.5) * s: the four round (x, z), c and r in [−1, n].
+  const fu = u - 0.5;
+  const fv = v - 0.5;
+  const c = Math.floor(fu);
+  const r = Math.floor(fv);
+  const tu = fu - c;
+  const tv = fv - r;
+  const sdf = (cc: number, rr: number) => decodeSdf(bytes[at(cc, rr) + 2]);
+  const d = (1 - tv) * ((1 - tu) * sdf(c, r) + tu * sdf(c + 1, r)) + tv * ((1 - tu) * sdf(c, r + 1) + tu * sdf(c + 1, r + 1));
+  return d > paintThresholdM(kindOf(id), s) ? id : 0;
 }
 
 /** Share of a mask pixel by which paintThresholdM lowers the threshold of a narrow kind (formats.ts). */
@@ -1134,6 +1171,11 @@ const linear = (hex: string) => {
   const c = new Color(hex);
   return `vec3(${[c.r, c.g, c.b].map((v) => v.toFixed(5)).join(', ')})`;
 };
+/** A colour as display (sRGB) values: for what is drawn over the finished picture. */
+const srgb = (hex: string) => {
+  const c = new Color(hex).convertLinearToSRGB();
+  return `vec3(${[c.r, c.g, c.b].map((v) => v.toFixed(5)).join(', ')})`;
+};
 const byCode = <T extends string>(codes: Record<T, number>, value: (key: T) => string) => {
   const keys = Object.keys(codes) as T[];
   const out: string[] = [];
@@ -1183,6 +1225,8 @@ uniform float uPaintDetail;
 // How far the paint has gone over to its night tones (paintNightShare): 0 by day, 1 at night.
 uniform float uPaintNight;
 uniform vec2 uStreetReach;
+// The ring round a picked hut or station: centre x, z, radius and half width (m); half width 0: none.
+uniform vec4 uPickRing;
 // A node's fine and coarse mask: texture layer (-1: no paint), the tile's west x and north z, its pixel size (m).
 flat varying vec4 vMaskF;
 flat varying vec4 vMaskC;
@@ -1192,6 +1236,10 @@ flat varying vec3 vMaskP;
 // Coverage of the snow paint and of the infrastructure paint under it, as drawn here.
 float paintSnowCover = 0.0;
 float paintInfraCover = 0.0;
+// A picked piste's or track's share here (paintPickOverlay): its snow, its difficulty band, and its track line.
+float paintPickFill = 0.0;
+float paintPickLine = 0.0;
+float paintPickTrack = 0.0;
 // The metres a screen pixel spans at this distance, square on (set by terrainPaint): how close up the paint is seen,
 // whatever the slope of the ground.
 float paintViewPixel = 0.0;
@@ -1245,6 +1293,10 @@ const vec3 PAINT_YARD_BED = ${linear(RAIL_YARD_BED)};
 const vec3 PAINT_GROOMED = ${linear(PAINT_COLOURS.groomed)};
 const vec3 PAINT_NORDIC = ${linear(PAINT_COLOURS.nordic)};
 const vec3 PAINT_TRACK = ${linear(TRACK_COLOUR)};
+// Display (sRGB) colours: the pick overlay is drawn over the finished picture.
+const vec3 PAINT_PICK = ${srgb(PICK_COLOURS.fill)};
+const vec3 PAINT_PICK_RING = ${srgb(PICK_COLOURS.ring)};
+const vec3 PAINT_PICK_RIM = ${srgb(PICK_COLOURS.rim)};
 const float PAINT_TRACK_LINE_HALF = ${glslFloat(TRACK_LINE_HALF)};
 const float PAINT_TRACK_FIT_SLACK = ${glslFloat(TRACK_FIT_SLACK)};
 const vec3 PAINT_SNOW_BANK = ${linear('#dfe6ee')};
@@ -1335,6 +1387,7 @@ struct PaintLevel {
   float trackQ;
   float trackFit;
   int lineKind;        // the kind lineFit draws (the four's own: the window may give the point another's colour)
+  float picked;        // the share of the four snow ids that are picked (paint-info alpha: the piste or track tapped)
 };
 
 // A line of fixed half width h alone in a cell, from its four pixels' distance bytes z (b00, b10, b01, b11), s the pixel
@@ -1859,6 +1912,7 @@ void paintAddEntry(inout PaintLevel L, ivec4 e, float w, float s, float d, float
   bool piste = e.x == PAINT_KIND_PISTE;
   int difficulty = e.y & PAINT_DIFFICULTY_MASK;
   L.snowThr += w * paintThreshold(e.x, s);
+  L.picked += e.w > 127 ? w : 0.0;
   float groomed = (e.z & PAINT_FLAG_GROOMED) != 0 ? 1.0 : 0.0;
   L.base += w * (piste ? vec4(PAINT_GROOMED, groomed) : vec4(PAINT_NORDIC, 1.0));
   L.style += w * (piste ? vec4(groomed, difficulty == PAINT_DIFFICULTY_FREERIDE ? 1.0 : 0.0, 0.0, 0.0)
@@ -2251,7 +2305,7 @@ PaintShare paintKindShare(ivec3 b, PaintRing R, vec2 t, float s, vec2 dpx, vec2 
 
 PaintLevel paintLevel(vec4 m, float d, float fw, float pxm, vec2 dpx, vec2 dpy) {
   PaintLevel L = PaintLevel(0.0, 0.0, vec4(0.0), 0.0, 0.0, 0.0, vec4(0.0), vec4(0.0), vec2(0.0), 0.0, 0, 0.0, vec3(0.0), 0.0, 1.0,
-    vec2(0.0), 1e6, vec2(0.0), 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1e6, 0.0, 0.0, 0);
+    vec2(0.0), 1e6, vec2(0.0), 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1e6, 0.0, 0.0, 0, 0.0);
   if (m.x < 0.0) return L;
   // Pixel (c, r) is centred at (c + 0.5) * s from the tile's corner and stored at c + 1.
   vec2 u = (vTerrainPos.xz - m.yz) / m.w + 0.5;
@@ -2289,6 +2343,7 @@ PaintLevel paintLevel(vec4 m, float d, float fw, float pxm, vec2 dpx, vec2 dpy) 
     L.base *= inv;
     L.style *= inv;
     L.track *= inv;
+    L.picked *= inv;
     L.snow = 1.0;
     L.snowThr *= inv;
     vec4 z = vec4(p00.z, p10.z, p01.z, p11.z);
@@ -2651,6 +2706,22 @@ vec4 paintInfraDraw(PaintLevel F, PaintLevel C, float k, float dy, float wy, flo
   return vec4(infra * cover, cover);
 }
 
+// What was tapped, over the finished picture (display colours, after the lighting, before the haze), so it reads the
+// same in sun, shade and at night: a picked piste's or track's snow tinted PICK_FILL of the way to the pick colour, a
+// piste's band PICK_LINE (it keeps its difficulty's colour), a track's line PICK_TRACK (terrainPaint sets their shares);
+// the ring round a picked hut or station (uPickRing) in the ring colour with a rim about a pixel wide each side,
+// antialiased over a pixel.
+vec3 paintPickOverlay(vec3 c) {
+  c = mix(c, PAINT_PICK, ${glslFloat(PICK_FILL)} * paintPickFill + ${glslFloat(PICK_LINE)} * paintPickLine
+    + ${glslFloat(+(PICK_TRACK - PICK_FILL).toFixed(3))} * paintPickTrack);
+  if (uPickRing.w <= 0.0 || vWall > 0.5) return c;
+  float off = abs(length(vTerrainPos.xz - uPickRing.xy) - uPickRing.z);
+  float aa = max(fwidth(off), 1e-3);
+  float rim = 1.0 - smoothstep(uPickRing.w + aa, uPickRing.w + 2.0 * aa, off);
+  float ring = 1.0 - smoothstep(uPickRing.w - 0.5 * aa, uPickRing.w + 0.5 * aa, off);
+  return mix(mix(c, PAINT_PICK_RIM, 0.85 * rim), PAINT_PICK_RING, ring);
+}
+
 // The paint stage: snow paint over infrastructure paint over the ground's colour (albedo); slopeN is the logic grid's
 // slope normal (terrainSlopeNormal), smooth at every level: the drawn normals' detail would fade paint in specks.
 // snowSlopeDeg: the steepest slope within 10 m, smoothed (terrainMaterial.ts snowPaintSlope), in degrees.
@@ -2803,6 +2874,12 @@ vec3 terrainPaint(vec3 albedo, vec3 slopeN, float snowSlopeDeg) {
     vec3 snow = paintSnowLook(albedo, d.x, thr, w.x, pxm, edge, mix(F.amount, C.amount, kp), mix(F.cordEnd, C.cordEnd, kp),
       mix(F.area, C.area, kp), mix(F.base, C.base, k), mix(F.style, C.style, k), grad, trackAmount);
     colour = mix(colour, snow, paintSnowCover);
+    // Picked: how much of it is snow and how much its band or line, for the overlay drawn over the lit picture.
+    float picked = paintSnowCover * mix(F.picked, C.picked, k);
+    float band = clamp(edge.a * mix(F.amount, C.amount, kp), 0.0, 1.0);
+    paintPickFill = picked * (1.0 - band);
+    paintPickLine = picked * band;
+    paintPickTrack = picked * trackAmount;
   }
   return colour;
 }

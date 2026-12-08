@@ -3,7 +3,9 @@ import type { App } from './app';
 import { flyTo, isMoving } from './camera/flyTo';
 import { clampState, presetState, type CameraState, type PresetName } from './camera/mapCamera';
 import type { Overlays } from './overlays/hooks';
+import type { PickHit } from './pick/pick';
 import type { Quality } from './quality';
+import { shownCard } from './ui/card';
 
 export interface TestApi {
   /** Resolves once the first frame is drawn; rejects if the app could not start. */
@@ -62,6 +64,10 @@ export interface TestApi {
   setLabels(on: boolean): void;
   /** How many labels there are and are shown, placements so far, the last and slowest placement (ms); null without labels. */
   labelStats(): ReturnType<App['labelStats']>;
+  /** What a tap at client point (clientX, clientY) would pick (opening nothing). */
+  pick(clientX: number, clientY: number): PickHit | null;
+  /** The card shown: its title, subtitle and facts; null when none is open. */
+  card(): { title: string; sub: string; facts: string[] } | null;
 }
 
 declare global {
@@ -142,5 +148,7 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     labels: () => need().labels(),
     setLabels: (on) => need().setLabels(on),
     labelStats: () => need().labelStats(),
+    pick: (x, y) => need().pick(x, y),
+    card: () => shownCard(),
   };
 }

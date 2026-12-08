@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { test, type Page } from '@playwright/test';
 import type { BuildingIndex, MapFeatures } from '../../src/data/formats';
 import { supportAxis } from '../../src/lifts/cable';
+import { liftMidpoint } from '../../src/labels/labelModel';
 import { hf } from '../unit/terrain';
 import { open } from './helpers';
 
@@ -1053,4 +1054,58 @@ test.describe('labels', () => {
       await page.screenshot({ path: `${dir}/labels-orbit-${k}-${info.project.name}.png` });
     }
   });
+});
+
+/**
+ * Tap cards (task 10) at twice the pixel density, as on a phone, portrait and landscape: a tap (touch input) on the
+ * Kandahar from 1.2 km (and then seen from 6 km), the Hausbergbahn mid-span, the Kreuzeckbahn's valley station, the
+ * Kreuzalm (a building), the Trögelhütte (a chalet) and a cross-country track at Farchant: each card with its highlight
+ * on the map; and the Hausbergbahn with the labels on.
+ * Run with the name filter "cards".
+ */
+test.describe('cards', () => {
+  test.use({ deviceScaleFactor: 2 });
+  const f: MapFeatures = JSON.parse(readFileSync('public/data/features.json', 'utf8'));
+  const kandahar = f.pistes.find((p) => p.name === 'Kandahar-Abfahrt')!;
+  const seg = kandahar.segments.map((i) => f.segments[i]).filter((s) => !s.area).sort((a, b) => b.line.length - a.line.length)[0];
+  const k = 3 * Math.floor(seg.line.length / 6);
+  const hausberg = f.lifts.find((l) => l.name === 'Hausbergbahn')!;
+  const mid = liftMidpoint(hausberg);
+  const station = f.stations.find((s) => s.name === 'Kreuzeckbahn Talstation')!;
+  const hut = f.pois.find((p) => p.name === 'Kreuzalm')!;
+  const chalet = f.pois.find((p) => p.name === 'Trögelhütte')!;
+  const track = f.nordic.find((t) => t.id === 'nordic:w1348482753')!;
+  const j = 3 * Math.floor(track.line.length / 6);
+  type Shot = { at: [number, number, number] | [number, number]; distance: number; azimuthDeg: number; tiltDeg: number; labels?: boolean;
+    /** After the tap, the camera moves this far out. */
+    then?: number };
+  const SHOTS: Record<string, Shot> = {
+    'card-piste': { at: [seg.line[k], seg.line[k + 2]], distance: 1200, azimuthDeg: 200, tiltDeg: 40 },
+    'card-piste-6km': { at: [seg.line[k], seg.line[k + 2]], distance: 1200, azimuthDeg: 200, tiltDeg: 40, then: 6000 },
+    'card-lift': { at: mid, distance: 1500, azimuthDeg: 250, tiltDeg: 30 },
+    'card-station': { at: [station.x, station.y + 5, station.z], distance: 600, azimuthDeg: 200, tiltDeg: 35 },
+    'card-hut': { at: [hut.x, hut.y + 3, hut.z], distance: 700, azimuthDeg: 200, tiltDeg: 35 },
+    'card-chalet': { at: [chalet.x, chalet.y + 3, chalet.z], distance: 500, azimuthDeg: 200, tiltDeg: 35 },
+    'card-nordic': { at: [track.line[j], track.line[j + 2]], distance: 1200, azimuthDeg: 200, tiltDeg: 40 },
+    'card-labels': { at: mid, distance: 1500, azimuthDeg: 250, tiltDeg: 30, labels: true },
+  };
+  for (const [name, v] of Object.entries(SHOTS)) {
+    test(`review screenshot ${name}`, async ({ page }, info) => {
+      await open(page, { still: '1', quality: 'medium', time: TIME, labels: v.labels ? 'on' : 'off' });
+      const [x, z] = v.at.length === 2 ? v.at : [v.at[0], v.at[2]];
+      const s = { tx: x, tz: z, distance: v.distance, azimuth: v.azimuthDeg * DEG, tilt: v.tiltDeg * DEG };
+      await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, s);
+      const y = v.at.length === 3 ? v.at[1] : await page.evaluate(([a, b]) => window.__garmisch.heightAt(a, b), [x, z]);
+      const p = await page.evaluate(([a, b, c]) => window.__garmisch.project(a, b, c), [x, y, z]);
+      const cdp = await page.context().newCDPSession(page);
+      for (const type of ['touchStart', 'touchEnd'] as const) {
+        await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ id: 0, x: p.x, y: p.y }] });
+      }
+      await cdp.detach();
+      if (v.then) await page.evaluate((d) => window.__garmisch.setCamera({ distance: d }), v.then);
+      await page.evaluate(() => window.__garmisch.settle());
+      console.log(`CARD ${name}-${info.project.name}: ${JSON.stringify(await page.evaluate(() => window.__garmisch.card()))}`);
+      await page.screenshot({ path: `${dir}/${name}-${info.project.name}.png` });
+    });
+  }
 });

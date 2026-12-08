@@ -69,13 +69,15 @@ import { loadStationPatches, patchGround, type GroundPatch, type PatchLoad } fro
  */
 export const FADE = { carrier: [3, 5], thin: [0.5, 1.2], building: [1.5, 3] } as const;
 /** Cables' diameter, m, and the distances, m, over which each lift's cable line fades out, by lift type. */
-const CABLE: Record<LiftType, { d: number; fade: [number, number] }> = {
+export const CABLE: Record<LiftType, { d: number; fade: [number, number] }> = {
   cable_car: { d: 0.065, fade: [6000, 12000] }, funicular: { d: 0.05, fade: [3500, 7000] },
   gondola: { d: 0.052, fade: [3500, 7000] }, mixed_lift: { d: 0.052, fade: [3500, 7000] },
   chair_lift: { d: 0.045, fade: [2500, 5000] },
   drag_lift: { d: 0.025, fade: [1500, 3000] }, 't-bar': { d: 0.025, fade: [1500, 3000] }, 'j-bar': { d: 0.025, fade: [1500, 3000] },
   platter: { d: 0.025, fade: [1500, 3000] }, rope_tow: { d: 0.025, fade: [1500, 3000] }, magic_carpet: { d: 0, fade: [0, 1] },
 };
+/** A lift without cables (a magic carpet, a funicular) is picked along its supports this far over the ground, m. */
+const GROUND_LINE_M = 0.5;
 /** A funicular's track: half its width, m, and the most points (2 m apart) in one piece of it. */
 const TRACK_HALF_WIDTH = 0.8;
 const TRACK_PIECE = 50;
@@ -104,8 +106,11 @@ export const WORKER_SILENCE_MS = 15_000;
 
 /** A static model to place: where it stands and its shape (by its key). */
 type Item = Omit<StaticItem, 'instance' | 'sphere' | 'triangles' | 'alpha' | 'sink' | 'shown'> & { key: string; m: ModelData };
-/** A lift's cables as strips (cablesOf): per vertex its point, the points before and after, its side and its cable. */
-interface Strips { pos: number[]; prev: number[]; next: number[]; side: number[]; cable: number[]; index: number[] }
+/**
+ * A lift's cables as strips (cablesOf): per vertex its point, the points before and after, its side and its cable; and
+ * the cables' lines themselves (line: x, y, z, runs split by a NaN point) for picking.
+ */
+interface Strips { pos: number[]; prev: number[]; next: number[]; side: number[]; cable: number[]; index: number[]; line: number[] }
 /** The cables' buffers, room to grow (vertices and indices used so far), and their geometry. */
 interface CableBuffers {
   pos: Float32Array; prev: Float32Array; next: Float32Array; side: Float32Array; cable: Float32Array; index: Uint32Array;
@@ -162,11 +167,13 @@ function topOf(m: ModelData): number {
 
 /** A lift's cables as drawn (cableRuns) as screen-aligned strips. */
 function cablesOf(lift: Lift, fits: readonly StationFit[]): Strips {
-  const out: Strips = { pos: [], prev: [], next: [], side: [], cable: [], index: [] };
+  const out: Strips = { pos: [], prev: [], next: [], side: [], cable: [], index: [], line: [] };
   const c = CABLE[lift.type];
   for (const { points: pts, closed } of cableRuns(lift, fits)) {
     const n = pts.length / 3;
     if (n < 2) continue;
+    if (out.line.length > 0) out.line.push(NaN, NaN, NaN);
+    out.line.push(...pts);
     const base = out.pos.length / 3;
     for (let i = 0; i < n; i++) {
       const p = i > 0 ? i - 1 : closed ? n - 2 : 0;
@@ -300,6 +307,21 @@ export interface LiftViewOptions {
   requestFrame?: () => void;
 }
 
+/** The circle round a footprint's bounds x0, z0, x1, z1. */
+function circleOf(x0: number, z0: number, x1: number, z1: number): { x: number; z: number; r: number } {
+  return { x: (x0 + x1) / 2, z: (z0 + z1) / 2, r: Math.hypot(x1 - x0, z1 - z0) / 2 };
+}
+
+/** The smallest circle round two circles. */
+function enclosing(a: { x: number; z: number; r: number }, b: { x: number; z: number; r: number }): { x: number; z: number; r: number } {
+  const d = Math.hypot(b.x - a.x, b.z - a.z);
+  if (d + b.r <= a.r) return a;
+  if (d + a.r <= b.r) return b;
+  const r = (d + a.r + b.r) / 2;
+  const t = (r - a.r) / d;
+  return { x: a.x + t * (b.x - a.x), z: a.z + t * (b.z - a.z), r };
+}
+
 /** A 12-bit seed from an id. */
 export function seedOf(id: string): number {
   let h = 0x811c9dc5;
@@ -339,6 +361,15 @@ export class LiftView {
   readonly lifts = new Map<string, LiftRecord>();
   /** Per hut or restaurant: its chalet instance, if any. */
   readonly huts = new Map<string, HutRecord>();
+  /**
+   * Per lift drawn: its line as drawn, for picking (flat x, y, z, runs split by a NaN point): its cables, or a magic
+   * carpet's belt and a funicular's track along its supports, a little over the ground.
+   */
+  readonly cableLines = new Map<string, Float32Array>();
+  /** Per lift drawn: its cables' vertices in the strip mesh [first, end), for its highlight. */
+  private readonly cableRanges = new Map<string, [number, number]>();
+  /** Per station and hut: the circle round what stands there (its building's footprint, or its model), m. */
+  private readonly footprints = new Map<string, { x: number; z: number; r: number }>();
   private readonly features: MapFeatures | null;
   private readonly groundAt: (x: number, z: number) => number;
   private readonly uniforms: LiftUniforms = createLiftUniforms();
@@ -486,6 +517,20 @@ export class LiftView {
     return !this.lists.unfit.some((u) => u.lift === id);
   }
 
+  /**
+   * The circle round what stands at a station or hut (its id): its building's footprint where it has one, else its
+   * station model or chalet, m; null where nothing is known of it (yet).
+   */
+  footprintOf(id: string): { x: number; z: number; r: number } | null {
+    return this.footprints.get(id) ?? null;
+  }
+
+  /** Draws a lift's cables in the pick colour (liftMaterial.ts), or none (null); from the next frame on. */
+  highlight(liftId: string | null): void {
+    const [a, b] = (liftId !== null ? this.cableRanges.get(liftId) : undefined) ?? [0, 0];
+    (this.cableMaterial.uniforms.uPicked.value as Vector2).set(a, b);
+  }
+
   /** Which lift's carrier a carrier instance showed in the last frame, or null. */
   carrierOwner(instance: number): { liftId: string; index: number } | null {
     return this.owners[instance] ?? null;
@@ -581,6 +626,7 @@ export class LiftView {
         for (const [b, shape] of housesOf(chunk.near, byBuilding.keys())) {
           for (const id of byBuilding.get(b)!) {
             houses.set(id, shape);
+            this.footprints.set(id, circleOf(shape.box[0], shape.box[1], shape.box[2], shape.box[3]));
             const p = points.get(id)!;
             neighbours.set(id, neighboursOf(chunk.near, b, p.x, p.z, NEIGHBOUR_M));
           }
@@ -588,7 +634,13 @@ export class LiftView {
       }
       if (near.has(key)) boxes.push(boxesOf(chunk.near));
       const huts = hutWant.get(key);
-      if (huts) for (const [b, top] of topsOf(chunk.near, huts.keys())) for (const id of huts.get(b)!) hutTops.set(id, top);
+      if (huts) {
+        for (const [b, top] of topsOf(chunk.near, huts.keys())) for (const id of huts.get(b)!) hutTops.set(id, top);
+        const all = boxesOf(chunk.near);
+        for (let q = 0; q + 4 < all.length; q += 5) {
+          for (const id of huts.get(all[q]) ?? []) this.footprints.set(id, circleOf(all[q + 1], all[q + 2], all[q + 3], all[q + 4]));
+        }
+      }
     });
     return { houses, neighbours, boxes: opts.meta ? boxes : null, hutTops };
   }
@@ -785,7 +837,11 @@ export class LiftView {
       console.warn(`Lifts: ${shown.name} (${shown.id}) is not drawn: ${why}`);
       return;
     }
+    const first = this.cableBuffers?.vertices ?? 0;
     this.appendCables(strips);
+    this.cableRanges.set(shown.id, [first, this.cableBuffers?.vertices ?? first]);
+    this.cableLines.set(shown.id, new Float32Array(strips.line.length > 0 ? strips.line
+      : shown.supports.flatMap((p) => [p.x, p.groundY + GROUND_LINE_M, p.z])));
     this.addItems(items);
     for (const it of items) if (it.role === 'station') this.lists.stations.push(it.stationId!);
     this.lists.crowded.push(...crowdedIds);
@@ -1065,6 +1121,15 @@ export class LiftView {
       if (rec && it.role === 'station') rec.stations[it.stationId === rec.lift.stationIds[0] ? 0 : 1] = instance;
       const hut = this.huts.get(it.owner);
       if (hut && it.role === 'chalet') hut.instance = instance;
+      if (it.role === 'chalet' || it.role === 'station') {
+        let r = 0;
+        for (let v = 0; v < m.position.length; v += 3) r = Math.max(r, Math.hypot(m.position[v], m.position[v + 2]));
+        const id = it.role === 'chalet' ? it.owner : it.stationId!;
+        const own = { x: it.x, z: it.z, r };
+        const before = this.footprints.get(id);
+        // A bare station beside its building: round both.
+        this.footprints.set(id, before ? enclosing(before, own) : own);
+      }
     }
   }
 

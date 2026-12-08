@@ -19,7 +19,7 @@ import {
 import { glslFunctions } from './glsl';
 import { createTerrainMaterial, type CdlodUniforms, type PaintUniforms } from '../../src/terrain/terrainMaterial';
 import { Heightfield } from '../../src/geo/heightfield';
-import { DataArrayTexture, DataTexture, MeshStandardMaterial, ShaderLib, Vector2, type WebGLProgramParametersWithUniforms } from 'three';
+import { DataArrayTexture, DataTexture, MeshStandardMaterial, ShaderLib, Vector2, Vector4, type WebGLProgramParametersWithUniforms } from 'three';
 import { colourDistance, litColour, oklab } from './litColour';
 import { WALL_COLOURS } from '../../src/buildings/buildingMaterial';
 import { BORN_SETTLED, FADE_SECONDS, lodRanges, morphStart, type NodeSel, type TileRef } from '../../src/terrain/cdlod';
@@ -1293,7 +1293,7 @@ describe('the paint reads three\'s vViewPosition', () => {
     const one = new DataTexture(new Uint8Array(4), 1, 1);
     const paint: PaintUniforms = { uMasks: { value: tex }, uPaintInfo: { value: one }, uPaintDetail: { value: 1 }, uPaintNight: { value: 0 },
       uStreetReach: { value: new Vector2(4500, 5550) },
-      uFreeride: { value: one }, uFreerideCount: { value: 0 } };
+      uFreeride: { value: one }, uFreerideCount: { value: 0 }, uPickRing: { value: new Vector4() } };
     const material = createTerrainMaterial(hf, cdlod, { normal: one, cover: one }, null, paint);
     expect(material).toBeInstanceOf(MeshStandardMaterial);
     const shader = { uniforms: {}, vertexShader: ShaderLib.standard.vertexShader, fragmentShader: ShaderLib.standard.fragmentShader };
