@@ -47,9 +47,12 @@ export const WINDOW_COLOUR = '#ffcf7a';
  * go down by perM × (distance from the eye − fromM): a skirt. Where the drawn ground is higher, the skirt is under it and
  * hidden (every point under the terrain's height field is, from an eye above it); where it is lower, the skirt reaches
  * down to it, drawn in ROCK_COLOUR, so the summit's buildings stand on rock. perM bounds the terrain's drawn error over
- * the distance (the far ground under objects is at most 0.0094 × the distance off at any quality, in the grounding
- * test's views: 2× that); within fromM the terrain is drawn finely enough (the plinth's metre covers it), and close-up
- * buildings keep their bake. Bridges have none: they stand open underneath.
+ * the distance. Both numbers are empirical, not derived: perM is 2× the largest error measured, 0.0094 × the distance
+ * at any quality, over the views tests/unit/grounding.test.ts samples (the four presets and the review views but
+ * classic-night, each portrait and landscape) on the current bake; a re-bake or another view may need it measured
+ * again (that test fails if a building's foot ends over the drawn ground). Within fromM the terrain is drawn finely
+ * enough (the plinth's metre covers it), and close-up buildings keep their bake. Bridges have none: they stand open
+ * underneath.
  */
 export const BUILDING_SKIRT = { perM: 0.02, fromM: 500 } as const;
 /** How far a building's foot goes down at `distance` metres from the eye (BUILDING_SKIRT). */
