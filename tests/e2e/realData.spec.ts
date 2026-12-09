@@ -107,14 +107,14 @@ test('tap Kandahar where a tree is drawn over it: the tap goes through the tree 
     { distance: 600, tilt: (22 * Math.PI) / 180 });
   // Pixels where a tree is drawn (its dark green, against snow and paint) and the ground under the pixel is the
   // Kandahar's (what a tap there would pick: pick() opens nothing), TAP_CLEAR px clear of the controls (the round
-  // buttons at the top right, the presets at the bottom) and of the top and bottom edges, 30 px from the left edge and
-  // 90 px from the right (a tap 36 px from it, upright, opened no card); every fourth pixel. (Fixed bands across the
-  // screen clear of the controls left the view on its side 122 px of height, where only 3 such pixels were found.)
+  // buttons at the top right, the presets at the bottom) and of the screen's edges; every fourth pixel. (Fixed bands
+  // across the screen clear of the controls left the view on its side 122 px of height, where only 3 such pixels were
+  // found.) Taps where the card's close button will appear are among them (pick.spec.ts tests that case itself).
   const png = PNG.sync.read(await page.screenshot());
   const size = page.viewportSize()!;
   const TAP_CLEAR = 30;
   const controls = await Promise.all(CONTROLS.map(async (id) => (await page.locator(id).boundingBox())!));
-  const clear = (x: number, y: number) => x >= 30 && x < size.width - 90 && y >= TAP_CLEAR && y < size.height - TAP_CLEAR
+  const clear = (x: number, y: number) => x >= TAP_CLEAR && x < size.width - TAP_CLEAR && y >= TAP_CLEAR && y < size.height - TAP_CLEAR
     && controls.every((c) => x < c.x - TAP_CLEAR || x > c.x + c.width + TAP_CLEAR || y < c.y - TAP_CLEAR || y > c.y + c.height + TAP_CLEAR);
   const dark: Point[] = [];
   for (let y = 0; y < size.height; y += 4) {
