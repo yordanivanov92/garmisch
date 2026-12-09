@@ -3,7 +3,8 @@ import { describe, expect, test } from 'vitest';
 import type { CarPark, Lift, MapFeatures, Piste, Poi, Support } from '../../src/data/formats';
 import { cableY } from '../../src/lifts/cable';
 import {
-  GENERIC_NAMES, labelCandidates, modelledLabels, occludedOn, placeLabels, type LabelCandidate, type LabelKind, type PlaceOptions, type PlacedLabel,
+  GENERIC_NAMES, labelCandidates, modelledLabels, occludedOn, placeLabels, SAME_NAME_M, sameText, type LabelCandidate, type LabelKind,
+  type PlaceOptions, type PlacedLabel,
 } from '../../src/labels/labelModel';
 
 // ------------------------------------------------------------------ candidates
@@ -219,7 +220,8 @@ function scene(rand: () => number, n: number, max = 1000): Scene {
   const occluded = new Set<string>();
   for (let i = 0; i < n; i++) {
     const id = `c${i}`;
-    const text = 'x'.repeat(2 + Math.floor(rand() * 20));
+    // Each text its own (a first letter per candidate), so no two are one name shown twice (SAME_NAME_M).
+    const text = String.fromCharCode(0x4e00 + i) + 'x'.repeat(1 + Math.floor(rand() * 20));
     candidates.push({ id, kind: KINDS[Math.floor(rand() * KINDS.length)], text, x: -50 + rand() * (width + 100),
       y: -50 + rand() * (height + 100), z: rand() * 2000, priority: Math.floor(rand() * 100), maxDistance: 1000 + rand() * 1000 });
     if (rand() < 0.15) occluded.add(id);
@@ -367,6 +369,62 @@ describe('placement', () => {
     // A label of higher priority still takes the place.
     const peak: LabelCandidate = { ...near, id: 'peak', kind: 'peak', priority: 80 };
     expect(placeLabels([far, peak], { ...opts, kept: new Set(['far']) }).map((p) => p.id)).toEqual(['peak']);
+  });
+
+  describe('one label per name', () => {
+    /**
+     * A plan view, every point 1000 m away: world x, z map to a 1000 px screen round (0, 0) at mPerPx metres a pixel
+     * (default 20), so labels a few metres apart can stand clear of one another on screen.
+     */
+    const plan = (mPerPx = 20): PlaceOptions => ({
+      ...clear(1000, 1000),
+      project: (x, _y, z) => ({ x: 500 + x / mPerPx, y: 500 + z / mPerPx, visible: Math.abs(x / mPerPx) <= 450 && Math.abs(z / mPerPx) <= 450 }),
+      distance: () => 1000,
+    });
+    const at = (id: string, kind: LabelKind, text: string, x: number, z: number, priority = 45): LabelCandidate =>
+      ({ id, kind, text, x, y: 0, z, priority, maxDistance: 6000 });
+
+    test('folding: case, ß as ss and white space do not count', () => {
+      expect(sameText('Weißes  Tal')).toBe(sameText('weisses tal'));
+      expect(sameText('Das Graseck')).toBe(sameText('Das Graseck '));
+      expect(sameText('Wankbahn')).not.toBe(sameText('Wankbahn 2'));
+    });
+
+    test('the pairs of the map data: shown once', () => {
+      // The pairs features.json holds, at their distances apart: the lift's own name over the pistes', a lift's two
+      // sections, two pieces of a piste, a hut mapped twice.
+      const pairs: LabelCandidate[][] = [
+        [at('lift:wt', 'lift', 'Weisses Tal', 0, 0, 60), at('piste:wt1', 'piste', 'Weißes Tal', 150, 30), at('piste:wt2', 'piste', 'Weisses Tal', 460, -60)],
+        [at('lift:w1', 'lift', 'Wankbahn', 0, 0, 60), at('lift:w2', 'lift', 'Wankbahn', 1000, 1000, 60)],
+        [at('lift:b1', 'lift', 'Bernadeinlift', 0, 0, 60), at('lift:b2', 'lift', 'Bernadeinlift', 529, 0, 60)],
+        [at('piste:p1', 'piste', 'Panoramaabfahrt', -1640, 0), at('piste:p2', 'piste', 'Panoramaabfahrt', 1640, 0)],
+        [at('poi:g1', 'hut', 'Das Graseck', 0, 0, 50), at('poi:g2', 'hut', 'Das Graseck', 37, 13, 50)],
+        [at('poi:o1', 'hut', 'Oberreintalhütte', 0, 0, 50), at('poi:o2', 'hut', 'Oberreintalhütte', 3, 3, 50)],
+      ];
+      for (const pair of pairs) {
+        // Zoomed so the pair stands 400 px apart: each alone is shown, and none is in another's way on screen.
+        const span = Math.max(...pair.flatMap((a) => pair.map((b) => Math.hypot(a.x - b.x, a.z - b.z))));
+        const view = plan(span / 400);
+        for (const c of pair) expect(placeLabels([c], view)).toHaveLength(1);
+        expect(placeLabels(pair.map((c) => ({ ...c, text: `${c.id} ${c.text}` })), view), `${pair[0].text}, apart`).toHaveLength(pair.length);
+        // Under one name: only the name's first is shown.
+        expect(placeLabels(pair, view).map((p) => p.id), pair[0].text).toEqual([pair[0].id]);
+      }
+    });
+
+    test('the first that can be shown carries the name; another name, or the same far apart, is still shown', () => {
+      const lift = at('lift:wt', 'lift', 'Weisses Tal', 0, 0, 60);
+      const piste = at('piste:wt', 'piste', 'Weißes Tal', 2000, 0);
+      // The lift's label first (higher priority); where the lift's cannot be shown, the piste's.
+      expect(placeLabels([piste, lift], plan()).map((p) => p.id)).toEqual(['lift:wt']);
+      expect(placeLabels([piste, lift], { ...plan(), occluded: (x) => x === 0 }).map((p) => p.id)).toEqual(['piste:wt']);
+      expect(placeLabels([piste, { ...lift, z: 20_000 }], plan()).map((p) => p.id)).toEqual(['piste:wt']);
+      // Two peaks of one name differ by their height; two places of one name far apart are two places.
+      const peaks = [at('peak:a', 'peak', 'Schafkopf 1380 m', 0, 0, 70), at('peak:b', 'peak', 'Schafkopf 1164 m', 2000, 2000, 70)];
+      expect(placeLabels(peaks, plan())).toHaveLength(2);
+      const far = [at('place:a', 'place', 'Wamberg', -3000, 0, 70), at('place:b', 'place', 'Wamberg', SAME_NAME_M - 2999, 0, 70)];
+      expect(placeLabels(far, plan())).toHaveLength(2);
+    });
   });
 });
 

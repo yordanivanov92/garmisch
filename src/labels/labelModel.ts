@@ -264,12 +264,24 @@ export function labelLeft(x: number, w: number, left: number, right: number): nu
 }
 
 /**
+ * Two labels whose texts fold to one (sameText) and whose anchors are at most this far apart, m, are one name shown
+ * twice: only the first placed is kept. The farthest such pair in the data is a piste in two pieces 3.3 km apart; peaks
+ * of one name differ by their height in the text.
+ */
+export const SAME_NAME_M = 5_000;
+
+/** A label's text folded for comparison: case, ß as ss and runs of white space do not count. */
+export function sameText(text: string): string {
+  return text.toLocaleLowerCase('de').replace(/ß/g, 'ss').replace(/\s+/g, ' ').trim();
+}
+
+/**
  * The labels shown in a view. Greedy by priority (among one priority: those shown before first, then the nearer): a
  * label is kept only if it is within its distance, its anchor is on screen, its box (LABEL_GAP above the anchor, centred
  * over it or slid sideways to stay on screen, labelLeft, with the anchor still under it) lies wholly inside the view
  * less the safe-area insets and LABEL_MARGIN, the box padded by LABEL_PAD overlaps
- * no kept label and no obstacle, and the terrain does not hide its anchor; at most o.max are kept. The occlusion test,
- * the costly one, comes last.
+ * no kept label and no obstacle, no kept label within SAME_NAME_M has the same text (sameText), and the terrain does not
+ * hide its anchor; at most o.max are kept. The occlusion test, the costly one, comes last.
  */
 export function placeLabels(c: readonly LabelCandidate[], o: PlaceOptions): PlacedLabel[] {
   const order: { c: LabelCandidate; d: number; shown: number }[] = [];
@@ -283,16 +295,20 @@ export function placeLabels(c: readonly LabelCandidate[], o: PlaceOptions): Plac
   const right = o.width - o.safe.right - LABEL_MARGIN;
   const bottom = o.height - o.safe.bottom - LABEL_MARGIN;
   const out: PlacedLabel[] = [];
+  const names: { text: string; x: number; z: number }[] = [];
   for (const { c: cand } of order) {
     if (out.length >= o.max) break;
     const p = o.project(cand.x, cand.y, cand.z);
     if (!p.visible) continue;
+    const text = sameText(cand.text);
+    if (names.some((n) => n.text === text && Math.hypot(n.x - cand.x, n.z - cand.z) <= SAME_NAME_M)) continue;
     const { w, h } = o.measure(cand.text, cand.kind);
     const box = { x: labelLeft(p.x, w, left, right), y: p.y - h - LABEL_GAP, w, h };
     if (box.x < left || box.y < top || box.x + w > right || box.y + h > bottom || p.x < box.x || p.x > box.x + w) continue;
     if (o.obstacles.some((b) => overlaps(box, b, LABEL_PAD)) || out.some((b) => overlaps(box, b, LABEL_PAD))) continue;
     if (o.occluded(cand.x, cand.y, cand.z)) continue;
     out.push({ id: cand.id, kind: cand.kind, text: cand.text, ...box });
+    names.push({ text, x: cand.x, z: cand.z });
   }
   return out;
 }

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type { MapFeatures } from '../../src/data/formats';
-import { liftMidpoint } from '../../src/labels/labelModel';
+import { liftMidpoint, sameText } from '../../src/labels/labelModel';
 import { consoleErrors, open, touchscreen, type Point } from './helpers';
 import { KANDAHAR, NOON, openView, PRESET_NAMES } from './views';
 
@@ -62,6 +62,9 @@ for (const v of PRESET_NAMES) {
         expect(overlap(a, { x: c.x, y: c.y, w: c.width, h: c.height }, 0), `${a.text} / ${id}`).toBe(false);
       }
     }
+    // One label per name: none shown twice (every two features of one name in the data are within SAME_NAME_M).
+    const names = rects.map((r) => sameText(r.text));
+    expect(rects.filter((_, i) => names.indexOf(names[i]) !== i).map((r) => r.text), `${v}: names shown twice`).toEqual([]);
     const must = MUST[v];
     if (must) expect(rects.map((r) => r.text).some((t) => must.text.test(t)), `${v} names ${must.name}`).toBe(true);
   });
