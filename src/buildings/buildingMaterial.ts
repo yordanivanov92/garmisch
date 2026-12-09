@@ -12,7 +12,7 @@
  * wholly one level: a resting camera shows no building part-drawn. The casters draw the same pattern into the shadow
  * map, so a building's shadow goes with it; a far cell's shadow comes and goes in each building's own turn (SEED_CAST).
  */
-import { Color, DataTexture, MeshDepthMaterial, MeshStandardMaterial, NearestFilter, RGBAFormat, UnsignedByteType } from 'three';
+import { Color, DataTexture, MeshDepthMaterial, MeshStandardMaterial, NearestFilter, RGBAFormat, UnsignedByteType, Vector3 } from 'three';
 import { KIND_BRIDGE, KIND_WOOD } from './chunkGeometry';
 
 /** Roof faces whose normal points up more steeply than this (ny) carry snow; steeper ones show their tiles. */
@@ -40,6 +40,24 @@ export const WOOD_COLOUR = '#8f8070';
 /** Bridge decks and sides: a neutral concrete grey. */
 export const BRIDGE_COLOUR = '#9c9b97';
 export const WINDOW_COLOUR = '#ffcf7a';
+/**
+ * The foot of every building reaches the terrain as drawn. The terrain is drawn on coarser grids farther off
+ * (cdlod.ts), metres off the ground the bake stood each building on: on a crest or a summit it is drawn lower, and a
+ * building there would stand over it on its plinth, in the air. So each building's lowest vertices (its plinth's foot)
+ * go down by perM × (distance from the eye − fromM): a skirt. Where the drawn ground is higher, the skirt is under it and
+ * hidden (every point under the terrain's height field is, from an eye above it); where it is lower, the skirt reaches
+ * down to it, drawn in ROCK_COLOUR, so the summit's buildings stand on rock. perM bounds the terrain's drawn error over
+ * the distance (the far ground under objects is at most 0.0094 × the distance off at any quality, in the grounding
+ * test's views: 2× that); within fromM the terrain is drawn finely enough (the plinth's metre covers it), and close-up
+ * buildings keep their bake. Bridges have none: they stand open underneath.
+ */
+export const BUILDING_SKIRT = { perM: 0.02, fromM: 500 } as const;
+/** How far a building's foot goes down at `distance` metres from the eye (BUILDING_SKIRT). */
+export function buildingSkirt(distance: number): number {
+  return BUILDING_SKIRT.perM * Math.max(0, distance - BUILDING_SKIRT.fromM);
+}
+/** The skirt under a building, where the drawn terrain lies below it: the terrain's rock (terrainMaterial.ts uRockA/B). */
+export const ROCK_COLOUR = '#857c7a';
 /** Window glow, as emitted light. */
 const WINDOW_INTENSITY = 1.6;
 /** Windows: width and height, spacing along a wall, storey height, sill height above the storey's floor; share lit at night. */
@@ -61,6 +79,8 @@ export interface BuildingUniforms {
   uWindows: { value: number };
   /** The roof snow's slope threshold (see buildingRoofSnow): a later stage drives it from the snow model. */
   uRoofSnowMinNy: { value: number };
+  /** The view's eye (world): the skirts go by the distance from it, in the shadow pass too (BUILDING_SKIRT). */
+  uBuildingEye: { value: Vector3 };
 }
 
 /** A state texture for this many buildings, all 0. */
@@ -75,7 +95,8 @@ export function createBuildingStateTexture(buildings: number): DataTexture {
 }
 
 export function createBuildingUniforms(): BuildingUniforms {
-  return { uState: { value: createBuildingStateTexture(1) }, uWindows: { value: 0 }, uRoofSnowMinNy: { value: ROOF_SNOW_MIN_NY } };
+  return { uState: { value: createBuildingStateTexture(1) }, uWindows: { value: 0 }, uRoofSnowMinNy: { value: ROOF_SNOW_MIN_NY },
+    uBuildingEye: { value: new Vector3() } };
 }
 
 const f = (v: number) => v.toFixed(4);
@@ -87,6 +108,14 @@ const f = (v: number) => v.toFixed(4);
 export const SEED_NEAR = 0.618034;
 export const SEED_FAR = 0.7548777;
 export const SEED_CAST = 0.3247180;
+
+/** The vertex's world position, after begin_vertex (the batching matrix is main()'s, from batching_vertex). */
+const SKIRT_WORLD = /* glsl */ `
+#ifdef USE_BATCHING
+vec3 bWorld = (modelMatrix * batchingMatrix * vec4(transformed, 1.0)).xyz;
+#else
+vec3 bWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
+#endif`;
 
 /** A building's draw range from its fades and its cell's, levels and casters alike. */
 const FADE_PARS = /* glsl */ `
@@ -110,6 +139,14 @@ float buildingSeedOf(float id) {
   h *= 0xc2b2ae35u;
   h ^= h >> 16u;
   return float(h & 4095u);
+}
+uniform vec3 uBuildingEye;
+// How far below its place a vertex is drawn: a building's lowest vertices (aInfo.x 0) go down by its skirt
+// (BUILDING_SKIRT); not a bridge's (kind ${KIND_BRIDGE}).
+// world: the vertex's world position (SKIRT_WORLD).
+float buildingSkirtAt(vec3 world) {
+  if (aInfo.x > 0.5 || floor(aInfo.y / 8192.0) > ${f(KIND_BRIDGE - 0.5)}) return 0.0;
+  return ${f(BUILDING_SKIRT.perM)} * max(0.0, distance(world, uBuildingEye) - ${f(BUILDING_SKIRT.fromM)});
 }
 // Where the vertex's building draws in the Bayer range: from x to y.
 vec2 buildingDraw(bool far, vec4 cell, float id) {
@@ -168,6 +205,7 @@ uniform vec3 uWallColours[4];
 uniform vec3 uWoodColour;
 uniform vec3 uBridgeColour;
 uniform vec3 uWindowColour;
+uniform vec3 uRockColour;
 ${BAYER}
 float buildingHash(uint a, uint b, uint c) {
   uint h = (a * 73856093u) ^ (b * 19349663u) ^ (c * 83492791u);
@@ -223,8 +261,11 @@ float bWallPart = vBuilding.y < 0.5 && bKind < ${f(KIND_BRIDGE - 0.5)} ? 1.0 : 0
 vec3 bWall = bKind < 3.5 ? uWallColours[int(bKind + 0.5)] : (bKind < ${f(KIND_WOOD + 0.5)} ? uWoodColour : uBridgeColour);
 vec3 bSurface = vBuilding.y > 0.5 && bKind < ${f(KIND_BRIDGE - 0.5)} ? uTileColour : bWall;
 diffuseColor.rgb = buildingRoofLook(bSurface, vBuilding.w, bWallPart, vWall.w);
-// Windows on walls only: not on roofs, snow or bridges.
-float bGlow = bWallPart > 0.5 ? buildingWindows(vWall.x, vWall.y, vWall.z, vBuilding.x) : 0.0;
+// Under the building's lowest vertex: its skirt, rock (BUILDING_SKIRT).
+float bRock = 1.0 - step(0.0, vWall.z);
+diffuseColor.rgb = mix(diffuseColor.rgb, uRockColour, bRock);
+// Windows on walls only: not on roofs, snow, bridges or the skirt.
+float bGlow = bWallPart > 0.5 && bRock < 0.5 ? buildingWindows(vWall.x, vWall.y, vWall.z, vBuilding.x) : 0.0;
 `;
 
 const linear = (hex: string) => new Color(hex);
@@ -237,13 +278,20 @@ export function createBuildingMaterial(level: 'near' | 'far', u: BuildingUniform
     uRoofSnowColour: { value: linear(ROOF_SNOW_COLOUR) }, uTileColour: { value: linear(TILE_COLOUR) },
     uWallColours: { value: WALL_COLOURS.map(linear) }, uWoodColour: { value: linear(WOOD_COLOUR) },
     uBridgeColour: { value: linear(BRIDGE_COLOUR) }, uWindowColour: { value: linear(WINDOW_COLOUR) },
+    uRockColour: { value: linear(ROCK_COLOUR) },
   };
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, u, colours);
     shader.vertexShader = shader.vertexShader
       // After the batching functions, which the fade reads.
       .replace('#include <batching_pars_vertex>', `#include <batching_pars_vertex>\n${VERTEX_PARS}`)
-      .replace('#include <color_vertex>', VERTEX(far));
+      .replace('#include <color_vertex>', VERTEX(far))
+      // The skirt (BUILDING_SKIRT): the foot goes down, and its height above the building's lowest vertex goes below 0.
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+${SKIRT_WORLD}
+float bSkirt = buildingSkirtAt(bWorld);
+transformed.y -= bSkirt;
+vWall.z -= bSkirt;`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${FRAGMENT_PARS}`)
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${DISCARD}`)
@@ -271,7 +319,9 @@ export function createBuildingCasterMaterial(level: 'near' | 'far', u: BuildingU
 vec4 bCell = buildingCellState();
 float bId = buildingId(bCell);
 vDraw = buildingDraw(${level === 'far'}, bCell, bId);
-${level === 'far' ? `if (fract(buildingSeedOf(bId) * ${SEED_CAST.toFixed(7)}) >= bCell.w) vDraw.y = vDraw.x;` : ''}`);
+${level === 'far' ? `if (fract(buildingSeedOf(bId) * ${SEED_CAST.toFixed(7)}) >= bCell.w) vDraw.y = vDraw.x;` : ''}
+${SKIRT_WORLD}
+transformed.y -= buildingSkirtAt(bWorld);`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${BAYER}\nvarying vec2 vDraw;`)
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${DISCARD}`);

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { Frustum, Matrix4, PerspectiveCamera, Vector3 } from 'three';
 import { describe, expect, test } from 'vitest';
 import { placeCamera } from '../../src/app';
@@ -6,6 +6,7 @@ import { clampState, FOV_DEG, presetState, type CameraState } from '../../src/ca
 import { CHUNK_SIZE, type BuildingIndex, type MapFeatures, type TerrainIndex, type TreeIndex } from '../../src/data/formats';
 import { parseBuildingChunk, parseTreeChunk } from '../../src/data/load';
 import { ChunkGrid, gridHeights, SEAT_GRIDS } from '../../src/forest/chunkPrep';
+import { buildingSkirt } from '../../src/buildings/buildingMaterial';
 import { MIN_REACH_M, seatMorph, TREE_MIN_PX, TREE_REF_M } from '../../src/forest/forestView';
 import { QUALITY, type Quality } from '../../src/quality';
 import { lodRanges, renderedHeightAt, type TileRef } from '../../src/terrain/cdlod';
@@ -22,15 +23,18 @@ import { hf, meta } from './terrain';
 // viewports at device scale 1; the trees out to the reach the forest asks for there. Only what is in view counts: out
 // of view the terrain is not refined.
 //
-// What holds, and is held here: nearly every building footprint and tree is drawn within a pixel of the drawn ground,
-// and nearly no building's walls end over it. What does not hold everywhere: the terrain drawn on a coarser grid further
-// off is metres off the true ground on crests and steep faces (CDLOD's geometric error grows with distance), so a few
-// objects there are several pixels off. The lifts' models take that up themselves (liftView.ts: each foot goes down to
-// the drawn ground every frame), so their offsets are reported, not bounded. The share within a pixel and the worst
-// offsets are logged per class and quality.
+// What is held here, for every object measured:
+// - no building floats: at every sampled footprint vertex its walls, skirt included (buildingMaterial.ts
+//   BUILDING_SKIRT), reach down to the drawn ground;
+// - no lift model floats: stations and support feet go down to the lowest drawn ground under them every frame
+//   (liftView.ts, the models' sink), so their foot is at min(ground, drawn); their offset as such is reported;
+// - the terrain is within a pixel of the bake's ground under nearly every building and tree (shares below).
+// What does not hold: every object within a pixel of the bake's ground. The terrain drawn far off on coarse grids is
+// metres off it on crests, in gorges and on steep faces (CDLOD's error grows with distance; task-12-report.md, fix round
+// 1, gives the numbers). Where it is lower, the buildings' skirts take it up; where it is higher (a gorge filled in, a
+// hut in it), the building's foot is under it. Those offsets are logged per class and quality.
 
 const DATA = new URL('../../public/data/', import.meta.url);
-const real = existsSync(new URL('features.json', DATA));
 const read = (rel: string) => readFileSync(new URL(rel, DATA));
 const json = <T>(rel: string) => JSON.parse(read(rel).toString('utf8')) as T;
 
@@ -42,7 +46,8 @@ const BUILDING_SAMPLES = 2000;
 const TREE_SAMPLES = 20_000;
 const FLOOR_M = 0.3;
 
-describe.skipIf(!real)('grounding on the real map', () => {
+// The real map is needed (tests/unit/terrain.ts and views.ts read it at import, and throw without it).
+describe('grounding on the real map', () => {
   const index = json<TerrainIndex>('terrain/index.json');
   const exists = new Set(index.tiles.map(([l, x, z]) => `${l}/${x}_${z}`));
   const tiles = new Map<string, Uint16Array | null>();
@@ -131,19 +136,23 @@ describe.skipIf(!real)('grounding on the real map', () => {
     return seatGrids.get(key)!;
   };
 
-  /** Least share of each class drawn within a pixel of the drawn ground, by quality. */
+  /**
+   * Least share of each class whose ground is drawn within a pixel of the bake's (per-object, it does not hold: see the
+   * header). Trees: the forest seats each tree on the 20 m and 40 m grids by the terrain's own morph (forestView.ts), an
+   * approximation of the surface drawn there; the rest of the offset is the drawn terrain's own error.
+   */
   const WITHIN = {
     buildings: { low: 0.985, medium: 0.985, high: 0.985 },
     trees: { low: 0.9, medium: 0.99, high: 0.99 },
-    // Building footprint vertices whose walls end more than a pixel over the drawn ground (beyond the bake's own
-    // overhangs: a building on a cliff edge): at most this share.
-    walls: { low: 0.01, medium: 0.01, high: 0.01 },
   } as const;
 
   for (const q of ['low', 'medium', 'high'] as Quality[]) {
     test(`objects sit on the drawn terrain, ${q}`, { timeout: 600_000 }, () => {
       const offs: Record<'stations' | 'feet' | 'buildings' | 'walls' | 'trees', number[]> = { stations: [], feet: [], buildings: [], walls: [], trees: [] };
       const worst: string[] = [];
+      const floating: string[] = [];
+      /** Without the skirts: how far the walls would end over the drawn ground (beyond the bake's own overhangs), px. */
+      const unskirted: number[] = [];
       for (const [name, s] of views) {
         for (const [orientation, size] of Object.entries(VIEWPORTS)) {
           const d = drawn(q, s, size);
@@ -173,12 +182,14 @@ describe.skipIf(!real)('grounding on the real map', () => {
             for (const p of seen[Math.floor(k)]) {
               const ground = finest(p.x, p.z);
               check('buildings', p.x, p.y, p.z, ground, 'building footprint');
-              // How far its walls end over the drawn ground, beyond how far they end over the bake's (an overhang).
+              // Its walls with their skirt reach the drawn ground: their foot is at or under it.
               const h = d.at(p.x, p.z);
               if (!Number.isFinite(h)) continue;
-              const over = Math.max(0, p.y - h - Math.max(0, p.y - ground)) / d.tolerance(p.x, p.y, p.z);
+              const foot = p.y - buildingSkirt(Math.hypot(p.x - d.eye.x, p.y - d.eye.y, p.z - d.eye.z));
+              const over = Math.max(0, foot - h);
               offs.walls.push(over);
-              if (over > 3) worst.push(`${label}: building walls end ${over.toFixed(2)} px over the drawn ground at ${p.x.toFixed(1)}, ${p.z.toFixed(1)}, ${away(p.x, p.z)}`);
+              unskirted.push(Math.max(0, p.y - h - Math.max(0, p.y - ground)) / d.tolerance(p.x, p.y, p.z));
+              if (over > 0) floating.push(`${label}: building walls end ${over.toFixed(2)} m over the drawn ground at ${p.x.toFixed(1)}, ${p.z.toFixed(1)}, ${away(p.x, p.z)}`);
             }
           }
           // Trees within the forest's reach (where one 20 m tall stands 9 pixels tall: forestView.ts), in view: 20 000
@@ -215,12 +226,16 @@ describe.skipIf(!real)('grounding on the real map', () => {
         console.log(`${q} ${k}: ${v.length} measured, ${(100 * share(v)).toFixed(1)} % within a pixel, p90 ${at(0.9)} px, p99 ${at(0.99)} px, `
           + `most ${at(1)} px`);
       }
+      const lifted = unskirted.filter((o) => o > 1);
+      console.log(`${q}: without the skirts ${lifted.length} footprint vertices would end more than a pixel over the drawn ground `
+        + `(most ${Math.max(0, ...unskirted).toFixed(2)} px); with them, ${floating.length}`);
       console.log(`${q}: more than 3 px off\n${worst.join('\n')}`);
       expect(offs.buildings.length).toBeGreaterThan(1000);
       expect(offs.trees.length).toBeGreaterThan(10_000);
+      // Every building: no wall ends over the drawn ground.
+      expect(floating, `${q} buildings over the drawn ground`).toEqual([]);
       expect(share(offs.buildings), `${q} building footprints within a pixel`).toBeGreaterThanOrEqual(WITHIN.buildings[q]);
       expect(share(offs.trees), `${q} trees within a pixel`).toBeGreaterThanOrEqual(WITHIN.trees[q]);
-      expect(1 - share(offs.walls), `${q} building walls ending over the drawn ground`).toBeLessThanOrEqual(WITHIN.walls[q]);
     });
   }
 });

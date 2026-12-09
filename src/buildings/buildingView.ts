@@ -707,6 +707,7 @@ export class BuildingView {
 
   private step(camera: PerspectiveCamera, shadowCamera: OrthographicCamera | null, windows: number, dt: number, distance?: number): BuildingFrame {
     this.uniforms.uWindows.value = windows;
+    camera.getWorldPosition(this.uniforms.uBuildingEye.value);
     if (!this.index) {
       this.lastCalls = 0;
       return { triangles: 0, pending: this.indexState === 'loading', changing: false };
