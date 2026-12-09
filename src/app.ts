@@ -272,6 +272,9 @@ export class App {
     if (this.debug === 'cracks') {
       this.buildings.object.visible = false;
       this.lifts.object.visible = false;
+      // The trees and the pick ring would cover the gaps too (the ring shows and hides itself, so it leaves the scene).
+      this.forest.object.visible = false;
+      this.scene.remove(this.ring.object);
       // Wherever the terrain leaves a gap, the clear colour shows: nothing else is drawn behind it.
       this.scene.background = new Color('#ff00ff');
       this.scene.fog = null;
