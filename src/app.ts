@@ -254,7 +254,8 @@ export class App {
     this.sky = new SkyRig(this.scene, QUALITY[this.level].shadowMap,
       { floorY: hf.meta.minElev - BASE_DEPTH, halfX: hf.proj.sizeX / 2, halfZ: hf.proj.sizeZ / 2 });
     // The baked trees, and the terrain's tint of forest ground where they are not drawn (the two share the forest's
-    // fade); the trees load in the background, after the first frame.
+    // fade). The trees load with the first frame, which waits for them: the tree index, the tree assets (loaded,
+    // uploaded and compiled) and the chunks in view (ForestView.update's pending).
     this.forest = new ForestView(core.meta, this.level, this.still, undefined, (x, z) => hf.heightAt(x, z));
     // One loader of terrain tiles for the terrain and the lifts (a tile is not fetched twice); the lifts ask for theirs
     // only after the map's first complete frame.
@@ -306,7 +307,8 @@ export class App {
       this.forest.restoreAfterContextLoss();
       this.resize(true);
       this.contextLost = false;
-      this.frame().then(() => { for (const cb of this.contextCallbacks) cb(false); });
+      // A frame that throws is reported by the failure callbacks; its rejection here is not reported twice.
+      this.frame().then(() => { for (const cb of this.contextCallbacks) cb(false); }, () => {});
     });
   }
 
