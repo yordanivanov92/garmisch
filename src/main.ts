@@ -2,7 +2,7 @@
 import { App, DataError, NoWebGL2Error } from './app';
 import { attachGestures } from './camera/gestures';
 import { PRESETS, presetState, type PresetName } from './camera/mapCamera';
-import { loadFeatures } from './data/load';
+import type { MapFeatures } from './data/formats';
 import { lateLive, type LiveMode } from './live/late';
 import type { Quality } from './quality';
 import { loadSnowClient } from './snow/client';
@@ -55,9 +55,9 @@ const snow = loadSnowClient(snowParam === 'off' || snowParam === 'baked' ? snowP
 // live=off|fixture|on (default on): fixture answers every live source inside the page at a fixed clock, no network.
 const liveParam = params.get('live');
 const liveMode: LiveMode = liveParam === 'off' || liveParam === 'fixture' ? liveParam : 'on';
-// The live client matches the resort's names to the map's features (the HTTP cache makes this second read free).
-// MERGE: take the app's features once 2B Task 5 has landed
-const liveFeatures = () => loadFeatures();
+// The live client matches the resort's names to the map's features: the ones the app has read (none if it could not).
+const liveFeatures = (features: MapFeatures | null) => () =>
+  features ? Promise.resolve(features) : Promise.reject(new Error('data/features.json could not be loaded'));
 // For tests: post=copy or post=target forces how post-processing gets the scene.
 const postParam = params.get('post');
 const postPath = postParam === 'copy' || postParam === 'target' ? postParam : 'auto';
@@ -103,7 +103,7 @@ function startControls(app: App): void {
 async function boot(): Promise<App> {
   try {
     const app = await App.create(document.getElementById('map')!, { quality, still: params.get('still') === '1', time, postPath, debug, shadows, snow,
-      live: (ctx) => lateLive(liveMode, ctx, { features: liveFeatures }), labels: { layer: document.getElementById('labels')!, on: labelsOn } });
+      live: (ctx, features) => lateLive(liveMode, ctx, { features: liveFeatures(features) }), labels: { layer: document.getElementById('labels')!, on: labelsOn } });
     app.setCamera(presetState(view, app.hf));
     app.onContextChange((lost) => { loading.hidden = !lost; });
     await app.frame();

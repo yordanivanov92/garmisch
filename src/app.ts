@@ -45,8 +45,11 @@ export interface AppOptions {
   shadows?: boolean;
   /** The snow layer's client; off when not given. */
   snow?: SnowClient;
-  /** Makes the live client over the app's hooks and height grid (src/live/late.ts); off when not given. */
-  live?: (ctx: LiveContext) => LiveClient;
+  /**
+   * Makes the live client over the app's hooks and height grid (src/live/late.ts), given the app's features (null when
+   * they could not be loaded); off when not given.
+   */
+  live?: (ctx: LiveContext, features: MapFeatures | null) => LiveClient;
   /** The name labels: the layer they are drawn in, and whether they start shown; none when not given. */
   labels?: { layer: HTMLElement; on: boolean };
 }
@@ -231,7 +234,7 @@ export class App {
     // Creating the layers schedules nothing; once a layer is drawn, its set must call this.invalidate() (none is yet).
     this.overlays = createOverlays(core.meta, features);
     const live: LiveContext = { overlays: this.overlays, meta: core.meta, heightAt: (x, z) => hf.heightAt(x, z) };
-    this.live = opts.live ? opts.live(live) : lateLive('off', live);
+    this.live = opts.live ? opts.live(live, features) : lateLive('off', live);
     this.live.onHooksChanged(() => this.liveHooksChanged());
     this.debug = opts.debug ?? null;
     this.snow = opts.snow ?? createSnowClient('off', null);
