@@ -191,16 +191,6 @@ export function bendAt(lift: Lift, i: number): number {
   return (Math.acos(Math.max(-1, Math.min(1, dot / (Math.hypot(...tin) * Math.hypot(...tout))))) * 180) / Math.PI;
 }
 
-/** The angle the line turns by in plan at support i (0 < i < last), degrees: the map's own corner. */
-export function planBendAt(lift: Lift, i: number): number {
-  const s = lift.supports;
-  const ax = s[i].x - s[i - 1].x;
-  const az = s[i].z - s[i - 1].z;
-  const bx = s[i + 1].x - s[i].x;
-  const bz = s[i + 1].z - s[i].z;
-  return (Math.acos(Math.max(-1, Math.min(1, (ax * bx + az * bz) / (Math.hypot(ax, az) * Math.hypot(bx, bz))))) * 180) / Math.PI;
-}
-
 /**
  * How much too near the ground the carriers hanging from a cable at (x, y, z), facing yaw, would be at their lowest
  * point, m (≤ 0: they clear it by GROUND_CLEAR_M and `margin`, or at a station, `boarding` there, by CLEAR_M): the
