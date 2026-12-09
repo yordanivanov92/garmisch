@@ -58,8 +58,15 @@ export function createCard(app: App): TapCard {
     return hit.kind === 'nordic' ? TRACK_COLOUR : PICK_COLOURS.ring;
   };
 
+  // A tap on the map opens the card when the finger lifts; the browser then sends that touch a click, hit-tested
+  // against the page as it is now, so where the close button has just appeared under the finger the click would close
+  // the card at once. The button closes it only for a press of its own (a pointer down on it since the card opened),
+  // or from the keyboard (a click with no press: detail 0).
+  let pressed = false;
+
   const show = (hit: PickHit) => {
     if (!app.features) return;
+    pressed = false;
     const t = cardFor(hit, app.features);
     $('#card-title').textContent = t.title;
     $('#card-sub').textContent = t.sub;
@@ -81,7 +88,10 @@ export function createCard(app: App): TapCard {
     app.select(null);
   };
 
-  $('#card-close').addEventListener('click', hide);
+  $('#card-close').addEventListener('pointerdown', () => { pressed = true; });
+  $('#card-close').addEventListener('click', (e) => {
+    if (e.detail === 0 || pressed) hide();
+  });
   return {
     tapAt: (x, y) => {
       const hit = app.pick(x, y);

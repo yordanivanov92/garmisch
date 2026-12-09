@@ -59,6 +59,48 @@ async function tapPoint(page: Page, x: number, y: number, z: number, distance = 
   return card(page);
 }
 
+/**
+ * Points the camera (from 400 m, nearly straight down) so that the ground at world (x, z) shows at screen point `at`:
+ * a few steps, each moving the target by what the point is off on screen, through the screen's change per metre there.
+ */
+async function placeAt(page: Page, x: number, z: number, at: Point): Promise<void> {
+  let t = { x, z };
+  for (let k = 0; k < 5; k++) {
+    await lookAt(page, t.x, t.z, 400, 80);
+    const [p, ex, ez] = await page.evaluate(([px, pz]) => {
+      const g = window.__garmisch;
+      const y = g.heightAt(px, pz);
+      return [g.project(px, y, pz), g.project(px + 1, y, pz), g.project(px, y, pz + 1)];
+    }, [x, z]);
+    const [a, b, c, d] = [ex.x - p.x, ez.x - p.x, ex.y - p.y, ez.y - p.y];
+    const det = a * d - b * c;
+    const [dx, dy] = [at.x - p.x, at.y - p.y];
+    // The point moves on screen by (dx, dy) when the target moves the other way by the world step that maps to it.
+    t = { x: t.x - (d * dx - b * dy) / det, z: t.z - (-c * dx + a * dy) / det };
+  }
+  await lookAt(page, t.x, t.z, 400, 80);
+}
+
+/**
+ * Puts the Kandahar's centreline (its second leg, (300, 200) to (0, 800)) under screen point `at`: the first point of it,
+ * from the middle out, where a tap at `at` picks the Kandahar (elsewhere the gondola's cables may cross there).
+ */
+async function kandaharAt(page: Page, at: Point): Promise<void> {
+  for (const f of [0.5, 0.375, 0.625, 0.25, 0.75]) {
+    await placeAt(page, 300 - 300 * f, 200 + 600 * f, at);
+    const hit = await page.evaluate(([x, y]) => window.__garmisch.pick(x, y), [at.x, at.y]);
+    if (hit?.id === 'piste:fixture-kandahar') return;
+  }
+  throw new Error(`no point of the Kandahar's second leg picks at ${at.x}, ${at.y}`);
+}
+
+/** The card's state once the tap's follow-up events (the touch's click) are through and a frame is drawn. */
+async function cardAfterTap(page: Page): Promise<Card> {
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 200)));
+  await page.evaluate(() => window.__garmisch.frame());
+  return card(page);
+}
+
 /** The rendered frames while the page runs n animation frames. */
 function rendersOver(page: Page, n: number): Promise<number> {
   return page.evaluate(async (frames) => {
@@ -109,6 +151,40 @@ test.describe('fixture', () => {
     expect(await page.evaluate(() => window.garmischBack!())).toBe(true);
     await expect(page.locator('#card')).toBeHidden();
     expect(await page.evaluate(() => window.garmischBack!())).toBe(false);
+  });
+
+  test('a tap on the map where the card\'s close button will appear opens the card, and it stays open', async ({ page }) => {
+    // Where the close button and the card's body stand when the Kandahar's card is open.
+    expect(await tapGround(page, 150, 500)).not.toBeNull();
+    const close = (await page.locator('#card-close').boundingBox())!;
+    await page.locator('#card-close').click();
+    await expect(page.locator('#card')).toBeHidden();
+    const at = { x: close.x + close.width / 2, y: close.y + close.height / 2 };
+    // The Kandahar's centreline under that point: a tap there picks it.
+    await kandaharAt(page, at);
+    // The tap opens the card under the finger; the touch's click that follows must not close it again.
+    await tap(page, at);
+    expect(await cardAfterTap(page)).toMatchObject({ title: 'Fixture Kandahar' });
+    await expect(page.locator('#card')).toBeVisible();
+    // A tap of its own on the close button, now on screen, closes it.
+    await tap(page, at);
+    expect(await cardAfterTap(page)).toBeNull();
+    await expect(page.locator('#card')).toBeHidden();
+  });
+
+  test('a tap on the map where the card\'s body will appear opens the card; a tap on its body leaves it open', async ({ page }) => {
+    expect(await tapGround(page, 150, 500)).not.toBeNull();
+    const body = (await page.locator('#card .card-text').boundingBox())!;
+    await page.locator('#card-close').click();
+    await expect(page.locator('#card')).toBeHidden();
+    const at = { x: body.x + Math.min(40, body.width / 2), y: body.y + body.height / 2 };
+    await kandaharAt(page, at);
+    await tap(page, at);
+    expect(await cardAfterTap(page)).toMatchObject({ title: 'Fixture Kandahar' });
+    // Now on the card's body: neither closes it nor picks through it.
+    await tap(page, at);
+    expect(await cardAfterTap(page)).toMatchObject({ title: 'Fixture Kandahar' });
+    await expect(page.locator('#card')).toBeVisible();
   });
 
   test('card fits on screen', async ({ page }) => {
