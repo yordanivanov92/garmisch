@@ -7,6 +7,8 @@ import { CHUNK_SIZE, type BuildingIndex, type MapFeatures, type TerrainIndex, ty
 import { parseBuildingChunk, parseTreeChunk } from '../../src/data/load';
 import { ChunkGrid, gridHeights, SEAT_GRIDS } from '../../src/forest/chunkPrep';
 import { buildingSkirt } from '../../src/buildings/buildingMaterial';
+import { LIFT_END_M } from '../../src/buildings/buildingView';
+import { cableEnds } from '../../src/lifts/liftView';
 import { MIN_REACH_M, seatMorph, TREE_MIN_PX, TREE_REF_M } from '../../src/forest/forestView';
 import { QUALITY, type Quality } from '../../src/quality';
 import { lodRanges, renderedHeightAt, type TileRef } from '../../src/terrain/cdlod';
@@ -25,7 +27,8 @@ import { hf, meta } from './terrain';
 //
 // What is held here, for every object measured:
 // - no building floats: at every sampled footprint vertex its walls, skirt included (buildingMaterial.ts
-//   BUILDING_SKIRT), reach down to the drawn ground;
+//   BUILDING_SKIRT), reach down to the drawn ground; and so for every building drawn beyond the ranges where a lift's
+//   cables end (buildingView.ts liftEnds);
 // - no lift model floats: stations and support feet go down to the lowest drawn ground under them every frame
 //   (liftView.ts, the models' sink), so their foot is at min(ground, drawn); their offset as such is reported;
 // - the terrain is within a pixel of the bake's ground under nearly every building and tree (shares below).
@@ -91,19 +94,40 @@ describe('grounding on the real map', () => {
     };
   }
 
-  /** Every building chunk's far blocks' footprint: per building its lowest vertices (x, y, z). */
+  /**
+   * Every building chunk's far blocks' footprint: per building its lowest vertices (x, y, z); and how far it is drawn
+   * for a lift's end (buildingView.ts keepFor: its station's building, or one within LIFT_END_M of the end, as far as
+   * the cables and LIFT_END_M more), m, 0 where the ranges alone decide.
+   */
   const footprints: { x: number; y: number; z: number }[][] = [];
+  const keptTo: number[] = [];
+  const ends = cableEnds(features);
   for (const c of buildingIndex.chunks) {
     const b = read(`buildings/${c.key}.bin`);
     const chunk = parseBuildingChunk(c.key, b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
     const { position, building } = chunk.far;
     const low = new Float64Array(chunk.count).fill(Infinity);
-    for (let v = 0; v < building.length; v++) low[building[v]] = Math.min(low[building[v]], position[v * 3 + 1]);
+    const box = Array.from({ length: chunk.count }, () => [Infinity, -Infinity, Infinity, -Infinity]);
+    for (let v = 0; v < building.length; v++) {
+      const [x, z, k] = [position[v * 3], position[v * 3 + 2], box[building[v]]];
+      low[building[v]] = Math.min(low[building[v]], position[v * 3 + 1]);
+      [k[0], k[1], k[2], k[3]] = [Math.min(k[0], x), Math.max(k[1], x), Math.min(k[2], z), Math.max(k[3], z)];
+    }
     const feet: { x: number; y: number; z: number }[][] = Array.from({ length: chunk.count }, () => []);
     for (let v = 0; v < building.length; v++) {
       if (position[v * 3 + 1] <= low[building[v]] + 0.01) feet[building[v]].push({ x: position[v * 3], y: position[v * 3 + 1], z: position[v * 3 + 2] });
     }
-    footprints.push(...feet.filter((f) => f.length > 0));
+    for (const [i, f] of feet.entries()) {
+      if (f.length === 0) continue;
+      footprints.push(f);
+      const [cx, cz] = [(box[i][0] + box[i][1]) / 2, (box[i][2] + box[i][3]) / 2];
+      let keep = 0;
+      for (const e of ends) {
+        const own = buildingIndex.matches[e.station];
+        if ((own?.chunk === c.key && own.index === i) || Math.hypot(cx - e.x, cz - e.z) <= LIFT_END_M) keep = Math.max(keep, e.reach + LIFT_END_M);
+      }
+      keptTo.push(keep);
+    }
   }
 
   /** Trees of the chunks within reach of a point: x, base y, z. */
@@ -155,6 +179,8 @@ describe('grounding on the real map', () => {
       const floating: string[] = [];
       /** Without the skirts: how far the walls would end over the drawn ground (beyond the bake's own overhangs), px. */
       const unskirted: number[] = [];
+      /** Footprint vertices of buildings drawn beyond the ranges for a lift's end, checked. */
+      let keptVertices = 0;
       for (const [name, s] of views) {
         for (const [orientation, size] of Object.entries(VIEWPORTS)) {
           const d = drawn(q, s, size);
@@ -180,19 +206,30 @@ describe('grounding on the real map', () => {
           const seen = footprints.filter((f) => Math.hypot(f[0].x - d.eye.x, f[0].z - d.eye.z) < QUALITY[q].buildingFar
             && f.some((p) => d.inView(p.x, p.y, p.z)));
           const step = Math.max(1, seen.length / BUILDING_SAMPLES);
+          /** Its walls with their skirt reach the drawn ground: their foot is at or under it. */
+          const walls = (p: { x: number; y: number; z: number }, ground: number) => {
+            const h = d.at(p.x, p.z);
+            if (!Number.isFinite(h)) return;
+            const foot = p.y - buildingSkirt(Math.hypot(p.x - d.eye.x, p.y - d.eye.y, p.z - d.eye.z));
+            const over = Math.max(0, foot - h);
+            offs.walls.push(over);
+            unskirted.push(Math.max(0, p.y - h - Math.max(0, p.y - ground)) / d.tolerance(p.x, p.y, p.z));
+            if (over > 0) floating.push(`${label}: building walls end ${over.toFixed(2)} m over the drawn ground at ${p.x.toFixed(1)}, ${p.z.toFixed(1)}, ${away(p.x, p.z)}`);
+          };
           for (let k = 0; k < seen.length; k += step) {
             for (const p of seen[Math.floor(k)]) {
               const ground = finest(p.x, p.z);
               check('buildings', p.x, p.y, p.z, ground, 'building footprint');
-              // Its walls with their skirt reach the drawn ground: their foot is at or under it.
-              const h = d.at(p.x, p.z);
-              if (!Number.isFinite(h)) continue;
-              const foot = p.y - buildingSkirt(Math.hypot(p.x - d.eye.x, p.y - d.eye.y, p.z - d.eye.z));
-              const over = Math.max(0, foot - h);
-              offs.walls.push(over);
-              unskirted.push(Math.max(0, p.y - h - Math.max(0, p.y - ground)) / d.tolerance(p.x, p.y, p.z));
-              if (over > 0) floating.push(`${label}: building walls end ${over.toFixed(2)} m over the drawn ground at ${p.x.toFixed(1)}, ${p.z.toFixed(1)}, ${away(p.x, p.z)}`);
+              walls(p, ground);
             }
+          }
+          // The buildings drawn beyond the ranges where a lift's cables end, in view: every one (their offsets are not
+          // among the shares: they are few, and far).
+          for (const [k, f] of footprints.entries()) {
+            const dist = Math.hypot(f[0].x - d.eye.x, f[0].z - d.eye.z);
+            if (keptTo[k] === 0 || dist < QUALITY[q].buildingFar || dist >= keptTo[k] || !f.some((p) => d.inView(p.x, p.y, p.z))) continue;
+            for (const p of f) walls(p, finest(p.x, p.z));
+            keptVertices += f.length;
           }
           // Trees within the forest's reach (where one 20 m tall stands 9 pixels tall: forestView.ts), in view: 20 000
           // of them, evenly; seated as the forest's shader seats them.
@@ -232,7 +269,8 @@ describe('grounding on the real map', () => {
       }
       const lifted = unskirted.filter((o) => o > 1);
       console.log(`${q}: without the skirts ${lifted.length} footprint vertices would end more than a pixel over the drawn ground `
-        + `(most ${Math.max(0, ...unskirted).toFixed(2)} px); with them, ${floating.length}`);
+        + `(most ${Math.max(0, ...unskirted).toFixed(2)} px); with them, ${floating.length}; of buildings drawn for the lifts' ends `
+        + `beyond the ranges, ${keptVertices} vertices checked`);
       console.log(`${q}: more than 3 px off\n${worst.join('\n')}`);
       expect(offs.buildings.length).toBeGreaterThan(1000);
       expect(offs.trees.length).toBeGreaterThan(10_000);
