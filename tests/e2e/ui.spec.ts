@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { presetState } from '../../src/camera/mapCamera';
 import type { Attribution, MapFeatures } from '../../src/data/formats';
+import { creditLines } from '../../src/ui/attribution';
 import { berlinMinutes } from '../../src/ui/settings';
 import { FIXTURE_DIR } from '../fixtures/serve';
 import { hf } from '../unit/terrain';
@@ -119,7 +120,13 @@ test('the settings credit the map data and the software by name and licence, and
   const credits = page.locator('#settings .credits');
   await credits.scrollIntoViewIfNeeded();
   await expect(credits).toBeVisible();
-  for (const c of Object.values(BUILT_IN_CREDITS)) await expect(credits).toContainText(c);
+  // The map data's lines as the app makes them from what is served: attribution.json once the bake ships it, the
+  // built-in lines until then.
+  const served = await page.evaluate(async () => {
+    const r = await fetch('data/attribution.json');
+    try { return r.ok ? await r.json() : null; } catch { return null; }
+  });
+  await expect(page.locator('#attribution p')).toHaveText(creditLines(served).lines);
   await expect(credits).toContainText('three.js');
   await expect(credits).toContainText('Capacitor');
   await expect(credits).toContainText('MIT');

@@ -107,8 +107,12 @@ export const PATCH_TILES_IN_FLIGHT = 2;
 /** What loading the patches' tiles did: tiles asked for, the most on their way at once, when the first was asked (ms). */
 export interface PatchLoad { tiles: number; maxInFlight: number; firstAt: number }
 
-/** A tile whose load fails is asked for again this many times (as the terrain's own tiles are: tileCache.ts). */
+/**
+ * A tile whose load fails is asked for again this many times (as the terrain's own tiles are: tileCache.ts), after
+ * PATCH_RETRY_MS times the attempt's number, so a passing failure (a busy file reader) has time to pass.
+ */
 export const PATCH_TILE_RETRIES = 3;
+export const PATCH_RETRY_MS = 200;
 
 /**
  * Loads the baked tiles the patches round these points need (the finest level at each node, from the terrain's index),
@@ -151,7 +155,10 @@ export async function loadStationPatches(meta: Size, index: TerrainIndex, points
             tiles.set(key, await load(Number(level), tx, tz));
             break;
           } catch (e) {
-            if (attempt < PATCH_TILE_RETRIES) continue;
+            if (attempt < PATCH_TILE_RETRIES) {
+              await new Promise((r) => setTimeout(r, PATCH_RETRY_MS * (attempt + 1)));
+              continue;
+            }
             console.warn(`Lift stations: terrain tile ${key} not loaded (${(e as Error).message}); the stations over it are fitted without the terrain as drawn`);
             break;
           }

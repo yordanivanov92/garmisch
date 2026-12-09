@@ -359,8 +359,9 @@ describe('the forest', () => {
 
   it('draw calls in motion, shadow pass included: never past 24 / 44 / 64; the farthest chunks fade to the tint, none cut at once', async () => {
     // An open forest (a tree to 40 m square) over a 12 x 12 chunk map, seen low from the middle of a chunk, turning a
-    // full circle in 12 s, with the sun's shadow pass over 6 km round the eye (at high over 16 km, the whole map: every
-    // chunk in view casts too, as only a shadow box over the whole reach makes the 64 calls bind): far more chunks within
+    // full circle in 12 s, with the sun's shadow pass over 6 km round the eye at low and medium, and over 16 km at high
+    // (the app's shadow box reaches 1.25 × the camera's distance each way, at any quality, skyRig.ts: 16 km across is a
+    // camera about 6.4 km out; with the whole map casting, the high quality's 64 calls bind too): far more chunks within
     // the reach than the calls allow, and few enough trees that the cap does not bind first.
     const SHADOW_SIDE = { low: 6000, medium: 6000, high: 16_000 } as const;
     for (const q of ['low', 'medium', 'high'] as Quality[]) {
