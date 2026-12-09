@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
+import { PNG } from 'pngjs';
 import type { MapFeatures } from '../../src/data/formats';
 import { liftMidpoint } from '../../src/labels/labelModel';
 import { consoleErrors, open, touchscreen, type Point } from './helpers';
@@ -42,8 +43,6 @@ test.afterEach(async ({ page }) => { expect(consoleErrors(page)).toEqual([]); })
 const MUST: Partial<Record<string, { name: string; text: RegExp }>> = {
   zugspitze: { name: 'Zugspitze', text: /^Zugspitze( |$)/ }, classic: { name: 'Alpspitze', text: /^Alpspitze( |$)/ },
 };
-/** A label's height, its gap over its point and the screen margin (labelModel.ts): a point nearer the top has no room. */
-const ROOM_ABOVE = 20 + 4 + 8;
 
 for (const v of PRESET_NAMES) {
   test(`labels on the real map: ${v}, none overlapping, clipped or under a control`, async ({ page }) => {
@@ -64,20 +63,7 @@ for (const v of PRESET_NAMES) {
       }
     }
     const must = MUST[v];
-    if (!must) return;
-    if (rects.some((r) => must.text.test(r.text))) return;
-    // Not named: then only because its point is where no label may stand (its label would be clipped at the top or lie
-    // under a control). The classic preset frames the Alpspitze's summit in the top right corner: under the compass
-    // upright, 30 px from the top on its side.
-    const peak = f.peaks.find((p) => p.name === must.name)!;
-    const p = await page.evaluate(([a, b, c]) => window.__garmisch.project(a, b, c), [peak.x, peak.y, peak.z]);
-    const under: string[] = [];
-    for (const id of CONTROLS) {
-      const c = (await page.locator(id).boundingBox())!;
-      if (p.x >= c.x - 40 && p.x <= c.x + c.width + 40 && p.y >= c.y - ROOM_ABOVE && p.y <= c.y + c.height + 8) under.push(id);
-    }
-    console.log(`${v}: ${must.name} not named: its point at ${p.x.toFixed(0)}, ${p.y.toFixed(0)}${under.length ? `, by ${under.join(', ')}` : ''}`);
-    expect(p.visible && (p.y < ROOM_ABOVE || under.length > 0), `${v} names ${must.name}, or its point has no room for a label`).toBe(true);
+    if (must) expect(rects.map((r) => r.text).some((t) => must.text.test(t)), `${v} names ${must.name}`).toBe(true);
   });
 }
 
@@ -108,6 +94,34 @@ test('tap Kandahar: five points of its centreline close up, in the forest, each 
     const c = await cardShown(page);
     expect(c.title, `at ${at.map((v) => v.toFixed(0)).join(', ')}`).toMatch(/Kandahar/);
     expect(c.sub.startsWith('Black piste'), c.sub).toBe(true);
+  }
+});
+
+test('tap Kandahar where a tree is drawn over it: the tap goes through the tree to the piste', async ({ page }) => {
+  await openView(page, open, 'classic-close', { quality: 'medium' });
+  // Pixels where a tree is drawn (its dark green, against snow and paint) and the ground under the pixel is the
+  // Kandahar's (what a tap there would pick: pick() opens nothing).
+  const png = PNG.sync.read(await page.screenshot());
+  const size = page.viewportSize()!;
+  const dark: Point[] = [];
+  for (let y = 110; y < size.height - 150; y += 4) {
+    for (let x = 30; x < size.width - 30; x += 4) {
+      const o = (y * png.width + x) * 4;
+      const [r, g, b] = [png.data[o], png.data[o + 1], png.data[o + 2]];
+      if (r + g + b < 150 && g >= r && g >= b - 10) dark.push({ x, y });
+    }
+  }
+  const onPiste = await page.evaluate(([pts, id]) => pts.filter((p) => window.__garmisch.pick(p.x, p.y)?.id === id),
+    [dark, KANDAHAR.id] as const);
+  console.log(`tree pixels ${dark.length}, of them over the Kandahar ${onPiste.length}`);
+  expect(onPiste.length).toBeGreaterThanOrEqual(3);
+  for (const p of [onPiste[0], onPiste[Math.floor(onPiste.length / 2)], onPiste[onPiste.length - 1]]) {
+    await tap(page, p);
+    await expect(page.locator('#card')).toBeVisible();
+    expect((await cardShown(page)).title, `tree pixel at ${p.x}, ${p.y}`).toMatch(/Kandahar/);
+    // Closed again, so the next tap lands on the map, not on the card.
+    await page.locator('#card-close').click();
+    await expect(page.locator('#card')).toBeHidden();
   }
 });
 
