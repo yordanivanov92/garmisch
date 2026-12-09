@@ -49,8 +49,11 @@ test('no WebGL 2 shows a message', async ({ page }) => {
   await expect(page.locator('#loading')).toBeHidden();
 });
 
-test('recovers from a lost graphics context', async ({ page }) => {
-  await open(page, { still: '1' });
+test('recovers from a lost graphics context: every part of the scene comes back', async ({ page }) => {
+  // The classic preset, where terrain, trees, buildings and lifts are all drawn.
+  await open(page, { still: '1', view: 'classic' });
+  await page.evaluate(() => window.__garmisch.frame());
+  const before = await page.evaluate(() => window.__garmisch.stats());
   // The extension is fetched while the context is alive; it cannot be fetched from a lost one.
   const ext = await page.evaluateHandle(() => document.querySelector('canvas')!.getContext('webgl2')!.getExtension('WEBGL_lose_context')!);
   await ext.evaluate(async (e) => {
@@ -65,11 +68,21 @@ test('recovers from a lost graphics context', async ({ page }) => {
     const restored = new Promise((r) => canvas.addEventListener('webglcontextrestored', r, { once: true }));
     e.restoreContext();
     await restored;
+    await window.__garmisch.settle();
     await window.__garmisch.frame();
   });
   await expect(page.locator('#loading')).toBeHidden();
   const s = await page.evaluate(() => window.__garmisch.stats());
   expect(s.triangles).toBeGreaterThan(10_000);
+  // Each part draws again what it drew before the loss (within a few percent), the trees in as many calls.
+  for (const [part, was] of Object.entries(before.parts)) {
+    const now = s.parts[part as keyof typeof s.parts];
+    expect(was, `${part} before`).toBeGreaterThan(0);
+    expect(Math.abs(now - was) / was, `${part}: ${was} triangles before, ${now} after`).toBeLessThanOrEqual(0.05);
+  }
+  expect(before.treeCalls).toBeGreaterThan(0);
+  expect(Math.abs(s.treeCalls - before.treeCalls) / before.treeCalls, `tree calls ${before.treeCalls} before, ${s.treeCalls} after`)
+    .toBeLessThanOrEqual(0.05);
   expect(await distinctCanvasColours(page)).toBeGreaterThanOrEqual(4);
   expect(consoleErrors(page)).toEqual([]);
 });
