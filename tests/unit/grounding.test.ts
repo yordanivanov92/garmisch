@@ -225,8 +225,10 @@ describe('grounding on the real map', () => {
       for (const [k, v] of Object.entries(offs)) {
         const sorted = [...v].sort((a, b) => a - b);
         const at = (f: number) => sorted[Math.min(sorted.length - 1, Math.floor(f * sorted.length))].toFixed(2);
-        console.log(`${q} ${k}: ${v.length} measured, ${(100 * share(v)).toFixed(1)} % within a pixel, p90 ${at(0.9)} px, p99 ${at(0.99)} px, `
-          + `most ${at(1)} px`);
+        // The walls' are metres over the drawn ground; the others' pixels off the bake's ground.
+        const [unit, within] = k === 'walls' ? ['m', 'a metre'] : ['px', 'a pixel'];
+        console.log(`${q} ${k}: ${v.length} measured, ${(100 * share(v)).toFixed(1)} % within ${within}, p90 ${at(0.9)} ${unit}, `
+          + `p99 ${at(0.99)} ${unit}, most ${at(1)} ${unit}`);
       }
       const lifted = unskirted.filter((o) => o > 1);
       console.log(`${q}: without the skirts ${lifted.length} footprint vertices would end more than a pixel over the drawn ground `
