@@ -200,6 +200,8 @@ export class App {
   private readonly cssSize = new Vector2();
   /** Trees drawn in the last frame (an upper bound, see ForestFrame). */
   private lastTrees = 0;
+  /** The trees' draw calls in the last frame drawn (forest.measured is cleared by every update, drawn or not). */
+  private lastTreeCalls = 0;
   /** Set once the level-0 terrain tiles are in: until then nothing schedules a frame (see create). */
   private started = false;
   /** What is picked (select): highlighted on the map. */
@@ -640,7 +642,7 @@ export class App {
     // whole frame after the terrain, the buildings, the lifts and the ring; at most their plan. Draw calls likewise, after
     // everything else the last frame drew (at least OTHER_CALLS).
     const { room, callRoom } = treeRoom(QUALITY[this.level].budget, ground.triangles,
-      houses.triangles + lifts.triangles + this.ring.triangles, this.renderer.info.render.calls - this.forest.measured.calls);
+      houses.triangles + lifts.triangles + this.ring.triangles, this.renderer.info.render.calls - this.lastTreeCalls);
     const shadow = this.renderer.shadowMap.enabled ? { camera: this.sky.shadowCamera, mapSize: QUALITY[this.level].shadowMap } : null;
     const trees = this.forest.update({ camera: this.view, renderer: this.renderer, scene: this.scene,
       heightPx: this.renderer.domElement.height, dt: this.still ? Infinity : dt, pitchDeg: (this.state.tilt * 180) / Math.PI,
@@ -669,6 +671,7 @@ export class App {
     this.renderer.info.reset();
     if (this.post) this.post.render(this.state.distance, lighting.isNight, this.state.tilt);
     else this.renderer.render(this.scene, this.view);
+    this.lastTreeCalls = this.forest.measured.calls;
     this.renders++;
     // The labels follow the frame just drawn (placed again only if the camera or the view changed).
     const css = this.renderer.getSize(this.cssSize);
