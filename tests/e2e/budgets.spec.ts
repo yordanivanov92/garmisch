@@ -176,6 +176,8 @@ test.describe('a station picked, on a phone (2.625)', () => {
   for (const q of ['low', 'medium', 'high'] as const) {
     test(`budget ${q} ${BUSIEST[q].name} with a station picked: whole frame and parts, the ring's two calls included`, async ({ page }, info) => {
       test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
+      // Opening, the tap and the settle after it take up to about 3 min at high on this machine.
+      test.setTimeout(600_000);
       await open(page, { still: '1', quality: q, view: BUSIEST[q].view, time: WORST_TIME });
       const cam = BUSIEST[q].cam;
       if (cam) {

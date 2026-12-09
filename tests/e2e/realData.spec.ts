@@ -98,14 +98,18 @@ test('tap Kandahar: five points of its centreline close up, in the forest, each 
 });
 
 test('tap Kandahar where a tree is drawn over it: the tap goes through the tree to the piste', async ({ page }) => {
+  // The Kandahar's lane through the forest seen low (22°) from 600 m: the trees on its near side stand over it on screen.
   await openView(page, open, 'classic-close', { quality: 'medium' });
+  await page.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.settle(); },
+    { distance: 600, tilt: (22 * Math.PI) / 180 });
   // Pixels where a tree is drawn (its dark green, against snow and paint) and the ground under the pixel is the
-  // Kandahar's (what a tap there would pick: pick() opens nothing).
+  // Kandahar's (what a tap there would pick: pick() opens nothing), clear of the controls (the round buttons at the top
+  // right, the presets at the bottom).
   const png = PNG.sync.read(await page.screenshot());
   const size = page.viewportSize()!;
   const dark: Point[] = [];
-  for (let y = 110; y < size.height - 150; y += 4) {
-    for (let x = 30; x < size.width - 30; x += 4) {
+  for (let y = 140; y < size.height - 150; y += 4) {
+    for (let x = 30; x < size.width - 90; x += 4) {
       const o = (y * png.width + x) * 4;
       const [r, g, b] = [png.data[o], png.data[o + 1], png.data[o + 2]];
       if (r + g + b < 150 && g >= r && g >= b - 10) dark.push({ x, y });
@@ -117,11 +121,19 @@ test('tap Kandahar where a tree is drawn over it: the tap goes through the tree 
   expect(onPiste.length).toBeGreaterThanOrEqual(3);
   for (const p of [onPiste[0], onPiste[Math.floor(onPiste.length / 2)], onPiste[onPiste.length - 1]]) {
     await tap(page, p);
+    console.log(`tap at ${p.x}, ${p.y}: ${JSON.stringify(await page.evaluate(() => window.__garmisch.card()))}`);
     await expect(page.locator('#card')).toBeVisible();
     expect((await cardShown(page)).title, `tree pixel at ${p.x}, ${p.y}`).toMatch(/Kandahar/);
-    // Closed again, so the next tap lands on the map, not on the card.
+    // Closed again, so the next tap lands on the map, not on the card; and the loop at rest again, so no frame the
+    // closing asked for is drawn while the next tap's finger is down (in software rendering a frame takes about a
+    // second, longer than a tap may last: TAP.ms).
     await page.locator('#card-close').click();
     await expect(page.locator('#card')).toBeHidden();
+    await expect.poll(() => page.evaluate(async () => {
+      const before = window.__garmisch.stats().renders;
+      for (let k = 0; k < 10; k++) await new Promise((r) => requestAnimationFrame(r));
+      return window.__garmisch.stats().renders - before;
+    }), { intervals: [0] }).toBe(0);
   }
 });
 
