@@ -14,7 +14,7 @@ import { ForestView } from './forest/forestView';
 import { Heightfield } from './geo/heightfield';
 import type { PlacedLabel } from './labels/labelModel';
 import { LabelView, type LabelStats } from './labels/labelView';
-import { LiftView } from './lifts/liftView';
+import { cableEnds, LiftView } from './lifts/liftView';
 import type { LiveClient } from './live/client';
 import { lateLive, type LiveContext } from './live/late';
 import type { Overlays } from './overlays/hooks';
@@ -262,8 +262,9 @@ export class App {
     const tiles = sharedTiles();
     this.terrain = new TerrainRenderer(core, this.level, this.still,
       { forest: this.forest.tint, paint, landcover, load: (r) => tiles.load(r.level, r.tx, r.tz) });
+    // The buildings where the lifts' cables end are drawn as far as the cables.
     this.buildings = new BuildingView(core.meta, this.level, this.still,
-      { multiDraw: this.renderer.extensions.has('WEBGL_multi_draw') });
+      { multiDraw: this.renderer.extensions.has('WEBGL_multi_draw'), liftEnds: cableEnds(features) });
     this.lifts = new LiftView(features, this.level, { groundAt: (x, z) => hf.heightAt(x, z), meta: core.meta, logic: core.logic, terrain: core.terrain,
       loadTile: tiles.load, tilesAfter: new Promise((r) => { this.mapDrawn = r; }), requestFrame: () => this.invalidate() });
     this.scene.add(this.terrain.object, this.forest.object, this.buildings.object, this.lifts.object, this.ring.object);

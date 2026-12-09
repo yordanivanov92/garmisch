@@ -8,9 +8,10 @@ import { decode, type DecodeRequest } from '../../src/buildings/buildingWorker';
 import { HUT_MAX_M2, KIND_WOOD, packBuildingChunk, packedLodBytes, type PackWant } from '../../src/buildings/chunkGeometry';
 import { BUILDING_SHARE } from '../../src/buildings/lod';
 import { placeCamera } from '../../src/app';
-import { FOV_DEG, type CameraState } from '../../src/camera/mapCamera';
-import type { BuildingIndex } from '../../src/data/formats';
+import { clampState, FOV_DEG, presetState, type CameraState } from '../../src/camera/mapCamera';
+import type { BuildingIndex, Lift, MapFeatures } from '../../src/data/formats';
 import { parseBuildingChunk } from '../../src/data/load';
+import { CABLE, cableEnds } from '../../src/lifts/liftView';
 import { QUALITY, type Quality } from '../../src/quality';
 import { hf, meta } from './terrain';
 
@@ -44,8 +45,10 @@ function cameras(s: CameraState, aspect = 412 / 915): { view: PerspectiveCamera;
 
 const settleTicks = () => new Promise((r) => setTimeout(r, 0));
 
+const features = JSON.parse(readFileSync(new URL('../../public/data/features.json', import.meta.url), 'utf8')) as MapFeatures;
+
 async function makeView(q: Quality, still = false): Promise<BuildingView> {
-  const v = new BuildingView(meta, q, still, { loadIndex: async () => index, loadChunk });
+  const v = new BuildingView(meta, q, still, { loadIndex: async () => index, loadChunk, liftEnds: cableEnds(features) });
   await settleTicks();
   return v;
 }
@@ -622,3 +625,64 @@ test('every cell level packs within MAX_LEVEL_BYTES, as its size says; huts are 
   expect(raisedSteep).toBeGreaterThan(0);
   expect(lowSteep).toBe(0);
 });
+
+/**
+ * The cable ends in a view whose cable is drawn there (the cable's fade, liftMaterial.ts, has not reached 0 at the end's
+ * distance from the eye: CABLE) and whose station has a building of the map (BuildingIndex.matches): how many, and those
+ * whose building is not drawn.
+ */
+function cableEndsWithout(view: BuildingView, cam: PerspectiveCamera): { seen: number; bare: string[] } {
+  const frustum = new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+  const eye = cam.getWorldPosition(new Vector3());
+  let seen = 0;
+  const bare: string[] = [];
+  for (const l of features.lifts) {
+    if (l.type === 'magic_carpet' || l.type === 'funicular' || l.supports.length < 2) continue;
+    for (const [k, s] of [[0, l.supports[0]], [1, l.supports[l.supports.length - 1]]] as const) {
+      const m = index.matches[l.stationIds[k]];
+      const end = new Vector3(s.x, s.topY, s.z);
+      const d = end.distanceTo(eye);
+      if (!m || d >= CABLE[l.type].fade[1] || !frustum.containsPoint(end)) continue;
+      seen++;
+      if (!view.isDrawn(m.chunk, m.index)) bare.push(`${l.name} (${l.type}) ${k === 0 ? 'bottom' : 'top'} station, ${Math.round(d)} m away`);
+    }
+  }
+  return { seen, bare };
+}
+
+test('no cable is drawn to a station whose building is not: at every quality, the presets and each kind of lift from near to its cables\' end', async () => {
+  const lift = (name: string, type: Lift['type']) => features.lifts.find((l) => l.name === name && l.type === type)!;
+  // A gondola and a cable car from the town (where the buildings' ranges shrink most), a chair lift on the Zugspitzplatt.
+  const lifts = [lift('Hausbergbahn', 'gondola'), lift('Alpspitzbahn', 'cable_car'), lift('Sonnenkar', 'chair_lift')];
+  for (const q of ['low', 'medium', 'high'] as const) {
+    const view = await makeView(q, true);
+    const share = BUILDING_SHARE * QUALITY[q].budget.triangles;
+    let checked = 0;
+    const check = async (what: string, s: CameraState, aspect: number) => {
+      const { view: cam, shadow } = cameras(clampState(s, hf), aspect);
+      const { f } = await settle(view, cam, shadow, 100);
+      expect(f.pending, `${q} ${what}: settled`).toBe(false);
+      expect(f.triangles, `${q} ${what}: within the share`).toBeLessThanOrEqual(share);
+      const { seen, bare } = cableEndsWithout(view, cam);
+      expect.soft(bare, `${q} ${what}: cables drawn to stations whose building is not (${seen} ends in view and range)`).toEqual([]);
+      checked += seen;
+      return seen;
+    };
+    for (const aspect of [412 / 915, 915 / 412]) await check(`zugspitze preset ${aspect < 1 ? 'upright' : 'on its side'}`, presetState('zugspitze', hf), aspect);
+    for (const l of lifts) {
+      const far = CABLE[l.type].fade[1];
+      const bottom = l.supports[0];
+      // From close by to just short of where its cables fade out, looking at its bottom station from three sides.
+      for (const part of [0.15, 0.35, 0.5, 0.6, 0.7, 0.8, 0.9, 0.97]) {
+        for (const azimuth of [30, 150, 270]) {
+          const seen = await check(`${l.name} from ${Math.round(part * far)} m, azimuth ${azimuth}°`,
+            { tx: bottom.x, tz: bottom.z, distance: part * far, azimuth: azimuth * DEG, tilt: 30 * DEG }, 412 / 915);
+          expect(seen, `${q} ${l.name} from ${Math.round(part * far)} m: its bottom station in view`).toBeGreaterThan(0);
+        }
+      }
+    }
+    console.log(`${q}: ${checked} cable ends with a building checked`);
+    expect(view.stats().dropped, `${q}: cell levels that found their mesh full`).toBe(0);
+    view.dispose();
+  }
+}, 900_000);

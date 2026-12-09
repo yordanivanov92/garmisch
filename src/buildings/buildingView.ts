@@ -30,6 +30,11 @@
  * its upload, and `changing` while the ranges move or anything drawn fades (a cell arriving, a building changing level,
  * a far cell's shadow); the loop draws on while either holds.
  * In still mode nothing fades or eases: a cell is drawn at once, and pictures wait until every cell they need is in.
+ *
+ * Where a lift's cables end (BuildingViewOptions.liftEnds), its station's building and those within LIFT_END_M of the
+ * end are drawn as far as the cables are (and LIFT_END_M more), beyond the ranges if need be, so a cable drawn never
+ * ends in the air: their chunks are fetched and their cells' far levels uploaded that far, and the fit counts those
+ * cells from the start, so the rest of the buildings make room for them within the share.
  */
 import {
   BatchedMesh, BufferAttribute, BufferGeometry, Frustum, Group, Matrix4, Sphere, Vector3, Vector4,
@@ -57,6 +62,11 @@ const NEAR_AHEAD_M = 150;
 const FAR_AHEAD_M = 300;
 /** Chunks are fetched this far ahead of the far range (their cells' sizes, for the fit), and forgotten twice as far out. */
 const LOAD_AHEAD_M = 800;
+/**
+ * Buildings whose reference point lies this near a lift's end, besides its station's own (BuildingIndex.matches), are
+ * drawn as far as its cables too (the summit complexes a cable ends in or beside), m.
+ */
+export const LIFT_END_M = 60;
 /**
  * A cell level's data is fetched once it comes within the distance its slot is kept to (the range plus twice the margin
  * ahead: so what is released is not fetched again at once), with the other levels of its chunk a fetch is made for; it
@@ -300,10 +310,14 @@ interface CellState {
   cell: number; box: Box; dMin: number; dMax: number; near: LevelState; far: LevelState;
   /** What its buildings ask for this frame (SOME_NEAR...), and how many of them are on their way between levels. */
   flags: number; fading: number;
+  /** The farthest any of its buildings is drawn for a lift's end (0: none); its far level is fetched that far. */
+  keep: number;
 }
 
 interface ChunkState {
   entry: BuildingIndex['chunks'][number];
+  /** The lifts' ends that may keep a building of it drawn (LIFT_END_M), and the farthest they keep one (0: none). */
+  ends: LiftEnd[]; keep: number;
   /** Bytes the fetch on its way may bring (counted against DATA_CAP until it is in). */
   asked: number;
   place: ChunkPlace;
@@ -374,7 +388,12 @@ export interface BuildingViewOptions {
   loadChunk?: (key: string, place: ChunkPlace, want?: PackWant | null) => Promise<PackedChunk>;
   /** Whether WEBGL_multi_draw is there (one draw call per mesh) or not (one per drawn cell level); default true. */
   multiDraw?: boolean;
+  /** Where the lifts' cables end, and how far they are drawn: the buildings there are drawn as far; default none. */
+  liftEnds?: readonly LiftEnd[];
 }
+
+/** A lift's cable end: its station's id (BuildingIndex.matches), where it is, and how far its cables are drawn, m. */
+export interface LiftEnd { station: string; x: number; z: number; reach: number }
 
 const _view = new Frustum();
 const _shadow = new Frustum();
@@ -525,6 +544,7 @@ export class BuildingView {
   private quality: Quality;
   private readonly loadChunk: (key: string, place: ChunkPlace, want?: PackWant | null) => Promise<PackedChunk>;
   private readonly multiDraw: boolean;
+  private readonly liftEnds: readonly LiftEnd[];
   private index: BuildingIndex | null = null;
   private indexState: 'loading' | 'ready' | 'failed' = 'loading';
   private chunks: ChunkState[] = [];
@@ -551,6 +571,8 @@ export class BuildingView {
   private farTo = new Uint8Array(0);
   private seedNear = new Float32Array(0);
   private seedFar = new Float32Array(0);
+  /** How far each building is drawn for a lift's end, by id (0: not kept, the ranges alone decide), m. */
+  private keepAt = new Float32Array(0);
   private frame = 0;
   private fading = 0;
   private cast = { candidates: 0, cells: 0, fading: 0 };
@@ -581,6 +603,7 @@ export class BuildingView {
     this.quality = quality;
     this.loadChunk = opts.loadChunk ?? chunkLoader(undefined, undefined, () => RAW_CACHE[this.quality], (key) => this.neededIn(key));
     this.multiDraw = opts.multiDraw ?? true;
+    this.liftEnds = opts.liftEnds ?? [];
     this.object.name = 'buildings';
     this.object.matrixAutoUpdate = false;
     (opts.loadIndex ?? (() => loadBuildingIndex()))().then((index) => {
@@ -603,10 +626,10 @@ export class BuildingView {
     const c = this.byKey.get(key);
     if (!c) return Infinity;
     const { N, F } = this.lastRanges;
-    if (!c.cells) return Math.max(0, c.dMin - F - FAR_AHEAD_M);
+    if (!c.cells) return Math.max(0, c.dMin - Math.max(F, c.keep) - FAR_AHEAD_M);
     let d = Infinity;
     for (const cell of c.cells) {
-      for (const [l, reach] of [[cell.near, N + NEAR_AHEAD_M], [cell.far, F + FAR_AHEAD_M]] as const) {
+      for (const [l, reach] of [[cell.near, N + NEAR_AHEAD_M], [cell.far, Math.max(F, cell.keep) + FAR_AHEAD_M]] as const) {
         if (l.triangles > 0 && l.weight > 0 && !l.slot && !l.data) d = Math.min(d, Math.max(0, cell.dMin - reach));
       }
     }
@@ -620,7 +643,7 @@ export class BuildingView {
     this.chunks = this.index.chunks.map((entry) => ({
       entry, asked: 0, box: chunkBox(entry, this.corner), sphere: sphereOf(chunkBox(entry, this.corner)), dMin: Infinity, dMax: Infinity, cells: null, loading: false, failed: false,
       attempts: 0, place: { tx: entry.tx, tz: entry.tz, x0: this.corner.x + entry.tx * CHUNK_SIZE, z0: this.corner.z + entry.tz * CHUNK_SIZE },
-      base: 0, refs: null, cellOf: null, cellAt: [], stepped: -1,
+      base: 0, refs: null, cellOf: null, cellAt: [], stepped: -1, ends: [], keep: 0,
     }));
     this.byKey = new Map(this.chunks.map((c) => [c.entry.key, c]));
     let count = 0;
@@ -634,6 +657,16 @@ export class BuildingView {
     this.farTo = new Uint8Array(count);
     this.seedNear = new Float32Array(count);
     this.seedFar = new Float32Array(count);
+    this.keepAt = new Float32Array(count);
+    // The lifts' ends each chunk may keep a building of: its station's own building, and those round the end.
+    for (const e of this.liftEnds) {
+      const own = this.index.matches[e.station]?.chunk;
+      for (const c of this.chunks) {
+        if (c.entry.key !== own && boxReach(c.box, e).dMin > LIFT_END_M) continue;
+        c.ends.push(e);
+        c.keep = Math.max(c.keep, e.reach + LIFT_END_M);
+      }
+    }
     for (let id = 0; id < count; id++) {
       const seed = buildingSeed(id);
       this.seedNear[id] = (seed * SEED_NEAR) % 1;
@@ -746,7 +779,8 @@ export class BuildingView {
         cell.near.weight = n ? inside(view, n) + inside(shadow, n) * inside(view, n, CASTER_REACH_M) : 0;
         cell.far.weight = cell.far.sphere ? inside(view, cell.far.sphere) : 0;
         nearItems.push({ dMin: cell.dMin, dMax: cell.dMax, triangles: cell.near.triangles * cell.near.weight });
-        farItems.push({ dMin: cell.dMin, dMax: cell.dMax, triangles: cell.far.triangles * cell.far.weight });
+        // A cell drawn for a lift's end whatever the ranges is counted from the start.
+        farItems.push({ dMin: cell.dMin < cell.keep ? 0 : cell.dMin, dMax: cell.dMax, triangles: cell.far.triangles * cell.far.weight });
       }
     }
     const preset = QUALITY[this.quality];
@@ -791,8 +825,10 @@ export class BuildingView {
     for (const c of this.chunks) {
       const key = c.entry.key;
       if (c.failed) continue;
-      if (!c.cells && !reach.has(key)) continue;
-      if (c.cells && !reach.has(key) && c.dMin > F + 2 * LOAD_AHEAD_M) {
+      // A chunk with a building kept for a lift's end within reach of where it is kept to.
+      const kept = c.keep > 0 && c.dMin < c.keep + LOAD_AHEAD_M;
+      if (!c.cells && !reach.has(key) && !kept) continue;
+      if (c.cells && !reach.has(key) && c.dMin > Math.max(F, c.keep) + 2 * LOAD_AHEAD_M) {
         this.forget(c);
         continue;
       }
@@ -800,7 +836,7 @@ export class BuildingView {
       const now = want.some((w) => w.now);
       // Until a chunk within reach is in, the fit counts it whole: the ranges are not final; nor is the picture while
       // a level within reach has no data.
-      if (!c.cells || (now && needed.has(key))) pending = true;
+      if (!c.cells || (now && (needed.has(key) || c.dMin < c.keep))) pending = true;
       if (!c.loading && (!c.cells || want.length > 0)) asks.push({ c, want });
     }
     asks.sort((a, b) => Number(b.want.some((w) => w.now)) - Number(a.want.some((w) => w.now)) || a.c.dMin - b.c.dMin);
@@ -823,9 +859,10 @@ export class BuildingView {
         else if (!n.slot && n.data && n.weight > 0 && cell.dMin < N + NEAR_AHEAD_M && !this.waits(n, 'near')) uploads.push({ cell, level: 'near' });
         else if (!n.slot && n.data && cell.dMin > N + 2 * NEAR_AHEAD_M + PREFETCH_M) n.data = null;
         const f = cell.far;
-        if (f.slot && cell.dMin > F + 2 * FAR_AHEAD_M && !(cell.flags & SOME_SHOWN)) this.release(f, this.pools!.far);
-        else if (!f.slot && f.data && f.weight > 0 && cell.dMin < F + FAR_AHEAD_M && !this.waits(f, 'far')) uploads.push({ cell, level: 'far' });
-        else if (!f.slot && f.data && cell.dMin > F + 2 * FAR_AHEAD_M + PREFETCH_M) f.data = null;
+        const Fc = Math.max(F, cell.keep);
+        if (f.slot && cell.dMin > Fc + 2 * FAR_AHEAD_M && !(cell.flags & SOME_SHOWN)) this.release(f, this.pools!.far);
+        else if (!f.slot && f.data && f.weight > 0 && cell.dMin < Fc + FAR_AHEAD_M && !this.waits(f, 'far')) uploads.push({ cell, level: 'far' });
+        else if (!f.slot && f.data && cell.dMin > Fc + 2 * FAR_AHEAD_M + PREFETCH_M) f.data = null;
       }
     }
     uploads.sort((a, b) => a.cell.dMin - b.cell.dMin);
@@ -965,7 +1002,11 @@ export class BuildingView {
         const tn = nearFrom + nearBand * this.seedNear[id];
         const tf = farFrom + farBand * this.seedFar[id];
         const toNear = snap ? d < tn : this.nearTo[id] ? d < tn + hN : d < tn - hN;
-        const toFar = toNear || (snap ? d < tf : this.farTo[id] ? d < tf + hF : d < tf - hF);
+        // Within the ranges, or as far as a lift's cables ending at it are drawn.
+        const keep = this.keepAt[id];
+        const hK = HYSTERESIS * keep;
+        const toFar = toNear || (snap ? d < tf : this.farTo[id] ? d < tf + hF : d < tf - hF)
+          || (keep > 0 && (snap ? d < keep : this.farTo[id] ? d < keep + hK : d < keep - hK));
         this.nearTo[id] = toNear ? 1 : 0;
         this.farTo[id] = toFar ? 1 : 0;
         let a = this.nearAt[id];
@@ -1048,6 +1089,7 @@ export class BuildingView {
     const ahead = { near: NEAR_AHEAD_M, far: FAR_AHEAD_M };
     if (c.cells) {
       for (const cell of c.cells) {
+        reachOf.far = Math.max(F, cell.keep) + FAR_AHEAD_M;
         for (const which of ['near', 'far'] as const) {
           const l = cell[which];
           if (l.triangles === 0 || l.slot || l.data || l.weight <= 0 || this.waits(l, which)) continue;
@@ -1135,7 +1177,7 @@ export class BuildingView {
     let total = 0;
     for (const c of this.chunks) {
       for (const cell of c.cells ?? []) {
-        for (const [l, reach] of [[cell.near, N + NEAR_AHEAD_M], [cell.far, F + FAR_AHEAD_M]] as const) {
+        for (const [l, reach] of [[cell.near, N + NEAR_AHEAD_M], [cell.far, Math.max(F, cell.keep) + FAR_AHEAD_M]] as const) {
           if (!l.data) continue;
           const bytes = dataBytes(l.data);
           total += bytes;
@@ -1157,16 +1199,18 @@ export class BuildingView {
         slot: null, sphere: size ? sphereOf(size.box) : null, reaches: false, weight: 0, fade: 0, waitFor: -1, roomed: false, shown: false, colour: '',
         casts: false, cast: 0 });
       c.cells = packed.cells.map((p) => ({ cell: p.cell, box: p.box, ...boxReach(p.box, eye), near: level(p.nearSize), far: level(p.farSize),
-        flags: 0, fading: 0 }));
+        flags: 0, fading: 0, keep: 0 }));
       c.refs = packed.refs;
       c.cellOf = packed.cellOf;
       c.cellAt = Array.from({ length: CELLS * CELLS }, (_, k) => c.cells!.find((cell) => cell.cell === k) ?? null);
       c.stepped = -1;
+      this.keepFor(c);
     }
-    const keep = { near: this.lastRanges.N + 2 * NEAR_AHEAD_M + PREFETCH_M, far: this.lastRanges.F + 2 * FAR_AHEAD_M + PREFETCH_M };
     for (const p of packed.cells) {
       const cell = c.cells.find((k) => k.cell === p.cell);
       if (!cell) continue;
+      const keep = { near: this.lastRanges.N + 2 * NEAR_AHEAD_M + PREFETCH_M,
+        far: Math.max(this.lastRanges.F, cell.keep) + 2 * FAR_AHEAD_M + PREFETCH_M };
       for (const which of ['near', 'far'] as const) {
         const data = p[which];
         const l = cell[which];
@@ -1180,6 +1224,28 @@ export class BuildingView {
     }
   }
 
+  /**
+   * How far each building of a decoded chunk is drawn for the lifts' ends (keepAt): as far as the cables of a lift
+   * whose station it is, or whose end lies within LIFT_END_M of its reference point, are drawn, and LIFT_END_M more; and
+   * each cell's farthest.
+   */
+  private keepFor(c: ChunkState): void {
+    if (c.ends.length === 0 || !c.refs || !c.cellOf) return;
+    const matches = this.index!.matches;
+    for (let i = 0; i < c.cellOf.length; i++) {
+      let keep = 0;
+      for (const e of c.ends) {
+        const own = matches[e.station];
+        const near = Math.hypot(c.refs[3 * i] - e.x, c.refs[3 * i + 2] - e.z) <= LIFT_END_M;
+        if (near || (own?.chunk === c.entry.key && own.index === i)) keep = Math.max(keep, e.reach + LIFT_END_M);
+      }
+      if (keep === 0) continue;
+      this.keepAt[c.base + i] = keep;
+      const cell = c.cellAt[c.cellOf[i]];
+      if (cell) cell.keep = Math.max(cell.keep, keep);
+    }
+  }
+
   /** Puts a cell's level into its mesh; waits if the mesh is full. */
   private upload(cell: CellState, which: 'near' | 'far'): void {
     const level = cell[which];
@@ -1189,7 +1255,7 @@ export class BuildingView {
     const g = geometryOf(data);
     let slot = pool.add(g, sphere);
     const { N, F } = this.lastRanges;
-    if (!slot && this.makeRoom(which, cell.dMin, which === 'near' ? N + NEAR_AHEAD_M : F + FAR_AHEAD_M)) slot = pool.add(g, sphere);
+    if (!slot && this.makeRoom(which, cell.dMin, which === 'near' ? N + NEAR_AHEAD_M : Math.max(F, cell.keep) + FAR_AHEAD_M)) slot = pool.add(g, sphere);
     if (!slot) {
       // The mesh is full of cells that are drawn: this one waits (the far level stands in) until a slot is freed.
       this.dropped++;
@@ -1313,6 +1379,18 @@ export class BuildingView {
    */
   buildingStates(): { near: Float32Array; far: Float32Array; toNear: Uint8Array; toFar: Uint8Array } {
     return { near: this.nearAt, far: this.farAt, toNear: this.nearTo, toFar: this.farTo };
+  }
+
+  /**
+   * Whether a building (its chunk's key and its index in the chunk) is drawn now: its state draws it, and a level of
+   * its cell that draws it is in its mesh, shown and reaching the view.
+   */
+  isDrawn(chunk: string, index: number): boolean {
+    const c = this.byKey.get(chunk);
+    const cell = c?.cellOf ? c.cellAt[c.cellOf[index]] : null;
+    if (!c || !cell || this.farAt[c.base + index] <= 0) return false;
+    const up = (l: LevelState) => l.slot !== null && l.shown && l.reaches;
+    return (this.nearAt[c.base + index] > 0 && up(cell.near)) || (this.nearAt[c.base + index] < 1 && up(cell.far));
   }
 
   /** Starts a new worst-update and worst-data measurement. */

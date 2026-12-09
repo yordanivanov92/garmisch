@@ -47,6 +47,7 @@ import {
 } from 'three';
 import { CHUNK_SIZE, type BuildingIndex, type Lift, type LiftType, type MapFeatures, type MapMeta, type Poi, type TerrainIndex } from '../data/formats';
 import { fetchBuildingChunk, fetchTerrainTile, loadBuildingIndex, type BuildingChunk } from '../data/load';
+import type { LiftEnd } from '../buildings/buildingView';
 import type { Quality } from '../quality';
 import { RAIL_M, supportAxis } from './cable';
 import { forEachCarrier, funicularPath, HANGER, liftClock, liftsRunning, type CarrierKind } from './carriers';
@@ -76,6 +77,21 @@ export const CABLE: Record<LiftType, { d: number; fade: [number, number] }> = {
   drag_lift: { d: 0.025, fade: [1500, 3000] }, 't-bar': { d: 0.025, fade: [1500, 3000] }, 'j-bar': { d: 0.025, fade: [1500, 3000] },
   platter: { d: 0.025, fade: [1500, 3000] }, rope_tow: { d: 0.025, fade: [1500, 3000] }, magic_carpet: { d: 0, fade: [0, 1] },
 };
+/**
+ * Where each lift's cables end (its bottom and top stations) and how far they are drawn (CABLE's fade, to its end): the
+ * buildings there are drawn as far (BuildingView's liftEnds), so no cable drawn ends in the air. Lifts without cables
+ * (cableRuns: magic carpets, funiculars) have none.
+ */
+export function cableEnds(features: MapFeatures | null): LiftEnd[] {
+  const out: LiftEnd[] = [];
+  for (const l of features?.lifts ?? []) {
+    if (l.type === 'magic_carpet' || l.type === 'funicular' || l.supports.length < 2) continue;
+    const reach = CABLE[l.type].fade[1];
+    const [a, b] = [l.supports[0], l.supports[l.supports.length - 1]];
+    out.push({ station: l.stationIds[0], x: a.x, z: a.z, reach }, { station: l.stationIds[1], x: b.x, z: b.z, reach });
+  }
+  return out;
+}
 /** A lift without cables (a magic carpet, a funicular) is picked along its supports this far over the ground, m. */
 const GROUND_LINE_M = 0.5;
 /** A funicular's track: half its width, m, and the most points (2 m apart) in one piece of it. */
