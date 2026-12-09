@@ -5,6 +5,7 @@ import { supportAxis } from '../../src/lifts/cable';
 import { liftMidpoint } from '../../src/labels/labelModel';
 import { hf } from '../unit/terrain';
 import { open } from './helpers';
+import { KANDAHAR, openView, PRESET_NAMES, REVIEW_VIEWS } from './views';
 
 // Review screenshots at medium quality and a fixed winter noon: the four presets, plus close views
 // of the forest. The config only collects this file when REVIEW_DIR is set, for example:
@@ -1124,4 +1125,53 @@ test.describe('cards', () => {
       await page.screenshot({ path: `${dir}/${name}-${info.project.name}.png` });
     });
   }
+});
+
+/**
+ * Task 12, the full map at twice the pixel density, portrait and landscape, medium quality: each preset and each review
+ * view (views.ts), noon (classic-night at night); a tap card on the Kandahar where trees stand on it (classic-close);
+ * and each preset with the labels on. Run with the name filter "task 12".
+ */
+test.describe('task 12', () => {
+  test.use({ deviceScaleFactor: 2 });
+  for (const v of [...PRESET_NAMES, ...Object.keys(REVIEW_VIEWS)]) {
+    test(`review screenshot task 12 ${v}`, async ({ page }, info) => {
+      await openView(page, open, v, { quality: 'medium' });
+      await page.screenshot({ path: `${dir}/${v}-${info.project.name}.png` });
+    });
+  }
+  for (const v of PRESET_NAMES) {
+    test(`review screenshot task 12 labels ${v}`, async ({ page }, info) => {
+      await openView(page, open, v, { quality: 'medium', labels: 'on' });
+      console.log(`LABELS ${v}-${info.project.name}: ${(await page.evaluate(() => window.__garmisch.labels())).map((l) => l.text).join(' | ')}`);
+      await page.screenshot({ path: `${dir}/labels-${v}-${info.project.name}.png` });
+    });
+  }
+  test('review screenshot task 12 card over forest', async ({ page }, info) => {
+    await openView(page, open, 'classic-close', { quality: 'medium' });
+    // The Kandahar's centreline point nearest the middle of the screen: it runs through the forest there.
+    const f: MapFeatures = JSON.parse(readFileSync('public/data/features.json', 'utf8'));
+    const size = page.viewportSize()!;
+    let best: { x: number; y: number; d: number } | null = null;
+    for (const i of KANDAHAR.segments) {
+      const seg = f.segments[i];
+      if (seg.area) continue;
+      for (let k = 0; k < seg.line.length; k += 3) {
+        const [x, z] = [seg.line[k], seg.line[k + 2]];
+        const y = await page.evaluate(([a, b]) => window.__garmisch.heightAt(a, b), [x, z]);
+        const p = await page.evaluate(([a, b, c]) => window.__garmisch.project(a, b, c), [x, y, z]);
+        if (!p.visible || p.y > size.height - 200 || p.y < 100) continue;
+        const d = Math.hypot(p.x - size.width / 2, p.y - size.height / 2);
+        if (!best || d < best.d) best = { x: p.x, y: p.y, d };
+      }
+    }
+    const cdp = await page.context().newCDPSession(page);
+    for (const type of ['touchStart', 'touchEnd'] as const) {
+      await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ id: 0, x: best!.x, y: best!.y }] });
+    }
+    await cdp.detach();
+    await page.evaluate(() => window.__garmisch.settle());
+    console.log(`CARD card-over-forest-${info.project.name}: ${JSON.stringify(await page.evaluate(() => window.__garmisch.card()))}`);
+    await page.screenshot({ path: `${dir}/card-over-forest-${info.project.name}.png` });
+  });
 });
