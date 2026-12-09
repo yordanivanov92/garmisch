@@ -16,3 +16,6 @@ local.properties
 *.apk
 *.aab
 .idea
+# Baked map data is generated locally by the bake tools and not published yet; only the credits are tracked.
+public/data/*
+!public/data/NOTICE.md
