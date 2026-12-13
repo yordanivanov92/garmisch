@@ -1,0 +1,218 @@
+import { readFileSync } from 'node:fs';
+import { expect, test, type Page } from '@playwright/test';
+import type { MapFeatures } from '../../src/data/formats';
+import { consoleErrors, open } from './helpers';
+
+// The busyness drawn as skiers and queues (src/live/figureView.ts), from the live client's fixture (live=fixture: the
+// recorded weather and a made-up resort status on Saturday 5 December 2026, its clock at 11:00 in Germany). The time
+// shown picks the estimate: the fixture's own minute is very busy in Garmisch-Classic, 08:15 quiet, 21:00 closed
+// (tests/unit/live/figures.test.ts and client.test.ts cover the plan, the motion and the time).
+
+const features = JSON.parse(readFileSync(new URL('../../public/data/features.json', import.meta.url), 'utf8')) as MapFeatures;
+/** A time of 5 December 2026 in Germany (CET), as an ISO instant. */
+const local = (h: number, m = 0): string => new Date(Date.UTC(2026, 11, 5, h - 1, m)).toISOString();
+const QUIET = local(8, 15);
+const VERY_BUSY = local(11);
+const NIGHT = local(21);
+
+// Literal copy of the whole-frame budgets in the global constraints; shadow pass included.
+const BUDGET = {
+  low: { triangles: 420_000, calls: 70, figures: 300 },
+  medium: { triangles: 1_050_000, calls: 105, figures: 600 },
+  high: { triangles: 2_100_000, calls: 150, figures: 1000 },
+} as const;
+
+type Stats = Awaited<ReturnType<typeof figureStats>>;
+const figureStats = (page: Page) => page.evaluate(() => window.__garmisch.figureStats());
+
+/** Shows the time `iso` and waits until the figures drawn are those of its estimate (the live client sets the hook). */
+async function showTime(page: Page, iso: string): Promise<Stats> {
+  await page.evaluate((t) => window.__garmisch.setTime(t), iso);
+  await page.waitForFunction((t) => window.__garmisch.overlays.busyness.get()?.at.getTime() === Math.floor(Date.parse(t) / 60_000) * 60_000, iso);
+  await page.evaluate(() => window.__garmisch.frame());
+  return figureStats(page);
+}
+
+test('busy shows more figures than quiet; closed shows none', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  test.setTimeout(600_000);
+  await open(page, { still: '1', live: 'fixture', view: 'classic', time: QUIET, labels: 'on' });
+  const quiet = await showTime(page, QUIET);
+  const busy = await showTime(page, VERY_BUSY);
+  const closed = await showTime(page, NIGHT);
+  console.log(`figures planned / drawn: quiet ${JSON.stringify(quiet.planned)} / ${JSON.stringify(quiet.drawn)}, `
+    + `very busy ${JSON.stringify(busy.planned)} / ${JSON.stringify(busy.drawn)}, closed ${JSON.stringify(closed.drawn)}`);
+  expect(quiet.drawn.skiers).toBeGreaterThan(0);
+  expect(busy.planned.skiers).toBeGreaterThan(2 * quiet.planned.skiers);
+  expect(busy.drawn.skiers).toBeGreaterThan(2 * quiet.drawn.skiers);
+  expect(busy.planned.skiers + busy.planned.queuers).toBeLessThanOrEqual(busy.max);
+  expect([closed.planned, closed.drawn]).toEqual([{ skiers: 0, queuers: 0 }, { skiers: 0, queuers: 0 }]);
+  expect(closed.triangles).toBe(0);
+  // the area's label says the level in the core's words; at night, closed
+  const label = async () => (await page.evaluate(() => window.__garmisch.labels())).find((l) => l.id.split('#')[0] === 'area:garmisch-classic')?.text;
+  await showTime(page, VERY_BUSY);
+  await expect.poll(label).toBe('Garmisch-Classic · very busy');
+  await showTime(page, NIGHT);
+  await expect.poll(label).toBe('Garmisch-Classic · closed');
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('an area\'s card says its level is an estimate, and why it is uncertain', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  test.setTimeout(400_000);
+  await open(page, { still: '1', live: 'fixture', view: 'classic', time: local(12, 30), labels: 'on' });
+  // (before the fixture's lift status has come: unknown)
+  await page.waitForFunction(() => window.__garmisch.labels().some((l) => l.id.split('#')[0] === 'area:garmisch-classic' && l.text.includes('very busy')));
+  // the area's label, at whichever of its points is in view
+  const box = (await page.evaluate(() => window.__garmisch.labels())).find((l) => l.id.split('#')[0] === 'area:garmisch-classic')!;
+  // 90 minutes after the fixture's lift status: the level is uncertain, "~" on the label, the reason on the card
+  expect(box.text).toBe('Garmisch-Classic · ~very busy');
+  expect(await page.evaluate((b) => window.__garmisch.pick(b.x + b.w / 2, b.y + b.h / 2), box)).toEqual({ kind: 'area', id: 'area:garmisch-classic' });
+  await page.mouse.click(box.x + box.w / 2, box.y + box.h / 2);
+  await expect.poll(() => page.evaluate(() => window.__garmisch.card())).toEqual({
+    title: 'Garmisch-Classic', sub: 'Busyness: estimate, not a count', facts: ['~very busy', 'weekend, sunny', 'lift status is 90 minutes old'],
+  });
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('no figures on a bare piste', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  await open(page, { still: '1', live: 'fixture', view: 'classic', time: VERY_BUSY });
+  const before = await showTime(page, VERY_BUSY);
+  // the piste with the most figures in view goes bare (no snow within 40 m of its centre lines), the rest keep theirs
+  const [id] = Object.entries(before.byPiste).sort((a, b) => b[1] - a[1])[0];
+  const piste = features.pistes.find((p) => p.id === id)!;
+  const lines = piste.segments.map((i) => features.segments[i].line);
+  await page.evaluate((ls) => window.__garmisch.figureSnow((x, z) => {
+    for (const l of ls) {
+      for (let k = 0; k + 5 < l.length; k += 3) {
+        const ux = l[k + 3] - l[k], uz = l[k + 5] - l[k + 2];
+        const len2 = ux * ux + uz * uz;
+        const t = len2 > 0 ? Math.max(0, Math.min(1, ((x - l[k]) * ux + (z - l[k + 2]) * uz) / len2)) : 0;
+        if (Math.hypot(x - l[k] - t * ux, z - l[k + 2] - t * uz) < 40) return 0;
+      }
+    }
+    return 1;
+  }), lines);
+  const bare = await figureStats(page);
+  console.log(`bare ${id} (${piste.name}): ${before.byPiste[id]} figures before, ${bare.byPiste[id] ?? 0} after; `
+    + `skiers ${before.drawn.skiers} -> ${bare.drawn.skiers}`);
+  expect(before.byPiste[id]).toBeGreaterThan(0);
+  expect(bare.byPiste[id] ?? 0).toBe(0);
+  expect(bare.drawn.skiers).toBeGreaterThan(0);
+  // all bare: no skier anywhere; the snow back: the skiers back
+  await page.evaluate(() => window.__garmisch.figureSnow(() => 0));
+  expect((await figureStats(page)).drawn.skiers).toBe(0);
+  await page.evaluate(() => window.__garmisch.figureSnow(null));
+  expect((await figureStats(page)).byPiste).toEqual(before.byPiste);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('figures that stand still draw no frame: a fixed time, the loop rests', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  test.setTimeout(600_000);
+  await open(page, { live: 'fixture', view: 'classic', time: VERY_BUSY });
+  await page.waitForFunction(() => window.__garmisch.figureStats().drawn.skiers > 0);
+  await page.evaluate(() => window.__garmisch.settle());
+  // the counts' fades take 20 s; after them nothing moves (the time is fixed, as the lifts' carriers)
+  await page.waitForFunction(() => !window.__garmisch.figureStats().animating, undefined, { timeout: 120_000 });
+  const before = await page.evaluate(() => window.__garmisch.stats().renders);
+  await page.waitForTimeout(3000);
+  expect(await page.evaluate(() => window.__garmisch.stats().renders)).toBe(before);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+/**
+ * Very busy beyond any estimate: every piste full and every lift's queue at its longest, so the figures reach the
+ * quality's cap. The whole frame holds its budget, and the figures add at most 2 draw calls (the trees' calls, which
+ * take what the frame leaves, set aside).
+ */
+for (const q of ['low', 'medium', 'high'] as const) {
+  test(`budgets hold at very busy: ${q}`, async ({ page }, info) => {
+    test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+    test.setTimeout(400_000);
+    await open(page, { still: '1', quality: q, view: 'classic', time: VERY_BUSY, live: 'off' });
+    await page.evaluate(() => window.__garmisch.frame());
+    const without = await page.evaluate(() => window.__garmisch.stats());
+    await page.evaluate(({ pistes, lifts }) => window.__garmisch.setBusyness({
+      at: new Date(), estimate: true, pistes: Object.fromEntries(pistes.map((id) => [id, 1])), lifts: {},
+      queues: Object.fromEntries(lifts.map((id) => [id, 5000])),
+    }), { pistes: features.pistes.map((p) => p.id), lifts: features.lifts.map((l) => l.id) });
+    await page.evaluate(() => window.__garmisch.frame());
+    const s = await page.evaluate(() => window.__garmisch.stats());
+    const f = await figureStats(page);
+    const b = BUDGET[q];
+    const extraCalls = (s.calls - s.treeCalls) - (without.calls - without.treeCalls);
+    console.log(`very busy ${q}: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls}; figures planned `
+      + `${JSON.stringify(f.planned)}, drawn ${JSON.stringify(f.drawn)}, ${f.triangles} triangles, ${extraCalls} calls more than without `
+      + `(${without.calls} calls, ${without.triangles} triangles); parts ${JSON.stringify(s.parts)}`);
+    expect(f.planned.skiers + f.planned.queuers).toBeLessThanOrEqual(b.figures);
+    expect(f.planned.skiers + f.planned.queuers).toBeGreaterThan(0.95 * b.figures);
+    expect(f.drawn.skiers).toBeGreaterThan(0);
+    expect(s.parts.figures).toBe(f.triangles);
+    expect(s.triangles).toBeLessThanOrEqual(b.triangles);
+    expect(s.calls).toBeLessThanOrEqual(b.calls);
+    expect(extraCalls).toBeLessThanOrEqual(2);
+    expect(consoleErrors(page)).toEqual([]);
+  });
+}
+
+// Pictures for review, on request only: REVIEW_DIR=<dir> npx playwright test figures --project portrait --trace off
+// Classic and Zugspitze at quiet, busy and very busy (the fixture's estimate at those times), a queue close up, and two
+// frames 2 s apart.
+test.describe('pictures', () => {
+  test.skip(!process.env.REVIEW_DIR, 'pictures are made on request (REVIEW_DIR)');
+  const dir = process.env.REVIEW_DIR!;
+  const TIMES = {
+    classic: { quiet: local(8, 15), busy: local(10), 'very-busy': VERY_BUSY },
+    zugspitze: { quiet: local(8, 45), busy: local(10), 'very-busy': VERY_BUSY },
+  } as const;
+  for (const [view, times] of Object.entries(TIMES)) {
+    test(`pictures of ${view}`, async ({ page }, info) => {
+      test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+      test.setTimeout(900_000);
+      await open(page, { still: '1', live: 'fixture', view, time: times.quiet, quality: 'medium', labels: 'on' });
+      for (const [name, t] of Object.entries(times)) {
+        const s = await showTime(page, t);
+        console.log(`${view} ${name}: ${JSON.stringify(s.planned)} planned, ${JSON.stringify(s.drawn)} drawn`);
+        await page.screenshot({ path: `${dir}/${view}-${name}.png` });
+      }
+    });
+  }
+
+  const DEG = Math.PI / 180;
+  test('pictures close up: a queue, skiers 2 s apart', async ({ page }, info) => {
+    test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+    test.setTimeout(900_000);
+    // 09:30: queues at the cable cars' valley stations (the morning's wave up)
+    const T = local(9, 30);
+    await open(page, { still: '1', live: 'fixture', time: T, quality: 'medium' });
+    await showTime(page, T);
+    const stats = await figureStats(page);
+    console.log(`queues at 09:30: ${JSON.stringify(stats.planned)}`);
+    const lift = features.lifts.find((l) => l.name === 'Seilbahn Zugspitze')!;
+    const s0 = lift.supports[0], s1 = lift.supports[1];
+    // looking up the lift from a little to one side, at the queue's front (behind the station)
+    const up = Math.atan2(s1.x - s0.x, -(s1.z - s0.z));
+    const front = stats.queueAt[lift.id] ?? { x: s0.x, z: s0.z };
+    await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); },
+      { tx: front.x, tz: front.z, distance: 110, azimuth: up + 0.5, tilt: 30 * DEG });
+    console.log(`queue close up: ${JSON.stringify((await figureStats(page)).byQueue)}`);
+    await page.screenshot({ path: `${dir}/queue-close.png` });
+    // skiers from 1.2 km on the piste with the most of them in the classic view, at T and 2 s later
+    await page.evaluate(() => window.__garmisch.flyTo('classic', false));
+    const most = Object.entries((await showTime(page, VERY_BUSY)).byPiste).sort((x, y) => y[1] - x[1])[0][0];
+    const k = features.pistes.find((p) => p.id === most)!;
+    // the middle of its centre lines
+    const pts = k.segments.flatMap((i) => { const l = features.segments[i].line; return Array.from({ length: l.length / 3 }, (_, j) => [l[3 * j], l[3 * j + 2]]); });
+    const mid = { x: pts.reduce((t, q) => t + q[0], 0) / pts.length, z: pts.reduce((t, q) => t + q[1], 0) / pts.length };
+    console.log(`skiers close up: ${k.name}`);
+    for (const [name, t] of [['skiers-t0', VERY_BUSY], ['skiers-t2s', new Date(Date.parse(VERY_BUSY) + 2000).toISOString()]]) {
+      await page.evaluate((iso) => window.__garmisch.setTime(iso), t);
+      await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); },
+        { tx: mid.x, tz: mid.z, distance: 1200, azimuth: 200 * DEG, tilt: 40 * DEG });
+      console.log(`${name}: ${JSON.stringify((await figureStats(page)).drawn)}`);
+      await page.screenshot({ path: `${dir}/${name}.png` });
+    }
+  });
+});

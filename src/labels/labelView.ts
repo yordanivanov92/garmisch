@@ -13,7 +13,7 @@
 import { Vector3, type PerspectiveCamera } from 'three';
 import type { MapFeatures } from '../data/formats';
 import {
-  LABEL_GAP, LABEL_MARGIN, LABEL_MAX, labelCandidates, labelLeft, modelledLabels, occludedOn, placeLabels, type LabelCandidate,
+  LABEL_GAP, LABEL_MARGIN, LABEL_MAX, areaOf, labelCandidates, labelLeft, modelledLabels, occludedOn, placeLabels, type LabelCandidate,
   type LabelKind, type LabelModels, type PlacedLabel, type ScreenBox,
 } from './labelModel';
 
@@ -97,6 +97,36 @@ export class LabelView {
   setEnabled(on: boolean): void {
     if (on === this.on) return;
     this.on = on;
+    this.dirty = true;
+    if (this.camera) this.update(this.camera, this.width, this.height);
+  }
+
+  /**
+   * Changes a label's text (an area's busyness): measured again at once and placed again from the last frame's camera;
+   * nothing for an id without a label or with this text already.
+   */
+  setText(id: string, text: string): void {
+    // an area's label stands at any of several points (labelModel areaOf): all of them
+    const mine = (l: LabelCandidate) => l.id === id || (l.kind === 'area' && areaOf(l.id) === id);
+    const all = this.all.filter(mine);
+    if (all.length === 0 || all.every((c) => c.text === text)) return;
+    for (const c of all) c.text = text;
+    for (const l of this.candidates) if (mine(l)) l.text = text;
+    const read: Shown[] = [];
+    for (const c of all) {
+      const it = this.items.get(c.id);
+      if (!it) continue;
+      it.c = this.candidates.find((l) => l.id === c.id) ?? c;
+      it.el.textContent = text;
+      read.push(it);
+    }
+    // written first, then read: the page lays them out once
+    for (const it of read) {
+      const r = it.el.getBoundingClientRect();
+      it.w = r.width;
+      it.h = r.height;
+      this.sizes.set(sizeKey(it.c.kind, text), { w: it.w, h: it.h });
+    }
     this.dirty = true;
     if (this.camera) this.update(this.camera, this.width, this.height);
   }

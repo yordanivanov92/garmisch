@@ -6,6 +6,7 @@ import {
 } from '../../../src/live/client';
 import { LIVE, LIVE_VERSION, NOTICES, applyAnswer, emptyLive, parseAnswer, type LiveState, type SourceId } from '../../../src/live/engine';
 import { restoreLive, saveLive } from '../../../src/live/persist';
+import { LIFT_STATUS } from '../../../src/live/busyness';
 import { RADAR_BOX, type RadarSeries } from '../../../src/live/radar';
 import { STATUS_CREDIT, type StatusItem } from '../../../src/live/resort';
 import { memoryLiveStore, type LiveStore } from '../../../src/live/store';
@@ -257,12 +258,66 @@ describe('live client', () => {
     expect(snap.notices.filter((n) => /Lift|Parking/.test(n))).toEqual([]);
     const m = h.client.matches();
     expect([m.lifts.size, m.pistes.size, m.carParks.size, m.unmatched.length]).toEqual([0, 0, 0, 0]);
-    // the hooks drawn from the status are cleared once and stay so
+    // the car parks, drawn from the status alone, are cleared once and stay so
     expect(h.calls.carParks.slice(hooksFrom.carParks)).toEqual([null]);
-    expect(h.calls.busyness.slice(hooksFrom.busyness)).toEqual([null]);
-    // the estimate itself goes on, marked as made without the status
+    // the estimate itself goes on, marked as made without the status ...
     expect(h.client.busyness()!['garmisch-classic'].liftSource).toBe('off');
+    // ... and so does the busyness hook drawn from it (5 December is before Garmisch-Classic's usual season: closed,
+    // no figures)
+    const b = lastOf(h.calls.busyness)!;
+    expect(h.calls.busyness.slice(hooksFrom.busyness)).not.toContain(null);
+    expect(h.client.busyness()!['garmisch-classic'].reasons).toEqual(['outside the usual season']);
+    expect(Object.values(b.pistes)).toEqual([0, 0]);
     h.client.dispose();
+  });
+
+  test('status off: the figures go on, every piste and lift counted open', async () => {
+    // a Saturday in the season, the status switched off from the start
+    const h = harness({ t: Date.UTC(2026, 11, 19, 10, 1), settings: { status: false } });
+    await h.start();
+    await h.advance(SECOND);
+    expect(h.client.busyness()!['garmisch-classic'].level).toBeGreaterThan(0);
+    const b = lastOf(h.calls.busyness)!;
+    expect(b.pistes['piste:horn']).toBeGreaterThan(0);
+    expect(b.pistes['piste:kandahar']).toBeGreaterThan(0);
+    // the Alpspitzbahn, closed on the page, is not known closed with the status off
+    expect(Object.keys(b.queues)).toContain('lift:alpspitz');
+    h.client.dispose();
+  });
+
+  test('busyness follows the time shown: the estimate for that minute, tomorrow too', async () => {
+    const h = harness();
+    await h.start();
+    await h.advance(SECOND);
+    const now = h.client.busyness()!['garmisch-classic'];
+    expect(now.uncertain).toBe(false);
+    // at night: closed, no figures, and the hook says when it is for
+    const night = Date.UTC(2026, 11, 5, 21, 0);
+    h.client.setTime(night);
+    expect(h.client.busyness()!['garmisch-classic'].level).toBe(0);
+    let b = lastOf(h.calls.busyness)!;
+    expect(b.at.getTime()).toBe(night);
+    expect(Object.values(b.pistes).every((v) => v === 0)).toBe(true);
+    // tomorrow at 11:00 (a Sunday, in Germany): no lift page speaks for it, so the estimate made without it, uncertain
+    const tomorrow = Date.UTC(2026, 11, 6, 10, 0);
+    h.client.setTime(tomorrow);
+    const est = h.client.busyness()!.zugspitze;
+    expect(est.level).not.toBeNull();
+    expect(est.level).toBeGreaterThan(0);
+    expect([est.uncertain, est.uncertainWhy]).toEqual([true, LIFT_STATUS.unavailable]);
+    b = lastOf(h.calls.busyness)!;
+    expect(b.at.getTime()).toBe(tomorrow);
+    // back to the clock: the held estimate of now again
+    h.client.setTime(null);
+    expect(h.client.busyness()!['garmisch-classic']).toEqual(now);
+    h.client.dispose();
+    // before any lift page has come, tomorrow is not guessed either: unknown, as now
+    const early = harness({ reply: () => 'hold' });
+    await early.start();
+    early.client.setTime(tomorrow);
+    await early.advance(SECOND);
+    expect(early.client.busyness()!.zugspitze.level).toBeNull();
+    early.client.dispose();
   });
 
   test('a restart restores the state and asks only for what is due', async () => {

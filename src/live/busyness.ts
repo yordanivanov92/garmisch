@@ -17,6 +17,7 @@
  *
  * Pure: no clock, no network. Local time is Europe/Berlin through `Intl.DateTimeFormat`, whatever the device's zone.
  */
+import { LEVEL_LABELS, LIFT_STATUS, NO_LEVEL_LABEL, liftStatusAge } from './busyWords';
 import { berlinParts, calendarDay, deepFreeze, inWindow, isValidTime } from './calendar';
 import type { Area } from './resort';
 
@@ -256,16 +257,7 @@ export interface BusyEstimate {
   flows?: { upPerHour: number; downPerHour: number };
 }
 
-/** The label of each level (index): the one mapping, for the estimate and for whatever shows a level. */
-export const LEVEL_LABELS = Object.freeze(['closed', 'quiet', 'moderate', 'busy', 'very busy'] as const);
-/** The label when no level can be given. */
-export const NO_LEVEL_LABEL = 'unknown';
-/** The heading the UI shows over every busyness level. */
-export const BUSYNESS_LABEL = 'Busyness: estimate, not a count';
-/** Why an estimate is uncertain, the fixed sentences (an old page's says its age: liftStatusAge). */
-export const LIFT_STATUS = Object.freeze({ unavailable: 'lift status unavailable', switchedOff: 'lift status switched off' });
-/** Why an estimate on an old page is uncertain. */
-export const liftStatusAge = (ageMs: number): string => `lift status is ${Math.floor(ageMs / 60_000)} minutes old`;
+export { BUSYNESS_LABEL, LEVEL_LABELS, LIFT_STATUS, NO_LEVEL_LABEL, liftStatusAge } from './busyWords';
 const clamp = (x: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, x));
 
 /** Piecewise-linear lookup, constant beyond the ends. Points are sorted by x. */

@@ -2,7 +2,7 @@
 import type { App } from './app';
 import { flyTo, isMoving } from './camera/flyTo';
 import { clampState, presetState, type CameraState, type PresetName } from './camera/mapCamera';
-import type { Overlays } from './overlays/hooks';
+import type { Busyness, Overlays } from './overlays/hooks';
 import type { PickHit } from './pick/pick';
 import type { Quality } from './quality';
 import { setForestProbe } from './terrain/terrainMaterial';
@@ -79,6 +79,15 @@ export interface TestApi {
   pick(clientX: number, clientY: number): PickHit | null;
   /** The card shown: its title, subtitle and facts; null when none is open. */
   card(): { title: string; sub: string; facts: string[] } | null;
+  /** The busyness figures: planned, drawn in the last frame (in all, by piste, by lift), triangles, whether they move. */
+  figureStats(): ReturnType<App['figureView']['stats']>;
+  /**
+   * The snow on the pistes as the figures see it: cover 0..1 at (x, z) from `cover` (a function made in the page) instead
+   * of the snow frames, or the frames again (null); resolves once a frame is drawn so.
+   */
+  figureSnow(cover: ((x: number, z: number) => number) | null): Promise<void>;
+  /** Sets the busyness hook as the live client would (with live=off), and resolves once a frame is drawn with it. */
+  setBusyness(b: Busyness | null): Promise<void>;
 }
 
 declare global {
@@ -164,5 +173,17 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     labelStats: () => need().labelStats(),
     pick: (x, y) => need().pick(x, y),
     card: () => shownCard(),
+    figureStats: () => need().figureView.stats(),
+    setBusyness: async (b) => {
+      const a = need();
+      a.overlays.busyness.set(b);
+      a.hooksChanged();
+      await a.frame();
+    },
+    figureSnow: async (cover) => {
+      const a = need();
+      a.figureView.setSnowOverride(cover);
+      await a.frame();
+    },
   };
 }

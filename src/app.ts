@@ -12,10 +12,12 @@ import { DataError, loadCore, loadFeatures, loadLandcover, type CoreData } from 
 import { sharedTiles } from './data/sharedTiles';
 import { ForestView } from './forest/forestView';
 import { Heightfield } from './geo/heightfield';
-import type { PlacedLabel } from './labels/labelModel';
+import { AREA_LABELS, type PlacedLabel } from './labels/labelModel';
 import { LabelView, type LabelStats } from './labels/labelView';
 import { cableEnds, LiftView } from './lifts/liftView';
+import { areaCardText, areaLabelText } from './live/busyText';
 import type { LiveClient } from './live/client';
+import { FigureView, snowCoverAt } from './live/figureView';
 import { lateLive, type LiveContext } from './live/late';
 import type { Overlays } from './overlays/hooks';
 import { createOverlays } from './overlays/overlays';
@@ -52,6 +54,8 @@ export interface AppOptions {
   live?: (ctx: LiveContext, features: MapFeatures | null) => LiveClient;
   /** The name labels: the layer they are drawn in, and whether they start shown; none when not given. */
   labels?: { layer: HTMLElement; on: boolean };
+  /** The live layers' "Keep animating" setting (LiveSettings.keepAnimating): motion goes on without a touch; default off. */
+  keepAnimating?: () => boolean;
 }
 
 /** Share of the triangle budget terrain and trees may take together (buildings, lifts and huts take the rest). */
@@ -79,6 +83,12 @@ export function treeRoom(budget: { triangles: number; calls: number }, terrainTr
  */
 const LIFT_FPS = 30;
 const LIFT_FPS_SLACK_MS = 4;
+
+/**
+ * Live motion (the busyness figures) runs for this long after the last touch, ms; then the picture holds still (moved on
+ * once a minute when a frame is drawn) until the next touch, unless "Keep animating" is on (global constraints).
+ */
+export const IDLE_MS = 120_000;
 
 /**
  * The ring round a picked hut or station (pick/ringView.ts): its radius at least px CSS pixels at the point and minM
@@ -150,10 +160,15 @@ export class App {
   private readonly forest: ForestView;
   private readonly buildings: BuildingView;
   private readonly lifts: LiftView;
+  /** The busyness drawn as skiers and queues (live/figureView.ts). */
+  private readonly figures: FigureView;
   private readonly labelView: LabelView | null;
   private readonly ring = new RingView();
   /** Triangles of the last frame's parts, both passes. */
-  private parts = { terrain: 0, trees: 0, buildings: 0, lifts: 0 };
+  private parts = { terrain: 0, trees: 0, buildings: 0, lifts: 0, figures: 0 };
+  /** When the map was last touched (performance.now, ms): live motion runs until IDLE_MS after it. */
+  private touchedAt = performance.now();
+  private readonly keepAnimating: () => boolean;
   /**
    * Something other than the lifts' carriers asked for a frame since the last one (invalidate); and whether the next
    * frame is wanted for the carriers' motion alone, which is drawn at most LIFT_FPS times a second.
@@ -237,7 +252,11 @@ export class App {
     this.overlays = createOverlays(core.meta, features);
     const live: LiveContext = { overlays: this.overlays, meta: core.meta, heightAt: (x, z) => hf.heightAt(x, z) };
     this.live = opts.live ? opts.live(live, features) : lateLive('off', live);
-    this.live.onHooksChanged(() => this.liveHooksChanged());
+    this.live.onHooksChanged(() => this.hooksChanged());
+    this.live.onTick(() => this.showAreaBusyness());
+    // The live layers show the time shown (the busyness then).
+    if (opts.time) this.live.setTime(opts.time.getTime());
+    this.keepAnimating = opts.keepAnimating ?? (() => false);
     this.debug = opts.debug ?? null;
     this.snow = opts.snow ?? createSnowClient('off', null);
     this.level = opts.quality;
@@ -269,13 +288,19 @@ export class App {
       { multiDraw: this.renderer.extensions.has('WEBGL_multi_draw'), liftEnds: cableEnds(features) });
     this.lifts = new LiftView(features, this.level, { groundAt: (x, z) => hf.heightAt(x, z), meta: core.meta, logic: core.logic, terrain: core.terrain,
       loadTile: tiles.load, tilesAfter: new Promise((r) => { this.mapDrawn = r; }), requestFrame: () => this.invalidate() });
-    this.scene.add(this.terrain.object, this.forest.object, this.buildings.object, this.lifts.object, this.ring.object);
+    // The figures stand on the terrain as drawn, out of the buildings round them, only where the pistes have snow.
+    this.figures = new FigureView(features, this.level, this.still, {
+      meta: core.meta, groundAt: (x, z) => hf.heightAt(x, z), requestFrame: () => this.invalidate(),
+      snowAt: (x, z, tMs) => snowCoverAt(this.snow.frames(), core.meta, x, z, tMs),
+    });
+    this.scene.add(this.terrain.object, this.forest.object, this.buildings.object, this.lifts.object, this.figures.object, this.ring.object);
     // The labels come from the features; the huts' and lifts' wait until those are placed (only drawn lifts are labelled).
     this.labelView = opts.labels && this.debug !== 'cracks' ? new LabelView(opts.labels.layer, features,
       { still: this.still, on: opts.labels.on, heightAt: (x, z) => hf.heightAt(x, z), models: this.lifts }) : null;
     if (this.debug === 'cracks') {
       this.buildings.object.visible = false;
       this.lifts.object.visible = false;
+      this.scene.remove(this.figures.object);
       // The trees and the pick ring would cover the gaps too (the ring shows and hides itself, so it leaves the scene).
       this.forest.object.visible = false;
       this.scene.remove(this.ring.object);
@@ -293,8 +318,16 @@ export class App {
     // A turn of the phone resizes the host; the window event covers browsers that report it late.
     new ResizeObserver(() => this.resize()).observe(host);
     window.addEventListener('resize', () => this.resize());
-    // Back in view (another app, the lock screen): draw once, whatever the system kept of the canvas.
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.invalidate(); });
+    // Back in view (another app, the lock screen): draw once, whatever the system kept of the canvas; that counts as a touch.
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { this.touchedAt = performance.now(); this.invalidate(); } });
+    // A touch (or the mouse) on the map: live motion goes on (a frame for it, if it was holding still).
+    const touched = () => {
+      const was = this.idle();
+      this.touchedAt = performance.now();
+      if (was) this.invalidate();
+    };
+    canvas.addEventListener('pointerdown', touched);
+    canvas.addEventListener('wheel', touched, { passive: true });
 
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
@@ -333,10 +366,16 @@ export class App {
     return this.view.aspect;
   }
 
-  /** Moves the camera; the state is clamped into its valid range. */
+  /** Moves the camera; the state is clamped into its valid range. A move counts as a touch (live motion goes on). */
   setCamera(s: CameraState): void {
     this.state = clampState(s, this.hf);
+    this.touchedAt = performance.now();
     this.invalidate();
+  }
+
+  /** Whether live motion holds still: no touch for IDLE_MS, and "Keep animating" off. */
+  private idle(): boolean {
+    return !this.keepAnimating() && performance.now() - this.touchedAt > IDLE_MS;
   }
 
   setQuality(q: Quality): void {
@@ -346,6 +385,7 @@ export class App {
     this.forest.setQuality(q);
     this.buildings.setQuality(q);
     this.lifts.setQuality(q);
+    this.figures.setQuality(q);
     this.sky.setShadowMapSize(QUALITY[q].shadowMap);
     this.setPost(QUALITY[q].post);
     this.resize();
@@ -362,9 +402,10 @@ export class App {
     this.post?.setSize(size.x, size.y, this.renderer.getPixelRatio());
   }
 
-  /** Fixes the time of day for lighting; null follows the clock. */
+  /** Fixes the time shown (lighting, the live layers: the busyness then); null follows the clock. */
   setTime(d: Date | null): void {
     this.time = d;
+    this.live.setTime(d === null ? null : d.getTime());
     this.invalidate();
   }
 
@@ -388,7 +429,7 @@ export class App {
    * graphics chip.
    */
   stats(): { triangles: number; calls: number; pixels: number; fps: number; gpu: string; quality: Quality; post: PostPath | null;
-    parts: { terrain: number; trees: number; buildings: number; lifts: number };
+    parts: { terrain: number; trees: number; buildings: number; lifts: number; figures: number };
     trees: number; treeCalls: number; renders: number; loop: 'continuous' | 'on demand'; textures: number } {
     const { render } = this.renderer.info;
     const c = this.renderer.domElement;
@@ -426,6 +467,24 @@ export class App {
   /** The lifts as drawn: their statistics, their per-lift and per-hut instances, and their scene object. */
   get liftView(): Pick<LiftView, 'stats' | 'lifts' | 'huts' | 'carrierOwner' | 'object'> {
     return this.lifts;
+  }
+
+  /** The busyness figures as drawn: their figures, and the snow they are drawn on for tests (setSnowOverride). */
+  get figureView(): Pick<FigureView, 'stats' | 'setSnowOverride' | 'object'> {
+    return this.figures;
+  }
+
+  /** A ski area's card (its label's id, labelModel AREA_LABELS): its busyness in the core's words (live/busyText.ts). */
+  areaCard(id: string): { title: string; sub: string; facts: string[] } {
+    const a = AREA_LABELS.find((l) => l.id === id);
+    return areaCardText(a?.name ?? id, a ? this.live.busyness()?.[a.area] ?? null : null);
+  }
+
+  /** The areas' labels carry their busyness (live/busyText.ts); a text that is unchanged is not set again. */
+  private showAreaBusyness(): void {
+    if (!this.labelView) return;
+    const est = this.live.busyness();
+    for (const a of AREA_LABELS) this.labelView.setText(a.id, areaLabelText(a.name, est ? est[a.area] : null));
   }
 
   /** Whether the name labels are shown. */
@@ -478,6 +537,7 @@ export class App {
    */
   select(hit: PickHit | null): void {
     this.picked = hit;
+    this.touchedAt = performance.now();
     this.terrain.highlight(this.features ? paintIdsOf(hit, this.features) : []);
     this.lifts.highlight(hit?.kind === 'lift' ? hit.id : null);
     this.invalidate();
@@ -543,10 +603,12 @@ export class App {
 
   /**
    * A live hook was set to a value that differs from the one before by more than a layer could show (see
-   * LiveClient.onHooksChanged). Nothing is drawn from the hooks yet, so no frame is asked for: the frame loop stays at
-   * rest. A layer drawn from a hook calls this.invalidate() here when a value it draws has changed.
+   * LiveClient.onHooksChanged): the figures take the busyness, and a frame shows it when their plan changed. (Weather
+   * and car parks are not drawn yet: no frame for them.) Tests that set a hook themselves call it too.
    */
-  private liveHooksChanged(): void {}
+  hooksChanged(): void {
+    if (this.figures.setBusyness(this.overlays.busyness.get())) this.invalidate();
+  }
 
   /** Something changed: draw a frame. */
   private invalidate(): void {
@@ -635,6 +697,12 @@ export class App {
       pxPerRad: size.y / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), width: size.x, height: size.y,
       heightAt: (x, z) => this.terrain.heightAt(x, z),
     });
+    // The busyness figures, on the terrain as drawn this frame; moving while the clock runs and the map is in use.
+    const figs = this.figures.update(this.view, {
+      timeMs: date.getTime(), clockRuns: this.time === null && !this.still, idle: this.idle(), nowS: performance.now() / 1000,
+      pxPerRad: size.y / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), pixelRatio: this.renderer.getPixelRatio(),
+      heightAt: (x, z) => this.terrain.heightAt(x, z),
+    });
     // The ring round a picked hut or station, on the terrain as drawn this frame.
     this.ring.update(this.pickRing(this.renderer.getSize(this.cssSize).y), (x, z) => hf.heightAt(x, z),
       (x, z) => this.terrain.heightAt(x, z), size.x, size.y, this.renderer.getPixelRatio());
@@ -642,18 +710,19 @@ export class App {
     // whole frame after the terrain, the buildings, the lifts and the ring; at most their plan. Draw calls likewise, after
     // everything else the last frame drew (at least OTHER_CALLS).
     const { room, callRoom } = treeRoom(QUALITY[this.level].budget, ground.triangles,
-      houses.triangles + lifts.triangles + this.ring.triangles, this.renderer.info.render.calls - this.lastTreeCalls);
+      houses.triangles + lifts.triangles + this.ring.triangles + figs.triangles, this.renderer.info.render.calls - this.lastTreeCalls);
     const shadow = this.renderer.shadowMap.enabled ? { camera: this.sky.shadowCamera, mapSize: QUALITY[this.level].shadowMap } : null;
     const trees = this.forest.update({ camera: this.view, renderer: this.renderer, scene: this.scene,
       heightPx: this.renderer.domElement.height, dt: this.still ? Infinity : dt, pitchDeg: (this.state.tilt * 180) / Math.PI,
       room, callRoom, shadow });
     this.parts = { terrain: ground.triangles, trees: trees.triangles, buildings: houses.triangles,
-      lifts: lifts.triangles + this.ring.triangles };
+      lifts: lifts.triangles + this.ring.triangles, figures: figs.triangles };
     // The terrain is unsettled while a tile it asked for is loading or a level is fading or morphing in; the buildings
     // while a chunk or cell they need is on its way, or a cell that arrived in view fades in; the lifts until they know
     // which stations and huts have buildings and are fitted. The lifts come in after the map: a frame waits for them
     // only in still mode (complete pictures only); otherwise they keep the loop going (busy) until they are in.
-    const complete = !trees.pending && this.terrain.isSettled && !houses.pending && (!lifts.pending || !this.still);
+    const complete = !trees.pending && this.terrain.isSettled && !houses.pending && (!lifts.pending || !this.still)
+      && (!figs.pending || !this.still);
     // The lifts keep the loop going only for what they add (they ask for a frame then): not while they wait for their
     // tiles or their fit.
     const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed;
@@ -676,7 +745,7 @@ export class App {
     // The labels follow the frame just drawn (placed again only if the camera or the view changed).
     const css = this.renderer.getSize(this.cssSize);
     this.labelView?.update(this.view, css.x, css.y);
-    return { settled: complete, busy, animating: lifts.animating };
+    return { settled: complete, busy, animating: lifts.animating || figs.animating };
   }
 }
 

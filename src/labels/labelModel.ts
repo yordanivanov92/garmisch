@@ -5,8 +5,10 @@
  */
 import type { CarPark, Lift, MapFeatures } from '../data/formats';
 import { cableY } from '../lifts/cable';
+import { AREA_BOXES } from '../live/areas';
+import type { Area } from '../live/resort';
 
-export type LabelKind = 'peak' | 'place' | 'lift' | 'piste' | 'hut' | 'lake' | 'parking';
+export type LabelKind = 'peak' | 'place' | 'lift' | 'piste' | 'hut' | 'lake' | 'parking' | 'area';
 
 /** A feature that may be labelled: its text, its anchor (world metres), its priority and how far away it is still labelled. */
 export interface LabelCandidate { id: string; kind: LabelKind; text: string; x: number; y: number; z: number; priority: number; maxDistance: number }
@@ -64,7 +66,22 @@ export const LABEL_RULES = {
   hut: { priority: 50, distance: 5_000 },
   piste: { priority: 45, distance: 6_000 },
   parking: { priority: 20, distance: 3_000 },
+  area: { priority: 85, distance: 40_000 },
 } as const;
+
+/**
+ * The ski areas' labels (the areas of the resort's status, src/live/names.ts AREA_BOXES): their ids and names. The app
+ * adds each area's busyness level to its text (areaText).
+ */
+export const AREA_LABELS: readonly { id: string; area: Area; name: string }[] = Object.freeze([
+  { id: 'area:zugspitze', area: 'zugspitze', name: 'Zugspitze' },
+  { id: 'area:garmisch-classic', area: 'garmisch-classic', name: 'Garmisch-Classic' },
+  { id: 'area:wank', area: 'wank', name: 'Wank' },
+]);
+/** An area's label stands this far over the point it is anchored at, m: over its pistes, clear of their own labels. */
+export const AREA_RISE_M = 120;
+/** An area's label may stand over any of its pistes' label points this close to their middle, m. */
+export const AREA_ANCHOR_M = 2500;
 /** Car parks that serve a lift: above huts (50) and pistes (45), so a valley station's car park keeps its label. */
 export const LIFT_PARKING_PRIORITY = 52;
 
@@ -114,7 +131,40 @@ export function labelCandidates(f: MapFeatures): LabelCandidate[] {
     out.push({ id: p.id, kind: 'piste', text: p.name, x, y, z, priority: R.piste.priority, maxDistance: R.piste.distance });
   }
   out.push(...parkingCandidates(f));
+  out.push(...areaCandidates(f));
   return out;
+}
+
+/**
+ * The areas' labels: one for each label point of the area's pistes (those whose label lies in the area's boxes) within
+ * AREA_ANCHOR_M of their middle, or where it has none for each of its lift stations, AREA_RISE_M high; an area with
+ * neither is not labelled. The one nearest the middle has the area's id (AREA_LABELS), the others that id and "#n"
+ * (areaOf gives the area's id). They share the area's text, so only one of them is shown (placeLabels: one label per
+ * name within SAME_NAME_M), wherever the area is in view. The text is the area's name (the app adds the busyness).
+ */
+function areaCandidates(f: MapFeatures): LabelCandidate[] {
+  const out: LabelCandidate[] = [];
+  for (const a of AREA_LABELS) {
+    const inside = (x: number, z: number) => AREA_BOXES[a.area].some((b) => x >= b.x0 && x <= b.x1 && z >= b.z0 && z <= b.z1);
+    const points = f.pistes.map((p) => p.label).filter(([x, , z]) => inside(x, z));
+    if (points.length === 0) points.push(...f.stations.filter((s) => inside(s.x, s.z)).map((s) => [s.x, s.y, s.z] as [number, number, number]));
+    if (points.length === 0) continue;
+    const mx = points.reduce((s, p) => s + p[0], 0) / points.length;
+    const mz = points.reduce((s, p) => s + p[2], 0) / points.length;
+    const near = points.map((p) => ({ p, d: Math.hypot(p[0] - mx, p[2] - mz) })).filter((q, i) => i === 0 || q.d <= AREA_ANCHOR_M)
+      .sort((u, v) => u.d - v.d);
+    near.forEach(({ p: [x, y, z] }, i) => {
+      out.push({ id: i === 0 ? a.id : `${a.id}#${i}`, kind: 'area', text: a.name, x, y: y + AREA_RISE_M, z,
+        priority: LABEL_RULES.area.priority, maxDistance: LABEL_RULES.area.distance });
+    });
+  }
+  return out;
+}
+
+/** The area label id (AREA_LABELS) a label of kind 'area' stands for. */
+export function areaOf(labelId: string): string {
+  const k = labelId.indexOf('#');
+  return k < 0 ? labelId : labelId.slice(0, k);
 }
 
 /** Horizontal length of a lift's line, m. */

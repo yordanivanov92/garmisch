@@ -62,19 +62,21 @@ export interface QualityPreset {
   buildingFar: number;
   /** Post-processing on or off. */
   post: boolean;
+  /** Most busyness figures (skiers and people queueing, src/live/figureView.ts) drawn at once. */
+  figuresMax: number;
   /** Whole-frame budget, shadow pass included. */
   budget: { triangles: number; calls: number };
 }
 
 export const QUALITY: Record<Quality, QualityPreset> = {
   low: { maxPixels: 1_200_000, shadowMap: 1024, lodD0: 200, terrainGrid: 16, terrainLevels: 7, terrainLayers: 96, maskLayers: 64,
-    treeCap: 36_000, treeDistance: 8000, treeCalls: 24, treeCardBytes: 16_000_000, buildingNear: 1200, buildingFar: 3500, post: false,
+    treeCap: 36_000, treeDistance: 8000, treeCalls: 24, treeCardBytes: 16_000_000, buildingNear: 1200, buildingFar: 3500, post: false, figuresMax: 300,
     budget: { triangles: 420_000, calls: 70 } },
   medium: { maxPixels: 2_500_000, shadowMap: 2048, lodD0: 280, terrainGrid: 16, terrainLevels: 8, terrainLayers: 160, maskLayers: 96,
-    treeCap: 90_000, treeDistance: 8000, treeCalls: 44, treeCardBytes: 32_000_000, buildingNear: 2000, buildingFar: 6000, post: true,
+    treeCap: 90_000, treeDistance: 8000, treeCalls: 44, treeCardBytes: 32_000_000, buildingNear: 2000, buildingFar: 6000, post: true, figuresMax: 600,
     budget: { triangles: 1_050_000, calls: 105 } },
   high: { maxPixels: 4_000_000, shadowMap: 4096, lodD0: 480, terrainGrid: 16, terrainLevels: 8, terrainLayers: 256, maskLayers: 128,
-    treeCap: 180_000, treeDistance: 8000, treeCalls: 64, treeCardBytes: 64_000_000, buildingNear: 3500, buildingFar: 10_000, post: true,
+    treeCap: 180_000, treeDistance: 8000, treeCalls: 64, treeCardBytes: 64_000_000, buildingNear: 3500, buildingFar: 10_000, post: true, figuresMax: 1000,
     budget: { triangles: 2_100_000, calls: 150 } },
 };
 

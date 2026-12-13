@@ -67,7 +67,8 @@ export function createCard(app: App): TapCard {
   const show = (hit: PickHit) => {
     if (!app.features) return;
     pressed = false;
-    const t = cardFor(hit, app.features);
+    // a ski area's card says its busyness, from the live data
+    const t = hit.kind === 'area' ? app.areaCard(hit.id) : cardFor(hit, app.features);
     $('#card-title').textContent = t.title;
     $('#card-sub').textContent = t.sub;
     $('.card-dot').style.background = tone(hit);
