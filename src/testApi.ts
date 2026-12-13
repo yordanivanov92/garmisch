@@ -88,6 +88,8 @@ export interface TestApi {
   figureSnow(cover: ((x: number, z: number) => number) | null): Promise<void>;
   /** Sets the busyness hook as the live client would (with live=off), and resolves once a frame is drawn with it. */
   setBusyness(b: Busyness | null): Promise<void>;
+  /** As if the map had not been touched for two minutes: the live motion holds still; resolves after a frame. */
+  holdStill(): Promise<void>;
 }
 
 declare global {
@@ -174,6 +176,11 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     pick: (x, y) => need().pick(x, y),
     card: () => shownCard(),
     figureStats: () => need().figureView.stats(),
+    holdStill: async () => {
+      const a = need();
+      a.holdStill();
+      await a.frame();
+    },
     setBusyness: async (b) => {
       const a = need();
       a.overlays.busyness.set(b);

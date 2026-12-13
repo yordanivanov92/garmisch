@@ -12,10 +12,9 @@
  *   the cable or turned from it as little as needed to stay clear of buildings and on gentle ground.
  * - Size: about FIGURE_H tall, drawn larger with distance so that it stays at least MIN_CSS_PX tall on screen up to
  *   EXAGGERATE_TO_M; beyond FADE_M[0] it shrinks away, none beyond FADE_M[1].
- * - Motion: positions are a function of the figures' time: the frame's time while the clock runs and the app is in
- *   use; held while idle (no touch for a while, the keep-animating setting off), moving on to the minute's positions
- *   when a frame is drawn; the time shown while the time is fixed (no motion; as the lifts' carriers). `animating`
- *   asks the app for frames only while figures in view move or fade.
+ * - Motion: positions are a function of the motion's time (FigureInput.motionMs: the app's one clock for the carriers
+ *   and the figures, live/motionClock.ts, held while the app is idle and going on from there); with a fixed time they
+ *   stand, as the lifts' carriers do. `animating` asks the app for frames only while figures in view move or fade.
  */
 import {
   BufferAttribute, BufferGeometry, Color, Frustum, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshLambertMaterial,
@@ -67,12 +66,12 @@ const JACKETS = ['#d7263d', '#1b4f9c', '#f2b705', '#2a9d5b', '#ef6c1a', '#7b3fa0
 const GRID_M = 64;
 
 export interface FigureInput {
-  /** The frame's time (the time shown), ms since the epoch. */
+  /** The frame's time (the time shown), ms since the epoch: the snow under the figures. */
   timeMs: number;
-  /** Whether the clock runs (the time follows the clock, live frames): only then do the figures move between frames. */
+  /** The motion's time, ms (the app's MotionClock; timeMs where the time is fixed): where the figures are. */
+  motionMs: number;
+  /** Whether the motion runs (the time follows the clock, the app in use): only then do the figures move between frames. */
   clockRuns: boolean;
-  /** No touch for a while and the keep-animating setting off: the figures hold still. */
-  idle: boolean;
   /** A monotonic clock, s (performance.now() / 1000): the counts' fades. */
   nowS: number;
   /** Device pixels per radian of the view (vertically) and per CSS pixel. */
@@ -240,8 +239,6 @@ export class FigureView {
   private snowOverride: ((x: number, z: number) => number) | null = null;
   /** The monotonic clock at the last frame, s (FigureInput.nowS). */
   private lastNowS = 0;
-  /** The figures' time while idle (held), s. */
-  private heldS: number | null = null;
   private readonly trianglesEach: number;
   private readonly capacity: number;
   private readonly last: FigureStats = {
@@ -490,14 +487,8 @@ export class FigureView {
         else if (r.to === 0) ramps.delete(id);
       }
     }
-    // the figures' time: the frame's while the clock runs; while idle, held, and moved on at most once a minute
-    let tS = input.timeMs / 1000;
-    if (input.clockRuns && !this.still && input.idle) {
-      if (this.heldS === null || tS - this.heldS >= 60 || tS < this.heldS) this.heldS = tS;
-      tS = this.heldS;
-    } else {
-      this.heldS = null;
-    }
+    // the figures' time: the motion's
+    const tS = input.motionMs / 1000;
     _frustum.setFromProjectionMatrix(_m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const eye = camera.position;
     const pxPerM = input.pxPerRad;
@@ -575,7 +566,7 @@ export class FigureView {
     mesh.visible = used > 0;
     mesh.instanceMatrix.needsUpdate = true;
     colors.needsUpdate = true;
-    const moving = input.clockRuns && !input.idle && !this.still;
+    const moving = input.clockRuns && !this.still;
     st.drawn = { skiers, queuers };
     st.triangles = used * this.trianglesEach;
     st.animating = used > 0 && (moving || changing);

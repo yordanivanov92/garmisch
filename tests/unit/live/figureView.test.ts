@@ -2,6 +2,7 @@ import { Matrix4, PerspectiveCamera, Quaternion, Vector3 } from 'three';
 import { describe, expect, test } from 'vitest';
 import type { MapFeatures, MapMeta } from '../../../src/data/formats';
 import { COUNT_RAMP_S, FigureView, type FigureInput } from '../../../src/live/figureView';
+import { MotionClock } from '../../../src/live/motionClock';
 import type { Busyness } from '../../../src/overlays/hooks';
 
 // A made-up map: a straight piste 1.6 km down a 20 % slope to the south, 30 m wide (its length given as ten times that,
@@ -34,10 +35,10 @@ function camera(): PerspectiveCamera {
   c.updateProjectionMatrix();
   return c;
 }
-const input = (o: Partial<FigureInput> = {}): FigureInput => ({
-  timeMs: Date.UTC(2026, 11, 5, 10), clockRuns: false, idle: false, nowS: 100, pxPerRad: 1000, pixelRatio: 1,
-  heightAt: ground, ...o,
-});
+const input = (o: Partial<FigureInput> = {}): FigureInput => {
+  const timeMs = o.timeMs ?? Date.UTC(2026, 11, 5, 10);
+  return { timeMs, motionMs: timeMs, clockRuns: false, nowS: 100, pxPerRad: 1000, pixelRatio: 1, heightAt: ground, ...o };
+};
 const busy = (piste: number, queue = 0): Busyness => ({ at: new Date(0), estimate: true, pistes: { 'piste:a': piste }, lifts: {},
   queues: queue > 0 ? { 'lift:c': queue } : {} });
 
@@ -106,7 +107,6 @@ describe('FigureView', () => {
     expect(v.update(cam, input({ nowS: 5 })).animating).toBe(true);
     expect(v.update(cam, input({ nowS: COUNT_RAMP_S + 5 })).animating).toBe(false);
     expect(v.update(cam, input({ nowS: COUNT_RAMP_S + 5, clockRuns: true })).animating).toBe(true);
-    expect(v.update(cam, input({ nowS: COUNT_RAMP_S + 5, clockRuns: true, idle: true })).animating).toBe(false);
     // down to none: they go, over the same time
     v.setBusyness(null);
     v.update(cam, input({ nowS: 100 }));
@@ -115,7 +115,7 @@ describe('FigureView', () => {
     expect(v.stats().drawn.skiers).toBe(0);
   });
 
-  test('none on a bare piste; idle, the figures hold still', async () => {
+  test('none on a bare piste; paused, the figures hold still and go on from where they stood', async () => {
     const v = new FigureView(FEATURES, 'high', true, { meta: META, groundAt: ground, loadBoxes: boxes, snowAt: () => 0 });
     const cam = camera();
     v.setBusyness(busy(1));
@@ -128,13 +128,22 @@ describe('FigureView', () => {
     const live = new FigureView(FEATURES, 'high', false, { meta: META, groundAt: ground, loadBoxes: boxes });
     live.setBusyness(busy(1));
     const t0 = Date.UTC(2026, 11, 5, 10);
-    await ready(live, cam, input({ nowS: 0, timeMs: t0, clockRuns: true }));
-    live.update(cam, input({ nowS: 100, timeMs: t0, clockRuns: true, idle: true }));
+    const clock = new MotionClock();
+    const frame = (wallMs: number, running: boolean) => live.update(cam, input({ nowS: 100 + wallMs / 1000, timeMs: wallMs,
+      motionMs: clock.at(wallMs, running), clockRuns: running }));
+    await ready(live, cam, input({ nowS: 0, timeMs: t0, motionMs: clock.at(t0, true), clockRuns: true }));
+    frame(t0 + 1000, true);
+    const before = drawn(live);
+    // paused for 90 s: held, and no frame wanted for them
+    expect(frame(t0 + 1016, false).animating).toBe(false);
     const held = drawn(live);
-    live.update(cam, input({ nowS: 101, timeMs: t0 + 30_000, clockRuns: true, idle: true }));
+    expect(frame(t0 + 91_000, false).animating).toBe(false);
     expect(drawn(live)).toEqual(held);
-    live.update(cam, input({ nowS: 102, timeMs: t0 + 30_000, clockRuns: true, idle: false }));
-    expect(drawn(live)).not.toEqual(held);
+    // going on: from where they stood, one frame on (no skier moves more than a frame's way)
+    expect(frame(t0 + 91_016, true).animating).toBe(true);
+    const after = drawn(live);
+    expect(after.length).toBe(before.length);
+    for (let i = 0; i < after.length; i++) expect(Math.hypot(after[i].x - held[i].x, after[i].z - held[i].z)).toBeLessThan(1);
   });
 
   test('a change no figure in reach of the eye could show asks for no frame', async () => {

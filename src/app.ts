@@ -19,6 +19,7 @@ import { areaCardText, areaLabelText } from './live/busyText';
 import type { LiveClient } from './live/client';
 import { FigureView, snowCoverAt } from './live/figureView';
 import { lateLive, type LiveContext } from './live/late';
+import { MotionClock } from './live/motionClock';
 import type { Overlays } from './overlays/hooks';
 import { createOverlays } from './overlays/overlays';
 import { paintIdsOf, pickAt, type PickHit } from './pick/pick';
@@ -85,8 +86,9 @@ const LIFT_FPS = 30;
 const LIFT_FPS_SLACK_MS = 4;
 
 /**
- * Live motion (the busyness figures) runs for this long after the last touch, ms; then the picture holds still (moved on
- * once a minute when a frame is drawn) until the next touch, unless "Keep animating" is on (global constraints).
+ * Live motion (the lifts' carriers and the busyness figures, one MotionClock) runs for this long after the last touch,
+ * ms; then it holds still where it stands, and no frame is drawn for it, until the next touch, from which it goes on
+ * from there; unless "Keep animating" is on (global constraints).
  */
 export const IDLE_MS = 120_000;
 
@@ -169,6 +171,8 @@ export class App {
   /** When the map was last touched (performance.now, ms): live motion runs until IDLE_MS after it. */
   private touchedAt = performance.now();
   private readonly keepAnimating: () => boolean;
+  /** The one clock of the live motion: the lifts' carriers and the busyness figures (live/motionClock.ts). */
+  private readonly motion = new MotionClock();
   /**
    * Something other than the lifts' carriers asked for a frame since the last one (invalidate); and whether the next
    * frame is wanted for the carriers' motion alone, which is drawn at most LIFT_FPS times a second.
@@ -378,6 +382,12 @@ export class App {
     return !this.keepAnimating() && performance.now() - this.touchedAt > IDLE_MS;
   }
 
+  /** For tests: as if the map had not been touched for IDLE_MS (the next frame holds the motion still). */
+  holdStill(): void {
+    this.touchedAt = performance.now() - IDLE_MS - 1;
+    this.invalidate();
+  }
+
   setQuality(q: Quality): void {
     if (q === this.level) return;
     this.level = q;
@@ -405,6 +415,8 @@ export class App {
   /** Fixes the time shown (lighting, the live layers: the busyness then); null follows the clock. */
   setTime(d: Date | null): void {
     this.time = d;
+    // the motion follows the clock again from the time set (a jump the user asked for)
+    this.motion.reset();
     this.live.setTime(d === null ? null : d.getTime());
     this.invalidate();
   }
@@ -680,6 +692,11 @@ export class App {
     const hf = this.hf;
     const { target, domeRadius } = placeCamera(this.view, this.state, hf);
     const date = this.time ?? (this.still ? (this.stillAt ??= new Date()) : new Date());
+    // The live motion (carriers, figures) runs while the clock does and the map is in use (IDLE_MS, keep-animating);
+    // paused, it holds where it stands and goes on from there: no jump, and no frame drawn for it meanwhile.
+    const clockRuns = this.time === null && !this.still;
+    const moving = clockRuns && !this.idle();
+    const motionMs = clockRuns ? this.motion.at(date.getTime(), moving) : date.getTime();
     const sun = sunPosition(date, GARMISCH.lat, GARMISCH.lon);
     const lighting = lightingFor(sun.azimuthRad, sun.elevationRad);
     this.sky.update(lighting, direction(sun.azimuthRad, sun.elevationRad), {
@@ -693,13 +710,13 @@ export class App {
     // The lifts stand on the terrain as drawn; their carriers move with the time of day while the clock runs.
     const size = this.renderer.getDrawingBufferSize(this.bufferSize);
     const lifts = this.lifts.update(this.view, this.sky.shadowCamera, {
-      timeMs: date.getTime(), clockRuns: this.time === null && !this.still, windows: windowLight(sun.elevationRad),
+      timeMs: motionMs, clockRuns: moving, windows: windowLight(sun.elevationRad),
       pxPerRad: size.y / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), width: size.x, height: size.y,
       heightAt: (x, z) => this.terrain.heightAt(x, z),
     });
     // The busyness figures, on the terrain as drawn this frame; moving while the clock runs and the map is in use.
     const figs = this.figures.update(this.view, {
-      timeMs: date.getTime(), clockRuns: this.time === null && !this.still, idle: this.idle(), nowS: performance.now() / 1000,
+      timeMs: date.getTime(), motionMs, clockRuns: moving, nowS: performance.now() / 1000,
       pxPerRad: size.y / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), pixelRatio: this.renderer.getPixelRatio(),
       heightAt: (x, z) => this.terrain.heightAt(x, z),
     });
