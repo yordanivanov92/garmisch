@@ -65,12 +65,13 @@ test('an area\'s card says its level is an estimate, and why it is uncertain', a
   await page.waitForFunction(() => window.__garmisch.labels().some((l) => l.id.split('#')[0] === 'area:garmisch-classic' && l.text.includes('very busy')));
   // the area's label, at whichever of its points is in view
   const box = (await page.evaluate(() => window.__garmisch.labels())).find((l) => l.id.split('#')[0] === 'area:garmisch-classic')!;
-  // 90 minutes after the fixture's lift status: the level is uncertain, "~" on the label, the reason on the card
+  // 90 minutes after the fixture's lift status (11:00): the level carries that page, uncertain, "~" on the label, the
+  // page's own time on the card
   expect(box.text).toBe('Garmisch-Classic · ~very busy');
   expect(await page.evaluate((b) => window.__garmisch.pick(b.x + b.w / 2, b.y + b.h / 2), box)).toEqual({ kind: 'area', id: 'area:garmisch-classic' });
   await page.mouse.click(box.x + box.w / 2, box.y + box.h / 2);
   await expect.poll(() => page.evaluate(() => window.__garmisch.card())).toEqual({
-    title: 'Garmisch-Classic', sub: 'Busyness: estimate, not a count', facts: ['~very busy', 'weekend, sunny', 'lift status is 90 minutes old'],
+    title: 'Garmisch-Classic', sub: 'Busyness: estimate, not a count', facts: ['~very busy', 'weekend, sunny', 'lift status from 11:00'],
   });
   expect(consoleErrors(page)).toEqual([]);
 });

@@ -27,11 +27,11 @@ import { wetBulbAt } from '../snow/point';
 import type { HttpDeps } from '../net/http';
 import { serveNativeRelay, type RelayPort } from '../net/nativeRelay';
 import type { Busyness, CarParkStatus, Overlays, WeatherCell, WeatherState } from '../overlays/hooks';
-import { busynessAt, rowValueAt, shownBusyness, withinHours, type AreaContext, type BusyHold } from './busy';
-import { B, LIFT_STATUS, liftCapacityPerHour, queueMinutes, skiersPerPiste, type BusyEstimate } from './busyness';
+import { busyInputs, busyness, rowValueAt, shownBusyness, withinHours, type AreaContext, type BusyHold } from './busy';
+import { B, LIFT_STATUS, estimate, liftCapacityPerHour, liftStatusFrom, queueMinutes, skiersPerPiste, type BusyEstimate } from './busyness';
 import { berlinParts } from './calendar';
 import {
-  SOURCES, applyAnswer, due, emptyLive, inLiveClock, isValidTime, liveNow, reject, snapshot, snapshotAt, sourceUrl, started,
+  applyAnswer, due, emptyLive, inLiveClock, isNight, isValidTime, liveNow, reject, snapshot, snapshotAt, sourceUrl, started,
   type LiveSnapshot, type LiveState, type ShowOptions, type SourceId,
 } from './engine';
 import { FULL_PISTE_PER_KM, shownStatus } from './figures';
@@ -182,6 +182,8 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
   const shownCache = new WeakMap<BusyHold, BusyEstimate>();
   /** At a picked time (setTime): its estimates and the status matched then (shownAt), and what they were worked out for. */
   let atTime: { key: string; minuteMs: number; estimates: Record<Area, BusyEstimate>; matched: Matched } | null = null;
+  /** The estimates are those of a picked time other than the present minute (atTime). */
+  let showingAt = false;
   let matched: Matched = noMatches();
   let matchedFrom: { status: StatusItem[] | null; parking: StatusItem[] | null } = { status: null, parking: null };
   const liftsOf = Object.fromEntries(AREAS.map((a) => [a, names.lifts.filter((l) => l.area === a)])) as Record<Area, MapNames['lifts']>;
@@ -277,41 +279,68 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
         holds[area] = shownBusyness(stale ? null : prev, state, now, ctx, show);
         holdRevision[area] = state.revision;
       }
-      estimates = shownTime === null ? shownEstimates(holds, shownCache) : shownAt(shownTime, now, show).estimates;
+      // a picked time in the present minute is the present
+      showingAt = shownTime !== null && Math.floor(shownTime / MIN) !== Math.floor(snap.nowMs / MIN);
+      estimates = showingAt ? shownAt(shownTime as number, now, show).estimates : shownEstimates(holds, shownCache);
     } else {
       for (const area of AREAS) holds[area] = null;
       estimates = null;
       atTime = null;
+      showingAt = false;
     }
     fill(settings, snap);
     for (const cb of [...listeners]) guard('an onTick listener', cb);
   };
 
   /**
-   * The estimates and the matched status at a picked time tMs (the engine's clock): the core's estimate for that whole
-   * minute (busynessAt: the snapshot then, as the status, the weather and the forecast speak for it), not held; worked
-   * out again only when the minute, the state, the status switch or the present minute changes. Where the time lies
-   * more than the lift page's fresh time (SOURCES.facilities.staleMs) ahead of now and the core gives no level for it
-   * although a lift page is held (it is too old for that time: no page can speak for it), the estimate made without the
-   * status (calendar, forecast, usual season), marked uncertain with LIFT_STATUS.unavailable: tomorrow at 11:00 shows
-   * the estimate for then. Before any page has come, no level ("unknown"), as for the present.
+   * The estimates and the matched status at a picked minute tMs (the engine's clock) other than the present one, worked
+   * out again only when the minute, the state, the status switch, the present minute or a level shown now changes:
+   * - status switched off: the core's estimate for that minute (made without the status, as now);
+   * - at night (Germany): closed, from the clock, as the core has it;
+   * - later or earlier today (not at night now): the core's rule for now carried to that minute: where the level now
+   *   rests on a lift page (fresh, or held up to B.oldStatusMaxMs), that page's open lifts and pistes with the minute's
+   *   time of day and weather, uncertain, "lift status from HH:MM" (the page's own time; so the season never overrides
+   *   a page that says open today, and no age is invented); where there is no level now, none then either (unknown);
+   * - another day: the estimate without the lift status (calendar, forecast, usual season), uncertain, "lift status
+   *   not known for that day".
+   * The status matched for the figures: today's page carried, otherwise none (every piste and lift unknown).
    */
   const shownAt = (tMs: number, deviceNowMs: number, show: ShowOptions): NonNullable<typeof atTime> => {
     const minuteMs = Math.floor(tMs / MIN) * MIN;
     const c = inLiveClock(state, deviceNowMs);
-    const key = `${minuteMs} ${state.revision} ${show.statusEnabled} ${Math.floor(c.nowMs / MIN)}`;
+    const levelsNow = AREAS.map((a) => holds[a]?.level).join();
+    const key = `${minuteMs} ${state.revision} ${show.statusEnabled} ${Math.floor(c.nowMs / MIN)} ${levelsNow}`;
     if (atTime?.key === key) return atTime;
-    const ahead = minuteMs - c.nowMs > SOURCES.facilities.staleMs;
+    const day = (t: number): number => { const p = berlinParts(t); return p.y * 10_000 + p.m * 100 + p.d; };
+    const today = isValidTime(minuteMs) && isValidTime(c.nowMs) && !isNight(c.nowMs) && day(minuteMs) === day(c.nowMs);
+    const atSnap = snapshotAt(c.state, minuteMs, show);
+    const nowSnap = snapshotAt(c.state, c.nowMs, show);
+    const page = nowSnap.lastStatus;
+    const pageClock = page ? berlinParts(c.nowMs - page.ageMs).minutes : 0;
+    const from = liftStatusFrom(`${String(Math.floor(pageClock / 60)).padStart(2, '0')}:${String(pageClock % 60).padStart(2, '0')}`);
+    let carried = false;
     const ests = {} as Record<Area, BusyEstimate>;
     for (const area of AREAS) {
       const ctx: AreaContext = { area, freshSnowCm: deps.freshSnowCm?.(area) ?? NaN, carParkAreas };
-      let e = busynessAt(c.state, ctx, show)(minuteMs);
-      if (e.level === null && show.statusEnabled && ahead && c.state.facilities !== null) {
-        e = { ...busynessAt(c.state, ctx, { ...show, statusEnabled: false })(minuteMs), uncertain: true, uncertainWhy: LIFT_STATUS.unavailable };
+      let e: BusyEstimate;
+      if (!show.statusEnabled || isNight(minuteMs)) e = busyness(atSnap, ctx);
+      else if (!today) {
+        e = { ...busyness(snapshotAt(c.state, minuteMs, { ...show, statusEnabled: false }), ctx), uncertain: true,
+          uncertainWhy: LIFT_STATUS.otherDay };
+      } else {
+        const now = busyInputs(nowSnap, ctx);
+        const at = busyInputs(atSnap, ctx);
+        if (holds[area]?.level === null || holds[area] === null || now.liftSource === 'none' || !page) {
+          e = estimate({ ...at, liftSource: 'none' });
+        } else {
+          carried = true;
+          e = { ...estimate({ ...at, liftsOpen: now.liftsOpen, liftsTotal: now.liftsTotal, pistesOpen: now.pistesOpen,
+            pistesTotal: now.pistesTotal, liftSource: 'page' }), uncertain: true, uncertainWhy: from };
+        }
       }
       ests[area] = e;
     }
-    atTime = { key, minuteMs, estimates: ests, matched: matchAll(snapshotAt(c.state, minuteMs, show), names.names, carParkAreas) };
+    atTime = { key, minuteMs, estimates: ests, matched: carried ? matched : noMatches() };
     return atTime;
   };
 
@@ -478,7 +507,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
    */
   const busyHook = (s: LiveSnapshot, settings: LiveSettings): Busyness | null => {
     if (!estimates) return null;
-    const at = shownTime === null ? null : atTime;
+    const at = showingAt ? atTime : null;
     const status = at ? at.matched : matched;
     const pistes: Record<string, number> = {}, lifts: Record<string, number> = {}, queues: Record<string, number> = {};
     let any = false;

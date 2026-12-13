@@ -257,7 +257,7 @@ export interface BusyEstimate {
   flows?: { upPerHour: number; downPerHour: number };
 }
 
-export { BUSYNESS_LABEL, LEVEL_LABELS, LIFT_STATUS, NO_LEVEL_LABEL, liftStatusAge } from './busyWords';
+export { BUSYNESS_LABEL, LEVEL_LABELS, LIFT_STATUS, NO_LEVEL_LABEL, liftStatusAge, liftStatusFrom } from './busyWords';
 const clamp = (x: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, x));
 
 /** Piecewise-linear lookup, constant beyond the ends. Points are sorted by x. */

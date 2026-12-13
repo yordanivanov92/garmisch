@@ -10,7 +10,12 @@ export const LEVEL_LABELS = Object.freeze(['closed', 'quiet', 'moderate', 'busy'
 export const NO_LEVEL_LABEL = 'unknown';
 /** The heading the UI shows over every busyness level. */
 export const BUSYNESS_LABEL = 'Busyness: estimate, not a count';
-/** Why an estimate is uncertain, the fixed sentences (an old page's says its age: liftStatusAge). */
-export const LIFT_STATUS = Object.freeze({ unavailable: 'lift status unavailable', switchedOff: 'lift status switched off' });
+/** Why an estimate is uncertain, the fixed sentences (an old page's says its age: liftStatusAge). otherDay: a picked time
+ *  on another day than today, for which no lift page can speak. */
+export const LIFT_STATUS = Object.freeze({
+  unavailable: 'lift status unavailable', switchedOff: 'lift status switched off', otherDay: 'lift status not known for that day',
+});
 /** Why an estimate on an old page is uncertain. */
 export const liftStatusAge = (ageMs: number): string => `lift status is ${Math.floor(ageMs / 60_000)} minutes old`;
+/** Why an estimate at a picked time later or earlier today is uncertain: the lift page it carries is the one of HH:MM. */
+export const liftStatusFrom = (hhmm: string): string => `lift status from ${hhmm}`;
