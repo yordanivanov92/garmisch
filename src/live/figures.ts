@@ -353,7 +353,7 @@ export function queueSpot(station: XYZ, bearing: number, index: number, out: XYZ
 
 /** The point `p` spots back along a queue's spots (x, y, z each; at least one): between spots, and before the first
  *  as far again as the second is behind it. */
-function alongSpots(spots: ArrayLike<number>, p: number, out: XYZ): void {
+export function alongSpots(spots: ArrayLike<number>, p: number, out: XYZ): void {
   const n = Math.floor(spots.length / 3);
   if (n === 1 || p <= 0) {
     const t = n === 1 ? 0 : -p;
@@ -371,19 +371,37 @@ function alongSpots(spots: ArrayLike<number>, p: number, out: XYZ): void {
 }
 
 /**
- * Place `k` (0..n) of a queue of `n` people at time tSec: in the spots (x, y, z each, the front first; the queue fills
- * as many as there are), each person standing on a spot and moving up one spot in the last QUEUE.moveShare of every
- * `periodS`: the front one walks into the station and fades out, a new one fades in at the back, so n stand in it all
- * the time. Writes the place to `out` and, when given, the way the person faces (along the snake, to the front) to
- * `heading`; returns how present the person is, 0..1. The person at place k is queueIdentity(k, tSec, periodS): after
- * each move the same people stand one place further forward.
+ * Where in its queue place `k` stands at tSec, in spots from the front (fractional while moving up; −1: gone into the
+ * station): k, less the move up in the last QUEUE.moveShare of every `periodS`.
+ */
+export function queuePlace(k: number, tSec: number, periodS: number): number {
+  const u = tSec / periodS - Math.floor(tSec / periodS);
+  return k - smooth((u - (1 - QUEUE.moveShare)) / QUEUE.moveShare);
+}
+
+/**
+ * How present the person standing `p` spots back (queuePlace) is in a queue `n` long (n may be fractional, while its
+ * count changes): the front one fades out as it walks into the station, the one at the back in as far as the length
+ * reaches it; continuous in p and in n.
+ */
+export function queuePresence(n: number, p: number): number {
+  const c = (x: number): number => (x <= 0 ? 0 : x >= 1 ? 1 : x);
+  // (a queue shorter than one person: that one, as much as there is of it)
+  return c(n - p) * c(1 + p) * c(n);
+}
+
+/**
+ * Place `k` (0..ceil(n)) of a queue of `n` people (n may be fractional) at time tSec: in the spots (x, y, z each, the
+ * front first; the queue fills as many as there are), each person standing on a spot and moving up one spot in the last
+ * QUEUE.moveShare of every `periodS` (queuePlace): the front one walks into the station and fades out, a new one fades
+ * in at the back, so n stand in it all the time (queuePresence). Writes the place to `out` and, when given, the way the
+ * person faces (along the snake, to the front) to `heading`; returns how present the person is, 0..1. The person at
+ * place k is queueIdentity(k, tSec, periodS): after each move the same people stand one place further forward.
  */
 export function queueFigureAt(spots: ArrayLike<number>, n: number, k: number, tSec: number, periodS: number, out: XYZ,
   heading?: { x: number; z: number }): number {
-  if (n <= 0 || k < 0 || k > n || spots.length < 3) return 0;
-  const u = tSec / periodS - Math.floor(tSec / periodS);
-  const e = smooth((u - (1 - QUEUE.moveShare)) / QUEUE.moveShare);
-  const p = k - e;
+  if (!(n > 0) || k < 0 || k > Math.ceil(n) || spots.length < 3) return 0;
+  const p = queuePlace(k, tSec, periodS);
   alongSpots(spots, p, out);
   if (heading) {
     const ahead: XYZ = { x: 0, y: 0, z: 0 };
@@ -394,7 +412,7 @@ export function queueFigureAt(spots: ArrayLike<number>, n: number, k: number, tS
     const h = Math.hypot(hx, hz);
     if (h > 1e-9) { heading.x = hx / h; heading.z = hz / h; }
   }
-  return k === 0 ? 1 - e : k === n ? e : 1;
+  return queuePresence(n, p);
 }
 
 /** Who stands at place k of a queue at tSec (queueFigureAt): a number that moves forward with the person. */

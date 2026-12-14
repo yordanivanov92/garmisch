@@ -231,6 +231,32 @@ describe('queues', () => {
   });
 });
 
+describe('a queue whose length changes', () => {
+  test('grows and shrinks one person at a time, through fractional lengths: nobody pops', () => {
+    const spots: number[] = [];
+    const s: XYZ = { x: 0, y: 0, z: 0 };
+    for (let i = 0; i < 30; i++) {
+      queueSpot({ x: 0, y: 0, z: 0 }, 0, i, s);
+      spots.push(s.x, s.y, s.z);
+    }
+    const a: XYZ = { x: 0, y: 0, z: 0 };
+    // at a standing moment and in the middle of a move up
+    for (const t of [1, 5.6]) {
+      for (const [from, to] of [[5.9, 6.1], [6.1, 5.9], [0, 1.5], [1.5, 0]]) {
+        let last: number[] | null = null;
+        for (let i = 0; i <= 100; i++) {
+          const n = from + ((to - from) * i) / 100;
+          const p = Array.from({ length: 10 }, (_, k) => queueFigureAt(spots, n, k, t, 6, a));
+          if (last) for (let k = 0; k < 10; k++) expect(Math.abs(p[k] - last[k]), `n ${n} k ${k}`).toBeLessThanOrEqual((2 * Math.abs(to - from)) / 100 + 1e-9);
+          // as many in it as its length (from one person on)
+          if (n >= 1) expect(p.reduce((x, y) => x + y, 0)).toBeCloseTo(n, 6);
+          last = p;
+        }
+      }
+    }
+  });
+});
+
 describe('shownStatus', () => {
   test('closed only where the status says so; unknown and switched off are not closed', () => {
     const states = new Map([['a', 'open'], ['b', 'closed'], ['c', 'limited'], ['d', 'unknown']] as const);

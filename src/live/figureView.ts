@@ -28,11 +28,13 @@ import { boxesOf } from '../lifts/stations';
 import { coverShare } from '../snow/cover';
 import { bracket, sampleFrame, type SnowFrame } from '../snow/frames';
 import {
-  QUEUE, figureHash, pisteLines, planFigures, queueEntrance, queueFigureAt, queueIdentity, queueSpot, skierAt, type PisteLine, type XYZ,
+  QUEUE, figureHash, pisteLines, planFigures, queueEntrance, queueFigureAt, queueIdentity, queuePlace, queueSpot, skierAt,
+  type PisteLine, type XYZ,
 } from './figures';
 
-/** A figure's height, m. */
+/** A figure's height and width (its shoulders), m. */
 export const FIGURE_H = 1.9;
+const FIGURE_W = 0.46;
 /**
  * Smallest a figure is drawn on screen, CSS px tall, out to EXAGGERATE_TO_M; beyond it its size in metres holds. A
  * figure drawn larger than life is also drawn up to WIDEN times wider than its height says (fully from 4 times life
@@ -47,11 +49,25 @@ export const FADE_M: readonly [number, number] = [6000, 8000];
 export const COUNT_RAMP_S = 20;
 /** Room kept from a building's box, m, plus this share of the figure's drawn height. */
 const BUILDING_CLEAR = { m: 1, share: 0.25 } as const;
-/** Queue spots: the steepest ground they stand on (rise over run), and the most they lie above or below the station. */
-const QUEUE_GROUND = { slope: 0.45, rise: 8 } as const;
+/**
+ * Queue spots: the steepest ground they stand on (rise over run, sampled every metre: no cliff), and the most they lie
+ * above or below the station (a far single file, longer, may follow the ground further).
+ */
+const QUEUE_GROUND = { slope: 0.45, rise: 8, fileRise: 30 } as const;
 /** A queue starts at least this far from its station's point, and at most this far out of its building, m. */
 const STATION_M = 6;
 const QUEUE_REACH_M = 80;
+/**
+ * Far away (the figures drawn ever larger), a queue's snake would be one blob: from QUEUE_FILE_K[0] times life size to
+ * QUEUE_FILE_K[1] it changes into a single file running the snake's way, its people spaced by their drawn width (1.15
+ * times), as many as fit in QUEUE_FILE_M of clear ground.
+ */
+const QUEUE_FILE_K: readonly [number, number] = [1.5, 3.5];
+const QUEUE_FILE_M = 150;
+/** A figure far away thins out at a distance of its own between FADE_M's, shrinking away over this many metres. */
+const FAR_SHRINK_M = 150;
+/** Snow cover under a skier: none below SNOW_COVER[0], whole from SNOW_COVER[1] (cover.ts coverShare at noise 1). */
+const SNOW_COVER: readonly [number, number] = [0.35, 0.65];
 /** Turns tried from straight behind the station, radians, in this order. */
 const QUEUE_TURNS = [0, 0.5, -0.5, 1, -1, 1.5, -1.5, 2, -2].map((d) => d * (Math.PI / 3));
 /** Seconds between two moves of a queue, by kind of lift (judgment: a cable car loads at intervals, a chair every few s). */
@@ -112,7 +128,11 @@ export interface FigureViewOptions {
 }
 
 interface Ramp { from: number; to: number; t0: number | null }
-interface QueuePlace { spots: Float64Array; stepS: number }
+/**
+ * A queue's place: its snake of spots (x, y, z each, the front first), the time between two moves up, where it starts
+ * and the way it grows (radians clockwise from north), and how far a single file may run that way on clear ground (m).
+ */
+interface QueuePlace { spots: Float64Array; stepS: number; entrance: XYZ; bearing: number; lineM: number }
 
 /** The figure: legs, jacket (white: the instance's colour tints it), head; 22 triangles, its feet at the origin, facing +z. */
 function figureGeometry(): BufferGeometry {
@@ -424,7 +444,7 @@ export class FigureView {
    * QUEUE_TURNS until the most spots in a row from the front are clear of buildings and on gentle ground; null where not
    * one is.
    */
-  private queuePlace(liftId: string): QueuePlace | null {
+  private queueSite(liftId: string): QueuePlace | null {
     if (this.queues.has(liftId)) return this.queues.get(liftId)!;
     const lift = this.lifts.get(liftId)!;
     const s = lift.supports;
@@ -439,28 +459,57 @@ export class FigureView {
       return d;
     };
     const ground = this.opts.groundAt;
-    const ok = (p: XYZ): boolean => {
+    // the pistes' ribbons round the station (skiers arrive there): kept clear where the ground allows
+    const ribbons = [...this.lines.values()].flatMap((l) => l.runs).filter((r) => {
+      for (let k = 0; k < r.points.length; k += 3) if (Math.hypot(r.points[k] - station.x, r.points[k + 2] - station.z) < 400) return true;
+      return false;
+    });
+    const onPiste = (p: XYZ): boolean => ribbons.some((r) => {
+      for (let k = 0; k + 5 < r.points.length; k += 3) {
+        const ax = r.points[k], az = r.points[k + 2], ux = r.points[k + 3] - ax, uz = r.points[k + 5] - az;
+        const len2 = ux * ux + uz * uz;
+        const t = len2 > 0 ? Math.max(0, Math.min(1, ((p.x - ax) * ux + (p.z - az) * uz) / len2)) : 0;
+        if (Math.hypot(p.x - ax - t * ux, p.z - az - t * uz) < r.halfWidthM + 1) return true;
+      }
+      return false;
+    });
+    const ok = (p: XYZ, avoidPistes: boolean, rise: number = QUEUE_GROUND.rise): boolean => {
       if (this.buildingDistance(p.x, p.z, 2) < BUILDING_CLEAR.m + 0.5) return false;
       const g = ground(p.x, p.z);
-      if (!Number.isFinite(g) || Math.abs(g - station.y) > QUEUE_GROUND.rise) return false;
+      if (!Number.isFinite(g) || Math.abs(g - station.y) > rise) return false;
       const sx = (ground(p.x + 2, p.z) - ground(p.x - 2, p.z)) / 4, sz = (ground(p.x, p.z + 2) - ground(p.x, p.z - 2)) / 4;
-      return Math.hypot(sx, sz) <= QUEUE_GROUND.slope;
+      return Math.hypot(sx, sz) <= QUEUE_GROUND.slope && !(avoidPistes && onPiste(p));
     };
-    let best: number[] = [];
-    const entrance: XYZ = { x: 0, y: 0, z: 0 };
-    for (const turn of QUEUE_TURNS) {
-      const bearing = up + Math.PI + turn;
-      queueEntrance(station, outOf(bearing), bearing, entrance);
-      const spots: number[] = [];
-      for (let i = 0; i < QUEUE.maxFigures + 1; i++) {
-        queueSpot(entrance, bearing, i, _p);
-        if (!ok(_p)) break;
-        spots.push(_p.x, ground(_p.x, _p.z), _p.z);
+    let best: { spots: number[]; bearing: number; entrance: XYZ; avoid: boolean } | null = null;
+    for (const avoid of [true, false]) {
+      for (const turn of QUEUE_TURNS) {
+        const bearing = up + Math.PI + turn;
+        const entrance: XYZ = { x: 0, y: 0, z: 0 };
+        queueEntrance(station, outOf(bearing), bearing, entrance);
+        const spots: number[] = [];
+        for (let i = 0; i < QUEUE.maxFigures + 1; i++) {
+          queueSpot(entrance, bearing, i, _p);
+          if (!ok(_p, avoid)) break;
+          spots.push(_p.x, ground(_p.x, _p.z), _p.z);
+        }
+        if (!best || spots.length > best.spots.length) best = { spots, bearing, entrance, avoid };
+        if (spots.length >= 3 * (QUEUE.maxFigures + 1)) break;
       }
-      if (spots.length > best.length) best = spots;
-      if (spots.length >= 3 * (QUEUE.maxFigures + 1)) break;
+      // off the pistes where a fair snake fits there; else wherever it does
+      if (best && best.spots.length >= 3 * 10) break;
     }
-    const place = best.length >= 3 ? { spots: Float64Array.from(best), stepS: QUEUE_STEP_S[lift.type] ?? 6 } : null;
+    let place: QueuePlace | null = null;
+    if (best && best.spots.length >= 3) {
+      const { entrance, bearing, avoid } = best;
+      let lineM = 0;
+      while (lineM < QUEUE_FILE_M) {
+        _p.x = entrance.x + (lineM + 1) * Math.sin(bearing);
+        _p.z = entrance.z - (lineM + 1) * Math.cos(bearing);
+        if (!ok(_p, avoid, QUEUE_GROUND.fileRise)) break;
+        lineM += 1;
+      }
+      place = { spots: Float64Array.from(best.spots), stepS: QUEUE_STEP_S[lift.type] ?? 6, entrance, bearing, lineM };
+    }
     this.queues.set(liftId, place);
     return place;
   }
@@ -502,7 +551,7 @@ export class FigureView {
     let skiers = 0, queuers = 0;
 
     /** Draws one figure at _p facing _h with presence `presence` (before the distance's fade); false when not drawn. */
-    const place = (presence: number, who: number): boolean => {
+    const place = (presence: number, who: number, keepOut: boolean): boolean => {
       if (!(presence > 0.001) || used >= this.capacity) return false;
       const d = Math.hypot(_p.x - eye.x, _p.y - eye.y, _p.z - eye.z);
       if (d >= FADE_M[1]) return false;
@@ -514,9 +563,15 @@ export class FigureView {
       let g = input.heightAt(_p.x, _p.z);
       if (!Number.isFinite(g)) g = this.opts.groundAt(_p.x, _p.z);
       if (!Number.isFinite(g)) return false;
-      const clear = BUILDING_CLEAR.m + BUILDING_CLEAR.share * FIGURE_H * k;
-      const away = this.boxes.length > 0 ? this.buildingDistance(_p.x, _p.z, clear + 2) : clear + 2;
-      const size = k * presence * smooth((FADE_M[1] - d) / (FADE_M[1] - FADE_M[0])) * smooth((away - clear) / 2);
+      // out of the buildings (a skier; a queue's places are clear of them already), by more as it is drawn larger
+      let clearOf = 1;
+      if (keepOut && this.boxes.length > 0) {
+        const clear = BUILDING_CLEAR.m + BUILDING_CLEAR.share * FIGURE_H * k;
+        clearOf = smooth((this.buildingDistance(_p.x, _p.z, clear + 2) - clear) / 2);
+      }
+      // far away, each thins out at a distance of its own
+      const far = FADE_M[0] + (FADE_M[1] - FADE_M[0] - FAR_SHRINK_M) * figureHash(who, 8);
+      const size = k * presence * smooth((far + FAR_SHRINK_M - d) / FAR_SHRINK_M) * clearOf;
       if (!(size > 0.001)) return false;
       // sunk a little: the ground under its far foot may lie lower than under its middle
       const y = g - 0.12 * size;
@@ -541,8 +596,8 @@ export class FigureView {
       for (let k = 0; k < Math.ceil(c); k++) {
         let presence = skierAt(line, k, tS, _p, _h) * Math.min(1, c - k);
         if (presence <= 0) continue;
-        if (snow) presence *= snow(_p.x, _p.z);
-        if (place(presence, seedOf(id) + k)) n++;
+        if (snow) presence *= smooth((snow(_p.x, _p.z) - SNOW_COVER[0]) / (SNOW_COVER[1] - SNOW_COVER[0]));
+        if (place(presence, seedOf(id) + k, true)) n++;
       }
       if (n > 0) st.byPiste[id] = n;
       skiers += n;
@@ -551,13 +606,27 @@ export class FigureView {
       if (!this.ready(id)) continue;
       const c = this.countOf(r, now);
       if (c <= 0) continue;
-      const q = this.queuePlace(id);
+      const q = this.queueSite(id);
       if (!q) continue;
-      const length = Math.min(c, q.spots.length / 3 - 1);
+      // near, a snake; far (figures drawn large), a single file spaced by their drawn width (QUEUE_FILE_K)
+      const de = Math.hypot(q.entrance.x - eye.x, q.entrance.y - eye.y, q.entrance.z - eye.z);
+      const kq = Math.max(1, (minPx * Math.min(de, EXAGGERATE_TO_M)) / (FIGURE_H * pxPerM));
+      const file = smooth((kq - QUEUE_FILE_K[0]) / (QUEUE_FILE_K[1] - QUEUE_FILE_K[0]));
+      const gap = Math.max(QUEUE.spotM, 1.15 * FIGURE_W * kq * (1 + (WIDEN - 1) * smooth((kq - 1) / 3)));
+      const snakeN = Math.min(c, q.spots.length / 3 - 1);
+      const fileN = Math.min(c, Math.max(1, Math.floor(q.lineM / gap)));
+      const length = snakeN + (fileN - snakeN) * file;
+      const dx = Math.sin(q.bearing), dz = -Math.cos(q.bearing);
       let n = 0;
       for (let k = 0; k <= Math.ceil(length); k++) {
         const presence = queueFigureAt(q.spots, length, k, tS, q.stepS, _p, _h);
-        if (place(presence, seedOf(id) + queueIdentity(k, tS, q.stepS))) n++;
+        if (file > 0) {
+          const p = queuePlace(k, tS, q.stepS);
+          _p.x += file * (q.entrance.x + p * gap * dx - _p.x);
+          _p.z += file * (q.entrance.z + p * gap * dz - _p.z);
+          if (file > 0.5) { _h.x = -dx; _h.z = -dz; }
+        }
+        if (place(presence, seedOf(id) + queueIdentity(k, tS, q.stepS), false)) n++;
       }
       if (n > 0) st.byQueue[id] = n;
       queuers += n;

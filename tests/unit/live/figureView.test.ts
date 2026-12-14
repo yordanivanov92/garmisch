@@ -43,7 +43,7 @@ const busy = (piste: number, queue = 0): Busyness => ({ at: new Date(0), estimat
   queues: queue > 0 ? { 'lift:c': queue } : {} });
 
 /** The drawn figures' feet and scale. */
-function drawn(v: FigureView): { x: number; y: number; z: number; s: number }[] {
+function drawn(v: FigureView): { x: number; y: number; z: number; s: number; w: number }[] {
   const out = [];
   const m = new Matrix4();
   const p = new Vector3();
@@ -52,7 +52,7 @@ function drawn(v: FigureView): { x: number; y: number; z: number; s: number }[] 
     v.object.getMatrixAt(i, m);
     expect(m.elements.every(Number.isFinite), `figure ${i}`).toBe(true);
     m.decompose(p, new Quaternion(), s);
-    out.push({ x: p.x, y: p.y, z: p.z, s: s.y });
+    out.push({ x: p.x, y: p.y, z: p.z, s: s.y, w: s.x });
   }
   return out;
 }
@@ -163,5 +163,34 @@ describe('FigureView', () => {
     expect(near.setBusyness(busy(0.5))).toBe(true);
     await ready(near, camera(), input());
     expect(frames).toBe(1);
+  });
+
+  test('a queue stays whole and readable from 110 m to 2.5 km: a snake near, a single file far, never a blob', async () => {
+    // a station building 20 m across round the lift's lower station
+    const station = async (keys: string[]) => new Map(keys.map((k, i) => [k, i === 0 ? Float32Array.of(9, 50, 810, 70, 830) : new Float32Array(0)]));
+    const v = new FigureView(FEATURES, 'high', true, { meta: META, groundAt: ground, loadBoxes: station });
+    v.setBusyness(busy(0, 2000));
+    for (const d of [110, 1500, 2500]) {
+      const cam = new PerspectiveCamera(32, 412 / 915, 1, 20_000);
+      cam.position.set(60, ground(60, 860) + d * Math.sin(0.6), 860 + d * Math.cos(0.6));
+      cam.lookAt(60, ground(60, 860), 860);
+      cam.updateMatrixWorld();
+      cam.updateProjectionMatrix();
+      const i = input({ pxPerRad: 1595 });
+      await ready(v, cam, i);
+      const all = drawn(v);
+      expect(all.length, `${d} m`).toBeGreaterThanOrEqual(5);
+      const full = Math.max(...all.map((f) => f.s));
+      // none shrunk by the building (only the one going in and the one joining may be part-way)
+      expect(all.filter((f) => f.s < 0.9 * full).length, `${d} m`).toBeLessThanOrEqual(2);
+      // spaced at least by their drawn width
+      const whole = all.filter((f) => f.s >= 0.9 * full);
+      const width = 0.46 * Math.max(...all.map((f) => f.w));
+      let nearest = Infinity;
+      for (const a of whole) for (const b of whole) if (a !== b) nearest = Math.min(nearest, Math.hypot(a.x - b.x, a.z - b.z));
+      expect(nearest, `${d} m`).toBeGreaterThanOrEqual(width - 1e-6);
+      // out of the building
+      for (const f of all) expect(Math.max(50 - f.x, 0, f.x - 70) + Math.max(810 - f.z, 0, f.z - 830), `${d} m`).toBeGreaterThan(0);
+    }
   });
 });
