@@ -449,3 +449,30 @@ test('after 17:00 the lifts stand where 17:00 left them, until 08:00', async ({ 
   await look(page, FIXTURE_GONDOLA, '2026-12-22T07:00:10Z');
   expect((await page.evaluate(() => window.__garmisch.liftStats())).clock).toBe(closing + 10);
 });
+
+test('a cable waits for its station\'s building: after a jump to the Zugspitze its cables are held until the summit building is in', async ({ page }) => {
+  test.setTimeout(600_000);
+  // Far off first (the overview: the summit's building chunk is not in), then at once to the zugspitze preset.
+  await open(page, { still: '1', quality: 'low', view: 'overview', time: TEN });
+  const seilbahn = 'lift:w547665876';
+  expect((await page.evaluate(() => window.__garmisch.liftStats())).unfit.map((u) => u.lift)).not.toContain(seilbahn);
+  const seen = await page.evaluate(async (id) => {
+    const g = window.__garmisch;
+    const s = g.getCamera();
+    void g.flyTo('zugspitze', false);
+    let heldSeen = false;
+    // Every frame until it settles: the Seilbahn held while its summit building is not in.
+    for (let k = 0; k < 2000; k++) {
+      await new Promise((r) => requestAnimationFrame(r));
+      if (g.liftStats().held.includes(id)) heldSeen = true;
+      if (k > 10 && !g.liftStats().held.includes(id) && !g.buildingStats().pending) break;
+    }
+    return { heldSeen, moved: g.getCamera().tx !== s.tx };
+  }, seilbahn);
+  await page.evaluate(() => window.__garmisch.settle());
+  expect(seen.moved).toBe(true);
+  expect(seen.heldSeen, 'the Seilbahn\'s cables held while the summit building was on its way').toBe(true);
+  // Settled: nothing held, the cables drawn.
+  expect((await page.evaluate(() => window.__garmisch.liftStats())).held).toEqual([]);
+  expect(consoleErrors(page)).toEqual([]);
+});

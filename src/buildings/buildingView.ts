@@ -822,6 +822,9 @@ export class BuildingView {
     const needed = new Set(chooseBuildingLods(this.index, eye, N, F, this.corner).map((c) => c.key));
     let pending = false;
     const asks: { c: ChunkState; want: Want[] }[] = [];
+    // Chunks fetched only for a lift's end and lying out of the view: fetched once nothing else holds the picture up,
+    // and never holding it up themselves (the lifts hold a cable back until its end's building is in: liftEndReady).
+    const later: { c: ChunkState; want: Want[] }[] = [];
     for (const c of this.chunks) {
       const key = c.entry.key;
       if (c.failed) continue;
@@ -834,11 +837,13 @@ export class BuildingView {
       }
       const want = this.wanted(c, N, F, eye, view, shadow);
       const now = want.some((w) => w.now);
+      const aside = !c.cells && !reach.has(key) && inside(view, c.sphere) <= 0;
       // Until a chunk within reach is in, the fit counts it whole: the ranges are not final; nor is the picture while
       // a level within reach has no data.
-      if (!c.cells || (now && (needed.has(key) || c.dMin < c.keep))) pending = true;
-      if (!c.loading && (!c.cells || want.length > 0)) asks.push({ c, want });
+      if ((!c.cells && !aside) || (now && (needed.has(key) || c.dMin < c.keep))) pending = true;
+      if (!c.loading && (!c.cells || want.length > 0)) (aside ? later : asks).push({ c, want });
     }
+    if (!pending) asks.push(...later);
     asks.sort((a, b) => Number(b.want.some((w) => w.now)) - Number(a.want.some((w) => w.now)) || a.c.dMin - b.c.dMin);
     if (asks.length > 0 && this.loading < CONCURRENCY) {
       const room = { left: DATA_CAP[this.quality] - this.heldBytes(N, F).total };
@@ -994,6 +999,9 @@ export class BuildingView {
         cell.fading = 0;
       }
       const snap = fresh || c.stepped !== this.frame - 1;
+      // Decoded just now, in a live frame: its buildings kept for a lift's end may already be due (their chunk is
+      // fetched late when out of view), so they fade in from nothing rather than start drawn.
+      const late = !fresh && c.stepped === -1;
       c.stepped = this.frame;
       const refs = c.refs;
       for (let i = 0; i < c.cellOf.length; i++) {
@@ -1011,7 +1019,10 @@ export class BuildingView {
         this.farTo[id] = toFar ? 1 : 0;
         let a = this.nearAt[id];
         let b = this.farAt[id];
-        if (snap) {
+        if (late && this.keepAt[id] > 0) {
+          a = toNear ? Math.min(1, step) : 0;
+          b = toFar ? Math.min(1, step) : 0;
+        } else if (snap) {
           a = toNear ? 1 : 0;
           b = toFar ? 1 : 0;
         } else {
@@ -1391,6 +1402,30 @@ export class BuildingView {
     if (!c || !cell || this.farAt[c.base + index] <= 0) return false;
     const up = (l: LevelState) => l.slot !== null && l.shown && l.reaches;
     return (this.nearAt[c.base + index] > 0 && up(cell.near)) || (this.nearAt[c.base + index] < 1 && up(cell.far));
+  }
+
+  /**
+   * Whether the building of the map at a lift's station (its id) is in where it should be drawn, as of the last
+   * update: true where the station has no building (BuildingIndex.matches), its chunk failed, it (or its chunk, not yet
+   * in) lies out of the view, or it is not to be drawn (beyond the ranges and its lift's reach); false while its chunk or
+   * its cell's level is still on its way, or it is still fading in.
+   */
+  liftEndReady(station: string): boolean {
+    const m = this.index?.matches[station];
+    if (!this.index) return this.indexState === 'failed';
+    if (!m) return true;
+    const c = this.byKey.get(m.chunk);
+    if (!c || c.failed) return true;
+    if (!c.cells || !c.cellOf) return c.dMin >= Math.max(this.lastRanges.F, c.keep) || inside(_view, c.sphere) <= 0;
+    const id = c.base + m.index;
+    const cell = c.cellAt[c.cellOf[m.index]];
+    if (!cell || !this.farTo[id]) return true;
+    // The level it is due at lies out of the view (not counting the shadow pass): nothing of it shows.
+    const due = this.nearTo[id] === 1 ? cell.near : cell.far;
+    if (!due.sphere || inside(_view, due.sphere) <= 0) return true;
+    // In, and wholly faded in (state and arrival): the cable never shows before its building does.
+    const up = (l: LevelState) => l.slot !== null && l.fade >= 1;
+    return this.farAt[id] >= 1 && (up(cell.far) || (this.nearTo[id] === 1 && up(cell.near)));
   }
 
   /** Starts a new worst-update and worst-data measurement. */

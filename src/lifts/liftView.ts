@@ -296,6 +296,8 @@ export interface LiftStats {
   build: { mode: 'worker' | 'slices' | ''; fallback: '' | 'refused' | 'failed' | 'silent'; tiles: PatchLoad; lifts: number; of: number; startMs: number; tasks: number; maxPieces: number; maxTaskMs: number;
     maxPieceMs: number; slices: number; steps: number; maxSteps: number; maxReads: number; maxSliceMs: number; workerMs: number; ms: number };
   pending: boolean; animating: boolean;
+  /** Ids of the lifts whose cables are held back this frame: a station's building of the map is not in yet (endReady). */
+  held: string[];
   /** The lifts' clock at the frame's time, s. */
   clock: number;
 }
@@ -321,6 +323,12 @@ export interface LiftViewOptions {
   tilesAfter?: Promise<void>;
   /** Asks for a frame: a lift has been added to the meshes, or all are in (the loop need not run while they load). */
   requestFrame?: () => void;
+  /**
+   * Whether the building of the map at a station (its id) is in, where it should be drawn (BuildingView.liftEndReady):
+   * a lift's cables are held back, not drawn, until both its ends' are, so no cable ends in the air while a station's
+   * building is still loading. Default: always.
+   */
+  endReady?: (station: string) => boolean;
 }
 
 /** The circle round a footprint's bounds x0, z0, x1, z1. */
@@ -384,6 +392,11 @@ export class LiftView {
   readonly cableLines = new Map<string, Float32Array>();
   /** Per lift drawn: its cables' vertices in the strip mesh [first, end), for its highlight. */
   private readonly cableRanges = new Map<string, [number, number]>();
+  /** Per lift drawn with cables: its two stations and its cables' fade (CABLE), for holding them back (endReady). */
+  private readonly cableEnds = new Map<string, { stations: [string, string]; fade: [number, number] }>();
+  /** The lifts whose cables are held back now: their vertices fade out at any distance. */
+  private readonly held = new Set<string>();
+  private readonly endReady: (station: string) => boolean;
   /** Per station and hut: the circle round what stands there (its building's footprint, or its model), m. */
   private readonly footprints = new Map<string, { x: number; z: number; r: number }>();
   private readonly features: MapFeatures | null;
@@ -442,11 +455,12 @@ export class LiftView {
   private readonly requestFrame: () => void;
   private readonly last: LiftStats = { models: 0, modelsDrawn: 0, carriers: 0, carriersInView: 0, triangles: 0, cableTriangles: 0,
     shadowTriangles: 0, chalets: [], stations: [], crowded: [], fits: [], clipped: [], unfit: [], build: this.lists.build,
-    pending: true, animating: false, clock: 0 };
+    pending: true, animating: false, held: [], clock: 0 };
 
   constructor(features: MapFeatures | null, quality: Quality, opts: LiftViewOptions) {
     this.features = features;
     this.requestFrame = opts.requestFrame ?? (() => {});
+    this.endReady = opts.endReady ?? (() => true);
     this.groundAt = opts.groundAt;
     this.meta = opts.meta;
     this.object.name = 'lifts';
@@ -856,6 +870,7 @@ export class LiftView {
     const first = this.cableBuffers?.vertices ?? 0;
     this.appendCables(strips);
     this.cableRanges.set(shown.id, [first, this.cableBuffers?.vertices ?? first]);
+    if ((this.cableBuffers?.vertices ?? first) > first) this.cableEnds.set(shown.id, { stations: shown.stationIds, fade: CABLE[shown.type].fade });
     this.cableLines.set(shown.id, new Float32Array(strips.line.length > 0 ? strips.line
       : shown.supports.flatMap((p) => [p.x, p.groundY + GROUND_LINE_M, p.z])));
     this.addItems(items);
@@ -888,6 +903,29 @@ export class LiftView {
   private shown(): void {
     this.news = true;
     this.requestFrame();
+  }
+
+  /**
+   * Holds back the cables of each lift whose end has a building of the map not in yet (endReady), and lets them go
+   * once both are: a held lift's cable vertices fade out at every distance (fade from -2 m to -1 m).
+   */
+  private holdCables(): void {
+    const buf = this.cableBuffers;
+    if (!buf) return;
+    const cable = buf.geometry.getAttribute('aCable') as BufferAttribute;
+    for (const [id, { stations, fade }] of this.cableEnds) {
+      const hold = !this.endReady(stations[0]) || !this.endReady(stations[1]);
+      if (hold === this.held.has(id)) continue;
+      if (hold) this.held.add(id);
+      else this.held.delete(id);
+      const [a, b] = this.cableRanges.get(id)!;
+      for (let v = a; v < b; v++) {
+        buf.cable[3 * v + 1] = hold ? -2 : fade[0];
+        buf.cable[3 * v + 2] = hold ? -1 : fade[1];
+      }
+      cable.addUpdateRange(3 * a, 3 * (b - a));
+      cable.needsUpdate = true;
+    }
   }
 
   /** Appends a lift's cables to the one strip mesh (its buffers grow by doubling; only what is added is uploaded). */
@@ -1163,6 +1201,7 @@ export class LiftView {
     const shadowCarriers = shadow !== null && this.carriers.castShadow;
     let triangles = this.cables ? this.cableTriangles : 0;
     let shadowTriangles = 0;
+    this.holdCables();
 
     // Static models: fade, sink to the drawn ground.
     let modelsDrawn = 0;
@@ -1272,6 +1311,7 @@ export class LiftView {
     st.unfit = this.lists.unfit;
     st.pending = pending;
     st.animating = animating;
+    if (st.held.length !== this.held.size || st.held.some((id) => !this.held.has(id))) st.held = [...this.held];
     st.clock = clock;
     const frame = this.frame;
     frame.triangles = this.object.visible ? triangles : 0;
