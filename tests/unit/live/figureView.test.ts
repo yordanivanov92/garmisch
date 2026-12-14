@@ -110,15 +110,20 @@ describe('FigureView', () => {
     expect(counts[0]).toBeLessThanOrEqual(1);
     expect(counts[counts.length - 1]).toBeGreaterThan(5);
     for (let i = 1; i < counts.length; i++) expect(Math.abs(counts[i] - counts[i - 1])).toBeLessThanOrEqual(Math.ceil(counts[counts.length - 1] / 10));
-    // fading: the next frame differs; once there, a fixed time stands still
-    expect(v.update(cam, input({ nowS: 5 })).animating).toBe(true);
-    expect(v.update(cam, input({ nowS: COUNT_RAMP_S + 5 })).animating).toBe(false);
-    expect(v.update(cam, input({ nowS: COUNT_RAMP_S + 5, clockRuns: true })).animating).toBe(true);
+    // fading: the next frame differs; once there, a fixed time stands still; paused, a fade stands too
+    v.setBusyness(busy(0.4));
+    v.update(cam, input({ nowS: 30 }));
+    expect(v.update(cam, input({ nowS: 31 })).animating).toBe(true);
+    const mid = v.stats().drawn.skiers;
+    expect(v.update(cam, input({ nowS: 40, paused: true })).animating).toBe(false);
+    expect(v.stats().drawn.skiers).toBe(mid);
+    expect(v.update(cam, input({ nowS: 41 + COUNT_RAMP_S })).animating).toBe(false);
+    expect(v.update(cam, input({ nowS: 42 + COUNT_RAMP_S, clockRuns: true })).animating).toBe(true);
     // down to none: they go, over the same time
     v.setBusyness(null);
     v.update(cam, input({ nowS: 100 }));
     expect(v.stats().drawn.skiers).toBeGreaterThan(0);
-    v.update(cam, input({ nowS: 100 + COUNT_RAMP_S }));
+    v.update(cam, input({ nowS: 101 + COUNT_RAMP_S }));
     expect(v.stats().drawn.skiers).toBe(0);
   });
 

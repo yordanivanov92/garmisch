@@ -97,6 +97,8 @@ export interface FigureInput {
   motionMs: number;
   /** Whether the motion runs (the time follows the clock, the app in use): only then do the figures move between frames. */
   clockRuns: boolean;
+  /** The motion is paused (the app idle): the counts' fades stand too, and no frame is wanted. */
+  paused?: boolean;
   /** A monotonic clock, s (performance.now() / 1000): the counts' fades. */
   nowS: number;
   /** Device pixels per radian of the view (vertically) and per CSS pixel. */
@@ -272,8 +274,10 @@ export class FigureView {
   private weights: Record<string, number> | null = null;
   /** The view the weights are of (the camera's projection times its inverse world matrix). */
   private readonly viewOf = new Float64Array(16).fill(NaN);
-  /** The monotonic clock at the last frame, s (FigureInput.nowS). */
+  /** The counts' fades' clock at the last frame, s: FigureInput.nowS, standing while the motion is paused. */
   private lastNowS = 0;
+  /** FigureInput.nowS at the last frame (null before the first). */
+  private lastInputS: number | null = null;
   private readonly trianglesEach: number;
   private readonly capacity: number;
   private readonly last: FigureStats = {
@@ -591,7 +595,10 @@ export class FigureView {
     st.byQueue = {};
     let pending = false;
     let changing = false;
-    const now = input.nowS;
+    // the fades' clock: on with the monotonic clock, standing while the motion is paused (the app idle)
+    const step = this.lastInputS === null ? 0 : Math.max(0, input.nowS - this.lastInputS);
+    this.lastInputS = input.nowS;
+    const now = this.lastNowS + (input.paused ? 0 : step);
     this.lastNowS = now;
     this.lastEye = { x: camera.position.x, z: camera.position.z };
     _frustum.setFromProjectionMatrix(_m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
@@ -717,7 +724,7 @@ export class FigureView {
     const moving = input.clockRuns && !this.still;
     st.drawn = { skiers, queuers };
     st.triangles = used * this.trianglesEach;
-    st.animating = used > 0 && (moving || changing);
+    st.animating = used > 0 && !input.paused && (moving || changing);
     st.pending = pending;
     return { triangles: st.triangles, animating: st.animating, pending };
   }

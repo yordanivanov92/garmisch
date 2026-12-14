@@ -716,7 +716,7 @@ export class App {
     });
     // The busyness figures, on the terrain as drawn this frame; moving while the clock runs and the map is in use.
     const figs = this.figures.update(this.view, {
-      timeMs: date.getTime(), motionMs, clockRuns: moving, nowS: performance.now() / 1000,
+      timeMs: date.getTime(), motionMs, clockRuns: moving, paused: clockRuns && !moving, nowS: performance.now() / 1000,
       pxPerRad: size.y / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), pixelRatio: this.renderer.getPixelRatio(),
       heightAt: (x, z) => this.terrain.heightAt(x, z),
     });
