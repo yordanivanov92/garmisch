@@ -109,7 +109,7 @@ test('tap Kandahar where a tree is drawn over it: the tap goes through the tree 
   // Kandahar's (what a tap there would pick: pick() opens nothing), TAP_CLEAR px clear of the controls (the round
   // buttons at the top right, the presets at the bottom) and of the screen's edges; every fourth pixel. (Fixed bands
   // across the screen clear of the controls left the view on its side 122 px of height, where only 3 such pixels were
-  // found.) Taps where the card's close button will appear are among them (pick.spec.ts tests that case itself).
+  // found.) The search may include taps where the card's close button will appear; pick.spec.ts tests that case.
   const png = PNG.sync.read(await page.screenshot());
   const size = page.viewportSize()!;
   const TAP_CLEAR = 30;
