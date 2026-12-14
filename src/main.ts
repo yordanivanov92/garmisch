@@ -104,7 +104,7 @@ async function boot(): Promise<App> {
   try {
     const app = await App.create(document.getElementById('map')!, { quality, still: params.get('still') === '1', time, postPath, debug, shadows, snow,
       live: (ctx, features) => lateLive(liveMode, ctx, { features: liveFeatures(features) }), labels: { layer: document.getElementById('labels')!, on: labelsOn } });
-    app.setCamera(presetState(view, app.hf));
+    app.setCamera(presetState(view, app.hf, app.aspect));
     app.onContextChange((lost) => { loading.hidden = !lost; });
     await app.frame();
     loading.hidden = true;

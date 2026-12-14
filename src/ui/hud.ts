@@ -65,7 +65,10 @@ export function createHud(app: App, opts: { openSettings: () => void }): void {
 
   const needle = hud.querySelector<SVGElement>('.needle')!;
   const buttons = new Map(BUTTONS.map((b) => [b.name, hud.querySelector<HTMLButtonElement>(`#go-${b.name}`)!]));
-  const presets = new Map(BUTTONS.map((b) => [b.name, presetState(b.name, app.hf)]));
+  // Each view upright and on its side (a preset may be framed differently on its side): a button flies to the one for
+  // the view's shape now, and is shown selected at either.
+  const upright = new Map(BUTTONS.map((b) => [b.name, presetState(b.name, app.hf)]));
+  const wide = new Map(BUTTONS.map((b) => [b.name, presetState(b.name, app.hf, 2)]));
   let active: PresetName | null = null;
   let shownAzimuth = NaN;
 
@@ -84,13 +87,13 @@ export function createHud(app: App, opts: { openSettings: () => void }): void {
     }
     // While a flight is on its way the button pressed stays selected; otherwise the selected
     // button is the view the camera is at, if any.
-    if (!isMoving(app)) select(BUTTONS.find((b) => sameView(cam, presets.get(b.name)!))?.name ?? null);
+    if (!isMoving(app)) select(BUTTONS.find((b) => sameView(cam, upright.get(b.name)!) || sameView(cam, wide.get(b.name)!))?.name ?? null);
   };
 
   for (const [name, el] of buttons) {
     el.addEventListener('click', () => {
       select(name);
-      void flyTo(app, presets.get(name)!);
+      void flyTo(app, (app.aspect > 1 ? wide : upright).get(name)!);
     });
   }
   hud.querySelector('#compass')!.addEventListener('click', () => {

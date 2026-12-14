@@ -102,7 +102,7 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     },
     flyTo: async (name, animate = true) => {
       const a = need();
-      await flyTo(a, presetState(name, a.hf), animate ? undefined : 0);
+      await flyTo(a, presetState(name, a.hf, a.aspect), animate ? undefined : 0);
       await a.frame();
     },
     moving: () => isMoving(need()),
