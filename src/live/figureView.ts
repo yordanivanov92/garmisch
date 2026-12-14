@@ -54,6 +54,15 @@ const BUILDING_CLEAR = { m: 1, share: 0.25 } as const;
  * above or below the station (a far single file, longer, may follow the ground further).
  */
 const QUEUE_GROUND = { slope: 0.45, rise: 8, fileRise: 30 } as const;
+/**
+ * What is in reach of the eye (the plan's weights): a piste's points at most REACH_STEP_M apart, in the view or within
+ * REACH_MARGIN_M of it, weighted 1 out to REACH_NEAR_M from the eye and less beyond, to none at FADE_M[1]; weights in
+ * steps of WEIGHT_STEP (a smaller change plans nothing anew).
+ */
+const REACH_STEP_M = 50;
+const REACH_MARGIN_M = 150;
+const REACH_NEAR_M = 1500;
+const WEIGHT_STEP = 0.05;
 /** A queue starts at least this far from its station's point, and at most this far out of its building, m. */
 const STATION_M = 6;
 const QUEUE_REACH_M = 80;
@@ -257,6 +266,12 @@ export class FigureView {
   private lastEye: { x: number; z: number } | null = null;
   private readonly queues = new Map<string, QueuePlace | null>();
   private snowOverride: ((x: number, z: number) => number) | null = null;
+  /** Points of each piste and lift station in reach of the eye: x, y, z, the length each stands for (m). */
+  private readonly reach = new Map<string, Float64Array>();
+  /** How much of each piste and queue is in reach of the eye, and how near (viewWeights); null before the first frame. */
+  private weights: Record<string, number> | null = null;
+  /** The view the weights are of (the camera's projection times its inverse world matrix). */
+  private readonly viewOf = new Float64Array(16).fill(NaN);
   /** The monotonic clock at the last frame, s (FigureInput.nowS). */
   private lastNowS = 0;
   private readonly trianglesEach: number;
@@ -272,6 +287,26 @@ export class FigureView {
     this.still = still;
     this.level = quality;
     this.lines = features ? pisteLines(features) : new Map();
+    // points along every piste (at most REACH_STEP_M apart, each with the length it stands for) and each lift's lower
+    // station: what is in reach of the eye (viewWeights)
+    for (const [id, line] of this.lines) {
+      const pts: number[] = [];
+      for (const r of line.runs) {
+        for (let i = 0; i + 1 < r.along.length; i++) {
+          const len = r.along[i + 1] - r.along[i];
+          const n = Math.max(1, Math.ceil(len / REACH_STEP_M));
+          for (let j = 0; j < n; j++) {
+            const u = (j + 0.5) / n;
+            pts.push(r.points[3 * i] + u * (r.points[3 * i + 3] - r.points[3 * i]), r.points[3 * i + 1] + u * (r.points[3 * i + 4] - r.points[3 * i + 1]),
+              r.points[3 * i + 2] + u * (r.points[3 * i + 5] - r.points[3 * i + 2]), len / n);
+          }
+        }
+      }
+      this.reach.set(id, Float64Array.from(pts));
+    }
+    for (const l of features?.lifts ?? []) {
+      if (l.supports.length > 0) this.reach.set(l.id, Float64Array.of(l.supports[0].x, l.supports[0].groundY, l.supports[0].z, 1));
+    }
     this.lifts = new Map((features?.lifts ?? []).map((l) => [l.id, l]));
     for (const p of features?.pistes ?? []) this.lengths[p.id] = p.lengthM;
     this.corner = { x: -(opts.meta.W * opts.meta.mPerPx) / 2, z: -(opts.meta.H * opts.meta.mPerPx) / 2 };
@@ -319,7 +354,7 @@ export class FigureView {
   private plan(): boolean {
     const b = this.busyness;
     const max = QUALITY[this.level].figuresMax;
-    const plan = b ? planFigures(b, max, this.lengths) : { pistes: [], queues: [] };
+    const plan = b && this.weights ? planFigures(b, max, this.lengths, this.weights) : { pistes: [], queues: [] };
     const pistes = new Map(plan.pistes.filter((p) => this.lines.has(p.id)).map((p) => [p.id, p.count]));
     const queues = new Map(plan.queues.filter((q) => this.lifts.has(q.liftId)).map((q) => [q.liftId, Math.min(q.count, QUEUE.maxFigures)]));
     // retargeted from where each stands at the last frame; the new fade starts with the next frame
@@ -515,6 +550,28 @@ export class FigureView {
   }
 
   /**
+   * How much of each piste (its length) and queue (its station) is in or near the view (_frustum, set for this frame),
+   * weighted by nearness: 1 out to REACH_NEAR_M from the eye, falling to 0 at FADE_M[1]. Ids with none are left out.
+   */
+  private viewWeights(eye: { x: number; y: number; z: number }): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const [id, pts] of this.reach) {
+      let sum = 0, total = 0;
+      for (let k = 0; k < pts.length; k += 4) {
+        total += pts[k + 3];
+        const d = Math.hypot(pts[k] - eye.x, pts[k + 1] - eye.y, pts[k + 2] - eye.z);
+        if (d >= FADE_M[1]) continue;
+        _sphere.center.set(pts[k], pts[k + 1], pts[k + 2]);
+        _sphere.radius = REACH_MARGIN_M + pts[k + 3] / 2;
+        if (!_frustum.intersectsSphere(_sphere)) continue;
+        sum += pts[k + 3] * smooth((FADE_M[1] - d) / (FADE_M[1] - REACH_NEAR_M));
+      }
+      if (sum > 0 && total > 0) out[id] = Math.round((sum / total) / WEIGHT_STEP) * WEIGHT_STEP || WEIGHT_STEP;
+    }
+    return out;
+  }
+
+  /**
    * Places the figures for this frame: in the view, on the drawn ground. Returns the triangles drawn and whether the
    * next frame differs.
    */
@@ -527,6 +584,19 @@ export class FigureView {
     const now = input.nowS;
     this.lastNowS = now;
     this.lastEye = { x: camera.position.x, z: camera.position.z };
+    _frustum.setFromProjectionMatrix(_m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    // the view moved: what is in reach again, and the plan over it (counts that change fade, COUNT_RAMP_S)
+    if (_m.elements.some((v, i) => v !== this.viewOf[i])) {
+      this.viewOf.set(_m.elements);
+      const w = this.viewWeights(camera.position);
+      const old = this.weights;
+      const moved = !old || Object.keys(w).length !== Object.keys(old).length
+        || Object.entries(w).some(([id, x]) => Math.abs(x - (old[id] ?? 0)) > WEIGHT_STEP);
+      if (moved) {
+        this.weights = w;
+        this.plan();
+      }
+    }
     for (const ramps of [this.pisteRamps, this.queueRamps]) {
       for (const [id, r] of ramps) {
         if (!this.ready(id)) { pending = true; continue; }
@@ -538,7 +608,6 @@ export class FigureView {
     }
     // the figures' time: the motion's
     const tS = input.motionMs / 1000;
-    _frustum.setFromProjectionMatrix(_m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const eye = camera.position;
     const pxPerM = input.pxPerRad;
     const minPx = MIN_CSS_PX * input.pixelRatio;

@@ -193,4 +193,31 @@ describe('FigureView', () => {
       for (const f of all) expect(Math.max(50 - f.x, 0, f.x - 70) + Math.max(810 - f.z, 0, f.z - 830), `${d} m`).toBeGreaterThan(0);
     }
   });
+
+  test('the plan is made over what the eye can see: near, many; far, few; and a move fades the counts', async () => {
+    const v = new FigureView(FEATURES, 'medium', false, { meta: META, groundAt: ground, loadBoxes: boxes });
+    v.setBusyness(busy(0.6));
+    const at = (d: number) => {
+      const c = new PerspectiveCamera(32, 412 / 915, 1, 30_000);
+      c.position.set(0, ground(0, 0) + d * Math.sin(0.6), d * Math.cos(0.6));
+      c.lookAt(0, ground(0, 0), 0);
+      c.updateMatrixWorld();
+      c.updateProjectionMatrix();
+      return c;
+    };
+    await ready(v, at(1200), input({ nowS: 0 }));
+    const near = v.stats().planned.skiers;
+    v.update(at(7000), input({ nowS: 1 }));
+    const far = v.stats().planned.skiers;
+    expect(near).toBeGreaterThan(0);
+    expect(far).toBeLessThan(near);
+    // the counts drawn go from the near plan to the far one over COUNT_RAMP_S, a few at a time
+    let last = v.stats().drawn.skiers;
+    for (let t = 1; t <= 1 + COUNT_RAMP_S + 1; t += 0.5) {
+      v.update(at(7000), input({ nowS: t }));
+      const n = v.stats().drawn.skiers;
+      expect(Math.abs(n - last)).toBeLessThanOrEqual(Math.ceil(near / 15));
+      last = n;
+    }
+  });
 });

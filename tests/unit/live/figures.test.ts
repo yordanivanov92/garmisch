@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import type { MapFeatures } from '../../../src/data/formats';
 import {
-  FULL_DAY_FIGURES, FULL_PISTE_PER_KM, QUEUE, pisteLine, pisteLines, planFigures, queueEntrance, queueFigureAt, queueIdentity, queueSpot, shownStatus, skierAt,
+  FULL_PISTE_PER_KM, PLAN_FIGURES, QUEUE, pisteLine, pisteLines, planFigures, queueEntrance, queueFigureAt, queueIdentity, queueSpot, shownStatus, skierAt,
   type PisteLine, type XYZ,
 } from '../../../src/live/figures';
 import type { Busyness } from '../../../src/overlays/hooks';
@@ -62,18 +62,16 @@ describe('planFigures', () => {
         expect(plan.queues.find((q) => q.liftId === 'q2')?.count ?? 0).toBe(0);
       }
     }
-    // with room, the counts are the model's (FULL_PISTE_PER_KM a kilometre for a full piste) scaled by the cap over a full
-    // day's: a full day in all areas just fills the cap
-    const one = planFigures(busy({ a: 0.5 }), 1000, { a: 2000 });
-    expect(one.pistes).toEqual([{ id: 'a', count: Math.round((0.5 * 2 * FULL_PISTE_PER_KM * 1000) / FULL_DAY_FIGURES) }]);
-    const fullDay = planFigures(busy({ a: 1 }), 600, { a: (1000 * FULL_DAY_FIGURES) / FULL_PISTE_PER_KM });
-    expect(fullDay.pistes).toEqual([{ id: 'a', count: 600 }]);
+    // with room, the counts are the model's (FULL_PISTE_PER_KM a kilometre for a full piste) scaled by the cap over
+    // PLAN_FIGURES
+    const one = planFigures(busy({ a: 0.5 }), 600, { a: 2000 });
+    expect(one.pistes).toEqual([{ id: 'a', count: Math.round((0.5 * 2 * FULL_PISTE_PER_KM * 600) / PLAN_FIGURES) }]);
   });
 
   test('busier never shows fewer figures in all', () => {
     const lengths: Record<string, number> = {};
     const ids = Array.from({ length: 30 }, (_, i) => `p${i}`);
-    for (const id of ids) lengths[id] = 1500;
+    for (const id of ids) lengths[id] = 400;
     let last = -1;
     for (const share of [0, 0.02, 0.05, 0.1, 0.2, 0.4, 0.7, 1]) {
       const pistes = Object.fromEntries(ids.map((id) => [id, share]));
@@ -85,6 +83,25 @@ describe('planFigures', () => {
       last = total;
     }
     expect(last).toBe(600);
+  });
+
+  test('the plan is made over what is in reach of the eye: weights scale each piste and queue, none outside', () => {
+    const lengths = { a: 2000, b: 2000, c: 2000 };
+    const b = busy({ a: 0.5, b: 0.5, c: 0.5 }, { l: 200, m: 200 });
+    const all = planFigures(b, 600, lengths);
+    const near = planFigures(b, 600, lengths, { a: 1, b: 0.5, l: 1 });
+    const count = (p: typeof all, id: string) => p.pistes.find((x) => x.id === id)?.count ?? p.queues.find((x) => x.liftId === id)?.count ?? 0;
+    expect(count(near, 'a')).toBe(count(all, 'a'));
+    expect(count(near, 'b')).toBe(Math.round(count(all, 'b') / 2));
+    expect([count(near, 'c'), count(near, 'm')]).toEqual([0, 0]);
+    expect(count(near, 'l')).toBe(count(all, 'l'));
+    // a busy view fills up to the cap, a quiet one keeps its proportion
+    const many = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`p${i}`, 3000]));
+    const level = (share: number) => planFigures(busy(Object.fromEntries(Object.keys(many).map((id) => [id, share]))), 600, many,
+      Object.fromEntries(Object.keys(many).map((id) => [id, 0.5]))).pistes.reduce((t, p) => t + p.count, 0);
+    expect(level(0.9)).toBe(600);
+    expect(level(0.05)).toBeLessThan(level(0.2));
+    expect(level(0.2)).toBeLessThan(level(0.6));
   });
 
   test('nothing for no busyness, and the same plan for the same input', () => {
