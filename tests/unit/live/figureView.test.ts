@@ -20,7 +20,12 @@ const FEATURES = {
   lifts: [{ id: 'lift:c', name: 'C', ref: null, type: 'chair_lift', occupancy: 4, capacityPerHour: null, durationMin: null, path: [],
     supports: [{ x: 60, z: 820, groundY: ground(60, 820), topY: ground(60, 820) + 8, kind: 'station', osmId: null },
       { x: 60, z: -800, groundY: ground(60, -800), topY: ground(60, -800) + 8, kind: 'station', osmId: null }],
-    lengthM: 1640, riseM: 330, stationIds: ['s:bottom', 's:top'] }],
+    lengthM: 1640, riseM: 330, stationIds: ['s:bottom', 's:top'] },
+  // a drag lift whose lower station stands on the piste, drawn as a station model (no building of its own)
+  { id: 'lift:d', name: 'D', ref: null, type: 't-bar', occupancy: null, capacityPerHour: null, durationMin: null, path: [],
+    supports: [{ x: 0, z: 300, groundY: ground(0, 300), topY: ground(0, 300) + 6, kind: 'station', osmId: null },
+      { x: 200, z: -300, groundY: ground(200, -300), topY: ground(200, -300) + 6, kind: 'station', osmId: null }],
+    lengthM: 640, riseM: 120, stationIds: ['s:d0', 's:d1'] }],
 } as unknown as MapFeatures;
 /** A building, x0, z0, x1, z1: across the piste at z 0 to 30 (after another, far from it). */
 const HOUSE = [-20, 0, 25, 30] as const;
@@ -82,6 +87,8 @@ describe('FigureView', () => {
       const dz = Math.max(HOUSE[1] - f.z, 0, f.z - HOUSE[3]);
       expect(Math.hypot(dx, dz)).toBeGreaterThan(1);
     }
+    // and none through the drag lift's station model on the piste
+    for (const f of drawn(v)) expect(Math.max(Math.abs(f.x) - 6, 0, Math.abs(f.z - 300) - 6)).toBeGreaterThan(0);
     // and right by it, below and above
     const all = drawn(v);
     expect(all.some((f) => f.z > HOUSE[3] + 5 && f.z < HOUSE[3] + 25)).toBe(true);

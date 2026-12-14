@@ -151,8 +151,9 @@ function areaCandidates(f: MapFeatures): LabelCandidate[] {
     if (points.length === 0) continue;
     const mx = points.reduce((s, p) => s + p[0], 0) / points.length;
     const mz = points.reduce((s, p) => s + p[2], 0) / points.length;
-    const near = points.map((p) => ({ p, d: Math.hypot(p[0] - mx, p[2] - mz) })).filter((q, i) => i === 0 || q.d <= AREA_ANCHOR_M)
-      .sort((u, v) => u.d - v.d);
+    // the nearest to the middle always, the others within AREA_ANCHOR_M of it
+    const near = points.map((p) => ({ p, d: Math.hypot(p[0] - mx, p[2] - mz) })).sort((u, v) => u.d - v.d)
+      .filter((q, i) => i === 0 || q.d <= AREA_ANCHOR_M);
     near.forEach(({ p: [x, y, z] }, i) => {
       out.push({ id: i === 0 ? a.id : `${a.id}#${i}`, kind: 'area', text: a.name, x, y: y + AREA_RISE_M, z,
         priority: LABEL_RULES.area.priority, maxDistance: LABEL_RULES.area.distance });

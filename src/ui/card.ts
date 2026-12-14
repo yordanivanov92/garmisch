@@ -64,25 +64,45 @@ export function createCard(app: App): TapCard {
   // or from the keyboard (a click with no press: detail 0).
   let pressed = false;
 
-  const show = (hit: PickHit) => {
-    if (!app.features) return;
-    pressed = false;
-    // a ski area's card says its busyness, from the live data
-    const t = hit.kind === 'area' ? app.areaCard(hit.id) : cardFor(hit, app.features);
+  /** Stops the open area card's updates (null: none). */
+  let stopUpdates: (() => void) | null = null;
+
+  /** Writes a card's texts. */
+  const write = (t: { title: string; sub: string; facts: string[] }) => {
     $('#card-title').textContent = t.title;
     $('#card-sub').textContent = t.sub;
-    $('.card-dot').style.background = tone(hit);
     $('#card-facts').replaceChildren(...t.facts.map((fact) => {
       const li = document.createElement('li');
       li.textContent = fact;
       return li;
     }));
+  };
+
+  const show = (hit: PickHit) => {
+    if (!app.features) return;
+    pressed = false;
+    stopUpdates?.();
+    stopUpdates = null;
+    // a ski area's card says its busyness, from the live data, and follows it while open (the next minute, the time
+    // moved): written again when its texts change
+    if (hit.kind === 'area') {
+      let last = JSON.stringify(app.areaCard(hit.id));
+      stopUpdates = app.live.onTick(() => {
+        const now = app.areaCard(hit.id);
+        const key = JSON.stringify(now);
+        if (key !== last) { last = key; write(now); }
+      });
+    }
+    write(hit.kind === 'area' ? app.areaCard(hit.id) : cardFor(hit, app.features));
+    $('.card-dot').style.background = tone(hit);
     card.hidden = false;
     open = hit;
     app.select(hit);
   };
 
   const hide = () => {
+    stopUpdates?.();
+    stopUpdates = null;
     if (!open && card.hidden) return;
     card.hidden = true;
     open = null;

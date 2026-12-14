@@ -313,6 +313,11 @@ export class FigureView {
     for (const p of features?.pistes ?? []) this.lengths[p.id] = p.lengthM;
     this.corner = { x: -(opts.meta.W * opts.meta.mPerPx) / 2, z: -(opts.meta.H * opts.meta.mPerPx) / 2 };
     this.loadBoxes = opts.loadBoxes ?? defaultLoadBoxes();
+    // every lift station is kept out of too, as a box STATION_M across each way: where it has no building of its own the
+    // lifts draw a station model there (lifts/models.ts), which no building box covers
+    for (const l of features?.lifts ?? []) {
+      for (const sp of l.supports) if (sp.kind === 'station') this.addBox(sp.x - STATION_M, sp.z - STATION_M, sp.x + STATION_M, sp.z + STATION_M);
+    }
     const geometry = figureGeometry();
     this.trianglesEach = geometry.getAttribute('position').count / 3;
     // Room for the most a frame may draw: at the highest quality, while counts fade (each piste and queue one more).
@@ -436,18 +441,21 @@ export class FigureView {
 
   private addBoxes(key: string, boxes: Float32Array): void {
     this.chunks.set(key, boxes);
-    for (let k = 0; k + 4 < boxes.length; k += 5) {
-      const i = this.boxes.length / 4;
-      this.boxes.push(boxes[k + 1], boxes[k + 2], boxes[k + 3], boxes[k + 4]);
-      const c0 = Math.floor(boxes[k + 1] / GRID_M), c1 = Math.floor(boxes[k + 3] / GRID_M);
-      const r0 = Math.floor(boxes[k + 2] / GRID_M), r1 = Math.floor(boxes[k + 4] / GRID_M);
-      for (let c = c0; c <= c1; c++) {
-        for (let r = r0; r <= r1; r++) {
-          const cellKey = c * 100_003 + r;
-          const list = this.grid.get(cellKey);
-          if (list) list.push(i);
-          else this.grid.set(cellKey, [i]);
-        }
+    for (let k = 0; k + 4 < boxes.length; k += 5) this.addBox(boxes[k + 1], boxes[k + 2], boxes[k + 3], boxes[k + 4]);
+  }
+
+  /** A box (x0, z0, x1, z1) the figures keep out of, in the boxes and their grid. */
+  private addBox(x0: number, z0: number, x1: number, z1: number): void {
+    const i = this.boxes.length / 4;
+    this.boxes.push(x0, z0, x1, z1);
+    const c0 = Math.floor(x0 / GRID_M), c1 = Math.floor(x1 / GRID_M);
+    const r0 = Math.floor(z0 / GRID_M), r1 = Math.floor(z1 / GRID_M);
+    for (let c = c0; c <= c1; c++) {
+      for (let r = r0; r <= r1; r++) {
+        const cellKey = c * 100_003 + r;
+        const list = this.grid.get(cellKey);
+        if (list) list.push(i);
+        else this.grid.set(cellKey, [i]);
       }
     }
   }
