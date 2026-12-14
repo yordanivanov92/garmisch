@@ -110,13 +110,17 @@ describe('FigureView', () => {
     expect(counts[0]).toBeLessThanOrEqual(1);
     expect(counts[counts.length - 1]).toBeGreaterThan(5);
     for (let i = 1; i < counts.length; i++) expect(Math.abs(counts[i] - counts[i - 1])).toBeLessThanOrEqual(Math.ceil(counts[counts.length - 1] / 10));
-    // fading: the next frame differs; once there, a fixed time stands still; paused, a fade stands too
+    // fading: the next frame differs; once there, a fixed time stands still
     v.setBusyness(busy(0.4));
     v.update(cam, input({ nowS: 30 }));
     expect(v.update(cam, input({ nowS: 31 })).animating).toBe(true);
     const mid = v.stats().drawn.skiers;
+    // paused (the app idle), nothing fades: a frame drawn then shows the plan, and wants no next one
     expect(v.update(cam, input({ nowS: 40, paused: true })).animating).toBe(false);
-    expect(v.stats().drawn.skiers).toBe(mid);
+    const planned = v.stats().drawn.skiers;
+    expect(planned).toBeGreaterThan(mid);
+    expect(v.update(cam, input({ nowS: 41 })).animating).toBe(false);
+    expect(v.stats().drawn.skiers).toBe(planned);
     expect(v.update(cam, input({ nowS: 41 + COUNT_RAMP_S })).animating).toBe(false);
     expect(v.update(cam, input({ nowS: 42 + COUNT_RAMP_S, clockRuns: true })).animating).toBe(true);
     // down to none: they go, over the same time
