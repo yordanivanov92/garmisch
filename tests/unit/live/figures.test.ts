@@ -7,6 +7,7 @@ import {
   type PisteLine, type XYZ,
 } from '../../../src/live/figures';
 import type { Busyness } from '../../../src/overlays/hooks';
+import { hf } from '../terrain';
 
 // The map's features: the real bake when it is there (not committed), else the fixture map Vitest's global setup writes.
 const REAL = join(__dirname, '../../../public/data/features.json');
@@ -27,6 +28,16 @@ function lineDistance(x: number, z: number, line: ArrayLike<number>): number {
     d = Math.min(d, Math.hypot(x - ax - t * ux, z - az - t * uz));
   }
   return d;
+}
+
+/** Whether (x, z) lies inside a closed ring of x, z points (even-odd: a hole is out). */
+function inRing(x: number, z: number, ring: ArrayLike<number>): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 2; i + 1 < ring.length; j = i, i += 2) {
+    const ax = ring[j], az = ring[j + 1], bx = ring[i], bz = ring[i + 1];
+    if ((az > z) !== (bz > z) && x < ax + ((z - az) * (bx - ax)) / (bz - az)) inside = !inside;
+  }
+  return inside;
 }
 
 /** A made-up piste: a zig-zag down a slope with a hairpin, 30 m wide, and a short bump up in it. */
@@ -113,37 +124,68 @@ describe('planFigures', () => {
 });
 
 describe('skierAt', () => {
-  const real = FEATURES.pistes.slice(0, 25).map((p) => pisteLines(FEATURES).get(p.id)!).filter(Boolean);
+  // the map's pistes as the app makes them: on the ground (the logic grid)
+  const onGround = pisteLines(FEATURES, (x, z) => hf.heightAt(x, z));
+  const real = FEATURES.pistes.slice(0, 25).map((p) => onGround.get(p.id)!).filter(Boolean);
 
-  test('a skier stays on its piste and moves downhill', () => {
+  test('a skier stays on its piste and moves downhill: on the ground, never more than 2 m up in a second', () => {
     const out: XYZ = { x: 0, y: 0, z: 0 };
     const before: XYZ = { x: 0, y: 0, z: 0 };
+    // the height drawn: the ground's (the made-up piste: its line's)
+    const drawnY = (piste: PisteLine, p: XYZ) => (piste === ZIGZAG ? p.y : hf.heightAt(p.x, p.z));
     for (const piste of [ZIGZAG, ...real]) {
       const runs = piste.runs;
       for (let index = 0; index < 12; index++) {
         let prevPresence = skierAt(piste, index, 1000, before);
+        let beforeY = drawnY(piste, before);
         let moved = 0, seconds = 0;
         for (let t = 1001; t <= 1600; t++) {
           const presence = skierAt(piste, index, t, out);
           expect(Number.isFinite(out.x) && Number.isFinite(out.y) && Number.isFinite(out.z), piste.id).toBe(true);
           expect(presence).toBeGreaterThanOrEqual(0);
           expect(presence).toBeLessThanOrEqual(1);
-          // within half the width of the centre line of one of its runs
+          // within its sway of the centre line of one of its runs (the outlines: the next test)
           const off = Math.min(...runs.map((r) => lineDistance(out.x, out.z, r.points) - r.halfWidthM));
           expect(off, `${piste.id} #${index} at ${t}`).toBeLessThanOrEqual(1e-6);
-          // never more than 2 m up in a second, except at the loop (where it fades out at the bottom and in at the top)
-          if (out.y - before.y > 2) expect(Math.min(presence, prevPresence), `${piste.id} #${index} at ${t}`).toBeLessThan(1);
+          // never more than 2 m up in a second on the height it is drawn at, except at the loop (where it fades out at
+          // the bottom and in at the top)
+          const y = drawnY(piste, out);
+          if (y - beforeY > 2) expect(Math.min(presence, prevPresence), `${piste.id} #${index} at ${t}: up ${(y - beforeY).toFixed(2)} m`).toBeLessThan(1);
+          beforeY = y;
           if (presence === 1 && prevPresence === 1) { moved += Math.hypot(out.x - before.x, out.z - before.z); seconds++; }
           before.x = out.x; before.y = out.y; before.z = out.z;
           prevPresence = presence;
         }
         if (seconds < 20 || runs.some((r) => r.lengthM < 200)) continue;   // runs too short to be whole for long
         // 6 to 14 m/s down the run, a little more with the turns (on the line's bends a little less, seen from above)
-        expect(moved / seconds, `${piste.id} #${index}`).toBeGreaterThan(4);
+        expect(moved / seconds, `${piste.id} #${index}`).toBeGreaterThan(3);
         expect(moved / seconds, `${piste.id} #${index}`).toBeLessThan(14 * 1.5);
       }
     }
-  });
+  }, 60_000);
+
+  test('every piste of the map: its skiers stay on it, inside an area outline (holes out) or within half a line width', () => {
+    const lines = onGround;
+    const out: XYZ = { x: 0, y: 0, z: 0 };
+    let checked = 0;
+    const off: string[] = [];
+    for (const p of FEATURES.pistes) {
+      const line = lines.get(p.id);
+      if (!line) continue;
+      const segs = p.segments.map((i) => FEATURES.segments[i]);
+      for (let index = 0; index < 8; index++) {
+        for (let t = 0; t < 400; t += 3.7) {
+          if (skierAt(line, index, t, out) <= 0) continue;
+          checked++;
+          const on = segs.some((sg) => (sg.area && sg.outline ? inRing(out.x, out.z, sg.outline)
+            : lineDistance(out.x, out.z, sg.line) <= sg.widthM / 2 + 1e-6));
+          if (!on && off.length < 10) off.push(`${p.name} (${p.id}) #${index} at ${t.toFixed(1)}: ${out.x.toFixed(1)}, ${out.z.toFixed(1)}`);
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(10_000);
+    expect(off).toEqual([]);
+  }, 60_000);
 
   test('positions depend on time only', () => {
     const a: XYZ = { x: 0, y: 0, z: 0 };

@@ -286,7 +286,9 @@ export class FigureView {
     this.opts = opts;
     this.still = still;
     this.level = quality;
-    this.lines = features ? pisteLines(features) : new Map();
+    // the pistes as runs on the true ground (it slows a skier where a run climbs, and narrows its turns across steep
+    // ground)
+    this.lines = features ? pisteLines(features, (x, z) => opts.groundAt(x, z)) : new Map();
     // points along every piste (at most REACH_STEP_M apart, each with the length it stands for) and each lift's lower
     // station: what is in reach of the eye (viewWeights)
     for (const [id, line] of this.lines) {

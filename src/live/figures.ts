@@ -36,6 +36,12 @@ export const FULL_PISTE_PER_KM = 100;
  */
 export const PLAN_FIGURES = 400;
 
+/** Most a turn's track runs across for each metre down the run (2π / SWAY_WAVE[0]). */
+const SWAY_SLANT = (2 * Math.PI) / 9;
+/** With the ground, a run is followed every this many metres at the ground's height. */
+const GROUND_STEP_M = 5;
+/** Fastest a skier rises where its line climbs, m/s: there it slows down. */
+const MAX_CLIMB_MS = 0.9;
 /** Skiers' speeds, m/s (each its own, between these). */
 export const SKIER_SPEED: readonly [number, number] = [6, 14];
 /**
@@ -51,8 +57,9 @@ const SIDE_MARGIN_M = 2;
 /** A skier fades in over this many metres at the top of its run and out over as many at the bottom (at most a third of
  *  the run). */
 const END_FADE_M = 25;
-/** Segments of one piste whose end and start lie this close are one run, m. */
-const JOIN_M = 30;
+/** A piste area's path: its points this far apart, and kept this far inside its outline, m. */
+const AREA_STEP_M = 5;
+const AREA_EDGE_M = 3;
 
 /**
  * Queues. Spots: perRow abreast across the way to the station, spotM apart, rows rowM apart, walked as a snake (each row
@@ -146,25 +153,63 @@ export interface PisteRun {
   points: Float64Array;
   /** Distance along the line at each point, m (0 at the top). */
   along: Float64Array;
+  /** "Pace" at each point: the distance a skier at SKIER_SPEED[1] would cover on the flat in the time it takes to get
+   *  there, slowed where the line climbs so that it never rises faster than MAX_CLIMB_MS (m, 0 at the top). */
+  pace: Float64Array;
   /** The line's height at each point, never rising (the lowest so far from the top), m. */
   heights: Float64Array;
   /** At each point: the unit direction down the line (x, z), and the unit across it to the left (x, z), the mean of the
    *  two segments' there. */
   dirs: Float64Array; across: Float64Array;
-  /** Half the narrowest width of the segments joined into it, m. */
+  /** At each point: how far a skier may sway either side of the line there and stay on the piste, m (blended between
+   *  points; 0 where segments join across a gap). */
+  reach: Float64Array;
+  /** The widest sway on the run, m: the length of its turns scales with it. */
   halfWidthM: number;
   lengthM: number;
 }
 
-export interface PisteLine { id: string; runs: PisteRun[]; lengthM: number }
+/** A piste as runs; `seed` makes its figures' speeds, sways and colours its own (from its id). */
+export interface PisteLine { id: string; runs: PisteRun[]; lengthM: number; seed: number }
 
-/** A run from a centre line (x, y, z, downhill), or null where it has no length. */
-function makeRun(line: number[], halfWidthM: number): PisteRun | null {
+/**
+ * A run from a path (x, y, z, downhill, and the sway allowed at each point), or null where it has no length. With the
+ * ground (`groundAt`), the path is followed every GROUND_STEP_M at the ground's height, and the sway is narrowed where
+ * the ground across the run is so steep that a turn would climb faster than MAX_CLIMB_MS.
+ */
+function makeRun(line: number[], sway: number[], groundAt?: (x: number, z: number) => number): PisteRun | null {
+  if (groundAt) {
+    const dense: number[] = [];
+    const dsway: number[] = [];
+    for (let k = 0, j = 0; k + 2 < line.length; k += 3, j++) {
+      if (k + 5 < line.length) {
+        const n = Math.max(1, Math.ceil(Math.hypot(line[k + 3] - line[k], line[k + 5] - line[k + 2]) / GROUND_STEP_M));
+        for (let i = 0; i < n; i++) {
+          const u = i / n;
+          const x = line[k] + u * (line[k + 3] - line[k]), z = line[k + 2] + u * (line[k + 5] - line[k + 2]);
+          const g = groundAt(x, z);
+          dense.push(x, Number.isFinite(g) ? g : line[k + 1] + u * (line[k + 4] - line[k + 1]), z);
+          dsway.push(sway[j] + u * (sway[j + 1] - sway[j]));
+        }
+      } else {
+        const g = groundAt(line[k], line[k + 2]);
+        dense.push(line[k], Number.isFinite(g) ? g : line[k + 1], line[k + 2]);
+        dsway.push(sway[j]);
+      }
+    }
+    line = dense;
+    sway = dsway;
+  }
   const pts: number[] = [];
-  for (let k = 0; k + 2 < line.length; k += 3) {
+  const rs: number[] = [];
+  for (let k = 0, j = 0; k + 2 < line.length; k += 3, j++) {
     const n = pts.length;
-    if (n >= 3 && Math.hypot(line[k] - pts[n - 3], line[k + 1] - pts[n - 2], line[k + 2] - pts[n - 1]) < 0.01) continue;
+    if (n >= 3 && Math.hypot(line[k] - pts[n - 3], line[k + 1] - pts[n - 2], line[k + 2] - pts[n - 1]) < 0.01) {
+      rs[rs.length - 1] = Math.min(rs[rs.length - 1], sway[j]);
+      continue;
+    }
     pts.push(line[k], line[k + 1], line[k + 2]);
+    rs.push(sway[j]);
   }
   const count = pts.length / 3;
   if (count < 2) return null;
@@ -184,6 +229,12 @@ function makeRun(line: number[], halfWidthM: number): PisteRun | null {
     seg[2 * i - 1] = h > 0 ? dz / h : 0;
   }
   if (!(along[count - 1] > 0)) return null;
+  const pace = new Float64Array(count);
+  for (let i = 1; i < count; i++) {
+    const len = along[i] - along[i - 1];
+    const climb = len > 0 ? (points[3 * i + 1] - points[3 * i - 2]) / len : 0;
+    pace[i] = pace[i - 1] + len / Math.min(1, MAX_CLIMB_MS / (SKIER_SPEED[1] * Math.max(1e-9, climb)));
+  }
   const dirs = new Float64Array(2 * count);
   const across = new Float64Array(2 * count);
   for (let i = 0; i < count; i++) {
@@ -198,19 +249,141 @@ function makeRun(line: number[], halfWidthM: number): PisteRun | null {
     across[2 * i] = dz / h;
     across[2 * i + 1] = -dx / h;
   }
-  return { points, along, heights, dirs, across, halfWidthM, lengthM: along[count - 1] };
+  const reach = Float64Array.from(rs, (r) => Math.max(0, r));
+  if (groundAt) {
+    // a turn's track runs at most SWAY_SLANT across for each metre down; across ground of slope c it climbs by c times
+    // that, less the run's own drop: narrowed until that stays under MAX_CLIMB_MS at the fastest speed
+    for (let i = 0; i < count; i++) {
+      const r = reach[i];
+      if (!(r > 0)) continue;
+      const x = points[3 * i], z = points[3 * i + 2];
+      const ax = across[2 * i], az = across[2 * i + 1];
+      // the steepest across it, over the whole sway and its middle half
+      const across1 = (q: number) => Math.abs(groundAt(x + q * ax, z + q * az) - groundAt(x - q * ax, z - q * az)) / (2 * q);
+      const cross = Math.max(across1(r), across1(r / 2), Math.abs(groundAt(x + r * ax, z + r * az) - groundAt(x, z)) / r,
+        Math.abs(groundAt(x, z) - groundAt(x - r * ax, z - r * az)) / r);
+      const j = Math.min(count - 1, i + 1), h = Math.max(0, i - 1);
+      const drop = along[j] > along[h] ? Math.max(0, (points[3 * h + 1] - points[3 * j + 1]) / (along[j] - along[h])) : 0;
+      if (Number.isFinite(cross) && cross > 0) reach[i] = r * Math.min(1, (MAX_CLIMB_MS / SKIER_SPEED[1] + 0.5 * drop) / (SWAY_SLANT * cross));
+    }
+  }
+  return { points, along, pace, heights, dirs, across, reach, halfWidthM: Math.max(...reach), lengthM: along[count - 1] };
+}
+
+/** Signed distance from (x, z) to a closed ring of x, z points (even-odd: a ring round a hole counts it out): negative
+ *  inside. */
+function ringDistance(x: number, z: number, ring: ArrayLike<number>): number {
+  let d = Infinity;
+  let inside = false;
+  for (let i = 0, j = ring.length - 2; i + 1 < ring.length; j = i, i += 2) {
+    const ax = ring[j], az = ring[j + 1], bx = ring[i], bz = ring[i + 1];
+    const ux = bx - ax, uz = bz - az;
+    const len2 = ux * ux + uz * uz;
+    const t = len2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * ux + (z - az) * uz) / len2)) : 0;
+    d = Math.min(d, Math.hypot(x - ax - t * ux, z - az - t * uz));
+    if ((az > z) !== (bz > z) && x < ax + ((z - az) * (bx - ax)) / (bz - az)) inside = !inside;
+  }
+  return inside ? -d : d;
+}
+
+/** A path a skier follows on one segment: x, y, z downhill, and the sway allowed at each point (m). */
+interface Path { pts: number[]; sway: number[] }
+
+/**
+ * A skier's paths over a piste area (a segment drawn as its outline): its line (highest outline point, centroid,
+ * lowest) every AREA_STEP_M, each point that lies outside the outline or within AREA_EDGE_M of it moved that far
+ * inside (where it can be), cut where the way between two points leaves the outline; the sway at each point as far as
+ * the outline lets the way on either side of it stay inside, at most half the width less SIDE_MARGIN_M.
+ */
+function areaPaths(line: ArrayLike<number>, ring: ArrayLike<number>, widthM: number): Path[] {
+  const samples: number[] = [];
+  for (let k = 0; k + 5 < line.length; k += 3) {
+    const len = Math.hypot(line[k + 3] - line[k], line[k + 5] - line[k + 2]);
+    const n = Math.max(1, Math.ceil(len / AREA_STEP_M));
+    for (let j = 0; j < n; j++) {
+      const u = j / n;
+      samples.push(line[k] + u * (line[k + 3] - line[k]), line[k + 1] + u * (line[k + 4] - line[k + 1]), line[k + 2] + u * (line[k + 5] - line[k + 2]));
+    }
+  }
+  samples.push(line[line.length - 3], line[line.length - 2], line[line.length - 1]);
+  // each point inside, AREA_EDGE_M from the edge
+  const inner: (number[] | null)[] = [];
+  for (let k = 0; k < samples.length; k += 3) {
+    const [x, y, z] = [samples[k], samples[k + 1], samples[k + 2]];
+    if (ringDistance(x, z, ring) <= -AREA_EDGE_M) { inner.push([x, y, z]); continue; }
+    // the nearest point of the ring, and from it inwards
+    let best: number[] | null = null;
+    let bestD = Infinity;
+    for (let i = 0, j = ring.length - 2; i + 1 < ring.length; j = i, i += 2) {
+      const ax = ring[j], az = ring[j + 1], ux = ring[i] - ax, uz = ring[i + 1] - az;
+      const len2 = ux * ux + uz * uz;
+      if (!(len2 > 0)) continue;
+      const t = Math.max(0, Math.min(1, ((x - ax) * ux + (z - az) * uz) / len2));
+      const qx = ax + t * ux, qz = az + t * uz;
+      const d = Math.hypot(x - qx, z - qz);
+      if (d >= bestD) continue;
+      const len = Math.sqrt(len2);
+      for (const side of [1, -1]) {
+        const px = qx + (side * -uz / len) * 1.5 * AREA_EDGE_M, pz = qz + (side * ux / len) * 1.5 * AREA_EDGE_M;
+        if (ringDistance(px, pz, ring) <= -AREA_EDGE_M * 0.99) { best = [px, y, pz]; bestD = d; }
+      }
+    }
+    inner.push(best);
+  }
+  // paths: runs of kept points whose ways between stay inside; the sway each way allows
+  const paths: Path[] = [];
+  let cur: { pts: number[]; clear: number[] } | null = null;
+  const flush = () => {
+    if (cur && cur.pts.length >= 6) {
+      const n = cur.pts.length / 3;
+      const sway = Array.from({ length: n }, (_, i) => Math.min(cur!.clear[Math.max(0, i - 1)], cur!.clear[Math.min(n - 2, i)]));
+      paths.push({ pts: cur.pts, sway: sway.map((r) => Math.max(0, Math.min(r - 0.5, widthM / 2 - SIDE_MARGIN_M))) });
+    }
+    cur = null;
+  };
+  for (let i = 0; i < inner.length; i++) {
+    const p = inner[i];
+    if (!p) { flush(); continue; }
+    if (!cur) { cur = { pts: [...p], clear: [] }; continue; }
+    const n = cur.pts.length;
+    const [ax, az] = [cur.pts[n - 3], cur.pts[n - 1]];
+    const steps = Math.max(1, Math.ceil(Math.hypot(p[0] - ax, p[2] - az)));
+    let clear = Infinity;
+    for (let k = 0; k <= steps; k++) {
+      const u = k / steps;
+      clear = Math.min(clear, -ringDistance(ax + u * (p[0] - ax), az + u * (p[2] - az), ring));
+    }
+    if (!(clear > 0.5)) { flush(); cur = { pts: [...p], clear: [] }; continue; }
+    cur.pts.push(...p);
+    cur.clear.push(clear);
+  }
+  flush();
+  return paths;
 }
 
 /**
- * A piste as runs: its segments (centre lines downhill, widths) joined where one ends within JOIN_M of where another
- * starts, each chain from a segment nothing runs into (or, where every one has one, from the highest) to where it
- * ends; every segment is in at least one run.
+ * A piste as runs: its segments' paths (a line segment's centre line, swaying half its width less SIDE_MARGIN_M; an
+ * area's paths inside its outline, areaPaths) joined where one ends within half the narrower width of where another
+ * starts (the sway goes to nothing at such a join: the way across the gap stays on the piste), each chain from a path
+ * nothing runs into (or, where every one has one, from the highest) to where it ends; every path is in at least one
+ * run.
  */
-export function pisteLine(id: string, segments: readonly { line: ArrayLike<number>; widthM: number }[]): PisteLine {
-  const segs = segments.filter((s) => s.line.length >= 6);
-  const first = (s: { line: ArrayLike<number> }) => [s.line[0], s.line[2]];
-  const last = (s: { line: ArrayLike<number> }) => [s.line[s.line.length - 3], s.line[s.line.length - 1]];
-  const next = segs.map((a) => segs.findIndex((b) => b !== a && Math.hypot(last(a)[0] - first(b)[0], last(a)[1] - first(b)[1]) <= JOIN_M));
+export function pisteLine(id: string, segments: readonly { line: ArrayLike<number>; widthM: number; area?: boolean;
+  outline?: ArrayLike<number> | null }[], groundAt?: (x: number, z: number) => number): PisteLine {
+  const paths: (Path & { half: number })[] = [];
+  for (const sg of segments) {
+    if (sg.line.length < 6) continue;
+    if (sg.area && sg.outline && sg.outline.length >= 6) {
+      for (const p of areaPaths(sg.line, sg.outline, sg.widthM)) paths.push({ ...p, half: sg.widthM / 2 });
+    } else {
+      const pts = Array.from(sg.line);
+      paths.push({ pts, sway: pts.filter((_, k) => k % 3 === 0).map(() => Math.max(0, sg.widthM / 2 - SIDE_MARGIN_M)), half: sg.widthM / 2 });
+    }
+  }
+  const first = (p: Path) => [p.pts[0], p.pts[2]];
+  const last = (p: Path) => [p.pts[p.pts.length - 3], p.pts[p.pts.length - 1]];
+  const gap = (a: Path, b: Path) => Math.hypot(last(a)[0] - first(b)[0], last(a)[1] - first(b)[1]);
+  const next = paths.map((a) => paths.findIndex((b) => b !== a && gap(a, b) <= Math.min(a.half, b.half)));
   const into = new Set(next.filter((j) => j >= 0));
   const covered = new Set<number>();
   const runs: PisteRun[] = [];
@@ -218,30 +391,35 @@ export function pisteLine(id: string, segments: readonly { line: ArrayLike<numbe
     const chain: number[] = [];
     for (let i = start; i >= 0 && !chain.includes(i); i = next[i]) chain.push(i);
     const line: number[] = [];
-    let half = Infinity;
-    for (const i of chain) {
+    const sway: number[] = [];
+    chain.forEach((i, c) => {
       covered.add(i);
-      line.push(...Array.from(segs[i].line));
-      half = Math.min(half, segs[i].widthM / 2);
-    }
-    const run = makeRun(line, Number.isFinite(half) && half > 0 ? half : SIDE_MARGIN_M);
+      const p = paths[i];
+      const s = [...p.sway];
+      if (c > 0 && gap(paths[chain[c - 1]], p) > 0.5) { sway[sway.length - 1] = 0; s[0] = 0; }
+      line.push(...p.pts);
+      sway.push(...s);
+    });
+    const run = makeRun(line, sway, groundAt);
     if (run) runs.push(run);
   };
-  segs.forEach((_, i) => { if (!into.has(i)) chainFrom(i); });
-  // what no chain reached (segments that all run into one another): from the highest left
+  paths.forEach((_, i) => { if (!into.has(i)) chainFrom(i); });
+  // what no chain reached (paths that all run into one another): from the highest left
   for (;;) {
-    const rest = segs.map((_, i) => i).filter((i) => !covered.has(i));
+    const rest = paths.map((_, i) => i).filter((i) => !covered.has(i));
     if (rest.length === 0) break;
-    chainFrom(rest.reduce((a, b) => (segs[b].line[1] > segs[a].line[1] ? b : a)));
+    chainFrom(rest.reduce((a, b) => (paths[b].pts[1] > paths[a].pts[1] ? b : a)));
   }
-  return { id, runs, lengthM: runs.reduce((s, r) => s + r.lengthM, 0) };
+  let seed = 0;
+  for (let i = 0; i < id.length; i++) seed = (Math.imul(seed, 31) + id.charCodeAt(i)) | 0;
+  return { id, runs, lengthM: runs.reduce((t, r) => t + r.lengthM, 0), seed };
 }
 
 /** Every piste of the features as runs (pisteLine), by id; pistes without a usable segment are left out. */
-export function pisteLines(f: Pick<MapFeatures, 'pistes' | 'segments'>): Map<string, PisteLine> {
+export function pisteLines(f: Pick<MapFeatures, 'pistes' | 'segments'>, groundAt?: (x: number, z: number) => number): Map<string, PisteLine> {
   const out = new Map<string, PisteLine>();
   for (const p of f.pistes) {
-    const line = pisteLine(p.id, p.segments.map((i) => f.segments[i]).filter((s) => s !== undefined));
+    const line = pisteLine(p.id, p.segments.map((i) => f.segments[i]).filter((s) => s !== undefined), groundAt);
     if (line.runs.length > 0) out.set(p.id, line);
   }
   return out;
@@ -286,21 +464,25 @@ function runOf(piste: PisteLine, index: number): PisteRun {
  */
 export function skierAt(piste: PisteLine, index: number, tSec: number, out: XYZ, heading?: { x: number; z: number }): number {
   if (piste.runs.length === 0) return 0;
+  // the piste's own figures: not the same runs, speeds and sways on every piste
+  index = (index + piste.seed) | 0;
   const run = runOf(piste, index);
   const L = run.lengthM;
   const v = SKIER_SPEED[0] + (SKIER_SPEED[1] - SKIER_SPEED[0]) * figureHash(index, 1);
-  let s = (figureHash(index, 2) * L + v * tSec) % L;
-  if (s < 0) s += L;
-  // the point of the line at s
-  const { along, points, heights, dirs, across } = run;
+  // where on the run, by its pace (slower where it climbs)
+  const { along, pace, points, heights, dirs, across } = run;
+  const P = pace[pace.length - 1];
+  let tau = (figureHash(index, 2) * P + v * tSec) % P;
+  if (tau < 0) tau += P;
   let lo = 0, hi = along.length - 1;
   while (hi - lo > 1) {
     const mid = (lo + hi) >> 1;
-    if (along[mid] <= s) lo = mid;
+    if (pace[mid] <= tau) lo = mid;
     else hi = mid;
   }
+  const u = pace[hi] > pace[lo] ? (tau - pace[lo]) / (pace[hi] - pace[lo]) : 0;
   const span = along[hi] - along[lo];
-  const u = span > 0 ? (s - along[lo]) / span : 0;
+  const s = along[lo] + u * span;
   const cx = points[3 * lo] + u * (points[3 * hi] - points[3 * lo]);
   const cz = points[3 * lo + 2] + u * (points[3 * hi + 2] - points[3 * lo + 2]);
   // across: the points' own, blended along the segment (no turn at a point), as a unit vector
@@ -309,8 +491,9 @@ export function skierAt(piste: PisteLine, index: number, tSec: number, out: XYZ,
   const al = Math.hypot(ax, az);
   if (al > 1e-6) { ax /= al; az /= al; } else { ax = across[2 * lo]; az = across[2 * lo + 1]; }
   // the sway
-  const reach = Math.max(0, run.halfWidthM - SIDE_MARGIN_M) * (SWAY_SHARE[0] + (SWAY_SHARE[1] - SWAY_SHARE[0]) * figureHash(index, 3));
-  const wave = Math.max(SWAY_MIN_M, reach * (SWAY_WAVE[0] + (SWAY_WAVE[1] - SWAY_WAVE[0]) * figureHash(index, 4)));
+  const share = SWAY_SHARE[0] + (SWAY_SHARE[1] - SWAY_SHARE[0]) * figureHash(index, 3);
+  const reach = (run.reach[lo] + u * (run.reach[hi] - run.reach[lo])) * share;
+  const wave = Math.max(SWAY_MIN_M, run.halfWidthM * share * (SWAY_WAVE[0] + (SWAY_WAVE[1] - SWAY_WAVE[0]) * figureHash(index, 4)));
   const angle = TAU * (s / wave + figureHash(index, 5));
   const side = reach * Math.sin(angle);
   out.x = cx + side * ax;
