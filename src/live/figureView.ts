@@ -276,8 +276,6 @@ export class FigureView {
   private readonly viewOf = new Float64Array(16).fill(NaN);
   /** The counts' fades' clock at the last frame, s (FigureInput.nowS). */
   private lastNowS = 0;
-  /** The motion was paused at the last frame. */
-  private paused = false;
   /** FigureInput.nowS at the last frame (null before the first). */
   private lastInputS: number | null = null;
   private readonly trianglesEach: number;
@@ -404,7 +402,7 @@ export class FigureView {
 
   /** A count where its fade stands at `now` (s); the end at once in still mode, the start while it waits for buildings. */
   private countOf(r: Ramp, now: number): number {
-    if (this.still || this.paused) return r.to;
+    if (this.still) return r.to;
     if (r.t0 === null) return r.from;
     return r.from + (r.to - r.from) * Math.min(1, Math.max(0, (now - r.t0) / COUNT_RAMP_S));
   }
@@ -597,17 +595,12 @@ export class FigureView {
     st.byQueue = {};
     let pending = false;
     let changing = false;
-    // the fades' clock: the monotonic clock. While the motion is paused (the app idle) nothing fades: a frame drawn then
-    // (the hooks change, once a minute at most) shows the counts as planned, as the still picture it is
-    const step = this.lastInputS === null ? 0 : Math.max(0, input.nowS - this.lastInputS);
+    // the fades' clock: the monotonic clock, standing while the motion is paused (the app idle): a fade holds where it
+    // is, as everything else, and goes on with the next touch
+    const step = this.lastInputS === null || input.paused ? 0 : Math.max(0, input.nowS - this.lastInputS);
     this.lastInputS = input.nowS;
     const now = this.lastNowS + step;
     this.lastNowS = now;
-    if (input.paused && !this.paused) {
-      // the fades end where they were going
-      for (const ramps of [this.pisteRamps, this.queueRamps]) for (const r of ramps.values()) { r.from = r.to; }
-    }
-    this.paused = input.paused === true;
     this.lastEye = { x: camera.position.x, z: camera.position.z };
     _frustum.setFromProjectionMatrix(_m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     // the view moved: what is in reach again, and the plan over it (counts that change fade, COUNT_RAMP_S)
@@ -626,7 +619,7 @@ export class FigureView {
       for (const [id, r] of ramps) {
         if (!this.ready(id)) { pending = true; continue; }
         if (r.t0 === null) r.t0 = now;
-        const done = this.still || this.paused || now - r.t0 >= COUNT_RAMP_S || r.from === r.to;
+        const done = this.still || now - r.t0 >= COUNT_RAMP_S || r.from === r.to;
         if (!done) changing = true;
         else if (r.to === 0) ramps.delete(id);
       }

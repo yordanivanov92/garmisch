@@ -1,12 +1,16 @@
 /**
  * The clock of the map's live motion (the lifts' carriers and the busyness figures): the wall time while the motion
  * runs, held where it stands while it is paused (the app idle: no touch for a while), and going on from there when it
- * runs again, so that nothing jumps. The pauses add up to an offset behind the wall time; reset() drops it (the user
- * moved the time). Pure: the wall time is passed in.
+ * runs again, so that nothing jumps. The pauses add up to an offset behind the wall time, but never more than
+ * `longPauseMs` at once: after a longer pause the motion takes up the wall time again (after so long a still picture a
+ * jump is not seen as one), and reset() drops the offset (the user moved the time, the page came back into view). So
+ * the motion never runs far behind the time shown. Pure: the wall time is passed in.
  */
 export class MotionClock {
   private offsetMs = 0;
   private pausedAt: number | null = null;
+
+  constructor(private readonly longPauseMs = 5 * 60_000) {}
 
   /** The motion's time at wall time `nowMs` (ms): held while `running` is false, going on when it is true again. */
   at(nowMs: number, running: boolean): number {
@@ -15,8 +19,10 @@ export class MotionClock {
       return this.pausedAt - this.offsetMs;
     }
     if (this.pausedAt !== null) {
-      // from where it stood, whatever the wall clock did meanwhile (set back included)
-      this.offsetMs += nowMs - this.pausedAt;
+      // from where it stood, whatever the wall clock did meanwhile (set back included); after a long pause, the wall time
+      const paused = nowMs - this.pausedAt;
+      if (Math.abs(paused) > this.longPauseMs) this.offsetMs = 0;
+      else this.offsetMs += paused;
       this.pausedAt = null;
     }
     return nowMs - this.offsetMs;

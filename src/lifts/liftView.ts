@@ -256,8 +256,10 @@ export interface LiftFrame {
 }
 
 export interface LiftInput {
-  /** The time of day, ms since the epoch. */
+  /** The time the carriers are placed at, ms since the epoch: the app's motion clock (it holds while the app is idle). */
   timeMs: number;
+  /** The time shown, ms since the epoch: whether the lifts run (their hours) goes by it. Default timeMs. */
+  wallMs?: number;
   /** Whether the app's clock runs (time follows the clock, live frames): only then do the carriers move between frames. */
   clockRuns: boolean;
   /** Device pixels per radian of the view (vertically), and the drawing buffer's size in device pixels. */
@@ -1198,7 +1200,7 @@ export class LiftView {
 
     // Carriers: at the lifts' clock, those big enough on screen, in or near the view.
     const clock = liftClock(input.timeMs);
-    const moving = input.clockRuns && liftsRunning(input.timeMs);
+    const moving = input.clockRuns && liftsRunning(input.wallMs ?? input.timeMs);
     let used = 0;
     let inViewCount = 0;
     const pool = this.carriers;

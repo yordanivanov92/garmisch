@@ -115,14 +115,14 @@ describe('FigureView', () => {
     v.update(cam, input({ nowS: 30 }));
     expect(v.update(cam, input({ nowS: 31 })).animating).toBe(true);
     const mid = v.stats().drawn.skiers;
-    // paused (the app idle), nothing fades: a frame drawn then shows the plan, and wants no next one
+    // paused (the app idle), a fade holds where it is (no snap), and wants no next frame; it goes on afterwards
     expect(v.update(cam, input({ nowS: 40, paused: true })).animating).toBe(false);
-    const planned = v.stats().drawn.skiers;
-    expect(planned).toBeGreaterThan(mid);
-    expect(v.update(cam, input({ nowS: 41 })).animating).toBe(false);
-    expect(v.stats().drawn.skiers).toBe(planned);
-    expect(v.update(cam, input({ nowS: 41 + COUNT_RAMP_S })).animating).toBe(false);
-    expect(v.update(cam, input({ nowS: 42 + COUNT_RAMP_S, clockRuns: true })).animating).toBe(true);
+    expect(v.stats().drawn.skiers).toBe(mid);
+    expect(v.update(cam, input({ nowS: 200, paused: true })).animating).toBe(false);
+    expect(v.stats().drawn.skiers).toBe(mid);
+    expect(v.update(cam, input({ nowS: 201 })).animating).toBe(true);
+    expect(v.update(cam, input({ nowS: 201 + COUNT_RAMP_S })).animating).toBe(false);
+    expect(v.update(cam, input({ nowS: 202 + COUNT_RAMP_S, clockRuns: true })).animating).toBe(true);
     // down to none: they go, over the same time
     v.setBusyness(null);
     v.update(cam, input({ nowS: 100 }));

@@ -168,8 +168,13 @@ export class App {
   private readonly ring = new RingView();
   /** Triangles of the last frame's parts, both passes. */
   private parts = { terrain: 0, trees: 0, buildings: 0, lifts: 0, figures: 0 };
-  /** When the map was last touched (performance.now, ms): live motion runs until IDLE_MS after it. */
-  private touchedAt = performance.now();
+  /**
+   * When the map was last touched (performance.now, ms): live motion runs until IDLE_MS after it. The count starts at
+   * the first complete frame (however long the map took to load), so it is never idle before that.
+   */
+  private touchedAt = Number.POSITIVE_INFINITY;
+  /** A complete frame has been drawn (from then on touches count). */
+  private drawnComplete = false;
   private readonly keepAnimating: () => boolean;
   /** The one clock of the live motion: the lifts' carriers and the busyness figures (live/motionClock.ts). */
   private readonly motion = new MotionClock();
@@ -323,11 +328,17 @@ export class App {
     new ResizeObserver(() => this.resize()).observe(host);
     window.addEventListener('resize', () => this.resize());
     // Back in view (another app, the lock screen): draw once, whatever the system kept of the canvas; that counts as a touch.
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) { this.touchedAt = performance.now(); this.invalidate(); } });
+    // The motion takes up the time shown again (a jump after an absence is not seen as one).
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      this.touch();
+      this.motion.reset();
+      this.invalidate();
+    });
     // A touch (or the mouse) on the map: live motion goes on (a frame for it, if it was holding still).
     const touched = () => {
       const was = this.idle();
-      this.touchedAt = performance.now();
+      this.touch();
       if (was) this.invalidate();
     };
     canvas.addEventListener('pointerdown', touched);
@@ -373,8 +384,13 @@ export class App {
   /** Moves the camera; the state is clamped into its valid range. A move counts as a touch (live motion goes on). */
   setCamera(s: CameraState): void {
     this.state = clampState(s, this.hf);
-    this.touchedAt = performance.now();
+    this.touch();
     this.invalidate();
+  }
+
+  /** A touch (or the page shown again): live motion runs on for IDLE_MS (once the map has been drawn whole). */
+  private touch(): void {
+    if (this.drawnComplete) this.touchedAt = performance.now();
   }
 
   /** Whether live motion holds still: no touch for IDLE_MS, and "Keep animating" off. */
@@ -549,7 +565,7 @@ export class App {
    */
   select(hit: PickHit | null): void {
     this.picked = hit;
-    this.touchedAt = performance.now();
+    this.touch();
     this.terrain.highlight(this.features ? paintIdsOf(hit, this.features) : []);
     this.lifts.highlight(hit?.kind === 'lift' ? hit.id : null);
     this.invalidate();
@@ -710,7 +726,7 @@ export class App {
     // The lifts stand on the terrain as drawn; their carriers move with the time of day while the clock runs.
     const size = this.renderer.getDrawingBufferSize(this.bufferSize);
     const lifts = this.lifts.update(this.view, this.sky.shadowCamera, {
-      timeMs: motionMs, clockRuns: moving, windows: windowLight(sun.elevationRad),
+      timeMs: motionMs, wallMs: date.getTime(), clockRuns: moving, windows: windowLight(sun.elevationRad),
       pxPerRad: size.y / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), width: size.x, height: size.y,
       heightAt: (x, z) => this.terrain.heightAt(x, z),
     });
@@ -740,6 +756,10 @@ export class App {
     // only in still mode (complete pictures only); otherwise they keep the loop going (busy) until they are in.
     const complete = !trees.pending && this.terrain.isSettled && !houses.pending && (!lifts.pending || !this.still)
       && (!figs.pending || !this.still);
+    if (complete && !this.drawnComplete) {
+      this.drawnComplete = true;
+      this.touchedAt = performance.now();
+    }
     // The lifts keep the loop going only for what they add (they ask for a frame then): not while they wait for their
     // tiles or their fit.
     const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed;
