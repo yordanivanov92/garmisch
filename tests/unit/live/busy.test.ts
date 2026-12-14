@@ -63,6 +63,16 @@ describe('the level shown', () => {
     expect(holdBusyness(h, () => est(4, 70), t + 12 * MIN + LIVE.levelHoldMs + MIN)).toMatchObject({ level: 4, uncertain: true });
   });
 
+  test('outside its hours a lift listed open does not run: after closing the level is closed, not quiet', async () => {
+    const ctx = { area: 'garmisch-classic' as const, freshSnowCm: 0 };
+    // the page lists the Kreuzeckbahn and Hausbergbahn open, 08:30 – 16:30; fetched fresh at 17:30 and at 11:00
+    const evening = local(17, 30);
+    const late = busyness(snapshot(await withPage(emptyLive(), evening), evening, ALL), ctx);
+    expect([late.level, late.label, late.reasons]).toEqual([0, 'closed', ['lifts closed']]);
+    const noon = local(11);
+    expect(busyness(snapshot(await withPage(emptyLive(), noon), noon, ALL), ctx).level).toBeGreaterThan(0);
+  });
+
   test('night reads closed from the clock', async () => {
     const ctx = { area: 'garmisch-classic' as const, freshSnowCm: 0 };
     const night = local(2);

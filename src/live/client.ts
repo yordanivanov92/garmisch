@@ -27,7 +27,7 @@ import { wetBulbAt } from '../snow/point';
 import type { HttpDeps } from '../net/http';
 import { serveNativeRelay, type RelayPort } from '../net/nativeRelay';
 import type { Busyness, CarParkStatus, Overlays, WeatherCell, WeatherState } from '../overlays/hooks';
-import { busyInputs, busyness, rowValueAt, shownBusyness, withinHours, type AreaContext, type BusyHold } from './busy';
+import { busyInputs, busyness, openCounts, rowValueAt, shownBusyness, withinHours, type AreaContext, type BusyHold } from './busy';
 import { B, LIFT_STATUS, estimate, liftCapacityPerHour, liftStatusFrom, queueMinutes, skiersPerPiste, type BusyEstimate } from './busyness';
 import { berlinParts } from './calendar';
 import {
@@ -297,10 +297,12 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
    * out again only when the minute, the state, the status switch, the present minute or a level shown now changes:
    * - status switched off: the core's estimate for that minute (made without the status, as now);
    * - at night (Germany): closed, from the clock, as the core has it;
-   * - later or earlier today (not at night now): the core's rule for now carried to that minute: where the level now
-   *   rests on a lift page (fresh, or held up to B.oldStatusMaxMs), that page's open lifts and pistes with the minute's
-   *   time of day and weather, uncertain, "lift status from HH:MM" (the page's own time; so the season never overrides
-   *   a page that says open today, and no age is invented); where there is no level now, none then either (unknown);
+   * - later or earlier the same day (the calendar day in Germany, at any hour): the core's rule for now carried to that
+   *   minute: where the level now rests on a lift page (fresh, or held up to B.oldStatusMaxMs), that page's lifts and
+   *   pistes, open where it shows them open and their hours hold that minute (openCounts: outside the lifts' hours,
+   *   closed), with the minute's time of day and weather, uncertain, "lift status from HH:MM" (the page's own time; so
+   *   the season never overrides a page that says open today, and no age is invented); where there is no level now,
+   *   none then either (unknown);
    * - another day: the estimate without the lift status (calendar, forecast, usual season), uncertain, "lift status
    *   not known for that day".
    * The status matched for the figures: today's page carried, otherwise none (every piste and lift unknown).
@@ -312,7 +314,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
     const key = `${minuteMs} ${state.revision} ${show.statusEnabled} ${Math.floor(c.nowMs / MIN)} ${levelsNow}`;
     if (atTime?.key === key) return atTime;
     const day = (t: number): number => { const p = berlinParts(t); return p.y * 10_000 + p.m * 100 + p.d; };
-    const today = isValidTime(minuteMs) && isValidTime(c.nowMs) && !isNight(c.nowMs) && day(minuteMs) === day(c.nowMs);
+    const today = isValidTime(minuteMs) && isValidTime(c.nowMs) && day(minuteMs) === day(c.nowMs);
     const atSnap = snapshotAt(c.state, minuteMs, show);
     const nowSnap = snapshotAt(c.state, c.nowMs, show);
     const page = nowSnap.lastStatus;
@@ -330,12 +332,14 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
       } else {
         const now = busyInputs(nowSnap, ctx);
         const at = busyInputs(atSnap, ctx);
-        if (holds[area]?.level === null || holds[area] === null || now.liftSource === 'none' || !page) {
+        const counts = page ? openCounts(page.items, area, berlinParts(minuteMs).minutes) : null;
+        if (holds[area]?.level === null || holds[area] === null || now.liftSource === 'none' || !counts || counts.liftsTotal === 0) {
           e = estimate({ ...at, liftSource: 'none' });
         } else {
           carried = true;
-          e = { ...estimate({ ...at, liftsOpen: now.liftsOpen, liftsTotal: now.liftsTotal, pistesOpen: now.pistesOpen,
-            pistesTotal: now.pistesTotal, liftSource: 'page' }), uncertain: true, uncertainWhy: from };
+          const pistes = counts.pistesTotal > 0 ? { pistesOpen: counts.pistesOpen, pistesTotal: counts.pistesTotal } : {};
+          e = { ...estimate({ ...at, liftsOpen: counts.liftsOpen, liftsTotal: counts.liftsTotal, ...pistes, liftSource: 'page' }),
+            uncertain: true, uncertainWhy: from };
         }
       }
       ests[area] = e;

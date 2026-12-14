@@ -64,7 +64,7 @@ const isOpen = (s: StatusItem['state']): boolean => s === 'open' || s === 'limit
 /**
  * The estimate's inputs for one area at the snapshot's time. Unknown things are passed as unknown (NaN, or total 0),
  * never guessed (all of them at a time that is not valid). Lift and piste counts only over items whose state is
- * known: from a fresh page ('page'), else from the last page accepted with its age ('old': stale, refused, or the
+ * known (open: shown open and within their hours, openCounts): from a fresh page ('page'), else from the last page accepted with its age ('old': stale, refused, or the
  * device clock moved), 'none' when the status is on and no page with a known lift of the area is held, 'off' when the
  * user switched it off. Car parks only while the area is running (some lift open, within its hours), because the
  * page reports car parks "belegt" at night as well, where it means "not available" rather than "full"; each car park
@@ -134,16 +134,30 @@ export function busyInputs(snap: LiveSnapshot, ctx: AreaContext): BusyInputs & {
     }
   }
 
+  const counts = openCounts(items, area, minutes);
   const out: BusyInputs & { pistesOpen?: number; pistesTotal?: number } = {
     tMs: t, area,
-    liftsOpen: lifts.filter((l) => isOpen(l.state)).length, liftsTotal: lifts.length,
+    liftsOpen: counts.liftsOpen, liftsTotal: counts.liftsTotal,
     liftSource, liftsAgeMs: last ? last.ageMs : NaN, liftsUnavailable: last ? last.unavailable : false,
     parkingFull, parkingTotal,
     cloud, rainMmH, snowMmH, windSummitMs, tempC,
     freshSnowCm: ctx.freshSnowCm, sunnyHoursAhead,
   };
-  if (pistes.length > 0) { out.pistesOpen = pistes.filter((p) => isOpen(p.state)).length; out.pistesTotal = pistes.length; }
+  if (pistes.length > 0) { out.pistesOpen = counts.pistesOpen; out.pistesTotal = counts.pistesTotal; }
   return out;
+}
+
+/**
+ * An area's lifts and pistes on a status page, as the estimate counts them at a local minute: those whose state is
+ * known; open those the page shows open (or limited) whose hours hold the minute (withinHours: no hours given, any
+ * minute). Outside its hours a lift the page lists as open does not run.
+ */
+export function openCounts(items: readonly StatusItem[], area: Area, minutes: number):
+  { liftsOpen: number; liftsTotal: number; pistesOpen: number; pistesTotal: number } {
+  const known = (group: StatusItem['group']) => items.filter((it) => it.area === area && it.group === group && it.state !== 'unknown');
+  const open = (list: StatusItem[]) => list.filter((it) => isOpen(it.state) && withinHours(it.hours, minutes)).length;
+  const lifts = known('lifts'), pistes = known('slopes');
+  return { liftsOpen: open(lifts), liftsTotal: lifts.length, pistesOpen: open(pistes), pistesTotal: pistes.length };
 }
 
 /**

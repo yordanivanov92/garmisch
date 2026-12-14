@@ -342,6 +342,20 @@ describe('live client', () => {
     h.client.dispose();
   });
 
+  test('the same calendar day at any hour: at 20:30, 14:00 carries the evening page; after the lifts\' hours, closed', async () => {
+    // 5 December, 20:30 in Germany: night, the page fresh (it lists the lifts open, 08:30 – 16:30)
+    const h = harness({ t: Date.UTC(2026, 11, 5, 19, 30) });
+    await h.start();
+    await h.advance(SECOND);
+    h.client.setTime(Date.UTC(2026, 11, 5, 13, 0));                 // 14:00 the same day
+    const est = h.client.busyness()!['garmisch-classic'];
+    expect(est.level).toBeGreaterThan(0);
+    expect(est.uncertainWhy).toBe(liftStatusFrom('20:30'));
+    h.client.setTime(Date.UTC(2026, 11, 5, 16, 30));                // 17:30: the lifts' hours are over
+    expect(h.client.busyness()!['garmisch-classic']).toMatchObject({ level: 0, label: 'closed' });
+    h.client.dispose();
+  });
+
   test('a page 3.5 hours old: no level now, and none later today either', async () => {
     let failing = false;
     const h = harness({ reply: (id, t) => (failing && id === 'facilities' ? { fail: 'offline' } : { body: goodBody(id, t) }) });
