@@ -19,3 +19,6 @@ export const LIFT_STATUS = Object.freeze({
 export const liftStatusAge = (ageMs: number): string => `lift status is ${Math.floor(ageMs / 60_000)} minutes old`;
 /** Why an estimate at a picked time later or earlier today is uncertain: the lift page it carries is the one of HH:MM. */
 export const liftStatusFrom = (hhmm: string): string => `lift status from ${hhmm}`;
+/** The longest queue the estimate gives, minutes (busyness.ts B.queueMaxMin); waits are in steps of QUEUE_STEP_MIN. */
+export const QUEUE_SHOWN_MAX_MIN = 30;
+export const QUEUE_STEP_MIN = 5;

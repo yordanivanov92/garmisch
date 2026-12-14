@@ -17,7 +17,7 @@
  *
  * Pure: no clock, no network. Local time is Europe/Berlin through `Intl.DateTimeFormat`, whatever the device's zone.
  */
-import { LEVEL_LABELS, LIFT_STATUS, NO_LEVEL_LABEL, liftStatusAge } from './busyWords';
+import { LEVEL_LABELS, LIFT_STATUS, NO_LEVEL_LABEL, QUEUE_SHOWN_MAX_MIN, QUEUE_STEP_MIN, liftStatusAge } from './busyWords';
 import { berlinParts, calendarDay, deepFreeze, inWindow, isValidTime } from './calendar';
 import type { Area } from './resort';
 
@@ -183,9 +183,9 @@ export const B = deepFreeze({
   ridesPerHour: (ON_PISTE_SHARE * 60) / RUN_MIN,
   /** Minutes of queue per hour of excess arrivals, as a share. Judgment (brief). */
   queueGain: 0.5,
-  queueStepMin: 5,
+  queueStepMin: QUEUE_STEP_MIN,
   /** Display limit of a queue, minutes; not a typical value. */
-  queueMaxMin: 30,
+  queueMaxMin: QUEUE_SHOWN_MAX_MIN,
   /** How strongly a piste draws skiers, per metre, by difficulty. Judgment (brief); novice counts as easy. */
   difficultyWeight: { novice: 1.3, easy: 1.3, intermediate: 1.0, advanced: 0.6, other: 0.4 } as Readonly<Record<string, number>>,
   /** Day factor that counts as "no effect" when choosing reasons. Judgment: midway between a weekday and a peak day. */

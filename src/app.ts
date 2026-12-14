@@ -15,14 +15,15 @@ import { Heightfield } from './geo/heightfield';
 import { AREA_LABELS, type PlacedLabel } from './labels/labelModel';
 import { LabelView, type LabelStats } from './labels/labelView';
 import { cableEnds, LiftView } from './lifts/liftView';
-import { areaCardText, areaLabelText, figureScaleText } from './live/busyText';
+import { AREA_BOXES } from './live/areas';
+import { areaCardText, areaLabelText, figureScaleText, liftLabelText, liftWaitMin, queueWaitText } from './live/busyText';
 import type { LiveClient } from './live/client';
 import { FigureView, snowCoverAt } from './live/figureView';
 import { lateLive, type LiveContext } from './live/late';
 import { MotionClock } from './live/motionClock';
 import type { Overlays } from './overlays/hooks';
 import { createOverlays } from './overlays/overlays';
-import { paintIdsOf, pickAt, type PickHit } from './pick/pick';
+import { cardFor, paintIdsOf, pickAt, type PickHit } from './pick/pick';
 import { RingView } from './pick/ringView';
 import { PostPipeline, type PostPath } from './post/pipeline';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
@@ -183,6 +184,8 @@ export class App {
   /** A complete frame has been drawn (from then on touches count). */
   private drawnComplete = false;
   private readonly keepAnimating: () => boolean;
+  /** The ski area (AREA_LABELS id) of each piste and lift in one. */
+  private readonly areaOfId = new Map<string, string>();
   /** The one clock of the live motion: the lifts' carriers and the busyness figures (live/motionClock.ts). */
   private readonly motion = new MotionClock();
   /**
@@ -269,7 +272,15 @@ export class App {
     const live: LiveContext = { overlays: this.overlays, meta: core.meta, heightAt: (x, z) => hf.heightAt(x, z) };
     this.live = opts.live ? opts.live(live, features) : lateLive('off', live);
     this.live.onHooksChanged(() => this.hooksChanged());
-    this.live.onTick(() => this.showAreaBusyness());
+    this.live.onTick(() => this.showBusyness());
+    // each piste (by its label point) and lift (by its upper station) in a ski area: its figures, for the area's card
+    const inArea = (x: number, z: number) => AREA_LABELS.find((a) => AREA_BOXES[a.area].some((b) => x >= b.x0 && x <= b.x1 && z >= b.z0 && z <= b.z1));
+    for (const p of features?.pistes ?? []) { const a = inArea(p.label[0], p.label[2]); if (a) this.areaOfId.set(p.id, a.id); }
+    for (const l of features?.lifts ?? []) {
+      const top = l.supports[l.supports.length - 1];
+      const a = top ? inArea(top.x, top.z) : undefined;
+      if (a) this.areaOfId.set(l.id, a.id);
+    }
     // The live layers show the time shown (the busyness then).
     if (opts.time) this.live.setTime(opts.time.getTime());
     this.keepAnimating = opts.keepAnimating ?? (() => false);
@@ -516,22 +527,50 @@ export class App {
     return this.figures;
   }
 
-  /** A ski area's card (its label's id, labelModel AREA_LABELS): its busyness in the core's words (live/busyText.ts). */
+  /**
+   * A ski area's card (its label's id, labelModel AREA_LABELS): its busyness in the core's words (live/busyText.ts), and
+   * while the area's figures are drawn, what one figure stands for (the quality's share, and the cap where it binds; one
+   * plan, so the same for every area in view).
+   */
   areaCard(id: string): { title: string; sub: string; facts: string[] } {
     const a = AREA_LABELS.find((l) => l.id === id);
     const est = a ? this.live.busyness()?.[a.area] ?? null : null;
     const card = areaCardText(a?.name ?? id, est);
-    // the figures' scale, as it is now (the quality's share, and the cap where it binds)
-    const perFigure = this.figures.stats().peoplePerFigure;
-    if (est && (est.level ?? 0) > 0 && Number.isFinite(perFigure)) card.facts.push(figureScaleText(perFigure));
+    const st = this.figures.stats();
+    const drawn = Object.keys(st.plannedIds).some((k) => this.areaOfId.get(k) === id);
+    if (est && (est.level ?? 0) > 0 && drawn && Number.isFinite(st.peoplePerFigure)) card.facts.push(figureScaleText(st.peoplePerFigure));
     return card;
   }
 
-  /** The areas' labels carry their busyness (live/busyText.ts); a text that is unchanged is not set again. */
-  private showAreaBusyness(): void {
+  /** A lift's estimated wait, minutes, in the estimate's steps (live/busyText.ts liftWaitMin); null where none is known. */
+  private liftWait(id: string, hook = this.overlays.busyness.get()): number | null {
+    return hook ? liftWaitMin(hook.lifts[id]) : null;
+  }
+
+  /**
+   * The card of what a tap picked (pick.ts cardFor): a ski area's says its busyness (areaCard); a lift's adds the
+   * estimated wait at its lower station ("~N min queue": the estimate's own minutes, whatever the queue drawn holds;
+   * nothing when unknown, closed or under 5 minutes).
+   */
+  cardOf(hit: PickHit): { title: string; sub: string; facts: string[] } | null {
+    if (hit.kind === 'area') return this.areaCard(hit.id);
+    if (!this.features) return null;
+    const card = cardFor(hit, this.features);
+    const wait = hit.kind === 'lift' ? queueWaitText(this.liftWait(hit.id)) : null;
+    if (wait) card.facts.push(wait);
+    return card;
+  }
+
+  /**
+   * The labels carry the busyness (live/busyText.ts): each area's level, each lift's estimated wait ("· ~N min" from 5
+   * minutes; none while busyness is off). A text that is unchanged is not set again.
+   */
+  private showBusyness(): void {
     if (!this.labelView) return;
     const est = this.live.busyness();
     for (const a of AREA_LABELS) this.labelView.setText(a.id, areaLabelText(a.name, est ? est[a.area] : null));
+    const hook = this.overlays.busyness.get();
+    for (const l of this.features?.lifts ?? []) this.labelView.setText(l.id, liftLabelText(l.name, this.liftWait(l.id, hook)));
   }
 
   /** Whether the name labels are shown. */

@@ -6,7 +6,7 @@
  * them again.
  */
 import type { App } from '../app';
-import { cardFor, type PickHit } from '../pick/pick';
+import type { PickHit } from '../pick/pick';
 import { PAINT_COLOURS, PICK_COLOURS, TRACK_COLOUR } from '../terrain/paint';
 
 const CLOSE = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
@@ -83,17 +83,19 @@ export function createCard(app: App): TapCard {
     pressed = false;
     stopUpdates?.();
     stopUpdates = null;
-    // a ski area's card says its busyness, from the live data, and follows it while open (the next minute, the time
-    // moved): written again when its texts change
-    if (hit.kind === 'area') {
-      let last = JSON.stringify(app.areaCard(hit.id));
+    // a ski area's card says its busyness, a lift's its estimated wait, from the live data; they follow it while open
+    // (the next minute, the time moved): written again when its texts change
+    const first = app.cardOf(hit);
+    if (!first) return;
+    if (hit.kind === 'area' || hit.kind === 'lift') {
+      let last = JSON.stringify(first);
       stopUpdates = app.live.onTick(() => {
-        const now = app.areaCard(hit.id);
+        const now = app.cardOf(hit);
         const key = JSON.stringify(now);
-        if (key !== last) { last = key; write(now); }
+        if (now && key !== last) { last = key; write(now); }
       });
     }
-    write(hit.kind === 'area' ? app.areaCard(hit.id) : cardFor(hit, app.features));
+    write(first);
     $('.card-dot').style.background = tone(hit);
     card.hidden = false;
     open = hit;

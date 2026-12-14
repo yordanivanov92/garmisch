@@ -125,6 +125,12 @@ export interface FigureStats {
   /** How many of the estimate's people each figure stands for now (the quality's share, and the cap where it binds);
    *  Infinity with none planned. */
   peoplePerFigure: number;
+  /** Figures planned for each piste and queue (by piste and lift id), none left out. */
+  plannedIds: Record<string, number>;
+  /** Queues drawn shorter than planned: the open ground by the station holds fewer spots (planned, drawn), by lift. */
+  queueCut: Record<string, { planned: number; drawn: number }>;
+  /** The motion's time of the last frame, ms (FigureInput.motionMs). */
+  motionMs: number;
   /** The first skiers drawn in the last frame: piste, index, where they stand (for tests of their motion). */
   sample: { id: string; k: number; x: number; y: number; z: number }[];
   triangles: number; animating: boolean; pending: boolean; max: number;
@@ -324,6 +330,7 @@ export class FigureView {
   private readonly capacity: number;
   private readonly last: FigureStats = {
     planned: { skiers: 0, queuers: 0 }, drawn: { skiers: 0, queuers: 0 }, byPiste: {}, byQueue: {}, queueAt: {}, peoplePerFigure: Infinity,
+    plannedIds: {}, queueCut: {}, motionMs: 0,
     sample: [], triangles: 0, animating: false,
     pending: false, max: 0,
   };
@@ -412,7 +419,7 @@ export class FigureView {
 
   stats(): FigureStats {
     return { ...this.last, planned: { ...this.last.planned }, drawn: { ...this.last.drawn }, byPiste: { ...this.last.byPiste },
-      byQueue: { ...this.last.byQueue }, sample: this.last.sample.map((x) => ({ ...x })), queueAt: Object.fromEntries([...this.queues].filter(([, q]) => q !== null)
+      byQueue: { ...this.last.byQueue }, plannedIds: { ...this.last.plannedIds }, queueCut: { ...this.last.queueCut }, sample: this.last.sample.map((x) => ({ ...x })), queueAt: Object.fromEntries([...this.queues].filter(([, q]) => q !== null)
         .map(([id, q]) => [id, { x: q!.spots[0], z: q!.spots[2] }])) };
   }
 
@@ -446,6 +453,7 @@ export class FigureView {
     retarget(this.queueRamps, queues);
     for (const id of [...this.pisteRamps.keys(), ...this.queueRamps.keys()]) this.need(id);
     this.last.planned = { skiers: [...pistes.values()].reduce((s, x) => s + x, 0), queuers: [...queues.values()].reduce((s, x) => s + x, 0) };
+    this.last.plannedIds = Object.fromEntries([...pistes, ...queues].filter(([, n]) => n > 0));
     this.last.max = max;
     return changed.some((id) => this.mayShow(id));
   }
@@ -635,6 +643,8 @@ export class FigureView {
     const st = this.last;
     st.byPiste = {};
     st.byQueue = {};
+    st.queueCut = {};
+    st.motionMs = input.motionMs;
     let pending = false;
     let changing = false;
     // the fades' clock: the monotonic clock, standing while the motion is paused (the app idle): a fade holds where it
@@ -747,6 +757,7 @@ export class FigureView {
       // a folded snake at every distance, its people enlarged at most QUEUE_MAX_K times (its own footprint); as long as
       // its ground holds
       const length = Math.min(c, q.spots.length / 3 - 1);
+      if (length < r.to && r.to > q.spots.length / 3 - 1) st.queueCut[id] = { planned: r.to, drawn: Math.floor(q.spots.length / 3 - 1) };
       let n = 0;
       for (let k = 0; k <= Math.ceil(length); k++) {
         const presence = queueFigureAt(q.spots, length, k, tS, q.stepS, _p, _h);

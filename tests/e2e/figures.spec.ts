@@ -73,12 +73,27 @@ test('an area\'s card says its level is an estimate, and why it is uncertain', a
   await page.mouse.click(box.x + box.w / 2, box.y + box.h / 2);
   await expect.poll(() => page.evaluate(() => window.__garmisch.card())).toEqual({
     title: 'Garmisch-Classic', sub: 'Busyness: estimate, not a count',
-    facts: ['~very busy', 'weekend, sunny', 'lift status from 11:00', expect.stringMatching(/^1 figure ≈ \d+ skiers?$/)],
+    facts: ['~very busy', 'weekend, sunny', 'lift status from 11:00', expect.stringMatching(/^1 figure ≈ \d+ (person|people)$/)],
   });
   // the scale said is the one in effect: the quality's share (medium: one figure for every 2), or more where the cap binds
   const scale = Number(/≈ (\d+)/.exec((await page.evaluate(() => window.__garmisch.card()))!.facts[3])![1]);
   expect(scale).toBe(Math.max(1, Math.round((await figureStats(page)).peoplePerFigure)));
   expect(scale).toBeGreaterThanOrEqual(2);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('a lift\'s label and card say its estimated wait, the estimate\'s minutes', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  test.setTimeout(400_000);
+  // 11:00: the estimate gives the Hochalmbahn a 5-minute queue
+  await open(page, { still: '1', live: 'fixture', view: 'classic', time: VERY_BUSY, labels: 'on' });
+  const ids = features.lifts.filter((l) => l.name === 'Hochalmbahn').map((l) => l.id);
+  await page.waitForFunction((ls) => window.__garmisch.labels().some((l) => ls.includes(l.id) && l.text === 'Hochalmbahn · ~5 min'), ids);
+  const box = (await page.evaluate(() => window.__garmisch.labels())).find((l) => ids.includes(l.id))!;
+  await page.mouse.click(box.x + box.w / 2, box.y + box.h / 2);
+  await expect.poll(async () => (await page.evaluate(() => window.__garmisch.card()))?.facts.at(-1)).toBe('~5 min queue');
+  // no wait said for a lift without one
+  expect((await page.evaluate(() => window.__garmisch.labels())).filter((l) => l.kind === 'lift' && !ids.includes(l.id) && / · ~\d+ min$/.test(l.text))).toEqual([]);
   expect(consoleErrors(page)).toEqual([]);
 });
 
@@ -252,29 +267,38 @@ test('the figures move while the map is in use, hold still when idle, and go on 
   const shotB = await page.screenshot(dir ? { path: `${dir}/motion-b-2s-later.png` } : {});
   expect(rendersB).toBeGreaterThan(rendersA);
   expect(shotA.equals(shotB)).toBe(false);
-  // the same skiers, moved down their pistes: about 2 s (and the frames' time between) at 6-14 m/s; a few that reached
-  // the bottom of their run start again at the top (left out by the bounds)
+  // the same skiers, moved down their pistes by the motion time between the two frames (measured: however slow the
+  // frames, the bounds follow it) at 6-14 m/s along their runs; seen from above, and slowed where a run climbs, at least
+  // 1 m/s; at most 14 m/s and the turns (× 1.5). A few that reached the bottom of their run start again at the top
+  // (left out by the bounds)
+  const dt = (b.motionMs - a.motionMs) / 1000;
+  expect(dt).toBeGreaterThan(1);
   const moves = a.sample.flatMap((p) => {
     const q = b.sample.find((x) => x.id === p.id && x.k === p.k);
     return q ? [{ d: Math.hypot(q.x - p.x, q.z - p.z), dy: q.y - p.y }] : [];
   });
-  console.log(`motion: ${moves.length} skiers tracked; moved ${moves.map((m) => m.d.toFixed(1)).join(', ')} m; down ${moves.map((m) => (-m.dy).toFixed(1)).join(', ')} m`);
+  console.log(`motion over ${dt.toFixed(2)} s: ${moves.length} skiers tracked; moved ${moves.map((m) => m.d.toFixed(1)).join(', ')} m; down ${moves.map((m) => (-m.dy).toFixed(1)).join(', ')} m`);
   expect(moves.length).toBeGreaterThanOrEqual(5);
-  const plausible = moves.filter((m) => m.d > 5 && m.d < 120);
+  const plausible = moves.filter((m) => m.d >= 1 * dt && m.d <= 21 * dt + 5);
   expect(plausible.length).toBeGreaterThanOrEqual(Math.ceil(moves.length * 0.8));
   expect(moves.filter((m) => m.dy < 0).length).toBeGreaterThanOrEqual(Math.ceil(moves.length * 0.6));
   // idle: held, no frame drawn
   await page.evaluate(() => window.__garmisch.holdStill());
+  const heldAt = await page.evaluate(() => Date.now());
   const held = await page.evaluate(() => window.__garmisch.stats().renders);
   const heldStats = await figureStats(page);
   if (dir) await page.screenshot({ path: `${dir}/idle-held.png` });
   await page.waitForTimeout(3000);
   expect(await page.evaluate(() => window.__garmisch.stats().renders)).toBe(held);
   if (dir) await page.screenshot({ path: `${dir}/idle-held-3s-later.png` });
-  // a touch: on from where they stood (a frame's way at most)
+  // a touch: on from where they stood. The motion's time goes on by the frame's time only, not by the idle time
   await page.evaluate(() => window.__garmisch.setCamera({}));
   await page.evaluate(() => window.__garmisch.frame());
   const resumed = await figureStats(page);
+  const wall = ((await page.evaluate(() => Date.now())) - heldAt) / 1000;
+  const dtResume = (resumed.motionMs - heldStats.motionMs) / 1000;
+  console.log(`resume: ${wall.toFixed(1)} s on the clock since held, ${dtResume.toFixed(2)} s of motion`);
+  expect(dtResume).toBeLessThan(wall - 2.5);
   if (dir) await page.screenshot({ path: `${dir}/idle-resumed.png` });
   const jumps = heldStats.sample.flatMap((p) => {
     const q = resumed.sample.find((x) => x.id === p.id && x.k === p.k);
@@ -283,6 +307,6 @@ test('the figures move while the map is in use, hold still when idle, and go on 
   console.log(`resume: ${jumps.length} skiers tracked; moved ${jumps.map((d) => d.toFixed(1)).join(', ')} m`);
   expect(jumps.length).toBeGreaterThanOrEqual(5);
   // (one that reached the bottom of its run meanwhile starts again at the top: a few long ones are loops)
-  expect(jumps.filter((d) => d < 30).length).toBeGreaterThanOrEqual(Math.ceil(jumps.length * 0.8));
+  expect(jumps.filter((d) => d <= 21 * dtResume + 5).length).toBeGreaterThanOrEqual(Math.ceil(jumps.length * 0.8));
   expect(consoleErrors(page)).toEqual([]);
 });

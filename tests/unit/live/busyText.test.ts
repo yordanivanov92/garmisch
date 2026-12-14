@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { areaCardText, areaLabelText, figureScaleText, levelText } from '../../../src/live/busyText';
+import { areaCardText, areaLabelText, figureScaleText, levelText, liftLabelText, liftWaitMin, queueWaitText } from '../../../src/live/busyText';
 import { BUSYNESS_LABEL, LEVEL_LABELS, NO_LEVEL_LABEL, liftStatusAge } from '../../../src/live/busyness';
 
 const est = (level: 0 | 1 | 2 | 3 | 4 | null, uncertainWhy = '') => ({
@@ -28,8 +28,15 @@ describe('the busyness in words, on the map', () => {
     }
   });
 
-  test('the figures\' scale in words', () => {
+  test('the figures\' scale in words: people, skiers and those queueing alike', () => {
     expect([figureScaleText(1), figureScaleText(2), figureScaleText(3.6), figureScaleText(0.4)])
-      .toEqual(['1 figure ≈ 1 skier', '1 figure ≈ 2 skiers', '1 figure ≈ 4 skiers', '1 figure ≈ 1 skier']);
+      .toEqual(['1 figure ≈ 1 person', '1 figure ≈ 2 people', '1 figure ≈ 4 people', '1 figure ≈ 1 person']);
+  });
+
+  test('a lift\'s estimated wait: from the hook\'s share of the longest queue, in 5-minute steps; nothing under 5', () => {
+    expect([liftWaitMin(undefined), liftWaitMin(0), liftWaitMin(1 / 6), liftWaitMin(0.5), liftWaitMin(1)]).toEqual([null, 0, 5, 15, 30]);
+    expect([queueWaitText(null), queueWaitText(0), queueWaitText(5), queueWaitText(30)]).toEqual([null, null, '~5 min queue', '~30 min queue']);
+    expect([liftLabelText('Hausbergbahn', null), liftLabelText('Hausbergbahn', 0), liftLabelText('Hausbergbahn', 10)])
+      .toEqual(['Hausbergbahn', 'Hausbergbahn', 'Hausbergbahn · ~10 min']);
   });
 });
