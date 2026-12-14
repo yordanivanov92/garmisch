@@ -72,9 +72,11 @@ describe('FigureView', () => {
     const v = new FigureView(FEATURES, 'high', true, { meta: META, groundAt: ground, loadBoxes: boxes });
     const cam = camera();
     v.setBusyness(busy(1, 400));
-    expect(v.update(cam, input()).pending).toBe(true);
+    // (a phone's view: its queue's people are seen from 2.5 km)
+    const i = input({ pxPerRad: 1595 });
+    expect(v.update(cam, i).pending).toBe(true);
     expect(v.object.count).toBe(0);
-    await ready(v, cam, input());
+    await ready(v, cam, i);
     const st = v.stats();
     expect(st.drawn.skiers).toBeGreaterThan(20);
     expect(st.drawn.queuers).toBeGreaterThan(5);
@@ -255,5 +257,22 @@ describe('FigureView', () => {
     far.updateProjectionMatrix();
     v.update(far, input({ nowS: 30 }));
     expect(v.stats().planned.skiers).toBe(0);
+  });
+
+  test('no queue is planned, nor a frame asked for, where its people would be too small to see', async () => {
+    let frames = 0;
+    const v = new FigureView(FEATURES, 'high', false, { meta: META, groundAt: ground, loadBoxes: boxes, requestFrame: () => { frames++; } });
+    // the lower station 6 km from the eye: a queue's people (2.5 times life size) about 1 px there
+    const cam = new PerspectiveCamera(32, 412 / 915, 1, 50_000);
+    cam.position.set(60, ground(60, 820) + 6000 * Math.sin(0.5), 820 + 6000 * Math.cos(0.5));
+    cam.lookAt(60, ground(60, 820), 820);
+    cam.updateMatrixWorld();
+    cam.updateProjectionMatrix();
+    v.update(cam, input({ pxPerRad: 1595 }));
+    expect(v.setBusyness(busy(0, 400))).toBe(false);
+    await ready(v, cam, input({ pxPerRad: 1595 }));
+    expect([v.stats().planned.queuers, v.stats().drawn.queuers, frames]).toEqual([0, 0, 0]);
+    // a busier minute there: still nothing
+    expect(v.setBusyness(busy(0, 800))).toBe(false);
   });
 });

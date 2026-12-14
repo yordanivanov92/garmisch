@@ -68,6 +68,8 @@ const QUEUE_REACH_M = 80;
  * own footprint, a patch of figures by the station, rather than growing into a blob.
  */
 const QUEUE_MAX_K = 2.5;
+/** Smallest a figure counts as seen, CSS px tall: a queue farther away than that is not planned. */
+const SEEN_CSS_PX = 2;
 /** A figure far away thins out at a distance of its own between FADE_M's, shrinking away over this many metres. */
 const FAR_SHRINK_M = 150;
 /** Snow cover under a skier: none below SNOW_COVER[0], whole from SNOW_COVER[1] (cover.ts coverShare at noise 1). */
@@ -600,16 +602,21 @@ export class FigureView {
 
   /**
    * How much of each piste (its length) and queue (its station) is in or near the view (_frustum, set for this frame) and
-   * nearer the eye than FADE_M[1] (beyond, no figure is drawn): the plan's weights. Ids with none are left out.
+   * near enough to be seen: skiers nearer than FADE_M[1] (beyond, none is drawn; they are drawn at least MIN_CSS_PX tall
+   * to EXAGGERATE_TO_M, so still a few pixels there), a queue nearer than `queueSeenM` (its people, at most QUEUE_MAX_K
+   * times life size, SEEN_CSS_PX tall there). The plan's weights: nothing is planned, nor a frame asked for, for figures
+   * too small to see. Ids with none are left out.
    */
-  private viewWeights(eye: { x: number; y: number; z: number }): Record<string, number> {
+  private viewWeights(eye: { x: number; y: number; z: number }, queueSeenM: number): Record<string, number> {
     const out: Record<string, number> = {};
     for (const [id, pts] of this.reach) {
+      // a queue (a lift's station) only as far as its people can be seen; skiers to FADE_M[1] (they stay larger)
+      const seen = this.lifts.has(id) ? Math.min(FADE_M[1], queueSeenM) : FADE_M[1];
       let sum = 0, total = 0;
       for (let k = 0; k < pts.length; k += 4) {
         total += pts[k + 3];
         const d = Math.hypot(pts[k] - eye.x, pts[k + 1] - eye.y, pts[k + 2] - eye.z);
-        if (d >= FADE_M[1]) continue;
+        if (d >= seen) continue;
         _sphere.center.set(pts[k], pts[k + 1], pts[k + 2]);
         _sphere.radius = REACH_MARGIN_M + pts[k + 3] / 2;
         if (!_frustum.intersectsSphere(_sphere)) continue;
@@ -641,7 +648,9 @@ export class FigureView {
     // the view moved: what is in reach again, and the plan over it (counts that change fade, COUNT_RAMP_S)
     if (_m.elements.some((v, i) => v !== this.viewOf[i])) {
       this.viewOf.set(_m.elements);
-      const w = this.viewWeights(camera.position);
+      // a queue's people (at most QUEUE_MAX_K times life size) are seen while at least SEEN_CSS_PX tall
+      const queueSeenM = (QUEUE_MAX_K * FIGURE_H * input.pxPerRad) / (SEEN_CSS_PX * input.pixelRatio);
+      const w = this.viewWeights(camera.position, queueSeenM);
       const old = this.weights;
       const moved = !old || Object.keys(w).length !== Object.keys(old).length
         || Object.entries(w).some(([id, x]) => Math.abs(x - (old[id] ?? 0)) > WEIGHT_STEP);
