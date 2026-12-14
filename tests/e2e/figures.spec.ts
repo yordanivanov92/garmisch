@@ -182,38 +182,64 @@ test.describe('pictures', () => {
   }
 
   const DEG = Math.PI / 180;
-  test('pictures close up: a queue, skiers 2 s apart', async ({ page }, info) => {
+  test('pictures close up: one queue from 110 m, 1.5 km and 3 km; skiers from 1.2 km, 2 s apart', async ({ page }, info) => {
     test.skip(info.project.name !== 'portrait', 'one orientation is enough');
     test.setTimeout(900_000);
     // 09:30: queues at the cable cars' valley stations (the morning's wave up)
     const T = local(9, 30);
     await open(page, { still: '1', live: 'fixture', time: T, quality: 'medium' });
     await showTime(page, T);
-    const stats = await figureStats(page);
-    console.log(`queues at 09:30: ${JSON.stringify(stats.planned)}`);
     const lift = features.lifts.find((l) => l.name === 'Seilbahn Zugspitze')!;
     const s0 = lift.supports[0], s1 = lift.supports[1];
     // looking up the lift from a little to one side, at the queue's front (behind the station)
     const up = Math.atan2(s1.x - s0.x, -(s1.z - s0.z));
-    const front = stats.queueAt[lift.id] ?? { x: s0.x, z: s0.z };
-    await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); },
-      { tx: front.x, tz: front.z, distance: 110, azimuth: up + 0.5, tilt: 30 * DEG });
-    console.log(`queue close up: ${JSON.stringify((await figureStats(page)).byQueue)}`);
-    await page.screenshot({ path: `${dir}/queue-close.png` });
+    const look = (x: number, z: number, distance: number, tilt: number) => page.evaluate((cam) => {
+      window.__garmisch.setCamera(cam);
+      return window.__garmisch.settle();
+    }, { tx: x, tz: z, distance, azimuth: up + 0.5, tilt: tilt * DEG });
+    await look(s0.x, s0.z, 300, 30);
+    const front = (await figureStats(page)).queueAt[lift.id] ?? { x: s0.x, z: s0.z };
+    for (const [name, d, tilt] of [['queue-110m', 110, 30], ['queue-1500m', 1500, 30], ['queue-3km', 3000, 25]] as const) {
+      await look(front.x, front.z, d, tilt);
+      console.log(`${name}: ${JSON.stringify((await figureStats(page)).byQueue)}`);
+      await page.screenshot({ path: `${dir}/${name}.png` });
+    }
     // skiers from 1.2 km on the piste with the most of them in the classic view, at T and 2 s later
     await page.evaluate(() => window.__garmisch.flyTo('classic', false));
     const most = Object.entries((await showTime(page, VERY_BUSY)).byPiste).sort((x, y) => y[1] - x[1])[0][0];
     const k = features.pistes.find((p) => p.id === most)!;
-    // the middle of its centre lines
-    const pts = k.segments.flatMap((i) => { const l = features.segments[i].line; return Array.from({ length: l.length / 3 }, (_, j) => [l[3 * j], l[3 * j + 2]]); });
-    const mid = { x: pts.reduce((t, q) => t + q[0], 0) / pts.length, z: pts.reduce((t, q) => t + q[1], 0) / pts.length };
-    console.log(`skiers close up: ${k.name}`);
-    for (const [name, t] of [['skiers-t0', VERY_BUSY], ['skiers-t2s', new Date(Date.parse(VERY_BUSY) + 2000).toISOString()]]) {
+    console.log(`skiers close up: ${k.name}, at its label`);
+    for (const [name, t] of [['close-1.2km-t0', VERY_BUSY], ['close-1.2km-t2s', new Date(Date.parse(VERY_BUSY) + 2000).toISOString()]]) {
       await page.evaluate((iso) => window.__garmisch.setTime(iso), t);
       await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); },
-        { tx: mid.x, tz: mid.z, distance: 1200, azimuth: 200 * DEG, tilt: 40 * DEG });
+        { tx: k.label[0], tz: k.label[2], distance: 1200, azimuth: 194.5 * DEG, tilt: 30 * DEG });
       console.log(`${name}: ${JSON.stringify((await figureStats(page)).drawn)}`);
       await page.screenshot({ path: `${dir}/${name}.png` });
     }
+  });
+
+  test('pictures of the motion: moving, held still when idle (no frame drawn), going on from there on a touch', async ({ page }, info) => {
+    test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+    test.setTimeout(900_000);
+    // the clock of the page at the fixture's day, running (the time follows it: the motion runs)
+    await page.clock.install({ time: new Date(VERY_BUSY) });
+    await page.clock.resume();
+    await open(page, { live: 'fixture', view: 'classic', quality: 'medium' });
+    await page.waitForFunction(() => window.__garmisch.figureStats().drawn.skiers > 50, undefined, { timeout: 300_000 });
+    await page.screenshot({ path: `${dir}/motion-a.png` });
+    await page.waitForTimeout(2000);
+    await page.screenshot({ path: `${dir}/motion-b-2s-later.png` });
+    await page.evaluate(() => window.__garmisch.holdStill());
+    const held = await page.evaluate(() => window.__garmisch.stats().renders);
+    await page.screenshot({ path: `${dir}/idle-held.png` });
+    await page.waitForTimeout(3000);
+    const after = await page.evaluate(() => window.__garmisch.stats().renders);
+    console.log(`idle: ${held} frames drawn when held, ${after} 3 s later`);
+    await page.screenshot({ path: `${dir}/idle-held-3s-later.png` });
+    // a touch: the motion goes on from where it stood
+    await page.evaluate(() => window.__garmisch.setCamera({}));
+    await page.evaluate(() => window.__garmisch.frame());
+    await page.screenshot({ path: `${dir}/idle-resumed.png` });
+    expect(after).toBe(held);
   });
 });
