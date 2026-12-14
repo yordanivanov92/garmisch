@@ -71,7 +71,7 @@ describe('planFigures', () => {
   test('busier never shows fewer figures in all', () => {
     const lengths: Record<string, number> = {};
     const ids = Array.from({ length: 30 }, (_, i) => `p${i}`);
-    for (const id of ids) lengths[id] = 400;
+    for (const id of ids) lengths[id] = 150;
     let last = -1;
     for (const share of [0, 0.02, 0.05, 0.1, 0.2, 0.4, 0.7, 1]) {
       const pistes = Object.fromEntries(ids.map((id) => [id, share]));
@@ -96,7 +96,7 @@ describe('planFigures', () => {
     expect([count(near, 'c'), count(near, 'm')]).toEqual([0, 0]);
     expect(count(near, 'l')).toBe(count(all, 'l'));
     // a busy view fills up to the cap, a quiet one keeps its proportion
-    const many = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`p${i}`, 3000]));
+    const many = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`p${i}`, 600]));
     const level = (share: number) => planFigures(busy(Object.fromEntries(Object.keys(many).map((id) => [id, share]))), 600, many,
       Object.fromEntries(Object.keys(many).map((id) => [id, 0.5]))).pistes.reduce((t, p) => t + p.count, 0);
     expect(level(0.9)).toBe(600);

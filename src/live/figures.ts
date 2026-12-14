@@ -34,7 +34,7 @@ export const FULL_PISTE_PER_KM = 100;
  * the cap. Judgment, from the pictures: the classic preset at "very busy" comes near the cap, a close-up of a busy run
  * shows a few dozen skiers a kilometre.
  */
-export const PLAN_FIGURES = 1000;
+export const PLAN_FIGURES = 400;
 
 /** Skiers' speeds, m/s (each its own, between these). */
 export const SKIER_SPEED: readonly [number, number] = [6, 14];
