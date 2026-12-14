@@ -158,13 +158,28 @@ test('hidden, the live client stands still; shown again, it ticks and asks at on
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('filling the hooks every second draws no frame', async ({ page }) => {
+// The page's clock is in the test's hands (Playwright's clock: Date, timers, animation frames), so the minute is known:
+// the settings' clock (src/ui/settings.ts, every 10 s) redraws the map once when a new minute begins (the sun moves on).
+// Within a minute nothing may draw, however often the hooks are filled. (A window of real time could cross a minute,
+// about one run in twenty: that was the one extra frame seen.)
+test('filling the hooks every second draws no frame within a minute; a new minute draws one (the sun)', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-05T10:00:00Z') });
+  await page.clock.resume();
   await open(page, { live: 'fixture' });
   await page.waitForFunction(() => window.__garmisch.overlays.weather.get() !== null);
   await page.evaluate(() => window.__garmisch.settle());
+  // held at 15 s into the next minute: the settings' clock has seen the minute by then; its frame is drawn
+  const now = await page.evaluate(() => Date.now());
+  const minute = Math.ceil(now / 60_000) * 60_000;
+  await page.clock.pauseAt(minute + 15_000);
+  await page.clock.runFor(5_000);
+  // 35 s more within that minute: the hooks filled 35 times, no frame
   const before = await page.evaluate(() => window.__garmisch.stats().renders);
-  await page.waitForTimeout(3000);
+  await page.clock.runFor(35_000);
   expect(await page.evaluate(() => window.__garmisch.stats().renders)).toBe(before);
+  // across the next minute (and the 10 s check after it): the sun's frame
+  await page.clock.runFor(20_000);
+  expect(await page.evaluate(() => window.__garmisch.stats().renders)).toBeGreaterThan(before);
   expect(consoleErrors(page)).toEqual([]);
 });
 

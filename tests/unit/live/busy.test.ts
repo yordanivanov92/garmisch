@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { busyness, holdBusyness, shownBusyness, type BusyHold } from '../../../src/live/busy';
+import { busyness, holdBusyness, openCounts, shownBusyness, type BusyHold } from '../../../src/live/busy';
 import { LEVEL_LABELS, LIFT_STATUS, NO_LEVEL_LABEL, liftStatusAge, queueMinutes, type BusyEstimate, type LiftInfo } from '../../../src/live/busyness';
 import { LIVE, applyAnswer, emptyLive, parseAnswer, snapshot, type LiveState } from '../../../src/live/engine';
 import type { MapFeatures } from '../../../src/data/formats';
 import { mapNames } from '../../../src/live/names';
-import { matchToMap, parseFacilities } from '../../../src/live/resort';
+import { matchToMap, parseFacilities, type StatusItem } from '../../../src/live/resort';
 import { makeResortHtml, type GroupSpec } from './makeResortHtml';
 
 const MIN = 60_000;
@@ -71,6 +71,19 @@ describe('the level shown', () => {
     expect([late.level, late.label, late.reasons]).toEqual([0, 'closed', ['lifts closed']]);
     const noon = local(11);
     expect(busyness(snapshot(await withPage(emptyLive(), noon), noon, ALL), ctx).level).toBeGreaterThan(0);
+  });
+
+  test('a lift listed open without readable hours: open now, as the page says; unknown at another minute', () => {
+    const it = (name: string, hours: string, state: StatusItem['state'] = 'open'): StatusItem =>
+      ({ area: 'garmisch-classic', group: 'lifts', name, type: '', state, hours, note: '', ref: '' });
+    const items = [it('A', '08:30–16:30'), it('B', ''), it('C', 'bis auf Weiteres')];
+    // the page's present: all three as shown
+    expect(openCounts(items, 'garmisch-classic', 18 * 60 + 30)).toMatchObject({ liftsOpen: 2, liftsTotal: 3 });
+    // another minute (18:30, a picked time): A is closed by its hours, B and C are not known then
+    expect(openCounts(items, 'garmisch-classic', 18 * 60 + 30, false)).toMatchObject({ liftsOpen: 0, liftsTotal: 1 });
+    expect(openCounts(items, 'garmisch-classic', 11 * 60, false)).toMatchObject({ liftsOpen: 1, liftsTotal: 1 });
+    // none readable: nothing known then (the estimate has no level)
+    expect(openCounts([it('B', '')], 'garmisch-classic', 11 * 60, false)).toMatchObject({ liftsOpen: 0, liftsTotal: 0 });
   });
 
   test('night reads closed from the clock', async () => {

@@ -147,14 +147,22 @@ export function busyInputs(snap: LiveSnapshot, ctx: AreaContext): BusyInputs & {
   return out;
 }
 
+/** Whether a page item's hours ("HH:MM–HH:MM") can be read. */
+export function hoursKnown(hours: string): boolean {
+  return /^(\d{2}):(\d{2})–(\d{2}):(\d{2})$/.test(hours);
+}
+
 /**
  * An area's lifts and pistes on a status page, as the estimate counts them at a local minute: those whose state is
- * known; open those the page shows open (or limited) whose hours hold the minute (withinHours: no hours given, any
- * minute). Outside its hours a lift the page lists as open does not run.
+ * known; open those the page shows open (or limited) whose hours hold the minute (withinHours). Outside its hours a lift
+ * the page lists as open does not run. At the page's own present (`present`, default) an item without readable hours
+ * is as the page shows it; at another minute (a picked time) it is unknown, not open at any minute: the page says
+ * nothing of then.
  */
-export function openCounts(items: readonly StatusItem[], area: Area, minutes: number):
+export function openCounts(items: readonly StatusItem[], area: Area, minutes: number, present = true):
   { liftsOpen: number; liftsTotal: number; pistesOpen: number; pistesTotal: number } {
-  const known = (group: StatusItem['group']) => items.filter((it) => it.area === area && it.group === group && it.state !== 'unknown');
+  const known = (group: StatusItem['group']) => items.filter((it) => it.area === area && it.group === group && it.state !== 'unknown'
+    && (present || hoursKnown(it.hours)));
   const open = (list: StatusItem[]) => list.filter((it) => isOpen(it.state) && withinHours(it.hours, minutes)).length;
   const lifts = known('lifts'), pistes = known('slopes');
   return { liftsOpen: open(lifts), liftsTotal: lifts.length, pistesOpen: open(pistes), pistesTotal: pistes.length };
