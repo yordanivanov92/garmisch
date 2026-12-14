@@ -132,7 +132,7 @@ describe('FigureView', () => {
   });
 
   test('none on a bare piste; paused, the figures hold still and go on from where they stood', async () => {
-    const v = new FigureView(FEATURES, 'high', true, { meta: META, groundAt: ground, loadBoxes: boxes, snowAt: () => 0 });
+    const v = new FigureView(FEATURES, 'high', true, { meta: META, groundAt: ground, loadBoxes: boxes, snowAt: () => 0, snowGate: true });
     const cam = camera();
     v.setBusyness(busy(1));
     await ready(v, cam, input());
@@ -140,6 +140,11 @@ describe('FigureView', () => {
     v.setSnowOverride(() => 1);
     v.update(cam, input());
     expect(v.stats().drawn.skiers).toBeGreaterThan(0);
+    // the check is on only where the terrain is drawn from the snow frames (snowGate; off in this build)
+    const ungated = new FigureView(FEATURES, 'high', true, { meta: META, groundAt: ground, loadBoxes: boxes, snowAt: () => 0 });
+    ungated.setBusyness(busy(1));
+    await ready(ungated, cam, input());
+    expect(ungated.stats().drawn.skiers).toBeGreaterThan(0);
 
     const live = new FigureView(FEATURES, 'high', false, { meta: META, groundAt: ground, loadBoxes: boxes });
     live.setBusyness(busy(1));
@@ -181,36 +186,39 @@ describe('FigureView', () => {
     expect(frames).toBe(1);
   });
 
-  test('a queue stays whole and readable from 110 m to 2.5 km: a snake near, a single file far, never a blob', async () => {
-    // a station building 20 m across round the lift's lower station
+  test('a queue: the same folded snake at every distance, on open ground beside its station, as many as estimated', async () => {
+    // a station building 20 m across round the lift's lower station; forest east of x = 75
     const station = async (keys: string[]) => new Map(keys.map((k, i) => [k, i === 0 ? Float32Array.of(9, 50, 810, 70, 830) : new Float32Array(0)]));
-    const v = new FigureView(FEATURES, 'high', true, { meta: META, groundAt: ground, loadBoxes: station });
-    v.setBusyness(busy(0, 2000));
-    for (const d of [110, 1500, 2500]) {
+    const v = new FigureView(FEATURES, 'high', true, { meta: META, groundAt: ground, loadBoxes: station, forestAt: (x) => (x > 75 ? 1 : 0) });
+    v.setBusyness(busy(0, 30));
+    const counts: number[] = [];
+    for (const d of [110, 1500, 3000]) {
       const cam = new PerspectiveCamera(32, 412 / 915, 1, 20_000);
       cam.position.set(60, ground(60, 860) + d * Math.sin(0.6), 860 + d * Math.cos(0.6));
       cam.lookAt(60, ground(60, 860), 860);
       cam.updateMatrixWorld();
       cam.updateProjectionMatrix();
-      const i = input({ pxPerRad: 1595 });
-      await ready(v, cam, i);
+      await ready(v, cam, input({ pxPerRad: 1595 }));
       const all = drawn(v);
-      expect(all.length, `${d} m`).toBeGreaterThanOrEqual(5);
-      const full = Math.max(...all.map((f) => f.s));
-      // none shrunk by the building (only the one going in and the one joining may be part-way)
-      expect(all.filter((f) => f.s < 0.9 * full).length, `${d} m`).toBeLessThanOrEqual(2);
-      // spaced at least by their drawn width
-      const whole = all.filter((f) => f.s >= 0.9 * full);
-      const width = 0.46 * Math.max(...all.map((f) => f.w));
-      let nearest = Infinity;
-      for (const a of whole) for (const b of whole) if (a !== b) nearest = Math.min(nearest, Math.hypot(a.x - b.x, a.z - b.z));
-      expect(nearest, `${d} m`).toBeGreaterThanOrEqual(width - 1e-6);
-      // out of the building
-      for (const f of all) expect(Math.max(50 - f.x, 0, f.x - 70) + Math.max(810 - f.z, 0, f.z - 830), `${d} m`).toBeGreaterThan(0);
+      counts.push(all.length);
+      // never larger than QUEUE_MAX_K times life, and no wider than tall
+      for (const f of all) expect(f.s, `${d} m`).toBeLessThanOrEqual(2.5 + 1e-6);
+      for (const f of all) expect(f.w, `${d} m`).toBeCloseTo(f.s, 6);
+      for (const f of all) {
+        // out of the building and the station model's box, out of the forest, off the piste (x within ±15 m, to z 800)
+        expect(Math.max(50 - f.x, 0, f.x - 70) + Math.max(810 - f.z, 0, f.z - 830), `${d} m`).toBeGreaterThan(0);
+        expect(f.x, `${d} m`).toBeLessThanOrEqual(75);
+        expect(Math.abs(f.x) > 15 + 2 || f.z > 800 + 2, `${d} m`).toBe(true);
+      }
+      // a folded snake: all within a few metres of one another (its footprint), not a long file
+      const xs = all.map((f) => f.x), zs = all.map((f) => f.z);
+      expect(Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs)), `${d} m`).toBeLessThan(15);
     }
+    // the estimate's people (30, one figure each at high), whatever the distance
+    expect(counts).toEqual([30, 30, 30]);
   });
 
-  test('the plan is made over what the eye can see: near, many; far, few; and a move fades the counts', async () => {
+  test('the plan is made over what the eye can see: part of the piste in view, part of its skiers; a move fades the counts', async () => {
     const v = new FigureView(FEATURES, 'medium', false, { meta: META, groundAt: ground, loadBoxes: boxes });
     v.setBusyness(busy(0.6));
     const at = (d: number) => {
@@ -221,19 +229,31 @@ describe('FigureView', () => {
       c.updateProjectionMatrix();
       return c;
     };
-    await ready(v, at(1200), input({ nowS: 0 }));
-    const near = v.stats().planned.skiers;
-    v.update(at(7000), input({ nowS: 1 }));
-    const far = v.stats().planned.skiers;
-    expect(near).toBeGreaterThan(0);
-    expect(far).toBeLessThan(near);
-    // the counts drawn go from the near plan to the far one over COUNT_RAMP_S, a few at a time
+    // all of it in view (from above): the estimate's skiers on it times the quality's share (0.6 × 16 km × 100 × 0.5)
+    await ready(v, camera(), input({ nowS: 0 }));
+    const all = v.stats().planned.skiers;
+    expect(all).toBe(Math.min(600, Math.round(0.6 * 16 * 100 * 0.5)));
+    // part of it: fewer
+    v.update(at(600), input({ nowS: 0 }));
+    const part = v.stats().planned.skiers;
+    expect(part).toBeGreaterThan(0);
+    expect(part).toBeLessThan(all);
+    // the counts drawn go from one plan to the other over COUNT_RAMP_S, a few at a time
+    v.update(camera(), input({ nowS: 1 }));
     let last = v.stats().drawn.skiers;
     for (let t = 1; t <= 1 + COUNT_RAMP_S + 1; t += 0.5) {
-      v.update(at(7000), input({ nowS: t }));
+      v.update(camera(), input({ nowS: t }));
       const n = v.stats().drawn.skiers;
-      expect(Math.abs(n - last)).toBeLessThanOrEqual(Math.ceil(near / 15));
+      expect(Math.abs(n - last)).toBeLessThanOrEqual(Math.ceil(all / 15));
       last = n;
     }
+    // out of reach (beyond FADE_M[1]): none
+    const far = new PerspectiveCamera(32, 1, 1, 50_000);
+    far.position.set(0, 12_000, 9000);
+    far.lookAt(0, 0, 0);
+    far.updateMatrixWorld();
+    far.updateProjectionMatrix();
+    v.update(far, input({ nowS: 30 }));
+    expect(v.stats().planned.skiers).toBe(0);
   });
 });

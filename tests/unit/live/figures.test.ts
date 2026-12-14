@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import type { MapFeatures } from '../../../src/data/formats';
 import {
-  FULL_PISTE_PER_KM, PLAN_FIGURES, QUEUE, pisteLine, pisteLines, planFigures, queueEntrance, queueFigureAt, queueIdentity, queueSpot, shownStatus, skierAt,
+  QUEUE, pisteLine, pisteLines, planFigures, queueEntrance, queueFigureAt, queueIdentity, queueSpot, shownStatus, skierAt,
   type PisteLine, type XYZ,
 } from '../../../src/live/figures';
 import type { Busyness } from '../../../src/overlays/hooks';
@@ -47,76 +47,60 @@ const ZIGZAG: PisteLine = pisteLine('piste:zigzag', [{
 }]);
 
 describe('planFigures', () => {
-  test('the plan never exceeds the cap and keeps every busy piste populated', () => {
-    const pistes: Record<string, number> = {};
-    const lengths: Record<string, number> = {};
-    for (let i = 0; i < 40; i++) {
-      pistes[`p${i}`] = i % 5 === 0 ? 0 : (i % 7) / 7 + 0.01;
-      lengths[`p${i}`] = 300 + 97 * i;
-    }
-    const queues = { q1: 400, q2: 0, q3: 35, q4: 2 };
-    for (const max of [300, 600, 1000, 50, 12]) {
-      const plan = planFigures(busy(pistes, queues), max, lengths);
-      const total = plan.pistes.reduce((s, p) => s + p.count, 0) + plan.queues.reduce((s, q) => s + q.count, 0);
-      expect(total, `max ${max}`).toBeLessThanOrEqual(max);
-      expect(plan.pistes.every((p) => Number.isInteger(p.count) && p.count >= 0)).toBe(true);
-      expect(plan.queues.every((q) => q.count <= QUEUE.maxFigures)).toBe(true);
-      if (max >= 50) {
-        // every piste with any skiers has at least one figure; one without has none
-        for (const [id, share] of Object.entries(pistes)) {
-          const n = plan.pistes.find((p) => p.id === id)?.count ?? 0;
-          if (share > 0) expect(n, id).toBeGreaterThanOrEqual(1);
-          else expect(n, id).toBe(0);
-        }
-        expect(plan.queues.find((q) => q.liftId === 'q1')!.count).toBeGreaterThan(plan.queues.find((q) => q.liftId === 'q3')!.count);
-        expect(plan.queues.find((q) => q.liftId === 'q4')!.count).toBeGreaterThanOrEqual(1);
-        expect(plan.queues.find((q) => q.liftId === 'q2')?.count ?? 0).toBe(0);
-      }
-    }
-    // with room, the counts are the model's (FULL_PISTE_PER_KM a kilometre for a full piste) scaled by the cap over
-    // PLAN_FIGURES
-    const one = planFigures(busy({ a: 0.5 }), 600, { a: 2000 });
-    expect(one.pistes).toEqual([{ id: 'a', count: Math.round((0.5 * 2 * FULL_PISTE_PER_KM * 600) / PLAN_FIGURES) }]);
+  const people = (p: { pistes: { count: number }[]; queues: { count: number }[] }) =>
+    p.pistes.reduce((t, x) => t + x.count, 0) + p.queues.reduce((t, x) => t + x.count, 0);
+
+  test('one figure per person at most, in the estimate\'s own proportion; the cap scales all alike', () => {
+    const lengths = { a: 2000, b: 2000, c: 500 };
+    // a: 0.3 of a full 2 km piste = 60 skiers; b: 120; c: 0.02 of 0.5 km = 1; the queue 37 people
+    const b = busy({ a: 0.3, b: 0.6, c: 0.02 }, { l: 37 });
+    const count = (p: ReturnType<typeof planFigures>, id: string) =>
+      p.pistes.find((x) => x.id === id)?.count ?? p.queues.find((x) => x.liftId === id)?.count ?? 0;
+    const full = planFigures(b, 1000, lengths, undefined, 1);
+    expect([count(full, 'a'), count(full, 'b'), count(full, 'c'), count(full, 'l')]).toEqual([60, 120, 1, 37]);
+    expect(full.peoplePerFigure).toBe(1);
+    // a fraction of the people at a lower quality: the same proportions
+    const half = planFigures(b, 600, lengths, undefined, 0.5);
+    expect([count(half, 'a'), count(half, 'b')]).toEqual([30, 60]);
+    expect(count(half, 'l') + count(half, 'c')).toBe(19);              // 18.5 and 0.5: one of the two halves rounds up
+    expect(half.peoplePerFigure).toBe(2);
+    // the cap: all alike, the factor said
+    const capped = planFigures(b, 109, lengths, undefined, 1);
+    expect(people(capped)).toBe(109);
+    expect(count(capped, 'b') / count(capped, 'a')).toBeCloseTo(2, 1);
+    expect(capped.peoplePerFigure).toBeCloseTo(218 / 109, 6);
+    // never more figures than people, however small the share (no "at least one")
+    expect(people(planFigures(busy({ c: 0.004 }), 1000, lengths, undefined, 1))).toBe(0);
   });
 
-  test('busier never shows fewer figures in all', () => {
+  test('the plan never exceeds the cap; a busier day never shows fewer, in proportion until the cap', () => {
     const lengths: Record<string, number> = {};
     const ids = Array.from({ length: 30 }, (_, i) => `p${i}`);
-    for (const id of ids) lengths[id] = 150;
+    for (const id of ids) lengths[id] = 1000;
     let last = -1;
     for (const share of [0, 0.02, 0.05, 0.1, 0.2, 0.4, 0.7, 1]) {
       const pistes = Object.fromEntries(ids.map((id) => [id, share]));
-      const plan = planFigures(busy(pistes, { l: share * 300 }), 600, lengths);
-      const total = plan.pistes.reduce((s, p) => s + p.count, 0) + plan.queues.reduce((s, q) => s + q.count, 0);
+      const plan = planFigures(busy(pistes, { l: share * 300 }), 600, lengths, undefined, 0.5);
+      const total = people(plan);
+      expect(total).toBeLessThanOrEqual(600);
       expect(total).toBeGreaterThanOrEqual(last);
-      // below a full day the cap does not bind: busier shows more
-      if (share > 0 && share < 1) expect(total).toBeGreaterThan(last);
+      // below the cap: exactly the estimate's people times the fraction
+      if (share * (30 * 100 + 300) * 0.5 <= 600) expect(total).toBe(Math.round(share * (30 * 100 + 300) * 0.5));
       last = total;
     }
     expect(last).toBe(600);
   });
 
-  test('the plan is made over what is in reach of the eye: weights scale each piste and queue, none outside', () => {
+  test('the plan is made over what is in view: weights take each piste and queue in part, none outside', () => {
     const lengths = { a: 2000, b: 2000, c: 2000 };
     const b = busy({ a: 0.5, b: 0.5, c: 0.5 }, { l: 200, m: 200 });
-    const all = planFigures(b, 600, lengths);
-    const near = planFigures(b, 600, lengths, { a: 1, b: 0.5, l: 1 });
-    const count = (p: typeof all, id: string) => p.pistes.find((x) => x.id === id)?.count ?? p.queues.find((x) => x.liftId === id)?.count ?? 0;
-    expect(count(near, 'a')).toBe(count(all, 'a'));
-    expect(count(near, 'b')).toBe(Math.round(count(all, 'b') / 2));
-    expect([count(near, 'c'), count(near, 'm')]).toEqual([0, 0]);
-    expect(count(near, 'l')).toBe(count(all, 'l'));
-    // a busy view fills up to the cap, a quiet one keeps its proportion
-    const many = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`p${i}`, 600]));
-    const level = (share: number) => planFigures(busy(Object.fromEntries(Object.keys(many).map((id) => [id, share]))), 600, many,
-      Object.fromEntries(Object.keys(many).map((id) => [id, 0.5]))).pistes.reduce((t, p) => t + p.count, 0);
-    expect(level(0.9)).toBe(600);
-    expect(level(0.05)).toBeLessThan(level(0.2));
-    expect(level(0.2)).toBeLessThan(level(0.6));
+    const near = planFigures(b, 1000, lengths, { a: 1, b: 0.5, l: 1 }, 1);
+    const count = (p: typeof near, id: string) => p.pistes.find((x) => x.id === id)?.count ?? p.queues.find((x) => x.liftId === id)?.count ?? 0;
+    expect([count(near, 'a'), count(near, 'b'), count(near, 'c'), count(near, 'l'), count(near, 'm')]).toEqual([100, 50, 0, QUEUE.maxFigures, 0]);
   });
 
   test('nothing for no busyness, and the same plan for the same input', () => {
-    expect(planFigures(busy({ a: 0, b: 0 }, { l: 0 }), 300)).toEqual({ pistes: [], queues: [] });
+    expect(planFigures(busy({ a: 0, b: 0 }, { l: 0 }), 300)).toEqual({ pistes: [], queues: [], peoplePerFigure: Infinity });
     const b = busy({ z: 0.3, a: 0.6, m: 0.1 }, { y: 50, x: 3 });
     expect(planFigures(b, 300)).toEqual(planFigures(b, 300));
     expect(planFigures(b, 300).pistes.map((p) => p.id)).toEqual(['a', 'm', 'z']);
@@ -157,7 +141,9 @@ describe('skierAt', () => {
           prevPresence = presence;
         }
         if (seconds < 20 || runs.some((r) => r.lengthM < 200)) continue;   // runs too short to be whole for long
-        // 6 to 14 m/s down the run, a little more with the turns (on the line's bends a little less, seen from above)
+        // 6 to 14 m/s down the run, a little more with the turns (on the line's bends a little less, seen from above).
+        // The lower bound is 3, not 6: a skier slows where its run climbs (MAX_CLIMB_MS), and this is speed seen from
+        // above, which on a steep run is less than along it
         expect(moved / seconds, `${piste.id} #${index}`).toBeGreaterThan(3);
         expect(moved / seconds, `${piste.id} #${index}`).toBeLessThan(14 * 1.5);
       }

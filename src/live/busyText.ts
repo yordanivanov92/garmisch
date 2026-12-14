@@ -30,3 +30,9 @@ export function areaCardText(name: string, est: ShownLevel | null): { title: str
   if (est.uncertain && est.uncertainWhy) facts.push(est.uncertainWhy);
   return { title: name, sub: BUSYNESS_LABEL, facts };
 }
+
+/** The figures' scale on the card: "1 figure ≈ N skiers", N the people each figure stands for, whole. */
+export function figureScaleText(peoplePerFigure: number): string {
+  const n = Math.max(1, Math.round(peoplePerFigure));
+  return `1 figure ≈ ${n} ${n === 1 ? 'skier' : 'skiers'}`;
+}

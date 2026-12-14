@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { areaCardText, areaLabelText, levelText } from '../../../src/live/busyText';
+import { areaCardText, areaLabelText, figureScaleText, levelText } from '../../../src/live/busyText';
 import { BUSYNESS_LABEL, LEVEL_LABELS, NO_LEVEL_LABEL, liftStatusAge } from '../../../src/live/busyness';
 
 const est = (level: 0 | 1 | 2 | 3 | 4 | null, uncertainWhy = '') => ({
@@ -26,5 +26,10 @@ describe('the busyness in words, on the map', () => {
       const t = areaCardText('Zugspitze', est(level, 'lift status unavailable'));
       expect([t.sub, ...t.facts].join(' ')).not.toMatch(/\d/);
     }
+  });
+
+  test('the figures\' scale in words', () => {
+    expect([figureScaleText(1), figureScaleText(2), figureScaleText(3.6), figureScaleText(0.4)])
+      .toEqual(['1 figure ≈ 1 skier', '1 figure ≈ 2 skiers', '1 figure ≈ 4 skiers', '1 figure ≈ 1 skier']);
   });
 });

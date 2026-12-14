@@ -15,7 +15,7 @@ import { Heightfield } from './geo/heightfield';
 import { AREA_LABELS, type PlacedLabel } from './labels/labelModel';
 import { LabelView, type LabelStats } from './labels/labelView';
 import { cableEnds, LiftView } from './lifts/liftView';
-import { areaCardText, areaLabelText } from './live/busyText';
+import { areaCardText, areaLabelText, figureScaleText } from './live/busyText';
 import type { LiveClient } from './live/client';
 import { FigureView, snowCoverAt } from './live/figureView';
 import { lateLive, type LiveContext } from './live/late';
@@ -97,6 +97,13 @@ export const IDLE_MS = 120_000;
  * metres, and marginM clear of the building or model there.
  */
 const PICK_RING = { px: 20, minM: 12, marginM: 6 } as const;
+
+/**
+ * Whether the terrain is drawn from the snow layer's frames. Off in this build (the terrain shows its baked look, the
+ * snow layer's drawing comes later): the busyness figures keep off bare pistes by the frames only when it is on, so that
+ * none vanishes on a piste drawn white.
+ */
+export const TERRAIN_DRAWS_SNOW_FRAMES = false;
 
 /** Near plane as a share of the camera distance, and of the camera's height above the ground. */
 const NEAR_PER_DISTANCE = 0.04;
@@ -298,9 +305,16 @@ export class App {
     this.lifts = new LiftView(features, this.level, { groundAt: (x, z) => hf.heightAt(x, z), meta: core.meta, logic: core.logic, terrain: core.terrain,
       loadTile: tiles.load, tilesAfter: new Promise((r) => { this.mapDrawn = r; }), requestFrame: () => this.invalidate() });
     // The figures stand on the terrain as drawn, out of the buildings round them, only where the pistes have snow.
+    const cell = core.meta.mPerPx, halfW = (core.meta.W * cell) / 2, halfH = (core.meta.H * cell) / 2;
     this.figures = new FigureView(features, this.level, this.still, {
       meta: core.meta, groundAt: (x, z) => hf.heightAt(x, z), requestFrame: () => this.invalidate(),
-      snowAt: (x, z, tMs) => snowCoverAt(this.snow.frames(), core.meta, x, z, tMs),
+      snowAt: (x, z, tMs) => snowCoverAt(this.snow.frames(), core.meta, x, z, tMs), snowGate: TERRAIN_DRAWS_SNOW_FRAMES,
+      // the land cover's forest share (landcover.zl: forest, built-up per logic cell)
+      forestAt: (x, z) => {
+        if (!landcover) return 0;
+        const c = Math.floor((x + halfW) / cell), r = Math.floor((z + halfH) / cell);
+        return c < 0 || r < 0 || c >= core.meta.W || r >= core.meta.H ? 0 : landcover[(r * core.meta.W + c) * 2] / 255;
+      },
     });
     this.scene.add(this.terrain.object, this.forest.object, this.buildings.object, this.lifts.object, this.figures.object, this.ring.object);
     // The labels come from the features; the huts' and lifts' wait until those are placed (only drawn lifts are labelled).
@@ -505,7 +519,12 @@ export class App {
   /** A ski area's card (its label's id, labelModel AREA_LABELS): its busyness in the core's words (live/busyText.ts). */
   areaCard(id: string): { title: string; sub: string; facts: string[] } {
     const a = AREA_LABELS.find((l) => l.id === id);
-    return areaCardText(a?.name ?? id, a ? this.live.busyness()?.[a.area] ?? null : null);
+    const est = a ? this.live.busyness()?.[a.area] ?? null : null;
+    const card = areaCardText(a?.name ?? id, est);
+    // the figures' scale, as it is now (the quality's share, and the cap where it binds)
+    const perFigure = this.figures.stats().peoplePerFigure;
+    if (est && (est.level ?? 0) > 0 && Number.isFinite(perFigure)) card.facts.push(figureScaleText(perFigure));
+    return card;
   }
 
   /** The areas' labels carry their busyness (live/busyText.ts); a text that is unchanged is not set again. */

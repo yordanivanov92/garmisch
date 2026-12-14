@@ -27,14 +27,6 @@ export interface XYZ { x: number; y: number; z: number }
  */
 export const FULL_PISTE_PER_KM = 100;
 
-/**
- * The cap at which the figures on a piste are the model's own (FULL_PISTE_PER_KM a kilometre of full piste): at a cap of
- * `max` they are the model's times max / PLAN_FIGURES (planFigures). The plan is made over the pistes in reach of the
- * eye (weights), so a busy slope in view looks busy and a quiet one does not; only a view full of busy pistes reaches
- * the cap. Judgment, from the pictures: the classic preset at "very busy" comes near the cap, a close-up of a busy run
- * shows a few dozen skiers a kilometre.
- */
-export const PLAN_FIGURES = 400;
 
 /** Most a turn's track runs across for each metre down the run (2π / SWAY_WAVE[0]). */
 const SWAY_SLANT = (2 * Math.PI) / 9;
@@ -63,20 +55,24 @@ const AREA_EDGE_M = 3;
 
 /**
  * Queues. Spots: perRow abreast across the way to the station, spotM apart, rows rowM apart, walked as a snake (each row
- * the other way); the first row clearM beyond the station's building. At most maxFigures in one queue, and share of the
- * cap for all queues together. People stand still and shuffle forward one spot in the last moveShare of each period.
+ * the other way); the first row clearM beyond the station's building. At most maxFigures in one queue (about 31 m of
+ * snake; a longer queue is drawn as long as that). People stand still and shuffle forward one spot in the last
+ * moveShare of each period.
  */
-export const QUEUE = Object.freeze({
-  perRow: 5, spotM: 1.0, rowM: 1.3, clearM: 2.5, maxFigures: 60, share: 0.25, moveShare: 0.25, perPerson: 0.25,
-});
+export const QUEUE = Object.freeze({ perRow: 5, spotM: 1.0, rowM: 1.3, clearM: 2.5, maxFigures: 120, moveShare: 0.25 });
 
 // ---------------------------------------------------------------- the plan
 
-export interface FigurePlan { pistes: { id: string; count: number }[]; queues: { liftId: string; count: number }[] }
+export interface FigurePlan {
+  pistes: { id: string; count: number }[]; queues: { liftId: string; count: number }[];
+  /** How many of the estimate's people each figure stands for (1 / perPerson, more where the cap binds); Infinity when
+   *  nobody is in reach. */
+  peoplePerFigure: number;
+}
 
 /**
- * Whole numbers for `want` (≥ 0) that add up to at most `cap`: in proportion while the wants add up to more (largest
- * remainders), each want above 0 given at least 1 while there is room for that, the largest wants first.
+ * Whole numbers for `want` (≥ 0) that add up to the total rounded, at most `cap`: in proportion while the wants add up
+ * to more (largest remainders); none more than its want rounded up.
  */
 function share(want: number[], cap: number): number[] {
   const total = want.reduce((s, w) => s + w, 0);
@@ -94,54 +90,47 @@ function share(want: number[], cap: number): number[] {
   }
   // never more than wanted, rounded up (the total rounded may give one more than a want that is whole)
   for (let i = 0; i < n; i++) out[i] = Math.min(out[i], Math.ceil(want[i]));
-  for (let i = 0; i < n; i++) if (want[i] > 0 && out[i] === 0) out[i] = 1;
-  // the ones added may go past the cap: taken off the largest counts, then (more wants than the cap) the smallest wants
-  let over = out.reduce((s, x) => s + x, 0) - cap;
-  const bySize = out.map((_, i) => i).sort((a, b) => out[b] - out[a] || a - b);
-  while (over > 0) {
-    let k = bySize.find((i) => out[i] > 1);
-    if (k === undefined) {
-      k = out.map((_, i) => i).filter((i) => out[i] > 0).sort((a, b) => want[a] - want[b] || b - a)[0];
-    }
-    out[k]--;
-    over--;
-    bySize.sort((a, b) => out[b] - out[a] || a - b);
-  }
   return out;
 }
 
 /**
- * How many figures each piste and queue gets, at most `max` in all. The model's figures, scaled by max / PLAN_FIGURES
- * and by each one's weight (`weights`, piste or lift id -> 0..1: how much of it is in reach of the eye, and how near; an
- * id it does not list has none; without weights, 1 each): a piste's are its share of a full piste (busyness `pistes`)
- * times its length (`lengthsM`, Piste.lengthM; 1 km where not given) times FULL_PISTE_PER_KM; a queue's, the people
- * waiting (busyness `queues`) times QUEUE.perPerson, at most QUEUE.maxFigures. The queues together take at most
- * QUEUE.share of `max`, the pistes the rest; each is scaled down further in proportion when it wants more. A piste or
- * queue with anyone in reach gets at least 1 (unless there are more of them than room). Sorted by id; those with none
- * left out.
+ * How many figures each piste and queue gets: the estimate's own people in reach of the eye, `perPerson` figures for
+ * each (at most 1: never more figures than people), at most `max` in all.
+ * - A piste's people are its skiers (busyness `pistes`, its share of a full piste, times its length `lengthsM`,
+ *   Piste.lengthM, 1 km where not given, times FULL_PISTE_PER_KM: the model's skiersPerPiste); a queue's, the people
+ *   waiting (busyness `queues`), at most QUEUE.maxFigures figures.
+ * - Each is taken for its weight (`weights`, piste or lift id -> 0..1: how much of it is in view; an id it does not list
+ *   has none; without weights, all of it).
+ * - Where that comes to more than `max`, all are scaled down alike (peoplePerFigure says by how much).
+ * Whole numbers by largest remainders, in proportion: a busier day shows more figures in the estimate's own ratio, no
+ * more. Sorted by id; those with none left out.
  */
 export function planFigures(b: Busyness, max: number, lengthsM?: Readonly<Record<string, number>>,
-  weights?: Readonly<Record<string, number>>): FigurePlan {
+  weights?: Readonly<Record<string, number>>, perPerson = 1): FigurePlan {
   const cap = Math.max(0, Math.floor(Number.isFinite(max) ? max : 0));
-  const scale = cap / PLAN_FIGURES;
+  const f = Math.min(1, Math.max(0, Number.isFinite(perPerson) ? perPerson : 0));
   const w = (id: string): number => {
     if (!weights) return 1;
     const x = weights[id];
     return typeof x === 'number' && x > 0 ? Math.min(1, x) : 0;
   };
-  const qIds = Object.keys(b.queues).filter((id) => b.queues[id] > 0 && w(id) > 0).sort();
-  const qCounts = share(qIds.map((id) => Math.min(b.queues[id] * QUEUE.perPerson * scale * w(id), QUEUE.maxFigures)),
-    Math.floor(cap * QUEUE.share));
-  const used = qCounts.reduce((s, x) => s + x, 0);
-  const pIds = Object.keys(b.pistes).filter((id) => b.pistes[id] > 0 && w(id) > 0).sort();
   const lengthKm = (id: string): number => {
     const m = lengthsM?.[id];
     return typeof m === 'number' && Number.isFinite(m) && m > 0 ? m / 1000 : 1;
   };
-  const pCounts = share(pIds.map((id) => b.pistes[id] * lengthKm(id) * FULL_PISTE_PER_KM * scale * w(id)), cap - used);
+  const qIds = Object.keys(b.queues).filter((id) => b.queues[id] > 0 && w(id) > 0).sort();
+  const pIds = Object.keys(b.pistes).filter((id) => b.pistes[id] > 0 && w(id) > 0).sort();
+  const want = [
+    ...pIds.map((id) => b.pistes[id] * lengthKm(id) * FULL_PISTE_PER_KM * f * w(id)),
+    ...qIds.map((id) => Math.min(b.queues[id] * f * w(id), QUEUE.maxFigures)),
+  ];
+  const total = want.reduce((t, x) => t + x, 0);
+  const counts = share(want, cap);
+  const k = total > cap ? cap / total : 1;
   return {
-    pistes: pIds.map((id, i) => ({ id, count: pCounts[i] })).filter((p) => p.count > 0),
-    queues: qIds.map((liftId, i) => ({ liftId, count: qCounts[i] })).filter((q) => q.count > 0),
+    pistes: pIds.map((id, i) => ({ id, count: counts[i] })).filter((p) => p.count > 0),
+    queues: qIds.map((liftId, i) => ({ liftId, count: counts[pIds.length + i] })).filter((q) => q.count > 0),
+    peoplePerFigure: total > 0 && f > 0 ? 1 / (f * k) : Infinity,
   };
 }
 
