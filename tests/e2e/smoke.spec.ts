@@ -44,7 +44,8 @@ test('view parameter selects a preset', async ({ page }) => {
   for (const k of ['tx', 'tz', 'distance', 'azimuth', 'tilt'] as const) expect(Math.abs(cam[k] - want[k])).toBeLessThan(1e-6);
 });
 
-test('in still mode a frame is complete when it resolves: the forest is all there, later frames add nothing', async ({ map: page }) => {
+// A page of its own: the jump must find farchant's forest not yet placed (on a shared page an earlier test may have).
+test('in still mode a frame is complete when it resolves: the forest is all there, later frames add nothing', async ({ page }) => {
   await open(page, { still: '1', view: 'classic' });
   const stats = () => page.evaluate(() => window.__garmisch.stats());
   const settled = async () => { const s = await stats(); return [s.triangles, s.calls]; };

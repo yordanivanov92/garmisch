@@ -44,6 +44,9 @@ const MUST: Partial<Record<string, { name: string; text: RegExp }>> = {
   zugspitze: { name: 'Zugspitze', text: /^Zugspitze( |$)/ }, classic: { name: 'Alpspitze', text: /^Alpspitze( |$)/ },
 };
 
+// Shared: the presets follow each other on one page, so which labels win a place depends on the presets before (labels
+// already shown are placed first). The checks hold for any history: none overlapping, clipped or under a control, none
+// twice, and the peak each preset must name.
 for (const v of PRESET_NAMES) {
   test(`labels on the real map: ${v}, none overlapping, clipped or under a control`, async ({ map: page }) => {
     await openView(page, open, v, { quality: 'medium', labels: 'on' });
