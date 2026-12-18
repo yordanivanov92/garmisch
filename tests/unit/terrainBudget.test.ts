@@ -31,7 +31,9 @@ for (const day of ['2026-12-21', '2026-06-21']) {
   for (let h = 0; h < 24; h++) TIMES.push(new Date(`${day}T${String(h).padStart(2, '0')}:20:00Z`));
 }
 const QUALITIES: Quality[] = ['low', 'medium', 'high'];
-const presets = (Object.keys(PRESETS) as PresetName[]).map((name) => ({ name, state: clampState(presetState(name, hf), hf) }));
+const presets = (Object.keys(PRESETS) as PresetName[]).map((name) => ({ name }));
+/** A preset as framed for a view of this aspect (upright, or on its side), clamped. */
+const framed = (name: PresetName, aspect: number) => clampState(presetState(name, hf, aspect), hf);
 
 function plan(q: Quality, sky: SkyRig, s: CameraState, aspect: number, date: Date): TerrainPlan & { target: { x: number; z: number } } {
   const camera = new PerspectiveCamera(FOV_DEG, aspect, 1, 1000);
@@ -46,8 +48,9 @@ function plan(q: Quality, sky: SkyRig, s: CameraState, aspect: number, date: Dat
 test('terrain within 40% of the triangle budget: every preset, quality and orientation, the sun at every hour of the solstices', () => {
   for (const q of QUALITIES) {
     const sky = new SkyRig(new Scene(), QUALITY[q].shadowMap);
-    for (const { name, state } of presets) {
+    for (const { name } of presets) {
       for (const aspect of Object.values(ASPECTS)) {
+        const state = framed(name, aspect);
         for (const date of TIMES) {
           const p = plan(q, sky, state, aspect, date);
           const label = `${q} ${name} ${aspect < 1 ? 'portrait' : 'landscape'} ${date.toISOString()}`;
@@ -128,8 +131,9 @@ test('terrain and trees together within 75 % of the frame budget: every preset, 
     const treeScene = new Scene();
     const budget = QUALITY[q].budget;
     let worst = { treeCalls: 0, calls: 0, label: '' };
-    for (const { name, state } of presets) {
+    for (const { name } of presets) {
       for (const aspect of Object.values(ASPECTS)) {
+        const state = framed(name, aspect);
         for (const date of TIMES.filter((_, k) => k % 3 === 0)) {
           const p = plan(q, sky, state, aspect, date);
           const camera = new PerspectiveCamera(FOV_DEG, aspect, 1, 1000);
@@ -169,7 +173,8 @@ test('terrain and trees together within 75 % of the frame budget: every preset, 
 test('the paint masks every preset view draws fit their texture layers, both orientations', () => {
   // The drawn nodes' masks and parent masks (the shadow pass draws no paint), as distinct tiles. Views of the presets
   // and of the classic area closer up and steeper.
-  const views: { name: string; state: CameraState }[] = presets.map(({ name, state }) => ({ name, state }));
+  const views: { name: string; state: CameraState }[] = presets.flatMap(({ name }) => [{ name, state: framed(name, ASPECTS.portrait) },
+    ...(PRESETS[name].landscape ? [{ name: `${name} on its side`, state: framed(name, ASPECTS.landscape) }] : [])]);
   for (const distance of [300, 700, 1500, 3000]) {
     for (const tilt of [12, 30, 60]) {
       const state = clampState({ ...presetState('classic', hf), distance, tilt: (tilt * Math.PI) / 180 }, hf);

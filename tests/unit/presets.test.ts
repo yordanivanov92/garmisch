@@ -39,7 +39,7 @@ function sight(o: Vector3, d: Vector3) {
  * rather than by terrain in front of it.
  */
 function edgeColumns(name: PresetName, width: number, height: number): number[] {
-  const s = clampState(presetState(name, hf), hf);
+  const s = clampState(presetState(name, hf, width / height), hf);
   const cam = new PerspectiveCamera(32, width / height, 1, 1e6);
   placeCamera(cam, s, hf);
   const o = cam.position.clone();

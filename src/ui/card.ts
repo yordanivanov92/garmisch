@@ -60,8 +60,9 @@ export function createCard(app: App): TapCard {
 
   // A tap on the map opens the card when the finger lifts; the browser then sends that touch a click, hit-tested
   // against the page as it is now, so where the close button has just appeared under the finger the click would close
-  // the card at once. The button closes it only for a press of its own (a pointer down on it since the card opened),
-  // or from the keyboard (a click with no press: detail 0).
+  // the card at once. The button closes it only for a press on the card since it opened (a pointer down on the card:
+  // on the button, or beside it, where the browser may move a finger's click onto the button), or from the keyboard
+  // (a click with no press: detail 0). The touch that opened the card went down on the map, outside it.
   let pressed = false;
 
   /** Stops the open area card's updates (null: none). */
@@ -111,7 +112,7 @@ export function createCard(app: App): TapCard {
     app.select(null);
   };
 
-  $('#card-close').addEventListener('pointerdown', () => { pressed = true; });
+  card.addEventListener('pointerdown', () => { pressed = true; });
   $('#card-close').addEventListener('click', (e) => {
     if (e.detail === 0 || pressed) hide();
   });

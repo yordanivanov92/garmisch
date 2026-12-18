@@ -27,7 +27,9 @@ test('boots on the fixture map: map.json and the logic grid come through the dat
   const logic = readFileSync(`${FIXTURE_DIR}/terrain/logic.bin`);
   const fixture = new Heightfield(meta, new Uint16Array(logic.buffer.slice(logic.byteOffset, logic.byteOffset + logic.length)));
   const cam = await page.evaluate(() => window.__garmisch.getCamera());
-  const want = clampState(presetState('classic', fixture), fixture);
+  // The preset as framed for the page's shape (upright, or on its side).
+  const aspect = await page.evaluate(() => window.__garmisch.aspect());
+  const want = clampState(presetState('classic', fixture, aspect), fixture);
   for (const k of ['tx', 'tz', 'distance', 'azimuth', 'tilt'] as const) expect(Math.abs(cam[k] - want[k])).toBeLessThan(1e-6);
   expect(fixture.contains(cam.tx, cam.tz)).toBe(true);
   const s = await page.evaluate(() => window.__garmisch.stats());

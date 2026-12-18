@@ -6,7 +6,8 @@
  *
  * Inputs: the forest answer of the OpenStreetMap extract (tools/bake/sources/osm/, or the provisional one while that
  * is incomplete, through lib/osm.ts extractChoice; the report names which and its timestamp), the finest terrain,
- * the level-2 masks, the buildings' far-LOD footprints and features.json (lift supports, stations).
+ * the level-2 masks, the buildings' far-LOD footprints and matches (buildings/index.json) and features.json (lift supports,
+ * stations, POIs).
  *
  * Suitability at a point, 0..1: forest × edge fade × clearing × treeline × slope.
  * - forest: inside the union of the forest polygons (exact);
@@ -23,7 +24,10 @@
  * row-major order (placement.ts rankChunk, seed ORDER_SEED): the even passes run on across the borders, the earlier
  * neighbours' ranked points fixed and the later neighbours' candidates taking part, so no prefix shows a row or a
  * density step along a border. Then each candidate (at its stored, quantised position) is kept with probability =
- * suitability (a hash of its position), and dropped where the land cover cell's forest value is 0. The trees are
+ * suitability (a hash of its position), and dropped where the land cover cell's forest value is 0 or in the clearing
+ * of a model the app adds (MODEL_CLEARING_M: within poi m of a hut or restaurant POI, within station m of a lift
+ * station, where buildings/index.json `matches` has no building for it; trees only, the land cover keeps its forest,
+ * and every other tree is the same as without the clearing). The trees are
  * written in their candidates' rank, so any prefix keeps the same share of every part of the chunk (closed forest,
  * thin forest) and is evenly spread within each. Height
  * (HEIGHT_BASE_M + HEIGHT_SPREAD_M · u)(HEIGHT_AT_TREELINE + (1 − HEIGHT_AT_TREELINE) · treeline), at least HEIGHT_MIN_M
@@ -73,6 +77,12 @@ export const INFRA_MARGIN_M = 2;
 export const FOOTPRINT_MARGIN_M = 3;
 export const LIFT_MARGIN_M = 12;
 export const STATION_MARGIN_M = 6;
+/**
+ * Trees are cleared this far round the models the app adds where buildings/index.json has no matched building: a chalet
+ * at a hut or restaurant POI (every Poi kind), a station building at a lift station. Read from the matches at every
+ * bake, so a later match (a real building) gives its clearing back to the footprint margin.
+ */
+export const MODEL_CLEARING_M = { poi: 9, station: 11 } as const;
 /** The forest cover of a chunk is computed this far beyond it (edge fade plus its noise, and more). */
 const WINDOW_MARGIN_M = 16;
 /** Base trunk height (m) and its random spread; the share of it left at the treeline; the format's floor. */
@@ -147,7 +157,10 @@ export interface TreeInputs {
   footprints: Footprint[];
   lifts: LiftLine[];
   stations: Pt[];
+  /** The POIs and stations without a matched building: the app adds a model there. */
+  models: ModelSite[];
 }
+interface ModelSite extends Pt { id: string; r: number }
 
 export function loadInputs(dataDir = DATA_DIR): TreeInputs {
   const choice = extractChoice();
@@ -163,8 +176,13 @@ export function loadInputs(dataDir = DATA_DIR): TreeInputs {
     const line = l.supports.map((s) => ({ x: s.x, z: s.z }));
     return { line, ...boxOf(line) };
   });
+  const { matches } = JSON.parse(readFileSync(join(dataDir, 'buildings/index.json'), 'utf8')) as BuildingIndex;
+  const models: ModelSite[] = [
+    ...features.pois.filter((p) => !(p.id in matches)).map((p) => ({ id: p.id, x: p.x, z: p.z, r: MODEL_CLEARING_M.poi })),
+    ...features.stations.filter((s) => !(s.id in matches)).map((s) => ({ id: s.id, x: s.x, z: s.z, r: MODEL_CLEARING_M.station })),
+  ];
   return { choice, forestTimestamp: timestamp, forest, terrain: FinestTerrain.load(dataDir), footprints: readFootprints(dataDir), lifts,
-    stations: features.stations.map((s) => ({ x: s.x, z: s.z })) };
+    stations: features.stations.map((s) => ({ x: s.x, z: s.z })), models };
 }
 
 // ------------------------------------------------------------------------------------------------ suitability
@@ -358,7 +376,8 @@ export function bakeTrees(): void {
   const inputs = loadInputs();
   const dir = relative(ROOT, inputs.choice.dir);
   log(`extract: ${inputs.choice.kind} (${dir}), forest answer of ${inputs.forestTimestamp}: ${inputs.forest.length} polygons; `
-    + `${inputs.footprints.length} footprints, ${inputs.lifts.length} lifts, ${inputs.stations.length} stations`);
+    + `${inputs.footprints.length} footprints, ${inputs.lifts.length} lifts, ${inputs.stations.length} stations, `
+    + `${inputs.models.length} models the app adds`);
 
   const lc = new Uint8Array(LOGIC.W * LOGIC.H * 2);
   const built = new Float64Array(LOGIC.W * LOGIC.H);
@@ -379,6 +398,7 @@ export function bakeTrees(): void {
   const shaOut: Record<string, string> = {};
   const zero: Record<ZeroReason, number> = Object.fromEntries(ZERO_REASONS.map((r) => [r, 0])) as Record<ZeroReason, number>;
   let thinned = 0, droppedForestZero = 0, heightFloored = 0, treeBytes = 0;
+  const clearedAtModels: Record<string, number> = {};
   let fullCells = 0, treesInFullCells = 0;
   const heights: number[] = new Array(27).fill(0);
   const S = LOGIC.mPerPx / 4;
@@ -413,6 +433,8 @@ export function bakeTrees(): void {
       candidates.delete(tileKey(tx, tz));       // the chunks that read it as a later neighbour are done
       ranked.delete(tileKey(tx - 1, tz - 1));   // its last later neighbour, (tx, tz), is done
       const trees: TreeRecord[] = [];
+      const models = inputs.models.filter((m) => m.x > x0 - m.r && m.x < x0 + CHUNK_SIZE + m.r
+        && m.z > z0 - m.r && m.z < z0 + CHUNK_SIZE + m.r);
       for (const p of site.cover.anyForest ? order : []) {
         const qx = Math.min(CHUNK_SIZE * Q - 1, Math.round((p.x - x0) * Q));
         const qz = Math.min(CHUNK_SIZE * Q - 1, Math.round((p.z - z0) * Q));
@@ -430,6 +452,11 @@ export function bakeTrees(): void {
         const cell = Math.floor(qz / Q / 10) * CELLS + Math.floor(qx / Q / 10);
         if (forestCell[cell] === 0) {
           droppedForestZero++;
+          continue;
+        }
+        const model = models.find((m) => Math.hypot(m.x - (x0 + qx / Q), m.z - (z0 + qz / Q)) < m.r);
+        if (model) {
+          clearedAtModels[model.id] = (clearedAtModels[model.id] ?? 0) + 1;
           continue;
         }
         if (forestCell[cell] === 255) treesInFullCells++;
@@ -495,6 +522,7 @@ export function bakeTrees(): void {
     parameters: {
       poissonRadiusM: POISSON_R_M, crownRadiusM: CROWN_RADIUS_M, snowMarginM: SNOW_MARGIN_M, infraMarginM: INFRA_MARGIN_M,
       footprintMarginM: FOOTPRINT_MARGIN_M, liftMarginM: LIFT_MARGIN_M, stationMarginM: STATION_MARGIN_M,
+      modelClearingM: MODEL_CLEARING_M,
       edgeFade: { startM: EDGE_START_M, fadeM: EDGE_FADE_M, noiseM: EDGE_NOISE_M, noiseWavelengthM: EDGE_NOISE_WAVELENGTH_M,
         noiseSeed: EDGE_NOISE_SEED },
       treeline: { fullM: TREELINE_FULL_M, zeroM: TREELINE_ZERO_M, noiseM: TREELINE_NOISE_M, noiseWavelengthM: TREELINE_NOISE_WAVELENGTH_M,
@@ -515,6 +543,9 @@ export function bakeTrees(): void {
     zeroSuitability: zero,
     thinnedByProbability: thinned,
     droppedInForestZeroCells: droppedForestZero,
+    // Trees cleared round the models the app adds, by POI or station id (MODEL_CLEARING_M).
+    modelSites: inputs.models.length,
+    clearedAtModels: Object.fromEntries(Object.entries(clearedAtModels).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
     heightFlooredTo10m: heightFloored,
     heightHistogramM: Object.fromEntries(heights.map((n, i) => [`${10 + i}`, n]).filter(([, n]) => n !== 0)),
     landcover: { forestCells, forestHa: r1((forestSum / 255) * 0.01), meanForest: r1(forestSum / (LOGIC.W * LOGIC.H)), builtUpCells: builtCells },

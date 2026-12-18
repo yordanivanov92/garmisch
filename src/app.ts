@@ -6,7 +6,7 @@ import {
 } from 'three';
 import { BuildingView, windowLight } from './buildings/buildingView';
 import { isMoving } from './camera/flyTo';
-import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, type CameraState } from './camera/mapCamera';
+import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, turnedPreset, type CameraState } from './camera/mapCamera';
 import type { MapFeatures } from './data/formats';
 import { DataError, loadCore, loadFeatures, loadLandcover, type CoreData } from './data/load';
 import { sharedTiles } from './data/sharedTiles';
@@ -314,7 +314,8 @@ export class App {
     this.buildings = new BuildingView(core.meta, this.level, this.still,
       { multiDraw: this.renderer.extensions.has('WEBGL_multi_draw'), liftEnds: cableEnds(features) });
     this.lifts = new LiftView(features, this.level, { groundAt: (x, z) => hf.heightAt(x, z), meta: core.meta, logic: core.logic, terrain: core.terrain,
-      loadTile: tiles.load, tilesAfter: new Promise((r) => { this.mapDrawn = r; }), requestFrame: () => this.invalidate() });
+      loadTile: tiles.load, tilesAfter: new Promise((r) => { this.mapDrawn = r; }), requestFrame: () => this.invalidate(),
+      endReady: (station) => this.buildings.liftEndReady(station) });
     // The figures stand on the terrain as drawn, out of the buildings round them, only where the pistes have snow.
     const cell = core.meta.mPerPx, halfW = (core.meta.W * cell) / 2, halfH = (core.meta.H * cell) / 2;
     this.figures = new FigureView(features, this.level, this.still, {
@@ -682,6 +683,10 @@ export class App {
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(w, h);
     this.post?.setSize(w, h, ratio);
+    // A view at a preset framed differently on its side takes that preset's framing for the new shape when turned
+    // (the picture a fresh page of this shape shows); a view anywhere else, or on its way somewhere, stays.
+    const turned = isMoving(this) ? null : turnedPreset(this.state, this.hf, this.view.aspect, w / h);
+    if (turned) this.state = clampState(turned, this.hf);
     this.view.aspect = w / h;
     this.cleared = true;
     this.invalidate();

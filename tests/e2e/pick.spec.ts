@@ -187,6 +187,39 @@ test.describe('fixture', () => {
     await expect(page.locator('#card')).toBeVisible();
   });
 
+  test('a press on the card beside the close button whose click the browser moves onto the button closes the card', async ({ page }) => {
+    // On a phone the browser may move a finger's click onto the nearest button (touch adjustment, by the finger's
+    // contact area) but not its pointerdown, which stays on the card's text. That sequence, as events: the card's own
+    // press, then a click (detail 1) on the button. (Desktop Chromium's emulated wide touch moves the press as well, so
+    // a real touch cannot show it here.)
+    expect(await tapGround(page, 150, 500)).not.toBeNull();
+    await page.evaluate(() => {
+      document.querySelector('#card .card-text')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }));
+      document.getElementById('card-close')!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    });
+    expect(await cardAfterTap(page)).toBeNull();
+    await expect(page.locator('#card')).toBeHidden();
+    // A wide finger beside the button, as the browser here handles it, closes it too.
+    expect(await tapGround(page, 150, 500)).not.toBeNull();
+    const close = (await page.locator('#card-close').boundingBox())!;
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart',
+      touchPoints: [{ id: 0, x: close.x - 6, y: close.y + close.height / 2, radiusX: 12, radiusY: 12 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await cdp.detach();
+    expect(await cardAfterTap(page)).toBeNull();
+  });
+
+  test('the close button works from the keyboard: Enter and Space close the card', async ({ page }) => {
+    for (const key of ['Enter', ' ']) {
+      expect(await tapGround(page, 150, 500)).not.toBeNull();
+      await page.locator('#card-close').focus();
+      await page.keyboard.press(key);
+      expect(await cardAfterTap(page), JSON.stringify(key)).toBeNull();
+      await expect(page.locator('#card')).toBeHidden();
+    }
+  });
+
   test('card fits on screen', async ({ page }) => {
     const hut = fixture.pois.find((p) => p.id === 'poi:fixture-hut')!;
     expect(await tapPoint(page, hut.x, hut.y + 3, hut.z)).not.toBeNull();

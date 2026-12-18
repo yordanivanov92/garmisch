@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { Frustum, Matrix4, PerspectiveCamera, Vector3 } from 'three';
 import { describe, expect, test } from 'vitest';
 import { placeCamera } from '../../src/app';
-import { clampState, FOV_DEG, presetState, type CameraState } from '../../src/camera/mapCamera';
+import { clampState, FOV_DEG, presetState, type CameraState, type PresetName } from '../../src/camera/mapCamera';
 import { CHUNK_SIZE, type BuildingIndex, type MapFeatures, type TerrainIndex, type TreeIndex } from '../../src/data/formats';
 import { parseBuildingChunk, parseTreeChunk } from '../../src/data/load';
 import { ChunkGrid, gridHeights, SEAT_GRIDS } from '../../src/forest/chunkPrep';
@@ -181,8 +181,10 @@ describe('grounding on the real map', () => {
       const unskirted: number[] = [];
       /** Footprint vertices of buildings drawn beyond the ranges for a lift's end, checked. */
       let keptVertices = 0;
-      for (const [name, s] of views) {
+      for (const [name, view] of views) {
         for (const [orientation, size] of Object.entries(VIEWPORTS)) {
+          // A preset as framed for this shape of view (upright, or on its side).
+          const s = (PRESET_NAMES as string[]).includes(name) ? clampState(presetState(name as PresetName, hf, size[0] / size[1]), hf) : view;
           const d = drawn(q, s, size);
           const label = `${q} ${name} ${orientation}`;
           const away = (x: number, z: number) => `${Math.round(Math.hypot(x - d.eye.x, z - d.eye.z))} m away`;

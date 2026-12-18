@@ -3,15 +3,13 @@
  */
 import type { App } from '../app';
 import { flyTo, isMoving } from '../camera/flyTo';
-import { presetState, type CameraState, type PresetName } from '../camera/mapCamera';
+import { presetState, sameView, type PresetName } from '../camera/mapCamera';
 
 const BUTTONS: { name: Exclude<PresetName, 'overview'>; label: string }[] = [
   { name: 'classic', label: 'Classic' },
   { name: 'zugspitze', label: 'Zugspitze' },
   { name: 'farchant', label: 'Farchant' },
 ];
-
-const TWO_PI = 2 * Math.PI;
 
 /** An eight-toothed gear with a hole, centred in a 24 x 24 box. */
 function gearPath(): string {
@@ -42,13 +40,6 @@ const NEEDLE = `<svg class="needle" viewBox="-16 -16 32 32" width="36" height="3
   <circle r="1.9" fill="#fff"/>
 </svg>`;
 
-/** True when two views are the same to within a millimetre and a milliradian. */
-function sameView(a: CameraState, b: CameraState): boolean {
-  const turn = Math.abs(a.azimuth - b.azimuth) % TWO_PI;
-  return Math.abs(a.tx - b.tx) < 1e-3 && Math.abs(a.tz - b.tz) < 1e-3 && Math.abs(a.distance - b.distance) < 1e-3
-    && Math.min(turn, TWO_PI - turn) < 1e-3 && Math.abs(a.tilt - b.tilt) < 1e-3;
-}
-
 /** Builds the controls and keeps the compass and the selected view in step with the camera. */
 export function createHud(app: App, opts: { openSettings: () => void }): void {
   const hud = document.createElement('div');
@@ -65,7 +56,10 @@ export function createHud(app: App, opts: { openSettings: () => void }): void {
 
   const needle = hud.querySelector<SVGElement>('.needle')!;
   const buttons = new Map(BUTTONS.map((b) => [b.name, hud.querySelector<HTMLButtonElement>(`#go-${b.name}`)!]));
-  const presets = new Map(BUTTONS.map((b) => [b.name, presetState(b.name, app.hf)]));
+  // Each view upright and on its side (a preset may be framed differently on its side): a button flies to the one for
+  // the view's shape now, and is shown selected at either.
+  const upright = new Map(BUTTONS.map((b) => [b.name, presetState(b.name, app.hf)]));
+  const wide = new Map(BUTTONS.map((b) => [b.name, presetState(b.name, app.hf, 2)]));
   let active: PresetName | null = null;
   let shownAzimuth = NaN;
 
@@ -84,13 +78,13 @@ export function createHud(app: App, opts: { openSettings: () => void }): void {
     }
     // While a flight is on its way the button pressed stays selected; otherwise the selected
     // button is the view the camera is at, if any.
-    if (!isMoving(app)) select(BUTTONS.find((b) => sameView(cam, presets.get(b.name)!))?.name ?? null);
+    if (!isMoving(app)) select(BUTTONS.find((b) => sameView(cam, upright.get(b.name)!) || sameView(cam, wide.get(b.name)!))?.name ?? null);
   };
 
   for (const [name, el] of buttons) {
     el.addEventListener('click', () => {
       select(name);
-      void flyTo(app, presets.get(name)!);
+      void flyTo(app, (app.aspect > 1 ? wide : upright).get(name)!);
     });
   }
   hud.querySelector('#compass')!.addEventListener('click', () => {

@@ -6,7 +6,7 @@ import {
 } from '../../src/buildings/buildingView';
 import { decode, type DecodeRequest } from '../../src/buildings/buildingWorker';
 import { HUT_MAX_M2, KIND_WOOD, packBuildingChunk, packedLodBytes, type PackWant } from '../../src/buildings/chunkGeometry';
-import { BUILDING_SHARE } from '../../src/buildings/lod';
+import { BUILDING_SHARE, chunkBox } from '../../src/buildings/lod';
 import { placeCamera } from '../../src/app';
 import { clampState, FOV_DEG, presetState, type CameraState } from '../../src/camera/mapCamera';
 import type { BuildingIndex, Lift, MapFeatures } from '../../src/data/formats';
@@ -686,3 +686,77 @@ test('no cable is drawn to a station whose building is not: at every quality, th
     view.dispose();
   }
 }, 900_000);
+
+test('the first picture does not wait for chunks fetched only for a lift\'s end out of the view; they come after it, and a cable waits for its end\'s building', async () => {
+  const corner = { x: -(meta.W * meta.mPerPx) / 2, z: -(meta.H * meta.mPerPx) / 2 };
+  const boxOf = new Map(index.chunks.map((c) => [c.key, chunkBox(c, corner)]));
+  for (const [name, s, aspect] of [['classic upright', presetState('classic', hf), 412 / 915], ['classic on its side', presetState('classic', hf, 915 / 412), 915 / 412],
+    ['zugspitze upright', presetState('zugspitze', hf), 412 / 915]] as const) {
+    // The same view with and without the lifts' ends, live (not still): the chunks fetched until the first frame that
+    // holds nothing up.
+    const first = async (ends: boolean) => {
+      const asked: string[] = [];
+      const v = new BuildingView(meta, 'medium', false, { loadIndex: async () => index, liftEnds: ends ? cableEnds(features) : [],
+        loadChunk: (key, place, want) => { asked.push(key); return loadChunk(key, place, want); } });
+      await settleTicks();
+      const { view: cam, shadow } = cameras(clampState(s, hf), aspect);
+      // What was asked for in the frames before the first that holds nothing up (that one may start further fetches).
+      let before = 0;
+      let f = v.update(cam, shadow, 0, DT);
+      for (let k = 0; k < 300 && f.pending; k++) {
+        await settleTicks();
+        before = asked.length;
+        f = v.update(cam, shadow, 0, DT);
+      }
+      expect(f.pending, `${name}: the first picture`).toBe(false);
+      return { v, cam, shadow, asked: new Set(asked.slice(0, before)), all: asked };
+    };
+    const without = await first(false);
+    const withEnds = await first(true);
+    const frustum = new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(withEnds.cam.projectionMatrix, withEnds.cam.matrixWorldInverse));
+    // In the view as the buildings judge a chunk not yet in: its box's bounding sphere.
+    const inView = (key: string) => {
+      const b = boxOf.get(key)!;
+      return frustum.intersectsSphere(new Box3(new Vector3(b.minX, b.minY, b.minZ), new Vector3(b.maxX, b.maxY, b.maxZ)).getBoundingSphere(new Sphere()));
+    };
+    // Before the first picture: only what the view without the ends fetches, and lift-end chunks in view.
+    const extra = [...withEnds.asked].filter((k) => !without.asked.has(k));
+    expect(extra.filter((k) => !inView(k)), `${name}: lift-end chunks out of view fetched before the first picture`).toEqual([]);
+    // After it, the lift-end chunks out of view come too (the buildings' share is the same either way).
+    const v = withEnds.v;
+    for (let k = 0; k < 300; k++) {
+      await settleTicks();
+      const f = v.update(withEnds.cam, withEnds.shadow, 0, DT);
+      if (!f.pending && !f.changing && k > 5) break;
+    }
+    for (const e of cableEnds(features)) {
+      const m = index.matches[e.station];
+      if (!m) continue;
+      // Every end's building is in where it is due, or out of the view: no cable would wait for it now.
+      expect(v.liftEndReady(e.station), `${name}: ${e.station} ready once settled`).toBe(true);
+    }
+    const later = new Set(withEnds.all.filter((k) => !withEnds.asked.has(k) && !without.asked.has(k)));
+    expect(later.size, `${name}: lift-end chunks fetched after the first picture`).toBeGreaterThan(0);
+    console.log(`${name}: ${extra.length} lift-end chunks fetched before the first picture, all in view; ${later.size} after it`);
+    v.dispose();
+    without.v.dispose();
+  }
+  // A cable waits: a lift's end in view whose chunk is not in yet is not ready, and is once it is in and faded in.
+  const v = new BuildingView(meta, 'medium', false, { loadIndex: async () => index, loadChunk, liftEnds: cableEnds(features) });
+  await settleTicks();
+  const top = features.lifts.find((l) => l.name === 'Seilbahn Zugspitze')!.stationIds[1];
+  const { view: cam, shadow } = cameras(clampState(presetState('zugspitze', hf), hf), 412 / 915);
+  v.update(cam, shadow, 0, DT);
+  expect(v.liftEndReady(top), 'the summit station before its chunk is in').toBe(false);
+  let frames = 0;
+  while (!v.liftEndReady(top) && frames < 300) {
+    await settleTicks();
+    v.update(cam, shadow, 0, DT);
+    frames++;
+  }
+  const m = index.matches[top];
+  expect(v.isDrawn(m.chunk, m.index), 'ready: its building is drawn').toBe(true);
+  expect(v.buildingStates().far[index.chunks.slice(0, index.chunks.findIndex((c) => c.key === m.chunk)).reduce((n, c) => n + c.buildings, 0) + m.index],
+    'ready: wholly faded in').toBe(1);
+  v.dispose();
+}, 600_000);
