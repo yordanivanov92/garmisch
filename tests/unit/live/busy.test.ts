@@ -86,6 +86,34 @@ describe('the level shown', () => {
     expect(openCounts([it('B', '')], 'garmisch-classic', 11 * 60, false)).toMatchObject({ liftsOpen: 0, liftsTotal: 0 });
   });
 
+  test('at another minute a closed lift or piste stays counted: the page gives a closed row a note, not hours', () => {
+    const it = (group: StatusItem['group'], name: string, hours: string, state: StatusItem['state']): StatusItem =>
+      ({ area: 'garmisch-classic', group, name, type: '', state, hours, note: state === 'closed' ? 'geschlossen' : '', ref: '' });
+    const noon = 11 * 60;
+    // one lift open in its hours, one closed without hours: 1 of 2 now, and 1 of 2 at a picked time too
+    const lifts = [it('lifts', 'A', '08:30–16:30', 'open'), it('lifts', 'B', '', 'closed')];
+    expect(openCounts(lifts, 'garmisch-classic', noon)).toMatchObject({ liftsOpen: 1, liftsTotal: 2 });
+    expect(openCounts(lifts, 'garmisch-classic', noon, false)).toMatchObject({ liftsOpen: 1, liftsTotal: 2 });
+    // every lift closed: 0 of 2 at a picked time (the estimate's "lifts closed"), not 0 of 0 (unknown)
+    const shut = [it('lifts', 'A', '', 'closed'), it('lifts', 'B', '', 'closed')];
+    expect(openCounts(shut, 'garmisch-classic', noon, false)).toMatchObject({ liftsOpen: 0, liftsTotal: 2 });
+    // pistes the same: one open in its hours and one closed, 1 of 2; all closed, 0 of 2 ("no pistes open")
+    const pistes = [it('slopes', 'P', '08:30–16:00', 'open'), it('slopes', 'Q', '', 'closed')];
+    expect(openCounts(pistes, 'garmisch-classic', noon, false)).toMatchObject({ pistesOpen: 1, pistesTotal: 2 });
+    const pistesShut = [it('slopes', 'P', '', 'closed'), it('slopes', 'Q', '', 'closed')];
+    expect(openCounts(pistesShut, 'garmisch-classic', noon, false)).toMatchObject({ pistesOpen: 0, pistesTotal: 2 });
+    // a lift shown open without readable hours is still unknown then (round 3); where the group's open ones have no
+    // readable hours, its closed ones alone do not make it read all closed: the group is unknown then
+    const unread = [it('lifts', 'A', '', 'open'), it('lifts', 'B', '', 'closed')];
+    expect(openCounts(unread, 'garmisch-classic', noon)).toMatchObject({ liftsOpen: 1, liftsTotal: 2 });
+    expect(openCounts(unread, 'garmisch-classic', noon, false)).toMatchObject({ liftsOpen: 0, liftsTotal: 0 });
+    const unreadPistes = [it('slopes', 'P', 'bis auf Weiteres', 'open'), it('slopes', 'Q', '', 'closed')];
+    expect(openCounts(unreadPistes, 'garmisch-classic', noon, false)).toMatchObject({ pistesOpen: 0, pistesTotal: 0 });
+    // with one open lift whose hours are readable, the unread open one is left out and the closed one counted
+    const mixed = [it('lifts', 'A', '08:30–16:30', 'open'), it('lifts', 'C', '', 'open'), it('lifts', 'B', '', 'closed')];
+    expect(openCounts(mixed, 'garmisch-classic', noon, false)).toMatchObject({ liftsOpen: 1, liftsTotal: 2 });
+  });
+
   test('night reads closed from the clock', async () => {
     const ctx = { area: 'garmisch-classic' as const, freshSnowCm: 0 };
     const night = local(2);

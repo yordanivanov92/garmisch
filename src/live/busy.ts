@@ -155,17 +155,24 @@ export function hoursKnown(hours: string): boolean {
 /**
  * An area's lifts and pistes on a status page, as the estimate counts them at a local minute: those whose state is
  * known; open those the page shows open (or limited) whose hours hold the minute (withinHours). Outside its hours a lift
- * the page lists as open does not run. At the page's own present (`present`, default) an item without readable hours
- * is as the page shows it; at another minute (a picked time) it is unknown, not open at any minute: the page says
- * nothing of then.
+ * the page lists as open does not run. At the page's own present (`present`, default) every item is as the page shows
+ * it. At another minute (a picked time) the hours tell, so an item shown open (or limited) without readable hours is
+ * unknown then, not open at any minute: the page says nothing of then. A closed item is counted closed then too: the
+ * page gives a closed row a note, not hours, and closed today stays closed (the carry rule). But where a group shows
+ * some open and none of its open ones has readable hours, the whole group is unknown then (total 0): its closed ones
+ * alone would read as all closed.
  */
 export function openCounts(items: readonly StatusItem[], area: Area, minutes: number, present = true):
   { liftsOpen: number; liftsTotal: number; pistesOpen: number; pistesTotal: number } {
-  const known = (group: StatusItem['group']) => items.filter((it) => it.area === area && it.group === group && it.state !== 'unknown'
-    && (present || hoursKnown(it.hours)));
-  const open = (list: StatusItem[]) => list.filter((it) => isOpen(it.state) && withinHours(it.hours, minutes)).length;
-  const lifts = known('lifts'), pistes = known('slopes');
-  return { liftsOpen: open(lifts), liftsTotal: lifts.length, pistesOpen: open(pistes), pistesTotal: pistes.length };
+  const count = (group: StatusItem['group']): { open: number; total: number } => {
+    const listed = items.filter((it) => it.area === area && it.group === group && it.state !== 'unknown');
+    const shownOpen = listed.filter((it) => isOpen(it.state));
+    if (!present && shownOpen.length > 0 && !shownOpen.some((it) => hoursKnown(it.hours))) return { open: 0, total: 0 };
+    const known = present ? listed : listed.filter((it) => !isOpen(it.state) || hoursKnown(it.hours));
+    return { open: known.filter((it) => isOpen(it.state) && withinHours(it.hours, minutes)).length, total: known.length };
+  };
+  const lifts = count('lifts'), pistes = count('slopes');
+  return { liftsOpen: lifts.open, liftsTotal: lifts.total, pistesOpen: pistes.open, pistesTotal: pistes.total };
 }
 
 /**

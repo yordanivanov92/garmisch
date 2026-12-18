@@ -356,6 +356,31 @@ describe('live client', () => {
     h.client.dispose();
   });
 
+  test('later today, an area the page shows all closed reads closed, with its reason, as it does now', async () => {
+    // 10:01: the Wankbahn closed; on the Classic the lifts open but every piste closed (rows with a note, no hours)
+    const pages: GroupSpec[] = [
+      ...LIFTS.filter((g) => g.group === 'lifts'),
+      {
+        area: 'garmisch-classic', group: 'slopes', rows: [
+          { name: 'Kandahar (1)', type: 'Piste', state: 'closed' },
+          { name: 'Horn (2)', type: 'Piste', state: 'closed' },
+        ],
+      },
+      { area: 'wank', group: 'lifts', rows: [{ name: 'Wankbahn', type: 'Einseil-Umlauf-Bahn', state: 'closed' }] },
+    ];
+    const h = harness({ reply: (id, t) => ({ body: id === 'facilities' ? makeResortHtml(pages) : goodBody(id, t) }) });
+    await h.start();
+    await h.advance(SECOND);
+    const closed = (why: string) => ({ level: 0, label: 'closed', reasons: [why] });
+    expect(h.client.busyness()!.wank).toMatchObject(closed('lifts closed'));
+    expect(h.client.busyness()!['garmisch-classic']).toMatchObject(closed('no pistes open'));
+    // 13:00 the same day: the page of 10:01 carried; the same reasons, not "unknown"
+    h.client.setTime(Date.UTC(2026, 11, 5, 12, 0));
+    expect(h.client.busyness()!.wank).toMatchObject(closed('lifts closed'));
+    expect(h.client.busyness()!['garmisch-classic']).toMatchObject(closed('no pistes open'));
+    h.client.dispose();
+  });
+
   test('a page 3.5 hours old: no level now, and none later today either', async () => {
     let failing = false;
     const h = harness({ reply: (id, t) => (failing && id === 'facilities' ? { fail: 'offline' } : { body: goodBody(id, t) }) });

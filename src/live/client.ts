@@ -332,7 +332,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
       } else {
         const now = busyInputs(nowSnap, ctx);
         const at = busyInputs(atSnap, ctx);
-        // (an item without readable hours says nothing of another minute: unknown there)
+        // (an item shown open without readable hours says nothing of another minute: unknown there; closed stays closed)
         const counts = page ? openCounts(page.items, area, berlinParts(minuteMs).minutes, false) : null;
         if (holds[area]?.level === null || holds[area] === null || now.liftSource === 'none' || !counts || counts.liftsTotal === 0) {
           e = estimate({ ...at, liftSource: 'none' });
