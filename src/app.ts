@@ -638,7 +638,7 @@ export class App {
     const lifts = this.lifts.update(this.view, this.sky.shadowCamera, {
       timeMs: date.getTime(), clockRuns: this.time === null && !this.still, windows: windowLight(sun.elevationRad),
       pxPerRad: size.y / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), width: size.x, height: size.y,
-      heightAt: (x, z) => this.terrain.heightAt(x, z), dt: this.still ? Infinity : dt,
+      heightAt: (x, z) => this.terrain.heightAt(x, z), dt: this.still ? Infinity : dt, jumped: this.buildings.jumped,
     });
     // The ring round a picked hut or station, on the terrain as drawn this frame.
     this.ring.update(this.pickRing(this.renderer.getSize(this.cssSize).y), (x, z) => hf.heightAt(x, z),

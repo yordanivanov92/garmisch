@@ -26,9 +26,11 @@
  * not drawn at all past that: carriers from FADE.carrier's pixels across down to its lower bound (in the overview none is
  * drawn), pylons and belts by their width, stations and chalets by their size. Distance alone decides, so the picture
  * changes smoothly with the camera, and a resting camera shows a resting picture.
- * A lift's cables and its carriers are held back, not drawn, while the building of the map at one of its stations is
- * not in yet (endReady): from the first frame it is not, so no frame shows them ahead of the building. Once both are in
- * they fade in over the buildings' FADE_S. The lift is not picked meanwhile (pickLines).
+ * A lift that is not on screen (or any lift, in a frame the eye jumped) is held back whole while the building of the map
+ * at one of its stations is not in yet (endReady): its cables, carriers, pylons and station models are not drawn, from
+ * the first frame, so no frame shows the lift ahead of its building. Once both are in it fades in over the buildings'
+ * FADE_S. The lift is not picked meanwhile (pickLines). A lift already on screen is never held: a building arriving at
+ * the edge of the view as the camera moves does not take it away.
  *
  * Fitting the lifts to their stations' buildings and the ground (profile.ts) is work of the order of a second in all:
  * it runs in the lifts' worker (liftWorker.ts), or where there is none (or it fails, or falls silent for
@@ -278,6 +280,8 @@ export interface LiftInput {
    * the buildings do); Infinity (still mode) at once.
    */
   dt: number;
+  /** The eye jumped this frame (BuildingView.jumped): any lift may be held back, not only those off screen. */
+  jumped: boolean;
 }
 
 export interface LiftStats {
@@ -393,6 +397,48 @@ const _eye = new Vector3();
 const _c = new Vector4();
 const _s = new Sphere();
 
+/** Points of a cable's line in one sphere of lineSpheres. */
+const SPHERE_POINTS = 16;
+
+/**
+ * Spheres round a lift's cables' line (flat x, y, z, runs split by a NaN point; cablesOf): the first round all of it,
+ * then one round each SPHERE_POINTS points of each run (x, y, z, r each).
+ */
+export function lineSpheres(line: ArrayLike<number>): Float32Array {
+  const out: number[] = [];
+  const box = (from: number, to: number): void => {
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    for (let k = from; k < to; k += 3) {
+      if (Number.isNaN(line[k])) continue;
+      x0 = Math.min(x0, line[k]); x1 = Math.max(x1, line[k]);
+      y0 = Math.min(y0, line[k + 1]); y1 = Math.max(y1, line[k + 1]);
+      z0 = Math.min(z0, line[k + 2]); z1 = Math.max(z1, line[k + 2]);
+    }
+    if (x0 <= x1) out.push((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2, Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2);
+  };
+  box(0, line.length);
+  let start = 0;
+  for (let k = 0; k <= line.length; k += 3) {
+    if (k < line.length && !Number.isNaN(line[k])) continue;
+    // A run [start, k): pieces of SPHERE_POINTS points, each sharing its last point with the next.
+    for (let a = start; a + 3 < k; a += 3 * (SPHERE_POINTS - 1)) box(a, Math.min(k, a + 3 * SPHERE_POINTS));
+    start = k + 3;
+  }
+  return new Float32Array(out);
+}
+
+/** Whether a lift's cables (lineSpheres) are on screen: a piece of them in the view and nearer than reach, m. */
+function onScreen(spheres: Float32Array, reach: number, view: Frustum, eye: Vector3): boolean {
+  const near = (k: number) => {
+    _s.center.set(spheres[k], spheres[k + 1], spheres[k + 2]);
+    _s.radius = spheres[k + 3];
+    return eye.distanceTo(_s.center) - _s.radius < reach && view.intersectsSphere(_s);
+  };
+  if (spheres.length === 0 || !near(0)) return false;
+  for (let k = 4; k < spheres.length; k += 4) if (near(k)) return true;
+  return false;
+}
+
 function frustumOf(camera: Camera, out: Frustum): Frustum {
   return out.setFromProjectionMatrix(_m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
 }
@@ -410,8 +456,14 @@ export class LiftView {
   readonly cableLines = new Map<string, Float32Array>();
   /** Per lift drawn: its cables' vertices in the strip mesh [first, end), for its highlight. */
   private readonly cableRanges = new Map<string, [number, number]>();
-  /** Per lift drawn with cables: its two stations, for holding them back (endReady). */
-  private readonly cableEnds = new Map<string, [string, string]>();
+  /**
+   * Per lift drawn with cables, for holding them back (endReady): its two stations; how far its cables are drawn (CABLE's
+   * fade, to its end), m; and spheres round its cables' line in pieces (x, y, z, r each; the first round all of it), to
+   * tell whether it is on screen.
+   */
+  private readonly cableEnds = new Map<string, { stations: [string, string]; reach: number; spheres: Float32Array }>();
+  /** The lifts with cables on screen in the last frame: drawn (shown above 0), in the view and within their reach. */
+  private readonly seen = new Set<string>();
   /**
    * Per lift drawn with cables: how much of its cables and carriers is shown (0..1; its cables' aCable.w), and those
    * placed since the last frame (not drawn yet: shown at once in their first frame unless held). The lifts whose cables
@@ -914,7 +966,7 @@ export class LiftView {
     this.appendCables(strips);
     this.cableRanges.set(shown.id, [first, this.cableBuffers?.vertices ?? first]);
     if ((this.cableBuffers?.vertices ?? first) > first) {
-      this.cableEnds.set(shown.id, shown.stationIds);
+      this.cableEnds.set(shown.id, { stations: shown.stationIds, reach: CABLE[shown.type].fade[1], spheres: lineSpheres(strips.line) });
       this.shownOf.set(shown.id, 1);
       this.fresh.add(shown.id);
     }
@@ -953,19 +1005,25 @@ export class LiftView {
   }
 
   /**
-   * Holds back the cables of each lift whose end has a building of the map not in yet (endReady), and lets them go
-   * once both are. A lift's cables are shown (aCable.w, which its carriers follow) from 0 to 1: 0 from the first frame
-   * held (no frame shows them ahead of the building); let go, they go up to 1 by step (dt over FADE_S) a frame, as the
-   * buildings fade in. A lift placed since the last frame (not drawn yet) and not held is shown at once. Returns whether
-   * any is still fading in (the next frame differs).
+   * Holds back each lift whose end has a building of the map not in yet (endReady), and lets it go once both are. Only
+   * a lift not on screen now or in the last frame (seen), one placed since then (not drawn yet), or any in a frame the
+   * eye jumped (the whole picture changes) is held: one that stays on screen stays drawn, whatever arrives at the view's
+   * edge. A
+   * lift's cables are shown (aCable.w, which its carriers, pylons and station models follow) from 0 to 1: 0 from the
+   * first frame held (no frame shows the lift ahead of the building); let go, they go up to 1 by step (dt over FADE_S)
+   * a frame, as the buildings fade in. A lift placed since the last frame and not held is shown at once. On screen:
+   * drawn, a piece of its cables in the view (view, eye) within its reach. Returns whether any is still fading in (the
+   * next frame differs).
    */
-  private holdCables(step: number): boolean {
+  private holdCables(step: number, jumped: boolean, view: Frustum, eye: Vector3): boolean {
     const buf = this.cableBuffers;
     if (!buf) return false;
     const cable = buf.geometry.getAttribute('aCable') as BufferAttribute;
     let changing = false;
-    for (const [id, stations] of this.cableEnds) {
-      const hold = !this.endReady(stations[0]) || !this.endReady(stations[1]);
+    for (const [id, { stations, reach, spheres }] of this.cableEnds) {
+      const due = !this.endReady(stations[0]) || !this.endReady(stations[1]);
+      const visible = this.shownOf.get(id)! > 0 && onScreen(spheres, reach, view, eye);
+      const hold = due && (jumped || this.held.has(id) || this.fresh.has(id) || !this.seen.has(id) || !visible);
       if (hold) this.held.add(id);
       else this.held.delete(id);
       const was = this.shownOf.get(id)!;
@@ -974,6 +1032,8 @@ export class LiftView {
       if (now !== to) changing = true;
       if (now > 0 && now < 1) this.fading.add(id);
       else this.fading.delete(id);
+      if (now > 0 && visible) this.seen.add(id);
+      else this.seen.delete(id);
       if (now === was) continue;
       this.shownOf.set(id, now);
       const [a, b] = this.cableRanges.get(id)!;
@@ -1258,7 +1318,8 @@ export class LiftView {
     const shadowCarriers = shadow !== null && this.carriers.castShadow;
     let triangles = this.cables ? this.cableTriangles : 0;
     let shadowTriangles = 0;
-    const changing = this.holdCables(input.dt === Infinity ? 1 : Math.min(MAX_DT_S, Math.max(0, input.dt)) / FADE_S);
+    const changing = this.holdCables(input.dt === Infinity ? 1 : Math.min(MAX_DT_S, Math.max(0, input.dt)) / FADE_S,
+      input.jumped, view, eye);
 
     // Static models: fade, sink to the drawn ground.
     let modelsDrawn = 0;
@@ -1268,7 +1329,8 @@ export class LiftView {
         const d = Math.max(1, eye.distanceTo(_s.center.set(it.x, it.groundY, it.z)));
         const px = (it.size / d) * input.pxPerRad;
         const [lo, hi] = FADE[it.fade];
-        const alpha = smooth(lo, hi, px);
+        // A lift's pylons and station models are shown as far as its cables are: held back and faded in with them.
+        const alpha = smooth(lo, hi, px) * (this.shownOf.get(it.owner) ?? 1);
         const shown = alpha > 0;
         if (shown !== it.shown) {
           mesh.setVisibleAt(it.instance, shown);

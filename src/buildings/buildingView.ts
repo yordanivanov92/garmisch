@@ -578,6 +578,7 @@ export class BuildingView {
   private cast = { candidates: 0, cells: 0, fading: 0 };
   private lastEye: Vector3 | null = null;
   private lastLens = '';
+  private eyeJumped = true;
   private loading = 0;
   private fetches = 0;
   /** How often each cell level's data was taken in (chunk/cell/level), and how many times one came again. */
@@ -790,7 +791,8 @@ export class BuildingView {
     // and a new fit retargets the move from where the ranges stand (no move waits for another to end).
     const lens = `${camera.aspect} ${camera.fov}`;
     const jumpM = JUMP_PER_DISTANCE * Math.max(1, distance ?? eye.y - this.minElev);
-    const jumped = this.lastEye === null || this.lastEye.distanceTo(_v) > jumpM || lens !== this.lastLens;
+    this.eyeJumped = this.lastEye === null || this.lastEye.distanceTo(_v) > jumpM;
+    const jumped = this.eyeJumped || lens !== this.lastLens;
     this.lastEye = (this.lastEye ?? new Vector3()).copy(_v);
     this.lastLens = lens;
     const fresh = this.still || jumped;
@@ -1426,6 +1428,15 @@ export class BuildingView {
     // In, and wholly faded in (state and arrival): the cable never shows before its building does.
     const up = (l: LevelState) => l.slot !== null && l.fade >= 1;
     return this.farAt[id] >= 1 && (up(cell.far) || (this.nearTo[id] === 1 && up(cell.near)));
+  }
+
+  /**
+   * Whether the eye jumped in the last update (moved more than JUMP_PER_DISTANCE of the camera's distance since the
+   * frame before: a teleport, a reset; true before the first): the whole picture changed in that frame. A resize alone
+   * does not count here.
+   */
+  get jumped(): boolean {
+    return this.eyeJumped;
   }
 
   /** Starts a new worst-update and worst-data measurement. */

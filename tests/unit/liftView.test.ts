@@ -1,11 +1,17 @@
+import { readFileSync } from 'node:fs';
 import { BatchedMesh, Mesh, PerspectiveCamera, Vector4, type BufferAttribute } from 'three';
 import { describe, expect, test } from 'vitest';
-import { FADE_S } from '../../src/buildings/buildingView';
+import { placeCamera } from '../../src/app';
+import { BuildingView, FADE_S } from '../../src/buildings/buildingView';
+import { packBuildingChunk, type PackWant } from '../../src/buildings/chunkGeometry';
+import { clampState, FOV_DEG } from '../../src/camera/mapCamera';
 import type { BuildingIndex, MapFeatures } from '../../src/data/formats';
+import { parseBuildingChunk } from '../../src/data/load';
 import { CABLE_SHOWN_GLSL } from '../../src/lifts/liftMaterial';
-import { LiftView, type LiftInput } from '../../src/lifts/liftView';
+import { cableEnds, LiftView, type LiftInput } from '../../src/lifts/liftView';
 import { glslFunctions } from './glsl';
 import { lift } from './lifts';
+import { hf, meta } from './terrain';
 
 // A lift's cables held back while a station's building is not in (LiftViewOptions.endReady): fading in once released,
 // its carriers held and faded with them, and the lift not pickable while its cables are not drawn.
@@ -26,9 +32,9 @@ function camera(): PerspectiveCamera {
   return c;
 }
 
-function input(dt: number): LiftInput {
-  return { timeMs: Date.parse('2026-12-21T09:00:00Z'), clockRuns: false, pxPerRad: H / (2 * Math.tan((FOV * Math.PI) / 360)),
-    width: W, height: H, windows: 0, heightAt: () => NaN, dt };
+function input(dt: number, jumped = false, height = H): LiftInput {
+  return { timeMs: Date.parse('2026-12-21T09:00:00Z'), clockRuns: false, pxPerRad: height / (2 * Math.tan((FOV * Math.PI) / 360)),
+    width: W, height, windows: 0, heightAt: () => NaN, dt, jumped };
 }
 
 /** A view of the gondola whose top station's building is in only while `end.ready`; resolved once the lift is placed. */
@@ -58,6 +64,19 @@ function cableShown(view: LiftView): { min: number; max: number } {
   return { min, max };
 }
 
+/** The opacities of the lift's static models (pylons, stations) drawn, and how many are drawn. */
+function modelAlphas(view: LiftView): number[] {
+  const mesh = view.object.getObjectByName('lift-models') as BatchedMesh;
+  const out: number[] = [];
+  const c = new Vector4();
+  for (let i = 0; i < view.stats().models; i++) {
+    if (!mesh.getVisibleAt(i)) continue;
+    mesh.getColorAt(i, c);
+    out.push(c.x);
+  }
+  return out;
+}
+
 /** The opacities of the carriers drawn in the last frame. */
 function carrierAlphas(view: LiftView): number[] {
   const pool = view.object.getObjectByName('lift-carriers') as BatchedMesh;
@@ -80,6 +99,9 @@ describe('a lift held back for its station\'s building', () => {
     // Its carriers in the view are held with it: none drawn.
     expect(st.carriers).toBe(0);
     expect(st.heldCarriers).toBeGreaterThan(0);
+    // Its pylons and station models with it.
+    expect(st.models).toBeGreaterThan(2);
+    expect(st.modelsDrawn).toBe(0);
     expect(view.pickLines().has(GONDOLA.id)).toBe(false);
     // A lift held from the start has nothing to fade: the loop may rest.
     expect(frame.changing).toBe(false);
@@ -109,6 +131,9 @@ describe('a lift held back for its station\'s building', () => {
       expect(st.carriersInView).toBe(carriersThere);
       expect(st.heldCarriers).toBe(0);
       for (const a of carrierAlphas(view)) expect(a).toBeLessThanOrEqual(share + 1e-6);
+      const models = modelAlphas(view);
+      expect(models.length).toBeGreaterThan(2);
+      for (const a of models) expect(a).toBeLessThanOrEqual(share + 1e-6);
       expect(view.pickLines().has(GONDOLA.id), `picked at ${share}`).toBe(share >= 0.5);
     }
     expect(seen.length).toBeGreaterThanOrEqual(3);
@@ -138,21 +163,52 @@ describe('a lift held back for its station\'s building', () => {
     expect(frame.changing).toBe(false);
   });
 
-  test('held again once drawn (a station\'s building to load again), it is hidden from that frame: no fade out ahead of the building', async () => {
+  test('a lift on screen is not held when a station\'s building is to load again: it stays drawn; on a jump it is hidden from that frame', async () => {
     const { view, end } = await heldView();
     const cam = camera();
     end.ready = true;
     view.update(cam, null, input(Infinity));
     expect(cableShown(view).max).toBe(1);
     expect(view.stats().carriersInView).toBeGreaterThan(0);
+    // The camera moves on (no jump): the top station's building is on its way again. The lift stays as it is.
     end.ready = false;
-    const frame = view.update(cam, null, input(0.1));
+    for (let k = 0; k < 5; k++) {
+      const frame = view.update(cam, null, input(0.1));
+      expect(view.stats().held).toEqual([]);
+      expect(cableShown(view)).toEqual({ min: 1, max: 1 });
+      expect(view.stats().carriersInView).toBeGreaterThan(0);
+      expect(frame.changing).toBe(false);
+      expect(view.pickLines().has(GONDOLA.id)).toBe(true);
+    }
+    // A jump: the whole picture changes, the lift is held from that frame (no fade out ahead of the building).
+    const frame = view.update(cam, null, input(0.1, true));
     expect(view.stats().held).toEqual([GONDOLA.id]);
     expect(view.stats().fading).toEqual([]);
     expect(cableShown(view)).toEqual({ min: 0, max: 0 });
     expect(view.stats().carriers).toBe(0);
+    expect(view.stats().modelsDrawn).toBe(0);
     expect(frame.changing).toBe(false);
     expect(view.pickLines().has(GONDOLA.id)).toBe(false);
+  });
+
+  test('a lift off screen is held while a station\'s building is not in, and stays held when it comes on screen until it is', async () => {
+    const { view, end } = await heldView();
+    end.ready = true;
+    view.update(camera(), null, input(Infinity));
+    end.ready = false;
+    // Turned away from the lift (no jump): off screen, it is held.
+    const away = camera();
+    away.lookAt(600, 1100, 375);
+    away.updateMatrixWorld();
+    view.update(away, null, input(0.1));
+    expect(view.stats().held).toEqual([GONDOLA.id]);
+    // Turned back while the building is still on its way: still held, not drawn.
+    view.update(camera(), null, input(0.1));
+    expect(view.stats().held).toEqual([GONDOLA.id]);
+    expect(cableShown(view).max).toBe(0);
+    end.ready = true;
+    view.update(camera(), null, input(0.1));
+    expect(view.stats().fading).toEqual([GONDOLA.id]);
   });
 
   test('a lift not held is drawn at once when placed, and picked', async () => {
@@ -179,4 +235,68 @@ describe('the cables\' shader', () => {
     expect(glsl.liftCableFade(9000, 3500, 7000, 1, 0.25)).toBeCloseTo(0.25, 9);
     expect(glsl.liftCableFade(5250, 3500, 7000, 0, 0.5)).toBeCloseTo(0.25, 9);
   });
+});
+
+describe('on the real map, panning along a lift', () => {
+  // The real buildings (BuildingView, chunks from public/data at once, as in buildingView.test.ts) say when a station's
+  // building is in; the lift (fitted without its stations' buildings) asks them. Panning slowly along the lift from
+  // 2,500 m, each station's building cell arrives at the view's edge and fades in while the lift is on screen.
+  test.each([['Hausbergbahn', 'gondola'], ['Alpspitzbahn', 'cable_car']] as const)('%s is never held: a building arriving at the edge does not take the lift away', async (name, type) => {
+    const real = JSON.parse(readFileSync(new URL('../../public/data/features.json', import.meta.url), 'utf8')) as MapFeatures;
+    const index = JSON.parse(readFileSync(new URL('../../public/data/buildings/index.json', import.meta.url), 'utf8')) as BuildingIndex;
+    const loadChunk = async (key: string, place: Parameters<typeof packBuildingChunk>[1], want?: PackWant | null) => {
+      const b = readFileSync(new URL(`../../public/data/buildings/${key}.bin`, import.meta.url));
+      return packBuildingChunk(parseBuildingChunk(key, b.buffer.slice(b.byteOffset, b.byteOffset + b.length)), place, want);
+    };
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    const subject = real.lifts.find((l) => l.name === name && l.type === type)!;
+    const buildings = new BuildingView(meta, 'medium', false, { loadIndex: async () => index, loadChunk, liftEnds: cableEnds(real) });
+    await tick();
+    const view = new LiftView({ lifts: [subject], pois: [] } as unknown as MapFeatures, 'medium', {
+      groundAt: (x, z) => hf.heightAt(x, z), loadIndex: async () => INDEX, endReady: (s) => buildings.liftEndReady(s) });
+    for (let k = 0; k < 500 && !view.liftsKnown; k++) await new Promise((r) => setTimeout(r, 5));
+    expect(view.liftDrawn(subject.id)).toBe(true);
+    const a = subject.supports[0];
+    const b = subject.supports[subject.supports.length - 1];
+    const len = Math.hypot(b.x - a.x, b.z - a.z);
+    const azimuth = Math.atan2(b.x - a.x, -(b.z - a.z)) + Math.PI / 2;
+    const at = (t: number) => clampState({ tx: a.x + t * (b.x - a.x), tz: a.z + t * (b.z - a.z), distance: 2500, azimuth,
+      tilt: 30 * (Math.PI / 180) }, hf);
+    const frame = (t: number) => {
+      const cam = new PerspectiveCamera(FOV_DEG, W / H, 1, 1000);
+      placeCamera(cam, at(t), hf);
+      const f = buildings.update(cam, null, 0, 1 / 30);
+      view.update(cam, null, input(1 / 30, buildings.jumped));
+      return f;
+    };
+    // Settled at the middle: both ends' buildings in, the lift drawn whole.
+    let f = frame(0.5);
+    for (let k = 0; k < 600 && (f.pending || f.changing || view.stats().fading.length > 0 || k < 40); k++) {
+      await tick();
+      f = frame(0.5);
+    }
+    expect(view.stats().held).toEqual([]);
+    expect(cableShown(view)).toEqual({ min: 1, max: 1 });
+    // Then 25 m a frame (about a quarter of the screen's width a second at 30 frames a second): to the bottom station,
+    // back to the middle, and on to the top station.
+    const step = 25 / len;
+    const path: number[] = [];
+    for (let t = 0.5; t > 0; t -= step) path.push(Math.max(0, t - step));
+    for (let k = 0; k < 30; k++) path.push(0);
+    for (let t = 0; t < 1; t += step) path.push(Math.min(1, t + step));
+    for (let k = 0; k < 30; k++) path.push(1);
+    let arriving = 0;
+    const held: number[] = [];
+    for (const [k, t] of path.entries()) {
+      await tick();
+      frame(t);
+      if (!buildings.liftEndReady(subject.stationIds[0]) || !buildings.liftEndReady(subject.stationIds[1])) arriving++;
+      if (view.stats().held.length > 0 || cableShown(view).min < 1) held.push(k);
+    }
+    console.log(`${name}: ${path.length} frames, a station's building arriving in ${arriving}, the lift held in ${held.length}`);
+    // The case is there: a station's building arrives while the lift is on screen.
+    expect(arriving).toBeGreaterThan(0);
+    expect(held, 'frames the lift was held or not wholly drawn').toEqual([]);
+    buildings.dispose();
+  }, 180_000);
 });
