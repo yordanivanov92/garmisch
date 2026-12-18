@@ -7,18 +7,59 @@ export interface QualityPreset {
   /** Shadow map size in texels per side. */
   shadowMap: number;
   /**
-   * Camera distance in metres at which terrain tiles leave full detail (see lodFor). Tuned so that
-   * terrain, shadow pass included, stays within about 40% of the triangle budget in every preset
-   * (60% at farchant, which looks low along the open valley).
+   * Range in metres of the terrain's finest render level (cdlod.ts lodRanges: each coarser level reaches twice as far).
+   * At least MIN_LOD_D0, 5 finest nodes. Tuned with terrainGrid so that the terrain, shadow pass included, stays within
+   * 40% of the triangle budget in every preset, both orientations, all day (tests/unit/terrainBudget.test.ts).
    */
   lodD0: number;
+  /** Grid cells per side of a terrain node. */
+  terrainGrid: 16 | 32 | 48;
   /**
-   * Most trees drawn at once; past it the forest thins out evenly. Tuned so that trees, each also
-   * drawn into the shadow map, take at most half the triangle budget.
+   * Render levels drawn (7 or 8 of cdlod.ts's RENDER_LEVELS): the finest is terrainLevels − 1, whose nodes are
+   * 5120 / 2^(terrainLevels − 1) m across. Tuned with lodD0: an eye 2 km above the valley floor is still below the
+   * highest summits, so it asks for this level under it.
+   */
+  terrainLevels: 7 | 8;
+  /** Texture-array layers for terrain tiles: the most tiles resident at once. */
+  terrainLayers: number;
+  /**
+   * Texture-array layers for the paint mask tiles (258² RGBA8, 266 kB each, held on the GPU and once in the array's CPU
+   * copy: 17 / 26 / 34 MB each at low / medium / high): the most resident at once. Enough for the
+   * masks of every preset view, both orientations (tests/unit/terrainBudget.test.ts); past it, far nodes paint from a
+   * coarser mask level.
+   */
+  maskLayers: number;
+  /**
+   * Most trees whose cards are drawn in the view at once; past it the trees' reach comes in (forestView.ts). With every
+   * one also in the shadow map, as cards (2 triangles each pass), they take at most 35 % of the triangle budget, what
+   * terrain and trees together (75 %) leave after the terrain's most (40 %). At run time the frame's own room bounds
+   * them as well.
    */
   treeCap: number;
-  /** Trees further than this many metres from the camera target are not drawn; they shrink away over the last 45%, each tree at its own distance. */
+  /**
+   * Farthest the trees reach from the eye (m): they reach to where a tree stands about 9 pixels tall (forestView.ts
+   * TREE_MIN_PX; about 6 to 7 km on a phone at every quality, since the drawing buffer's height sets it), at most this,
+   * and as far as treeCap and the frame's room allow. Beyond 0.6 of the reach they thin out, each tree at its own
+   * distance, and the terrain's crowns stand in for the rest. Bounded by the trees kept loaded (RESIDENT_TREES).
+   */
   treeDistance: number;
+  /**
+   * Most draw calls the trees take in a frame, both passes: a chunk's far cards are a call in each pass it is drawn in,
+   * the near cards and each mesh set one. Past it the farthest chunks are left to the terrain's tint (forestView.ts).
+   */
+  treeCalls: number;
+  /**
+   * Most bytes the chunks' far-card buffers take on the graphics chip (no copy is kept besides); past it the cards of the
+   * chunks out of view longest go (forestView.ts).
+   */
+  treeCardBytes: number;
+  /**
+   * Buildings: range in metres of the near level (LoD2 roofs) and of the far level (blocks); each fades out over the
+   * last 15% of its range (src/buildings/lod.ts), and both shrink where needed to keep the buildings within their
+   * share of the budget.
+   */
+  buildingNear: number;
+  buildingFar: number;
   /** Post-processing on or off. */
   post: boolean;
   /** Whole-frame budget, shadow pass included. */
@@ -26,11 +67,14 @@ export interface QualityPreset {
 }
 
 export const QUALITY: Record<Quality, QualityPreset> = {
-  low: { maxPixels: 1_200_000, shadowMap: 1024, lodD0: 1000, treeCap: 5800, treeDistance: 1600, post: false,
+  low: { maxPixels: 1_200_000, shadowMap: 1024, lodD0: 200, terrainGrid: 16, terrainLevels: 7, terrainLayers: 96, maskLayers: 64,
+    treeCap: 36_000, treeDistance: 8000, treeCalls: 24, treeCardBytes: 16_000_000, buildingNear: 1200, buildingFar: 3500, post: false,
     budget: { triangles: 420_000, calls: 70 } },
-  medium: { maxPixels: 2_500_000, shadowMap: 2048, lodD0: 1800, treeCap: 14_500, treeDistance: 2000, post: true,
+  medium: { maxPixels: 2_500_000, shadowMap: 2048, lodD0: 280, terrainGrid: 16, terrainLevels: 8, terrainLayers: 160, maskLayers: 96,
+    treeCap: 90_000, treeDistance: 8000, treeCalls: 44, treeCardBytes: 32_000_000, buildingNear: 2000, buildingFar: 6000, post: true,
     budget: { triangles: 1_050_000, calls: 105 } },
-  high: { maxPixels: 4_000_000, shadowMap: 4096, lodD0: 2400, treeCap: 29_000, treeDistance: 3000, post: true,
+  high: { maxPixels: 4_000_000, shadowMap: 4096, lodD0: 480, terrainGrid: 16, terrainLevels: 8, terrainLayers: 256, maskLayers: 128,
+    treeCap: 180_000, treeDistance: 8000, treeCalls: 64, treeCardBytes: 64_000_000, buildingNear: 3500, buildingFar: 10_000, post: true,
     budget: { triangles: 2_100_000, calls: 150 } },
 };
 

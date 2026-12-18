@@ -113,6 +113,113 @@ body.settings-open #hud > * { pointer-events: none; }
   box-shadow: 0 1px 3px rgba(20, 50, 110, 0.3);
 }
 
+/* ---- Name labels (src/labels/labelView.ts): dark text in a white halo, over the map and under the controls ---- */
+
+/* Under the controls: #hud and #diag share z-index 1 and come after #labels in the page (index.html has #labels; the
+   controls are appended to the body after the first frame), so they are drawn over it. */
+#labels { position: fixed; inset: 0; z-index: 1; pointer-events: none; overflow: hidden; contain: strict; }
+/* Holds the safe-area insets for the labels to read. */
+.label-safe-probe {
+  position: absolute;
+  visibility: hidden;
+  padding: var(--inset-top) var(--inset-right) var(--inset-bottom) var(--inset-left);
+}
+.label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  padding: 0 3px;
+  white-space: nowrap;
+  font: 600 13px/17px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  letter-spacing: 0.01em;
+  color: #17212e;
+  text-shadow: 0 0 1px #fff, 0 0 1px #fff, 0 0 2px #fff, 0 0 2px #fff, 0 0 3px rgba(255, 255, 255, 0.95), 0 0 6px rgba(255, 255, 255, 0.55);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 200ms ease-out, visibility 0s linear 200ms;
+}
+.label.on { opacity: 1; visibility: visible; transition: opacity 200ms ease-out, visibility 0s; will-change: transform, opacity; }
+#labels.still .label { transition: none; }
+@media (prefers-reduced-motion: reduce) { .label, .label.on { transition-duration: 0s; } }
+.label-peak { font-size: 14px; line-height: 18px; }
+.label-peak .ele { font-weight: 500; color: #38475a; }
+.label-place { font-size: 14px; line-height: 18px; font-weight: 700; letter-spacing: 0.02em; }
+.label-town { font-size: 15px; line-height: 19px; font-weight: 750; letter-spacing: 0.03em; }
+.label-hamlet { font-size: 13px; line-height: 17px; font-weight: 600; }
+.label-lake { font-style: italic; color: #174a85; }
+.label-parking .p {
+  display: inline-block;
+  min-width: 11px;
+  height: 15px;
+  padding: 0 2px;
+  border-radius: 3px;
+  background: #2b62c4;
+  color: #fff;
+  font-size: 12px;
+  line-height: 15px;
+  font-weight: 800;
+  text-align: center;
+  text-shadow: none;
+  box-shadow: 0 0 0 1.5px #fff;
+  vertical-align: 0;
+}
+
+/* ---- Tap card (src/ui/card.ts): above the preset views, bottom-centre upright, bottom-right on its side ---- */
+
+#card {
+  position: fixed;
+  z-index: 1;
+  left: calc(16px + var(--inset-left));
+  right: calc(16px + var(--inset-right));
+  bottom: calc(16px + 48px + 12px + var(--inset-bottom));
+  max-width: 400px;
+  margin: 0 auto;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 10px 14px 16px;
+  border-radius: 20px;
+  background: var(--panel-strong);
+  -webkit-backdrop-filter: var(--frost);
+  backdrop-filter: var(--frost);
+  box-shadow: var(--shadow), inset 0 0 0 1px var(--panel-edge);
+  color: var(--ink);
+  animation: card-in 160ms var(--ease);
+  transition: opacity 200ms var(--ease);
+}
+/* Opacity only: the labels keep clear of the card's box as it will stay. */
+@keyframes card-in { from { opacity: 0; } }
+.card-text { flex: 1; min-width: 0; padding-top: 4px; }
+#card-title {
+  margin: 0;
+  font-size: 18px;
+  line-height: 23px;
+  font-weight: 650;
+  letter-spacing: 0.005em;
+  overflow-wrap: anywhere;
+}
+.card-kind { display: flex; align-items: flex-start; gap: 7px; margin: 2px 0 0; font-size: 14px; line-height: 19px; color: var(--ink-soft); }
+/* Centred on the first line of the subtitle (19 px), also when it wraps. */
+.card-dot { flex: none; width: 9px; height: 9px; margin-top: 5px; border-radius: 50%; box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.9); }
+#card-facts { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
+#card-facts:empty { display: none; }
+#card-facts li {
+  padding: 3px 10px;
+  border-radius: 12px;
+  background: rgba(29, 42, 58, 0.07);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#card .icon-button { flex: none; margin: 0; }
+body.settings-open #card { opacity: 0; pointer-events: none; }
+@media (orientation: landscape) {
+  #card { left: auto; width: 340px; max-width: calc(50% - 24px - var(--inset-right)); margin: 0; }
+}
+
 /* ---- Settings sheet ---- */
 
 .scrim {
@@ -251,7 +358,7 @@ body.settings-open #hud > * { pointer-events: none; }
   font-variant-numeric: tabular-nums;
 }
 
-.attribution { margin: 24px 0 0; font-size: 12px; line-height: 16px; color: var(--ink-soft); }
+.attribution { margin: 24px 0 0; font-size: 12px; line-height: 16px; color: var(--ink-soft); overflow-wrap: anywhere; }
 .attribution .group-title { margin-bottom: 4px; }
 .attribution p { margin: 0 0 6px; }
 .attribution ul { margin: 0 0 6px; padding-left: 16px; }
@@ -298,5 +405,6 @@ body.settings-open #hud > * { pointer-events: none; }
 #diag p { margin: 4px 0 0; color: var(--ink-soft); overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) {
-  #hud, .sheet, .sheet.open, .scrim, .scrim.open, .round, .switch .track, .switch .track::after { transition-duration: 0s; }
+  #hud, .sheet, .sheet.open, .scrim, .scrim.open, .round, .switch .track, .switch .track::after, #card { transition-duration: 0s; }
+  #card { animation: none; }
 }

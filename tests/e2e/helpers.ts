@@ -11,9 +11,11 @@ export function consoleErrors(page: Page): string[] {
 }
 
 /**
- * Opens the app with these URL parameters, waits until it is ready and fails on console errors.
+ * Opens the app with these URL parameters, waits until it is ready and settled, and fails on console errors.
  * With fixture: true the app's data requests are answered from the fixture map (tests/fixtures/makeFixtures.ts).
- * The snow shows only its baked state (snow=baked) unless params names another snow mode.
+ * The snow shows only its baked state (snow=baked) unless params names another snow mode; the live data is off
+ * (live=off) unless params names another live mode; the name labels are off (labels=off: the map's pixels are tested
+ * unhidden) unless params says labels=on, or labels='' for the saved setting.
  */
 export async function open(page: Page, params: Record<string, string> = {}, opts: { fixture?: boolean } = {}): Promise<void> {
   const errors: string[] = [];
@@ -21,11 +23,63 @@ export async function open(page: Page, params: Record<string, string> = {}, opts
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push(e.message));
   if (opts.fixture) await serveFixture(page);
-  const query = new URLSearchParams({ snow: 'baked', ...params }).toString();
+  const query = new URLSearchParams({ snow: 'baked', live: 'off', labels: 'off', ...params }).toString();
   await page.goto(query ? `/?${query}` : '/');
   await page.waitForFunction(() => window.__garmisch !== undefined);
   await page.evaluate(() => window.__garmisch.ready);
+  await page.evaluate(() => window.__garmisch.settle());
   expect(errors).toEqual([]);
+}
+
+/**
+ * Puts the page's animation frames and clock in the test's hands (before the app loads): once `__manual()` is called,
+ * requestAnimationFrame only queues, and `__advance(ms)` moves performance.now on by ms and runs what was queued,
+ * returning how many callbacks that was (0: nobody asked for a frame, the loop sleeps). `__auto()` hands back.
+ */
+export async function virtualClock(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    let now = 0;
+    let queue: FrameRequestCallback[] = [];
+    let manual = false;
+    const realRaf = window.requestAnimationFrame.bind(window);
+    const realNow = performance.now.bind(performance);
+    performance.now = () => (manual ? now : realNow());
+    window.requestAnimationFrame = (cb) => {
+      if (!manual) return realRaf(cb);
+      queue.push(cb);
+      return queue.length;
+    };
+    const w = window as unknown as Record<string, unknown>;
+    w.__manual = () => { now = realNow(); manual = true; };
+    w.__advance = (ms: number) => {
+      now += ms;
+      const q = queue;
+      queue = [];
+      for (const cb of q) cb(now);
+      return q.length;
+    };
+    w.__auto = () => {
+      manual = false;
+      const q = queue;
+      queue = [];
+      for (const cb of q) realRaf(cb);
+    };
+  });
+}
+
+/** From now on the page's frames and clock wait for advanceClock (see virtualClock). */
+export async function takeClock(page: Page): Promise<void> {
+  await page.evaluate(() => (window as unknown as { __manual: () => void }).__manual());
+}
+
+/** Moves the page's clock on by ms and runs the frames asked for; returns how many were (0: the loop sleeps). */
+export function advanceClock(page: Page, ms: number): Promise<number> {
+  return page.evaluate((t) => (window as unknown as { __advance: (ms: number) => number }).__advance(t), ms);
+}
+
+/** Hands the page its own clock and frames back. */
+export async function handClockBack(page: Page): Promise<void> {
+  await page.evaluate(() => (window as unknown as { __auto: () => void }).__auto());
 }
 
 /** Number of distinct colours among a 5 x 5 grid of pixels sampled from a screenshot of the map canvas. */

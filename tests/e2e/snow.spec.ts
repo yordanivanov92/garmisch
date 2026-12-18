@@ -98,9 +98,9 @@ const phases = async (page: Page) => (await page.evaluate(() => (window as unkno
 const snowView = (page: Page) => page.evaluate(() => window.__garmisch.snow().view());
 const frameInfo = (page: Page) => page.evaluate(() => window.__garmisch.snow().frames().map((f) => ({ at: f.at, w: f.w, h: f.h, bytes: f.rgba.length })));
 
-test('baked mode shows frames without any request leaving the page', async ({ page }) => {
+test('baked mode shows frames without any request leaving the page', async ({ page, baseURL }) => {
   const outside: string[] = [];
-  page.context().on('request', (r) => { if (new URL(r.url()).origin !== 'http://localhost:4173') outside.push(r.url()); });
+  page.context().on('request', (r) => { if (new URL(r.url()).origin !== new URL(baseURL!).origin) outside.push(r.url()); });
   await serveSnowStart(page);
   const seen = await serveWeather(page);
   await open(page, { still: '1' });
@@ -300,13 +300,15 @@ test('live mode: a round every 30 min while visible, no timer while hidden, a ro
     const now = performance.now.bind(performance);
     performance.now = () => now() + w.skew;
     const Base = w.Worker;
+    // Only the snow's worker counts: the one asked for rounds (the trees' loader is a worker too, ended once it is done).
     w.Worker = class extends Base {
+      private snow = false;
       postMessage(msg: unknown, opts?: unknown) {
-        if ((msg as { type?: string })?.type === 'refresh') w.refreshes++;
+        if ((msg as { type?: string })?.type === 'refresh') { w.refreshes++; this.snow = true; }
         super.postMessage(msg, opts as Transferable[]);
       }
       terminate() {
-        w.terminated++;
+        if (this.snow) w.terminated++;
         super.terminate();
       }
     };

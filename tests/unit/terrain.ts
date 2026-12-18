@@ -1,9 +1,16 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import type { MapMeta } from '../../src/data/formats';
 import { Heightfield } from '../../src/geo/heightfield';
-import type { MapMeta } from '../../src/geo/projection';
 
-// Reads the committed bake output in public/data/ into a Heightfield for tests.
-export const meta: MapMeta = JSON.parse(readFileSync(new URL('../../public/data/meta.json', import.meta.url), 'utf8'));
-export const bytes = readFileSync(new URL('../../public/data/height.bin', import.meta.url));
+// Reads the baked map in public/data/ (map.json and the logic grid terrain/logic.bin) into a Heightfield for tests.
+const MAP_URL = new URL('../../public/data/map.json', import.meta.url);
+const LOGIC_URL = new URL('../../public/data/terrain/logic.bin', import.meta.url);
+for (const [name, url] of [['public/data/map.json', MAP_URL], ['public/data/terrain/logic.bin', LOGIC_URL]] as const) {
+  if (!existsSync(url)) {
+    throw new Error(`${name} is missing: these tests need the real baked map. Copy the bake's map.json and terrain/ into public/data/.`);
+  }
+}
+export const meta: MapMeta = JSON.parse(readFileSync(MAP_URL, 'utf8'));
+export const bytes = readFileSync(LOGIC_URL);
 export const samples = new Uint16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length));
 export const hf = new Heightfield(meta, samples);

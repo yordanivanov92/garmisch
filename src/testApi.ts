@@ -2,7 +2,11 @@
 import type { App } from './app';
 import { flyTo, isMoving } from './camera/flyTo';
 import { clampState, presetState, type CameraState, type PresetName } from './camera/mapCamera';
+import type { Overlays } from './overlays/hooks';
+import type { PickHit } from './pick/pick';
 import type { Quality } from './quality';
+import { setForestProbe } from './terrain/terrainMaterial';
+import { shownCard } from './ui/card';
 
 export interface TestApi {
   /** Resolves once the first frame is drawn; rejects if the app could not start. */
@@ -24,8 +28,57 @@ export interface TestApi {
   setTime(iso: string | null): void;
   stats(): ReturnType<App['stats']>;
   frame(): Promise<void>;
+  /** Draws frames until the terrain (later: every view) has nothing pending and no fade running, and the lifts are in. */
+  settle(): Promise<void>;
+  terrainStats(): ReturnType<App['terrainView']['stats']>;
+  /** The forest's figures: its last frame, the trees' reach, chunks part way through arriving, chunks held, and more. */
+  forestStats(): ReturnType<App['forestView']['stats']>;
+  /** Holds the trees' reach at m metres (null: as the screen asks); the next frame drawn shows it. */
+  forestReach(m: number | null): void;
+  /**
+   * Marks every terrain pixel where the forest's stand-in draws its crown pattern where the trees stand whole (within
+   * 0.6 of their reach): magenta
+   * (255, 0, 255) where its chunk's trees are drawn, cyan (0, 255, 255) elsewhere (the terrain's program is made again).
+   */
+  forestProbe(on: boolean): void;
+  /** The buildings' ranges, cells, memory and update times; reset: start a new worst update time. */
+  buildingStats(reset?: boolean): ReturnType<App['buildingView']['stats']>;
+  /** Shows or hides the buildings (still chosen and counted as before); resolves once a frame is drawn so. */
+  showBuildings(shown: boolean): Promise<void>;
+  /** The lifts' models, carriers, triangles, chalets and stations drawn, and whether they keep the loop going. */
+  liftStats(): ReturnType<App['liftView']['stats']>;
+  /** Shows or hides the lifts (cables, models, carriers); resolves once a frame is drawn so. */
+  showLifts(shown: boolean): Promise<void>;
+  /**
+   * Scales the terrain's level-of-detail ranges (1: the quality's), leaving the camera where it is; resolves once a
+   * frame is drawn with them, and rejects if it throws.
+   */
+  setTerrainLodScale(k: number): Promise<void>;
+  /** Scales the streets' reach (1: the quality's); resolves once a frame is drawn with it. */
+  setStreetReachScale(k: number): Promise<void>;
+  /** Height of the terrain as drawn at world (x, z). */
+  heightAt(x: number, z: number): number;
+  /**
+   * Where a world point appears, in CSS pixels (off screen too); visible: in front of the camera and on screen; inFront:
+   * between the camera's near and far planes.
+   */
+  project(x: number, y: number, z: number): { x: number; y: number; visible: boolean; inFront: boolean };
+  /** The app's overlay hooks (weather, busyness, car parks). */
+  readonly overlays: Overlays;
   /** The snow layer's client. */
   snow(): App['snow'];
+  /** The live client. */
+  live(): App['live'];
+  /** The name labels shown, as placed in the last frame (CSS px boxes). */
+  labels(): ReturnType<App['labels']>;
+  /** Shows or hides the name labels (not saved; the settings' switch saves). */
+  setLabels(on: boolean): void;
+  /** How many labels there are and are shown, placements so far, the last and slowest placement (ms); null without labels. */
+  labelStats(): ReturnType<App['labelStats']>;
+  /** What a tap at client point (clientX, clientY) would pick (opening nothing). */
+  pick(clientX: number, clientY: number): PickHit | null;
+  /** The card shown: its title, subtitle and facts; null when none is open. */
+  card(): { title: string; sub: string; facts: string[] } | null;
 }
 
 declare global {
@@ -49,7 +102,7 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     },
     flyTo: async (name, animate = true) => {
       const a = need();
-      await flyTo(a, presetState(name, a.hf), animate ? undefined : 0);
+      await flyTo(a, presetState(name, a.hf, a.aspect), animate ? undefined : 0);
       await a.frame();
     },
     moving: () => isMoving(need()),
@@ -62,6 +115,54 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     },
     stats: () => need().stats(),
     frame: () => need().frame(),
+    settle: async () => {
+      const a = need();
+      // A frame resolves once the scene is complete (still mode draws only then); one more draws what settled.
+      await a.frame();
+      await a.terrainView.whenSettled();
+      // The lifts come in after the first frames (fitted off the frame loop): until they are all in.
+      while (a.liftView.stats().pending) await a.frame();
+      await a.frame();
+    },
+    terrainStats: () => need().terrainView.stats(),
+    forestStats: () => need().forestView.stats(),
+    forestReach: (m) => need().forestView.setReachLimit(m),
+    forestProbe: (on) => setForestProbe(on),
+    buildingStats: (reset = false) => {
+      const s = need().buildingView.stats();
+      if (reset) need().buildingView.resetWorst();
+      return s;
+    },
+    showBuildings: async (shown) => {
+      const a = need();
+      a.buildingView.object.visible = shown;
+      await a.frame();
+    },
+    liftStats: () => need().liftView.stats(),
+    showLifts: async (shown) => {
+      const a = need();
+      a.liftView.object.visible = shown;
+      await a.frame();
+    },
+    setTerrainLodScale: async (k) => {
+      const a = need();
+      a.terrainView.lodScale = k;
+      await a.frame();
+    },
+    setStreetReachScale: async (k) => {
+      const a = need();
+      a.terrainView.streetReachScale = k;
+      await a.frame();
+    },
+    heightAt: (x, z) => need().terrainView.heightAt(x, z),
+    project: (x, y, z) => need().project(x, y, z),
+    get overlays() { return need().overlays; },
     snow: () => need().snow,
+    live: () => need().live,
+    labels: () => need().labels(),
+    setLabels: (on) => need().setLabels(on),
+    labelStats: () => need().labelStats(),
+    pick: (x, y) => need().pick(x, y),
+    card: () => shownCard(),
   };
 }

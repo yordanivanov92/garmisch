@@ -524,7 +524,7 @@ function buildFeatures(ground: Finest) {
   };
   addLift('fixture-gondola', 'Fixture Gondola', 'gondola', [-200, 1200], [760, -540], ['n311', 'n312', 'n313'], 150,
     { occupancy: 8, capacityPerHour: 2000, durationMin: 8 });
-  addLift('fixture-chair', 'Fixture Chair', 'chair_lift', [300, 900], [1000, 200], null, 120,
+  addLift('fixture-chair', 'Fixture Chair', 'chair_lift', [300, 900], [850, 350], null, 120,
     { occupancy: 4, capacityPerHour: null, durationMin: null });
 
   const point = (x: number, z: number) => { const [rx, y, rz] = pt3(x, z); return { x: rx, y, z: rz }; };

@@ -25,6 +25,8 @@
 import { lapse, rhFromDewPoint } from '../snow/weather';
 import { wetBulbAt } from '../snow/point';
 import type { HttpDeps } from '../net/http';
+import { serveNativeRelay, type RelayPort } from '../net/nativeRelay';
+import type { Busyness, CarParkStatus, Overlays, WeatherCell, WeatherState } from '../overlays/hooks';
 import { rowValueAt, shownBusyness, withinHours, type AreaContext, type BusyHold } from './busy';
 import { B, liftCapacityPerHour, queueMinutes, skiersPerPiste, type BusyEstimate } from './busyness';
 import { berlinParts } from './calendar';
@@ -41,34 +43,6 @@ import { createSampler, type LiveSampler } from './sampler';
 import type { SkyInputs, SkyRow } from './sky';
 import type { LiveStore } from './store';
 import type { FromWorker, LiveResult, ToWorker } from './worker';
-
-// ==================================================================================================== overlay hooks
-// Copied verbatim from the overlay hooks' contract (src/overlays, not on this branch yet). When it is merged, these
-// copies are replaced by imports from there; the real Overlays is assignable to LiveHooks.
-
-export interface WeatherCell { eKm: number; nKm: number;   // the UTM kilometre square [eKm·1000, +1000) × [nKm·1000, +1000), EPSG:25832
-  precipMmH: number | null; snowFraction: number | null; cloudCover: number | null; cloudBaseM: number | null }   // fractions 0..1; null = unknown (never read as dry or clear); a square missing from `cells` is unknown in every part
-export interface CloudVolume { x: number; z: number; baseY: number; topY: number; radiusM: number; density: number }   // world metres; density 0..1
-export interface WeatherState { validAt: Date; cells: WeatherCell[]; clouds: CloudVolume[];
-  haze: number;          // 0..1, scales the fog density from 1× to 4×
-  sunScale: number;      // 0..1, multiplies the direct light
-  approximate: boolean } // true: the UI must say the picture is approximate
-export interface Busyness { at: Date; estimate: boolean;
-  pistes: Record<string, number>;   // Piste.id -> 0..1
-  lifts: Record<string, number>;    // Lift.id -> 0..1
-  queues: Record<string, number> }  // Lift.id -> people waiting, ≥ 0
-export type CarParkStatus = 'free' | 'occupied' | 'unknown';
-
-// ==================================================================================================== end of copies
-
-/** What the client calls of the map's overlays. A part of a weather square that is null is unknown, never dry or
- *  clear; a square missing from `cells` is unknown in every part. */
-export interface LiveHooks {
-  weather: { set(state: WeatherState | null): void };
-  busyness: { set(b: Busyness | null): void };
-  carParks: { set(s: Record<string, CarParkStatus> | null): void };
-  weatherCells(): { eKm: number; nKm: number }[];
-}
 
 export interface LiveSettings { clouds: boolean; precipitation: boolean; status: boolean; busyness: boolean; carParks: boolean; webcams: boolean; keepAnimating: boolean }
 export const LIVE_DEFAULTS: LiveSettings = Object.freeze({
@@ -102,7 +76,9 @@ export interface LiveDeps {
   /** The device clock (Date.now()). */
   now: () => number;
   names: MapNames;
-  overlays: LiveHooks;
+  /** The map's overlay hooks (src/overlays/hooks.ts). A weather part that is unknown is passed as null; a square with
+   *  no part known is left out. A hook that refuses a value is set to null (the value before it is not left standing). */
+  overlays: Overlays;
   settings: () => LiveSettings;
   /** Whether the page is shown (document.visibilityState === 'visible'). */
   visible: () => boolean;
@@ -135,6 +111,11 @@ export interface LiveClient {
   setTime(tMs: number | null): void;
   time(): number;
   onTick(cb: () => void): () => void;
+  /** Calls cb after a tick that set a hook to a value a layer could tell from the one before (sameWeather,
+   *  sameBusyness, sameRecord: a hook whose value has not changed so is not set again). With a fixed time, once; with
+   *  the time following the clock, about once a minute (the weather's validAt) and when the weather moves by more than
+   *  WEATHER_SAME. Returns a function that stops the calls. */
+  onHooksChanged(cb: () => void): () => void;
   /** Call on the page's visibilitychange: hiding saves at once and stops every timer; showing asks what is due and
    *  ticks at once, and starts the timer again. (A tick that finds the page hidden stops as hiding does; only this
    *  call starts it again.) */
@@ -208,6 +189,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
   const liftsOf = Object.fromEntries(AREAS.map((a) => [a, names.lifts.filter((l) => l.area === a)])) as Record<Area, MapNames['lifts']>;
   const pistesOf = Object.fromEntries(AREAS.map((a) => [a, names.pistes.filter((p) => p.area === a)])) as Record<Area, MapNames['pistes']>;
   const listeners = new Set<() => void>();
+  const hookListeners = new Set<() => void>();
   let squares: Square[] | null = null;
   /** What each hook was last set to ('never' before the first set). */
   const last: { weather: WeatherState | null | 'never'; busyness: Busyness | null | 'never'; carParks: Record<string, CarParkStatus> | null | 'never' } =
@@ -309,14 +291,17 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
   /** Runs `f`; a throw is reported (once per distinct message) and goes no further: one part that fails must not stop
    *  the others, nor the fetching. */
   const warned = new Set<string>();
+  const report = (what: string, e: unknown): void => {
+    const msg = `live: ${what} failed: ${String((e as Error)?.message ?? e)}`;
+    if (warned.has(msg)) return;
+    warned.add(msg);
+    console.warn(msg);
+  };
   const guard = (what: string, f: () => void): void => {
     try {
       f();
     } catch (e) {
-      const msg = `live: ${what} failed: ${String((e as Error)?.message ?? e)}`;
-      if (warned.has(msg)) return;
-      warned.add(msg);
-      console.warn(msg);
+      report(what, e);
     }
   };
 
@@ -349,13 +334,37 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
 
   // ---------------------------------------------------------------- the hooks
 
+  /**
+   * Sets a hook when its value changed. A set that throws stores nothing on the hook's side (the value before stays):
+   * the hook is then set to null, so an old value is never left standing for a new one that was refused; the value is
+   * offered again at the next tick. True when the hook now holds something else.
+   */
+  const put = <V>(what: string, hook: { set(v: V | null): void }, prev: V | null | 'never', next: V | null,
+    same: (a: V, b: V) => boolean, keep: (v: V | null) => void): boolean => {
+    if (!changed(prev, next, same)) return false;
+    try {
+      hook.set(next);
+      keep(next);
+      return true;
+    } catch (e) {
+      report(what, e);
+      if (prev === null || prev === 'never') { keep(null); return false; }   // the hook holds nothing already
+      guard(what, () => hook.set(null));
+      keep(null);
+      return true;
+    }
+  };
+
   const fill = (settings: LiveSettings, s: LiveSnapshot): void => {
+    const o = deps.overlays;
     const w = settings.clouds || settings.precipitation ? weather(settings, s, time()) : null;
-    if (changed(last.weather, w, () => false)) guard('the weather hook', () => deps.overlays.weather.set(last.weather = w));
+    let any = put('the weather hook', o.weather, last.weather, w, sameWeather, (v) => { last.weather = v; });
     const b = settings.busyness ? busyHook(s) : null;
-    if (changed(last.busyness, b, sameBusyness)) guard('the busyness hook', () => deps.overlays.busyness.set(last.busyness = b));
+    any = put('the busyness hook', o.busyness, last.busyness, b, sameBusyness, (v) => { last.busyness = v; }) || any;
     const c = settings.carParks && settings.status ? carParkHook(s) : null;
-    if (changed(last.carParks, c, sameRecord)) guard('the car-park hook', () => deps.overlays.carParks.set(last.carParks = c));
+    any = put('the car-park hook', o.carParks, last.carParks, c, sameRecord, (v) => { last.carParks = v; }) || any;
+    // The one place where a hook's change is announced: the layers drawn from the hooks ask for a frame there (app.ts).
+    if (any) for (const cb of [...hookListeners]) guard('an onHooksChanged listener', cb);
   };
 
   const getSquares = (): Square[] => {
@@ -471,10 +480,11 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
   /**
    * Each matched car park: 'free' when the page says it has room; 'occupied' when it says full while a lift of its
    * area runs (open, within its hours): outside them the page's "full" means "not available"; else 'unknown'. Null
-   * while no parking status is shown. For the time now, whatever time is shown.
+   * unless both the parking page and the lift status are fresh: the car parks carry no time of their own (hooks.ts),
+   * and "full" is read by the lifts. For the time now, whatever time is shown.
    */
   const carParkHook = (s: LiveSnapshot): Record<string, CarParkStatus> | null => {
-    if (!s.parking) return null;
+    if (!s.parking || !s.status || s.ages.parking.state !== 'fresh' || s.ages.facilities.state !== 'fresh') return null;
     const minutes = berlinParts(s.nowMs).minutes;
     const runs = (area: Area): boolean => (s.status ?? []).some((it) => it.area === area && it.group === 'lifts' && isOpen(it.state)
       && withinHours(it.hours, minutes));
@@ -500,6 +510,10 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
     onTick(cb) {
       listeners.add(cb);
       return () => { listeners.delete(cb); };
+    },
+    onHooksChanged(cb) {
+      hookListeners.add(cb);
+      return () => { hookListeners.delete(cb); };
     },
     visibilityChanged() {
       if (!running) return;
@@ -538,6 +552,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
       tickTimer = saveTimer = null;
       waiting.clear();
       listeners.clear();
+      hookListeners.clear();
     },
   };
 }
@@ -629,6 +644,37 @@ function changed<V>(prev: V | null | 'never', next: V | null, same: (a: V, b: V)
   return prev === null || prev === 'never' || !same(prev, next);
 }
 
+/**
+ * The least change in the weather hook that a layer could show, so the least that sets it again (compared with the
+ * value it was last set to, so slow changes add up):
+ * - timeMs: validAt, 1 min, as the busyness hook's `at`; the time control shows minutes.
+ * - cover: cloud cover, 0.01: the stations report it in whole percent, so a smaller change is not in the data.
+ * - snow: snow fraction, 0.02: a change of 2 % in the mix of rain and snow is not visible in the drawn precipitation.
+ * - baseM: cloud base, 10 m: under half a percent of the height the clouds span over the map (about 640 to 2960 m).
+ * - rate: precipitation, 0.05 mm/h or 5 % of the rate, whichever is larger: below half the radar's own step (0.01 mm in
+ *   5 min, 0.12 mm/h), so every step the radar can make still shows.
+ */
+export const WEATHER_SAME = Object.freeze({ timeMs: MIN, cover: 0.01, snow: 0.02, baseM: 10, rateMmH: 0.05, rateShare: 0.05 });
+
+function near(a: number | null, b: number | null, tolerance: number): boolean {
+  return a === null || b === null ? a === b : Math.abs(a - b) <= tolerance;
+}
+
+/** Whether two weather states would look the same (WEATHER_SAME): no layer could tell them apart. */
+export function sameWeather(a: WeatherState, b: WeatherState): boolean {
+  if (!(Math.abs(a.validAt.getTime() - b.validAt.getTime()) < WEATHER_SAME.timeMs)) return false;
+  if (a.haze !== b.haze || a.sunScale !== b.sunScale || a.approximate !== b.approximate) return false;
+  if (a.clouds.length !== 0 || b.clouds.length !== 0 || a.cells.length !== b.cells.length) return false;
+  for (let i = 0; i < a.cells.length; i++) {
+    const p = a.cells[i], q = b.cells[i];
+    if (p.eKm !== q.eKm || p.nKm !== q.nKm) return false;
+    const rate = Math.max(WEATHER_SAME.rateMmH, WEATHER_SAME.rateShare * Math.max(p.precipMmH ?? 0, q.precipMmH ?? 0));
+    if (!near(p.precipMmH, q.precipMmH, rate) || !near(p.snowFraction, q.snowFraction, WEATHER_SAME.snow)
+      || !near(p.cloudCover, q.cloudCover, WEATHER_SAME.cover) || !near(p.cloudBaseM, q.cloudBaseM, WEATHER_SAME.baseM)) return false;
+  }
+  return true;
+}
+
 function sameRecord<V>(a: Record<string, V>, b: Record<string, V>): boolean {
   const ka = Object.keys(a);
   return ka.length === Object.keys(b).length && ka.every((k) => Object.hasOwn(b, k) && a[k] === b[k]);
@@ -642,44 +688,54 @@ function sameBusyness(a: Busyness, b: Busyness): boolean {
 // ---------------------------------------------------------------- the worker, from the page
 
 /** What workerFetchParsed needs of a Worker. */
-export interface WorkerPort {
-  postMessage(m: unknown): void;
+export interface WorkerPort extends RelayPort {
   addEventListener(type: 'message' | 'error', listener: (e: MessageEvent) => void): void;
+  removeEventListener(type: 'message' | 'error', listener: (e: MessageEvent) => void): void;
 }
 
 /**
- * LiveDeps.fetchParsed by way of the worker (worker.ts): numbers each request and pairs the worker's answer with it,
- * and serves the worker's calls for the native route with `native` (capacitorNative(): null in a browser, then the
- * worker fetches itself). A worker that fails answers every request in flight as offline.
+ * LiveDeps.fetchParsed by way of the worker (worker.ts): numbers each request and pairs the worker's answer with it.
+ * The worker's calls for the native route are answered by the shared relay (serveNativeRelay with `native`,
+ * capacitorNative(): null in a browser, then the worker fetches itself). A worker that fails answers every request in
+ * flight, and every later one, as offline. `stop` ends the relay and the listening (the caller terminates the worker).
  */
-export function workerFetchParsed(worker: WorkerPort, native: HttpDeps['native']): LiveDeps['fetchParsed'] {
+export function workerFetchParsed(worker: WorkerPort, native: HttpDeps['native'], origin: string):
+  { fetchParsed: LiveDeps['fetchParsed']; stop(): void } {
   let seq = 0;
+  let failed = false;
   const waiting = new Map<number, (r: LiveResult) => void>();
-  const post = (m: ToWorker): void => worker.postMessage(m);
-  worker.addEventListener('message', (e) => {
+  const offline = (error: string): LiveResult => ({ error, kind: 'offline', retryAtMs: 0 });
+  const post = (m: ToWorker): void => worker.postMessage(m, []);
+  const onMessage = (e: MessageEvent): void => {
     const m = e.data as FromWorker;
-    if ('nativeCall' in m) {
-      const n = m.nativeCall;
-      if (!native) { post({ nativeReply: n, failed: true }); return; }
-      native(m.url, m.as).then(
-        (r) => post({ nativeReply: n, status: r.status, body: r.body, headers: r.headers ?? {} }),
-        () => post({ nativeReply: n, failed: true }),
-      );
-      return;
-    }
+    if (m?.type !== 'answer') return;                       // nativeCall: the relay answers it
     const resolve = waiting.get(m.seq);
     if (!resolve) return;
     waiting.delete(m.seq);
     resolve(m.result);
-  });
-  worker.addEventListener('error', () => {
-    for (const resolve of waiting.values()) resolve({ error: 'the live worker failed', kind: 'offline', retryAtMs: 0 });
+  };
+  const onError = (): void => {
+    failed = true;
+    for (const resolve of waiting.values()) resolve(offline('the live worker failed'));
     waiting.clear();
-  });
-  post({ init: { native: native !== null } });
-  return (id, url) => new Promise<LiveResult>((resolve) => {
-    const n = ++seq;
-    waiting.set(n, resolve);
-    post({ seq: n, id, url });
-  });
+  };
+  worker.addEventListener('message', onMessage);
+  worker.addEventListener('error', onError);
+  const stopRelay = native ? serveNativeRelay(worker, native) : () => {};
+  post({ type: 'init', native: native !== null, origin });
+  return {
+    fetchParsed: (id, url) => new Promise<LiveResult>((resolve) => {
+      if (failed) { resolve(offline('the live worker failed')); return; }
+      const n = ++seq;
+      waiting.set(n, resolve);
+      post({ type: 'request', seq: n, id, url });
+    }),
+    stop() {
+      stopRelay();
+      worker.removeEventListener('message', onMessage);
+      worker.removeEventListener('error', onError);
+      for (const resolve of waiting.values()) resolve(offline('the live client stopped'));
+      waiting.clear();
+    },
+  };
 }

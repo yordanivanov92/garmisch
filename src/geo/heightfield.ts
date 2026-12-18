@@ -1,4 +1,5 @@
-import { Projection, type MapMeta } from './projection';
+import type { MapMeta } from '../data/formats';
+import { Projection } from './projection';
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 

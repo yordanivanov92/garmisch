@@ -2,22 +2,32 @@
  * The app: owns the renderer, scene, camera, frame loop, resizing and graphics-context loss.
  */
 import {
-  NeutralToneMapping, PCFShadowMap, PerspectiveCamera, Scene, Vector2, Vector3, WebGLRenderer,
+  Color, NeutralToneMapping, PCFShadowMap, PerspectiveCamera, Scene, Vector2, Vector3, WebGLRenderer,
 } from 'three';
+import { BuildingView, windowLight } from './buildings/buildingView';
 import { isMoving } from './camera/flyTo';
-import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, type CameraState } from './camera/mapCamera';
-import { DataError } from './data/load';
-import { ForestView, treesWithin } from './forest/forestView';
-import { buildDensityMap } from './forest/placement';
+import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, turnedPreset, type CameraState } from './camera/mapCamera';
+import type { MapFeatures } from './data/formats';
+import { DataError, loadCore, loadFeatures, loadLandcover, type CoreData } from './data/load';
+import { sharedTiles } from './data/sharedTiles';
+import { ForestView } from './forest/forestView';
 import { Heightfield } from './geo/heightfield';
-import type { MapMeta } from './geo/projection';
+import type { PlacedLabel } from './labels/labelModel';
+import { LabelView, type LabelStats } from './labels/labelView';
+import { cableEnds, LiftView } from './lifts/liftView';
+import type { LiveClient } from './live/client';
+import { lateLive, type LiveContext } from './live/late';
+import type { Overlays } from './overlays/hooks';
+import { createOverlays } from './overlays/overlays';
+import { paintIdsOf, pickAt, type PickHit } from './pick/pick';
+import { RingView } from './pick/ringView';
 import { PostPipeline, type PostPath } from './post/pipeline';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
 import { createSnowClient, type SnowClient } from './snow/client';
-import { KEEP_IDLE_MS, MAX_IDLE_MS } from './terrain/geometryCache';
-import { BASE_DEPTH, TerrainView } from './terrain/terrainView';
+import { paintInfo, paintNightShare } from './terrain/paint';
+import { BASE_DEPTH, TerrainRenderer } from './terrain/terrainRenderer';
 
 export { DataError };
 /** The browser cannot create a WebGL 2 context. */
@@ -29,41 +39,129 @@ export interface AppOptions {
   time: Date | null;
   /** How post-processing gets the scene (see choosePostPath); 'auto' unless a test forces one. */
   postPath?: PostPath | 'auto';
+  /** For tests: 'cracks' draws the terrain alone over a magenta clear colour (no sky, haze, floor, table or post). */
+  debug?: 'cracks' | null;
+  /** For tests: false draws no shadows (default true). */
+  shadows?: boolean;
   /** The snow layer's client; off when not given. */
   snow?: SnowClient;
+  /**
+   * Makes the live client over the app's hooks and height grid (src/live/late.ts), given the app's features (null when
+   * they could not be loaded); off when not given.
+   */
+  live?: (ctx: LiveContext, features: MapFeatures | null) => LiveClient;
+  /** The name labels: the layer they are drawn in, and whether they start shown; none when not given. */
+  labels?: { layer: HTMLElement; on: boolean };
 }
 
-/** Share of the triangle budget kept for everything but terrain and trees (sky dome, base block). */
-const OTHER_TRIANGLES_SHARE = 0.03;
+/** Share of the triangle budget terrain and trees may take together (buildings, lifts and huts take the rest). */
+const TERRAIN_AND_TREES_SHARE = 0.75;
+/** Draw calls kept for everything but the trees (terrain both passes, sky, table, post-processing) before a frame is drawn. */
+const OTHER_CALLS = 12;
+
+/**
+ * What the frame's budget leaves the trees, both passes. Triangles: of the terrain's and trees' share after the
+ * terrain, and of the whole frame after the terrain and everything else drawn (buildings, lifts); the less of the two.
+ * Draw calls: of that share after everything else the last frame drew (at least OTHER_CALLS), which is within the whole
+ * frame too.
+ */
+export function treeRoom(budget: { triangles: number; calls: number }, terrainTriangles: number, otherTriangles: number,
+  otherCalls: number): { room: number; callRoom: number } {
+  return {
+    room: Math.min(budget.triangles * TERRAIN_AND_TREES_SHARE - terrainTriangles, budget.triangles - terrainTriangles - otherTriangles),
+    callRoom: Math.floor(budget.calls * TERRAIN_AND_TREES_SHARE) - Math.max(OTHER_CALLS, otherCalls),
+  };
+}
+
+/**
+ * Frames a second the lifts' carriers are drawn at, when their motion is all that changes; animation frames come a little
+ * irregularly, so one comes up to this many milliseconds early.
+ */
+const LIFT_FPS = 30;
+const LIFT_FPS_SLACK_MS = 4;
+
+/**
+ * The ring round a picked hut or station (pick/ringView.ts): its radius at least px CSS pixels at the point and minM
+ * metres, and marginM clear of the building or model there.
+ */
+const PICK_RING = { px: 20, minM: 12, marginM: 6 } as const;
 
 /** Near plane as a share of the camera distance, and of the camera's height above the ground. */
 const NEAR_PER_DISTANCE = 0.04;
 const NEAR_PER_CLEARANCE = 0.25;
 
-async function loadHeightfield(): Promise<Heightfield> {
+/** Loads map.json, the logic grid and the terrain index; any failure is a DataError. */
+async function loadCoreData(): Promise<CoreData> {
   try {
-    const [metaRes, heightRes] = await Promise.all([fetch('data/meta.json'), fetch('data/height.bin')]);
-    if (!metaRes.ok || !heightRes.ok) throw new Error(`HTTP ${metaRes.status} / ${heightRes.status}`);
-    const meta = (await metaRes.json()) as MapMeta;
-    const bytes = await heightRes.arrayBuffer();
-    if (bytes.byteLength % 2 !== 0) throw new Error(`height.bin has an odd length of ${bytes.byteLength} bytes`);
-    return new Heightfield(meta, new Uint16Array(bytes));
+    return await loadCore();
   } catch (e) {
     throw new DataError(`Map data could not be loaded: ${(e as Error).message}`);
   }
 }
 
+/** landcover.zl, for the forest's ground; without it a warning says so and the ground is not tinted. */
+async function loadLandcoverOrNull(core: CoreData): Promise<Uint8Array | null> {
+  try {
+    return await loadLandcover(core.meta);
+  } catch (e) {
+    console.warn(`The map's land cover (landcover.zl) could not be loaded, so the forest's ground is not tinted: ${(e as Error).message}`);
+    return null;
+  }
+}
+
+/**
+ * features.json: the features for the overlays, and the same for the ground's paint if its paint table can be read.
+ * The map can be drawn without it: then a warning says so and the ground is not painted; if only the paint table
+ * cannot be read, a warning says so, the ground is not painted, and the overlays keep the features.
+ */
+async function loadFeaturesOrNull(): Promise<{ features: MapFeatures | null; paint: MapFeatures | null }> {
+  let features: MapFeatures;
+  try {
+    features = await loadFeatures();
+  } catch (e) {
+    console.warn(`The map's features (features.json) could not be loaded, so the ground is not painted: ${(e as Error).message}`);
+    return { features: null, paint: null };
+  }
+  try {
+    paintInfo(features);
+    return { features, paint: features };
+  } catch (e) {
+    console.warn(`The map's paint table (features.json) could not be read, so the ground is not painted: ${(e as Error).message}`);
+    return { features, paint: null };
+  }
+}
+
 export class App {
   readonly hf: Heightfield;
+  /** The map's features (features.json); null when they could not be loaded. */
+  readonly features: MapFeatures | null;
+  /** The live-data hooks (weather, busyness, car parks); stored only, nothing is drawn from them yet. */
+  readonly overlays: Overlays;
   /** The snow worker's frames and status (src/snow/client.ts). */
   readonly snow: SnowClient;
+  /** The live data (src/live/late.ts): fills the overlay hooks once started (main.ts starts it after the first frame). */
+  readonly live: LiveClient;
   readonly scene = new Scene();
   private readonly host: HTMLElement;
   private readonly renderer: WebGLRenderer;
   private readonly view = new PerspectiveCamera(FOV_DEG, 1, 1, 1000);
   private readonly sky: SkyRig;
-  private readonly terrain: TerrainView;
+  private readonly terrain: TerrainRenderer;
   private readonly forest: ForestView;
+  private readonly buildings: BuildingView;
+  private readonly lifts: LiftView;
+  private readonly labelView: LabelView | null;
+  private readonly ring = new RingView();
+  /** Triangles of the last frame's parts, both passes. */
+  private parts = { terrain: 0, trees: 0, buildings: 0, lifts: 0 };
+  /**
+   * Something other than the lifts' carriers asked for a frame since the last one (invalidate); and whether the next
+   * frame is wanted for the carriers' motion alone, which is drawn at most LIFT_FPS times a second.
+   */
+  private dirty = true;
+  private paced = false;
+  private lastDrawMs = 0;
+  private readonly debug: 'cracks' | null;
   /** Post-processing, while the quality has it on; null draws straight to the screen. */
   private post: PostPipeline | null = null;
   private readonly postPath: PostPath | 'auto';
@@ -73,10 +171,14 @@ export class App {
    * something changed, while something moves or fades, or when one is asked for.
    */
   readonly still: boolean;
+  /** In still mode without a time, the time of its first frame: every later frame keeps it (the sun, the carriers). */
+  private stillAt: Date | null = null;
   /** Draw every animation frame regardless (while diagnostics measure the frame rate). */
   private continuous = false;
   /** Frames drawn so far. */
   private renders = 0;
+  /** Resolves the lifts' wait for the map's first complete frame (then null). */
+  private mapDrawn: (() => void) | null = null;
   private readonly gpu: string;
   private level: Quality;
   private time: Date | null;
@@ -91,11 +193,19 @@ export class App {
   private readonly contextCallbacks: ((lost: boolean) => void)[] = [];
   private readonly failureCallbacks: ((e: unknown) => void)[] = [];
   private contextLost = false;
+  /** The drawing buffer was resized (which clears it) and nothing has been drawn into it since. */
+  private cleared = false;
+  private readonly bufferSize = new Vector2();
+  /** The view's size in CSS px, for the labels. */
   private readonly cssSize = new Vector2();
   /** Trees drawn in the last frame (an upper bound, see ForestFrame). */
   private lastTrees = 0;
-  /** Timers that release terrain geometries left unused once the map is at rest (no frames drawn). */
-  private trimTimers: number[] = [];
+  /** The trees' draw calls in the last frame drawn (forest.measured is cleared by every update, drawn or not). */
+  private lastTreeCalls = 0;
+  /** Set once the level-0 terrain tiles are in: until then nothing schedules a frame (see create). */
+  private started = false;
+  /** What is picked (select): highlighted on the map. */
+  private picked: PickHit | null = null;
 
   /**
    * Creates the app inside host: checks for WebGL 2, loads the map data and builds the scene.
@@ -105,14 +215,30 @@ export class App {
     const canvas = document.createElement('canvas');
     const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance' });
     if (!gl) throw new NoWebGL2Error('WebGL 2 is not available');
-    const hf = await loadHeightfield();
-    return new App(host, canvas, gl, hf, opts);
+    const [[core, landcover], { features, paint }] = await Promise.all([
+      loadCoreData().then(async (c) => [c, await loadLandcoverOrNull(c)] as const), loadFeaturesOrNull()]);
+    const app = new App(host, canvas, gl, core, features, paint, landcover, opts);
+    // The level-0 terrain tiles are needed before anything can be drawn: no frame runs before they are in, so a frame
+    // that fails always has its caller waiting (none asked for while loading, such as the first resize's).
+    await app.terrain.ready();
+    app.started = true;
+    app.schedule();
+    return app;
   }
 
-  private constructor(host: HTMLElement, canvas: HTMLCanvasElement, gl: WebGL2RenderingContext, hf: Heightfield,
-    opts: AppOptions) {
+  private constructor(host: HTMLElement, canvas: HTMLCanvasElement, gl: WebGL2RenderingContext, core: CoreData,
+    features: MapFeatures | null, paint: MapFeatures | null, landcover: Uint8Array | null, opts: AppOptions) {
+    const hf = new Heightfield(core.meta, core.logic);
     this.host = host;
     this.hf = hf;
+    this.features = features;
+    // Without features the busyness and car-park layers accept every id.
+    // Creating the layers schedules nothing; once a layer is drawn, its set must call this.invalidate() (none is yet).
+    this.overlays = createOverlays(core.meta, features);
+    const live: LiveContext = { overlays: this.overlays, meta: core.meta, heightAt: (x, z) => hf.heightAt(x, z) };
+    this.live = opts.live ? opts.live(live, features) : lateLive('off', live);
+    this.live.onHooksChanged(() => this.liveHooksChanged());
+    this.debug = opts.debug ?? null;
     this.snow = opts.snow ?? createSnowClient('off', null);
     this.level = opts.quality;
     this.still = opts.still;
@@ -122,19 +248,45 @@ export class App {
 
     this.renderer = new WebGLRenderer({ canvas, context: gl, antialias: true });
     this.renderer.info.autoReset = false;
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.enabled = opts.shadows ?? true;
     this.renderer.shadowMap.type = PCFShadowMap;
     this.renderer.toneMapping = NeutralToneMapping;
     this.gpu = gpuName(gl);
 
     this.sky = new SkyRig(this.scene, QUALITY[this.level].shadowMap,
       { floorY: hf.meta.minElev - BASE_DEPTH, halfX: hf.proj.sizeX / 2, halfZ: hf.proj.sizeZ / 2 });
-    // The forest's density map is a stand-in derived from the terrain until real forest outlines
-    // arrive; the forest view places trees from it and the terrain tints the ground from it.
-    const density = buildDensityMap(hf);
-    this.forest = new ForestView(hf, density, this.level);
-    this.terrain = new TerrainView(hf, this.level, { density, fade: this.forest.fade, share: this.forest.share });
-    this.scene.add(this.terrain.object, this.forest.object);
+    // The baked trees, and the terrain's tint of forest ground where they are not drawn (the two share the forest's
+    // fade). The trees load with the first frame, which waits for them: the tree index, the tree assets (loaded,
+    // uploaded and compiled) and the chunks in view (ForestView.update's pending).
+    this.forest = new ForestView(core.meta, this.level, this.still, undefined, (x, z) => hf.heightAt(x, z));
+    // One loader of terrain tiles for the terrain and the lifts (a tile is not fetched twice); the lifts ask for theirs
+    // only after the map's first complete frame.
+    const tiles = sharedTiles();
+    this.terrain = new TerrainRenderer(core, this.level, this.still,
+      { forest: this.forest.tint, paint, landcover, load: (r) => tiles.load(r.level, r.tx, r.tz) });
+    // The buildings where the lifts' cables end are drawn as far as the cables.
+    this.buildings = new BuildingView(core.meta, this.level, this.still,
+      { multiDraw: this.renderer.extensions.has('WEBGL_multi_draw'), liftEnds: cableEnds(features) });
+    this.lifts = new LiftView(features, this.level, { groundAt: (x, z) => hf.heightAt(x, z), meta: core.meta, logic: core.logic, terrain: core.terrain,
+      loadTile: tiles.load, tilesAfter: new Promise((r) => { this.mapDrawn = r; }), requestFrame: () => this.invalidate(),
+      endReady: (station) => this.buildings.liftEndReady(station) });
+    this.scene.add(this.terrain.object, this.forest.object, this.buildings.object, this.lifts.object, this.ring.object);
+    // The labels come from the features; the huts' and lifts' wait until those are placed (only drawn lifts are labelled).
+    this.labelView = opts.labels && this.debug !== 'cracks' ? new LabelView(opts.labels.layer, features,
+      { still: this.still, on: opts.labels.on, heightAt: (x, z) => hf.heightAt(x, z), models: this.lifts }) : null;
+    if (this.debug === 'cracks') {
+      this.buildings.object.visible = false;
+      this.lifts.object.visible = false;
+      // The trees and the pick ring would cover the gaps too (the ring shows and hides itself, so it leaves the scene).
+      this.forest.object.visible = false;
+      this.scene.remove(this.ring.object);
+      // Wherever the terrain leaves a gap, the clear colour shows: nothing else is drawn behind it.
+      this.scene.background = new Color('#ff00ff');
+      this.scene.fog = null;
+      this.sky.dome.visible = false;
+      if (this.sky.table) this.sky.table.visible = false;
+      this.terrain.floor.visible = false;
+    }
     this.setPost(QUALITY[this.level].post);
 
     host.appendChild(canvas);
@@ -155,12 +307,13 @@ export class App {
       // next render. The shadow map is released so it is rebuilt at its size, and the drawing
       // buffer size and viewport are set again.
       this.sky.resetShadowMap();
+      this.terrain.restoreAfterContextLoss();
+      this.forest.restoreAfterContextLoss();
       this.resize(true);
       this.contextLost = false;
-      this.frame().then(() => { for (const cb of this.contextCallbacks) cb(false); });
+      // A frame that throws is reported by the failure callbacks; its rejection here is not reported twice.
+      this.frame().then(() => { for (const cb of this.contextCallbacks) cb(false); }, () => {});
     });
-
-    if (!this.still) this.schedule();
   }
 
   get camera(): CameraState {
@@ -192,6 +345,8 @@ export class App {
     this.level = q;
     this.terrain.setQuality(q);
     this.forest.setQuality(q);
+    this.buildings.setQuality(q);
+    this.lifts.setQuality(q);
     this.sky.setShadowMapSize(QUALITY[q].shadowMap);
     this.setPost(QUALITY[q].post);
     this.resize();
@@ -200,6 +355,7 @@ export class App {
 
   /** Turns post-processing on or off; off releases its textures. */
   private setPost(on: boolean): void {
+    if (this.debug === 'cracks') on = false;
     if (on === (this.post !== null)) return;
     this.post?.dispose();
     this.post = on ? new PostPipeline(this.renderer, this.scene, this.view, this.postPath) : null;
@@ -225,14 +381,23 @@ export class App {
     });
   }
 
-  /** Whole-frame figures for the last frame, shadow pass and post-processing included. */
+  /**
+   * Whole-frame figures for the last frame, shadow pass and post-processing included; parts: the triangles each part of
+   * the scene asked for, both passes (the trees' as the renderer counted them). trees: trees drawn, treeCalls: their draw
+   * calls (both passes, as counted). renders: frames drawn so far; loop: whether
+   * every animation frame is drawn (diagnostics shown) or only those something asks for; textures: those held on the
+   * graphics chip.
+   */
   stats(): { triangles: number; calls: number; pixels: number; fps: number; gpu: string; quality: Quality; post: PostPath | null;
-    trees: number; renders: number; loop: 'continuous' | 'on demand'; geometries: number[] } {
+    parts: { terrain: number; trees: number; buildings: number; lifts: number };
+    trees: number; treeCalls: number; renders: number; loop: 'continuous' | 'on demand'; textures: number } {
     const { render } = this.renderer.info;
     const c = this.renderer.domElement;
     return { triangles: render.triangles, calls: render.calls, pixels: c.width * c.height, fps: this.frameTimes.length,
-      gpu: this.gpu, quality: this.level, post: this.post?.path ?? null, trees: this.lastTrees, renders: this.renders,
-      loop: this.continuous ? 'continuous' : 'on demand', geometries: this.terrain.cacheStats().resident };
+      gpu: this.gpu, quality: this.level, post: this.post?.path ?? null,
+      parts: { ...this.parts, trees: this.forest.measured.triangles },
+      trees: this.lastTrees, treeCalls: this.forest.measured.calls, renders: this.renders, loop: this.continuous ? 'continuous' : 'on demand',
+      textures: this.renderer.info.memory.textures };
   }
 
   /**
@@ -242,6 +407,104 @@ export class App {
   setContinuous(on: boolean): void {
     this.continuous = on && !this.still;
     this.invalidate();
+  }
+
+  /** The terrain as drawn: its statistics, the height it draws at a point, and when it has settled. */
+  get terrainView(): Pick<TerrainRenderer, 'stats' | 'heightAt' | 'whenSettled' | 'lodScale' | 'streetReachScale'> {
+    return this.terrain;
+  }
+
+  /** The forest as drawn (for tests; its last frame's work for the diagnostics). */
+  get forestView(): Pick<ForestView, 'stats' | 'setReachLimit' | 'work'> {
+    return this.forest;
+  }
+
+  /** The buildings as drawn: their statistics, and their scene object (tests hide it to count what it adds). */
+  get buildingView(): Pick<BuildingView, 'stats' | 'resetWorst' | 'object'> {
+    return this.buildings;
+  }
+
+  /** The lifts as drawn: their statistics, their per-lift and per-hut instances, and their scene object. */
+  get liftView(): Pick<LiftView, 'stats' | 'lifts' | 'huts' | 'carrierOwner' | 'object'> {
+    return this.lifts;
+  }
+
+  /** Whether the name labels are shown. */
+  get labelsOn(): boolean {
+    return this.labelView?.enabled ?? false;
+  }
+
+  /** Shows or hides the name labels (they are DOM text over the map: no frame is drawn for it). */
+  setLabels(on: boolean): void {
+    this.labelView?.setEnabled(on);
+  }
+
+  /** The labels shown, as placed in the last frame (CSS px boxes); and the placements' figures. */
+  labels(): PlacedLabel[] {
+    return this.labelView?.labels() ?? [];
+  }
+
+  labelStats(): LabelStats | null {
+    return this.labelView?.stats() ?? null;
+  }
+
+  /**
+   * What a tap at client point (clientX, clientY) picks (pick/pick.ts), in the view as the camera stands now: a piste,
+   * lift, hut, station or cross-country track, or null. Picks nothing without features.
+   */
+  pick(clientX: number, clientY: number): PickHit | null {
+    const features = this.features;
+    if (!features) return null;
+    // The camera as its state is now: a tap that moved a few pixels has panned it since the last frame.
+    placeCamera(this.view, this.state, this.hf);
+    const r = this.host.getBoundingClientRect();
+    const w = this.host.clientWidth;
+    const h = this.host.clientHeight;
+    const eye = this.view.position;
+    return pickAt(clientX - r.left, clientY - r.top, {
+      project: (x, y, z) => this.project(x, y, z),
+      ray: (px, py) => {
+        const d = new Vector3((px / w) * 2 - 1, 1 - (py / h) * 2, 0.5).unproject(this.view).sub(eye).normalize();
+        return { origin: [eye.x, eye.y, eye.z], dir: [d.x, d.y, d.z] };
+      },
+      hf: this.hf, paintIdAt: (x, z) => this.terrain.paintIdAt(x, z), features,
+      cables: this.lifts.object.visible ? this.lifts.cableLines : new Map(),
+      labels: this.labelsOn ? this.labels() : [],
+    });
+  }
+
+  /**
+   * Highlights what is picked, or nothing (null): a piste's or track's paint, a lift's cables, a ring round a hut or a
+   * station. One frame is drawn for it; the loop then rests.
+   */
+  select(hit: PickHit | null): void {
+    this.picked = hit;
+    this.terrain.highlight(this.features ? paintIdsOf(hit, this.features) : []);
+    this.lifts.highlight(hit?.kind === 'lift' ? hit.id : null);
+    this.invalidate();
+  }
+
+  /**
+   * The ring round a picked hut or station, sized for the camera as placed: round its building or model (LiftView
+   * footprintOf) with PICK_RING.marginM to spare, and at least PICK_RING.px across on screen; null for anything else.
+   */
+  private pickRing(cssHeight: number): { x: number; z: number; r: number } | null {
+    const hit = this.picked;
+    const f = this.features;
+    const p = hit && f ? (hit.kind === 'poi' ? f.pois : hit.kind === 'station' ? f.stations : []).find((q) => q.id === hit.id) : undefined;
+    if (!p) return null;
+    const metresPerPx = (this.view.position.distanceTo(new Vector3(p.x, p.y, p.z)) * 2 * Math.tan((FOV_DEG * Math.PI) / 360)) / cssHeight;
+    const at = this.lifts.footprintOf(p.id) ?? { x: p.x, z: p.z, r: 0 };
+    return { x: at.x, z: at.z, r: Math.max(at.r + PICK_RING.marginM, PICK_RING.minM, PICK_RING.px * metresPerPx) };
+  }
+
+  /** Where world point (x, y, z) appears in the view, in CSS pixels; visible: in front of the camera and on screen. */
+  project(x: number, y: number, z: number): { x: number; y: number; visible: boolean; inFront: boolean } {
+    const p = new Vector3(x, y, z).project(this.view);
+    const w = this.host.clientWidth;
+    const h = this.host.clientHeight;
+    const inFront = p.z >= -1 && p.z <= 1;
+    return { x: ((p.x + 1) / 2) * w, y: ((1 - p.y) / 2) * h, visible: inFront && Math.abs(p.x) <= 1 && Math.abs(p.y) <= 1, inFront };
   }
 
   /**
@@ -274,21 +537,42 @@ export class App {
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(w, h);
     this.post?.setSize(w, h, ratio);
+    // A view at a preset framed differently on its side takes that preset's framing for the new shape when turned
+    // (the picture a fresh page of this shape shows); a view anywhere else, or on its way somewhere, stays.
+    const turned = isMoving(this) ? null : turnedPreset(this.state, this.hf, this.view.aspect, w / h);
+    if (turned) this.state = clampState(turned, this.hf);
     this.view.aspect = w / h;
+    this.cleared = true;
     this.invalidate();
   }
 
+  /**
+   * A live hook was set to a value that differs from the one before by more than a layer could show (see
+   * LiveClient.onHooksChanged). Nothing is drawn from the hooks yet, so no frame is asked for: the frame loop stays at
+   * rest. A layer drawn from a hook calls this.invalidate() here when a value it draws has changed.
+   */
+  private liveHooksChanged(): void {}
+
   /** Something changed: draw a frame. */
   private invalidate(): void {
+    this.dirty = true;
     this.schedule();
   }
 
   private schedule(): void {
-    if (this.rafId === 0 && !this.failure) this.rafId = requestAnimationFrame((t) => this.tick(t));
+    if (this.rafId === 0 && this.started && !this.failure) this.rafId = requestAnimationFrame((t) => this.tick(t));
   }
 
   private tick(nowMs: number): void {
     this.rafId = 0;
+    // A frame wanted for the lifts' carriers alone waits until 1/LIFT_FPS s after the last one drawn (animation frames in
+    // between are skipped: the battery's sake); anything else asking for a frame draws it at once.
+    if (this.paced && !this.dirty && this.waiters.length === 0 && nowMs - this.lastDrawMs < 1000 / LIFT_FPS - LIFT_FPS_SLACK_MS) {
+      this.schedule();
+      return;
+    }
+    this.dirty = false;
+    this.lastDrawMs = nowMs;
     // After a rest (lastFrameMs reset), the first frame steps nothing: a motion starting now must
     // not jump by the time the map stood still.
     const dt = this.lastFrameMs === 0 ? 0 : (nowMs - this.lastFrameMs) / 1000;
@@ -297,17 +581,17 @@ export class App {
     while (this.frameTimes[0] <= nowMs - 1000) this.frameTimes.shift();
     let settled = true;
     let busy = false;
+    let animating = false;
     try {
       // A copy: a callback may stop its own calls.
       for (const cb of [...this.frameCallbacks]) cb(dt);
-      ({ settled, busy } = this.render(dt));
+      ({ settled, busy, animating } = this.render(dt));
     } catch (e) {
       // The loop stops here: a frame that failed would most likely fail again, every frame.
       // Whoever waits for this frame learns how it went; with nobody waiting, the failure is
       // rethrown so it still reaches the console.
       // Set first: the failure callbacks switch things off, which would otherwise ask for a frame.
       this.failure = { error: e };
-      for (const id of this.trimTimers.splice(0)) window.clearTimeout(id);
       const waiters = this.waiters.splice(0);
       for (const cb of this.failureCallbacks) cb(e);
       for (const w of waiters) w.reject(e);
@@ -317,14 +601,11 @@ export class App {
     // Another frame follows while anything is still on its way: tile work, the forest fading, a
     // flight or glide; or always, while diagnostics are shown. Otherwise the loop rests until
     // something changes (invalidate) or a frame is asked for.
-    if (wantsNextFrame({ continuous: this.continuous, settled, busy, moving: isMoving(this) })) this.schedule();
-    for (const id of this.trimTimers.splice(0)) window.clearTimeout(id);
-    if (this.rafId === 0) {
-      this.lastFrameMs = 0;
-      // At rest no frame runs the terrain's release policy; these do, once the hold and the longest
-      // idle time are over.
-      this.trimTimers = [KEEP_IDLE_MS, MAX_IDLE_MS].map((ms) => window.setTimeout(() => this.terrain.trim(), ms + 100));
-    }
+    const wanted = wantsNextFrame({ continuous: this.continuous, settled, busy, moving: isMoving(this) });
+    this.paced = !wanted && animating;
+    if (wanted || animating) this.schedule();
+    // At rest: the next frame, whenever something asks for it, starts a motion from where it stands.
+    if (this.rafId === 0) this.lastFrameMs = 0;
     // A frame counts as done once the scene is complete: while tile work is pending, waiters wait.
     if (!settled) return;
     for (const w of this.waiters.splice(0)) w.resolve();
@@ -332,45 +613,83 @@ export class App {
 
   /**
    * Draws a frame dt seconds after the previous one. settled is false while the scene still has
-   * tile work pending (see ForestView); in still mode such a frame is not drawn, only stepped: the
-   * picture is drawn once it is complete, and shows its final state (no fade in progress). busy is
-   * true while the trees are still fading, so the next frame must be drawn too.
+   * tile work pending or the terrain is still fading between levels (see ForestView,
+   * TerrainRenderer); in still mode such a frame is not drawn, only stepped: the picture is drawn
+   * once it is complete, and shows its final state (no fade in progress). busy is true while the
+   * trees or the terrain are still fading or loading, so the next frame must be drawn too.
    */
-  private render(dt: number): { settled: boolean; busy: boolean } {
-    if (this.contextLost) return { settled: true, busy: false };
+  private render(dt: number): { settled: boolean; busy: boolean; animating: boolean } {
+    if (this.contextLost) return { settled: true, busy: false, animating: false };
     const hf = this.hf;
     const { target, domeRadius } = placeCamera(this.view, this.state, hf);
-    const date = this.time ?? new Date();
+    const date = this.time ?? (this.still ? (this.stillAt ??= new Date()) : new Date());
     const sun = sunPosition(date, GARMISCH.lat, GARMISCH.lon);
     const lighting = lightingFor(sun.azimuthRad, sun.elevationRad);
     this.sky.update(lighting, direction(sun.azimuthRad, sun.elevationRad), {
       target, distance: this.state.distance, cameraPosition: this.view.position, domeRadius,
       minY: hf.meta.minElev, maxY: hf.meta.maxElev,
     });
-    const ground = this.terrain.update(this.view, this.sky.shadowCamera);
-    // Trees get what the frame budget leaves after the terrain, up to the quality's tree cap.
-    const budget = QUALITY[this.level].budget.triangles;
-    // Per CSS pixel, not drawing-buffer pixel: what is worth drawing depends on how big it looks,
-    // which is the same on a phone at 2.6 device pixels per CSS pixel as on a screen at 1.
-    const metresPerPixel = (2 * Math.tan((FOV_DEG * Math.PI) / 360) * this.state.distance) / this.renderer.getSize(this.cssSize).y;
-    const trees = this.forest.update(target, metresPerPixel, (k) => this.terrain.lodOf(k),
-      treesWithin(budget * (1 - OTHER_TRIANGLES_SHARE), ground.triangles + ground.shadowTriangles),
-      this.still ? Infinity : dt);
-    if (this.still && trees.pending) return { settled: false, busy: true };
+    const ground = this.terrain.update(this.view, this.sky.shadowCamera, performance.now() / 1000, paintNightShare(sun.elevationRad));
+    const houses = this.buildings.update(this.view, this.sky.shadowCamera, windowLight(sun.elevationRad), dt, this.state.distance);
+    // The streets end before the buildings do, at the range the buildings are drawn to this frame.
+    this.terrain.setBuildingFar(this.buildings.nowFar);
+    // The lifts stand on the terrain as drawn; their carriers move with the time of day while the clock runs.
+    const size = this.renderer.getDrawingBufferSize(this.bufferSize);
+    const lifts = this.lifts.update(this.view, this.sky.shadowCamera, {
+      timeMs: date.getTime(), clockRuns: this.time === null && !this.still, windows: windowLight(sun.elevationRad),
+      pxPerRad: size.y / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), width: size.x, height: size.y,
+      heightAt: (x, z) => this.terrain.heightAt(x, z),
+    });
+    // The ring round a picked hut or station, on the terrain as drawn this frame.
+    this.ring.update(this.pickRing(this.renderer.getSize(this.cssSize).y), (x, z) => hf.heightAt(x, z),
+      (x, z) => this.terrain.heightAt(x, z), size.x, size.y, this.renderer.getPixelRatio());
+    // Trees get what the frame budget leaves (treeRoom): of the terrain's and trees' share after the terrain, and of the
+    // whole frame after the terrain, the buildings, the lifts and the ring; at most their plan. Draw calls likewise, after
+    // everything else the last frame drew (at least OTHER_CALLS).
+    const { room, callRoom } = treeRoom(QUALITY[this.level].budget, ground.triangles,
+      houses.triangles + lifts.triangles + this.ring.triangles, this.renderer.info.render.calls - this.lastTreeCalls);
+    const shadow = this.renderer.shadowMap.enabled ? { camera: this.sky.shadowCamera, mapSize: QUALITY[this.level].shadowMap } : null;
+    const trees = this.forest.update({ camera: this.view, renderer: this.renderer, scene: this.scene,
+      heightPx: this.renderer.domElement.height, dt: this.still ? Infinity : dt, pitchDeg: (this.state.tilt * 180) / Math.PI,
+      room, callRoom, shadow });
+    this.parts = { terrain: ground.triangles, trees: trees.triangles, buildings: houses.triangles,
+      lifts: lifts.triangles + this.ring.triangles };
+    // The terrain is unsettled while a tile it asked for is loading or a level is fading or morphing in; the buildings
+    // while a chunk or cell they need is on its way, or a cell that arrived in view fades in; the lifts until they know
+    // which stations and huts have buildings and are fitted. The lifts come in after the map: a frame waits for them
+    // only in still mode (complete pictures only); otherwise they keep the loop going (busy) until they are in.
+    const complete = !trees.pending && this.terrain.isSettled && !houses.pending && (!lifts.pending || !this.still);
+    // The lifts keep the loop going only for what they add (they ask for a frame then): not while they wait for their
+    // tiles or their fit.
+    const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed;
+    // The map is in but for the lifts: they may now ask for their terrain tiles.
+    if (this.mapDrawn && !trees.pending && this.terrain.isSettled && !houses.pending) {
+      this.mapDrawn();
+      this.mapDrawn = null;
+    }
+    // Still mode draws only complete pictures, except right after a resize (a cleared canvas would show black) and while
+    // the tree assets need a frame drawn to get ready.
+    if (this.still && !complete && !this.cleared && !trees.mustDraw) return { settled: false, busy: true, animating: false };
+    this.cleared = false;
     this.lastTrees = trees.trees;
 
     this.renderer.info.reset();
     if (this.post) this.post.render(this.state.distance, lighting.isNight, this.state.tilt);
     else this.renderer.render(this.scene, this.view);
+    this.lastTreeCalls = this.forest.measured.calls;
     this.renders++;
-    return { settled: !trees.pending, busy: trees.fading };
+    // The labels follow the frame just drawn (placed again only if the camera or the view changed).
+    const css = this.renderer.getSize(this.cssSize);
+    this.labelView?.update(this.view, css.x, css.y);
+    return { settled: complete, busy, animating: lifts.animating };
   }
 }
 
 /**
  * Whether the frame loop draws another frame after this one: always while continuous (diagnostics
- * shown); otherwise while tile work is pending (not settled), the trees are fading (busy) or a
- * flight or glide moves the camera. Anything else that changes the picture asks for a frame itself.
+ * shown); otherwise while tile work is pending (not settled), the trees or the terrain are fading
+ * or a terrain tile is loading (busy; see TerrainRenderer.isSettled), or a flight or glide moves
+ * the camera. Anything else that changes the picture asks for a frame itself.
  */
 export function wantsNextFrame(s: { continuous: boolean; settled: boolean; busy: boolean; moving: boolean }): boolean {
   return s.continuous || !s.settled || s.busy || s.moving;

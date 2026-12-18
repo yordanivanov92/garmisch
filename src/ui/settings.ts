@@ -1,10 +1,12 @@
 /**
- * The settings sheet: quality, time of day, diagnostics, attribution. Also the map's local time:
+ * The settings sheet: quality, time of day, labels, diagnostics, attribution. Also the map's local time:
  * Europe/Berlin, whatever zone the phone is set to.
  */
 
 import type { App } from '../app';
+import { loadAttribution } from '../data/load';
 import type { Quality } from '../quality';
+import { creditLines } from './attribution';
 
 const ZONE = 'Europe/Berlin';
 const MINUTES_PER_DAY = 1440;
@@ -50,29 +52,30 @@ export function formatMinutes(minutes: number): string {
 }
 
 const QUALITY_KEY = 'garmisch.quality';
+const LABELS_KEY = 'garmisch.labels';
+
+/** Whether the name labels are shown, as last chosen ('on' / 'off'; on until chosen). */
+export function storedLabels(): boolean {
+  try {
+    return localStorage.getItem(LABELS_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
 const LEVELS: { q: Quality; label: string }[] = [
   { q: 'low', label: 'Low' },
   { q: 'medium', label: 'Medium' },
   { q: 'high', label: 'High' },
 ];
 /**
- * Credits. The terrain is Mapzen's Terrain Tiles (Tilezen, on AWS Open Data); their attribution
- * list (github.com/tilezen/joerd, docs/attribution.md) asks for Mapzen and each source used. These
- * are the sources covering this map; the full list ships in data/NOTICE.md.
+ * Credits: the software, then the map data's lines (attribution.json, or the built-in ones), the tree models' and the
+ * weather credit in #attribution.
  */
-const TERRAIN_SOURCES = [
-  'Austria terrain data © offene Daten Österreichs – Digitales Geländemodell (DGM) Österreich (CC BY 3.0 AT).',
-  'Europe terrain data produced using Copernicus data and information funded by the European Union - EU-DEM layers.',
-  'Global ETOPO1 terrain data U.S. National Oceanic and Atmospheric Administration.',
-  'Global GMTED2010 and SRTM terrain data courtesy of the U.S. Geological Survey.',
-];
 const CREDITS = `
   <h3 class="group-title">Credits</h3>
-  <p>Terrain: Terrain Tiles by Mapzen (Tilezen), from AWS Open Data; stitched and rounded to 0.1 m
-    for this map.</p>
-  <ul>${TERRAIN_SOURCES.map((t) => `<li>${t}</li>`).join('')}</ul>
   <p>Software: three.js (MIT licence, © three.js authors) and Capacitor (MIT licence, © Drifty Co.).
-    Licence texts: LICENSES.txt in the app.</p>`;
+    Licence texts: LICENSES.txt in the app.</p>
+  <div id="attribution"></div>`;
 /** With "Now" on, the clock is read this often (ms); the sun moves on each new minute. */
 const CLOCK_MS = 10_000;
 
@@ -122,6 +125,7 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
       </div>
     </div>
     <div class="group">
+      ${toggle('labels-toggle', 'Labels')}
       ${toggle('diag-toggle', 'Diagnostics')}
     </div>
     <div class="attribution credits">${CREDITS}</div>`;
@@ -132,6 +136,7 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
   const slider = $<HTMLInputElement>('#time-slider');
   const label = $<HTMLOutputElement>('#time-label');
   const diag = $<HTMLInputElement>('#diag-toggle');
+  const labels = $<HTMLInputElement>('#labels-toggle');
 
   // Quality.
   const showQuality = () => {
@@ -199,6 +204,28 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
   now.checked = opts.time === null;
   showMinutes(berlinMinutes(opts.time ?? new Date()));
   syncClock();
+
+  // Attribution: the lines of attribution.json, a built-in line for each required credit it does not give (all of
+  // them until it is in, or if it cannot be loaded), and the weather credit.
+  const attribution = $('#attribution');
+  const showAttribution = (lines: string[]) => attribution.replaceChildren(...lines.map((text) => {
+    const line = document.createElement('p');
+    line.textContent = text;
+    return line;
+  }));
+  showAttribution(creditLines(null).lines);
+  loadAttribution().then((a) => {
+    const credits = creditLines(a);
+    showAttribution(credits.lines);
+    if (credits.builtIn.length > 0) console.info(`attribution.json gives no line for ${credits.builtIn.join(', ')}: showing the built-in ones`);
+  }, (e: unknown) => console.info(`Showing the built-in credit lines: ${(e as Error).message}`));
+
+  // Labels.
+  labels.checked = app.labelsOn;
+  labels.addEventListener('change', () => {
+    app.setLabels(labels.checked);
+    try { localStorage.setItem(LABELS_KEY, labels.checked ? 'on' : 'off'); } catch { /* storage unavailable: this session only */ }
+  });
 
   // Diagnostics.
   diag.checked = opts.diag;

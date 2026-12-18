@@ -1,0 +1,332 @@
+/**
+ * The map's name labels: which features are labelled, with what text, where and how important each is (labelCandidates),
+ * and which of them are shown in a view (placeLabels): greedy by priority, never overlapping one another, the controls or
+ * the edge of the screen. No DOM and no camera here: labelView.ts measures, projects and draws.
+ */
+import type { CarPark, Lift, MapFeatures } from '../data/formats';
+import { cableY } from '../lifts/cable';
+
+export type LabelKind = 'peak' | 'place' | 'lift' | 'piste' | 'hut' | 'lake' | 'parking';
+
+/** A feature that may be labelled: its text, its anchor (world metres), its priority and how far away it is still labelled. */
+export interface LabelCandidate { id: string; kind: LabelKind; text: string; x: number; y: number; z: number; priority: number; maxDistance: number }
+
+/** A label as placed: its box in CSS pixels (left, top, width, height). */
+export interface PlacedLabel { id: string; kind: LabelKind; text: string; x: number; y: number; w: number; h: number }
+
+/** A box in CSS pixels. */
+export interface ScreenBox { x: number; y: number; w: number; h: number }
+
+export interface PlaceOptions {
+  /** Where a world point appears, in CSS pixels; visible: in front of the camera and on screen. */
+  project(x: number, y: number, z: number): { x: number; y: number; visible: boolean };
+  /** Distance from the eye to a world point, m. */
+  distance(x: number, y: number, z: number): number;
+  /** Whether the terrain hides a world point from the eye (occludedOn). */
+  occluded(x: number, y: number, z: number): boolean;
+  /** A label's size in CSS pixels. */
+  measure(text: string, kind: LabelKind): { w: number; h: number };
+  /** The view's size and its safe-area insets (display cut-outs, system bars), CSS pixels. */
+  width: number; height: number;
+  safe: { top: number; right: number; bottom: number; left: number };
+  /** The controls over the map that labels keep clear of. */
+  obstacles: ScreenBox[];
+  /** The most labels shown at once (LABEL_MAX). */
+  max: number;
+  /**
+   * The labels shown before this placement: among labels of one priority these go first, so a label stays where it is
+   * while the view moves, unless a label of higher priority needs its place or it must go (off screen, hidden, too far).
+   */
+  kept?: ReadonlySet<string>;
+}
+
+/** Room kept round each label (from other labels and the controls), CSS px. */
+export const LABEL_PAD = 6;
+/** Room kept between a label and the safe edges of the screen, CSS px. */
+export const LABEL_MARGIN = 8;
+/** Room between a label's box and its anchor under it, CSS px. */
+export const LABEL_GAP = 2;
+/** The most labels at once, holding the phone upright and on its side. */
+export const LABEL_MAX = { portrait: 18, landscape: 26 } as const;
+/** Occlusion: the ray is sampled every stepM and is hidden where it passes more than toleranceM under the ground. */
+export const OCCLUSION = { stepM: 25, toleranceM: 5 } as const;
+/** Anchors other than lifts' and pistes' stand this far over their point, m (at least: huts stand over their roofs). */
+export const ANCHOR_RISE_M = 3;
+
+/** Priority and how far away each kind is labelled, m. Peaks: 100 − rank, at least 60; the ten highest from 40 km. */
+export const LABEL_RULES = {
+  peak: { minPriority: 60, topRank: 10, topDistance: 40_000, distance: 12_000 },
+  town: { priority: 90, distance: 30_000 },
+  village: { priority: 70, distance: 20_000 },
+  hamlet: { priority: 40, distance: 8_000 },
+  lift: { priority: 60, distance: 9_000 },
+  lake: { priority: 55, distance: 15_000 },
+  hut: { priority: 50, distance: 5_000 },
+  piste: { priority: 45, distance: 6_000 },
+  parking: { priority: 20, distance: 3_000 },
+} as const;
+/** Car parks that serve a lift: above huts (50) and pistes (45), so a valley station's car park keeps its label. */
+export const LIFT_PARKING_PRIORITY = 52;
+
+/**
+ * The names the bake gives a lift, a piste or a hut that has none (tools/bake/features: lifts.ts TYPE_NAME, pistes.ts
+ * FALLBACK_NAME, points.ts KIND_NAME): such features are not labelled.
+ */
+export const GENERIC_NAMES: ReadonlySet<string> = new Set(['Cable car', 'Gondola', 'Mixed lift', 'Chair lift', 'Drag lift', 'T-bar', 'J-bar', 'Platter lift',
+  'Rope tow', 'Magic carpet', 'Funicular', 'Blue run', 'Red run', 'Black run', 'Ski route', 'Piste',
+  'Alpine hut', 'Shelter', 'Restaurant', 'Café', 'Bar', 'Beer garden', 'Snack bar']);
+const named = (name: string | null): name is string => !!name && name.trim() !== '' && !GENERIC_NAMES.has(name.trim());
+
+/** Car parks with one label text this close to one another (chained) share one label, m. */
+const PARKING_GROUP_M = 500;
+
+/** Every label the features could show. */
+export function labelCandidates(f: MapFeatures): LabelCandidate[] {
+  const out: LabelCandidate[] = [];
+  const R = LABEL_RULES;
+  for (const p of f.peaks) {
+    if (!named(p.name)) continue;
+    const top = p.rank <= R.peak.topRank;
+    out.push({ id: p.id, kind: 'peak', text: `${p.name} ${Math.round(p.ele ?? p.y)} m`, x: p.x, y: p.y + ANCHOR_RISE_M, z: p.z,
+      priority: Math.max(R.peak.minPriority, 100 - p.rank), maxDistance: top ? R.peak.topDistance : R.peak.distance });
+  }
+  for (const p of f.places) {
+    if (!named(p.name)) continue;
+    const r = R[p.kind];
+    out.push({ id: p.id, kind: 'place', text: p.name, x: p.x, y: p.y + ANCHOR_RISE_M, z: p.z, priority: r.priority, maxDistance: r.distance });
+  }
+  for (const l of f.lifts) {
+    if (!named(l.name) || l.supports.length < 2) continue;
+    const [x, y, z] = liftMidpoint(l);
+    out.push({ id: l.id, kind: 'lift', text: l.name, x, y, z, priority: R.lift.priority, maxDistance: R.lift.distance });
+  }
+  for (const w of f.waters) {
+    if (w.kind !== 'lake' || !named(w.name)) continue;
+    out.push({ id: w.id, kind: 'lake', text: w.name, x: w.x, y: w.y + ANCHOR_RISE_M, z: w.z, priority: R.lake.priority, maxDistance: R.lake.distance });
+  }
+  for (const p of f.pois) {
+    if (!named(p.name)) continue;
+    out.push({ id: p.id, kind: 'hut', text: p.name, x: p.x, y: p.y + ANCHOR_RISE_M, z: p.z, priority: R.hut.priority, maxDistance: R.hut.distance });
+  }
+  for (const p of f.pistes) {
+    if (!named(p.name)) continue;
+    const [x, y, z] = p.label;
+    out.push({ id: p.id, kind: 'piste', text: p.name, x, y, z, priority: R.piste.priority, maxDistance: R.piste.distance });
+  }
+  out.push(...parkingCandidates(f));
+  return out;
+}
+
+/** Horizontal length of a lift's line, m. */
+function runOf(lift: Lift): number {
+  const s = lift.supports;
+  let m = 0;
+  for (let i = 0; i + 1 < s.length; i++) m += Math.hypot(s[i + 1].x - s[i].x, s[i + 1].z - s[i].z);
+  return m;
+}
+
+/** The middle of a lift's cable: half way along the line (horizontally), on the cable as it sags there. */
+export function liftMidpoint(lift: Lift): [number, number, number] {
+  const s = lift.supports;
+  let left = runOf(lift) / 2;
+  for (let i = 0; i + 1 < s.length; i++) {
+    const a = s[i];
+    const b = s[i + 1];
+    const span = Math.hypot(b.x - a.x, b.z - a.z);
+    if (left <= span || i + 2 === s.length) {
+      const t = span > 0 ? Math.min(1, left / span) : 0;
+      return [a.x + t * (b.x - a.x), cableY(lift.type, a, b, t), a.z + t * (b.z - a.z)];
+    }
+    left -= span;
+  }
+  return [s[0].x, s[0].topY, s[0].z];
+}
+
+/** Lifts a valley station is known by: the cable cars and gondolas (a car park without a name is named after one). */
+const MAIN_LIFTS = new Set<Lift['type']>(['cable_car', 'gondola', 'mixed_lift', 'funicular']);
+
+/** A car park's name that is only a lot number ("P1", "PP 2", "Parkplatz 3"): its number as "P{n}". */
+function lotNumber(name: string): string | null {
+  const m = /^\s*(?:P|PP|Parkplatz)\s*(\d+[a-z]?)\s*$/i.exec(name);
+  return m ? `P${m[1]}` : null;
+}
+
+/**
+ * A car park's own name as its label: "P {name}", a leading "Parkplatz " left off (the P says it). A name that itself
+ * starts with a lot token ("P1 Zugspitzstraße", "P 4 Hotel", "PP BUS") gets no second P: the token is the badge
+ * ("P1 Zugspitzstraße", "P4 Hotel", "P BUS").
+ */
+function ownParkingText(name: string): string {
+  const own = name.trim().replace(/^Parkplatz\s+/, '');
+  const m = /^PP?\s*(\d+[a-z]?)?\s+(\S.*)$/.exec(own);
+  return m ? `P${m[1] ?? ''} ${m[2]}` : `P ${own}`;
+}
+
+/**
+ * Car parks. A usable name of its own (not empty, not one the data step invents, not a bare lot number) is kept:
+ * "P {name}", a leading "Parkplatz " left off (the P says it). A car park serving a lift (nearLiftIds) without a usable
+ * name is named after the lift: "P {lift}", or "P1 {lift}" where its name is the lot number P1. The lift is the longest
+ * cable car or gondola served by its group (car parks chained within PARKING_GROUP_M that serve a lift in common), else
+ * the group's longest named lift, so the lots of one valley station share one name. Car parks with one text close
+ * together (chained within PARKING_GROUP_M) are one label, standing on the member nearest their middle. A car park
+ * serving a lift has priority LIFT_PARKING_PRIORITY (it must hold its own against the huts round a valley station);
+ * the others LABEL_RULES.parking. Unusable and serving no lift: no label.
+ */
+function parkingCandidates(f: MapFeatures): LabelCandidate[] {
+  const lifts = new Map(f.lifts.map((l) => [l.id, l]));
+  const serving = f.carParks.filter((c) => c.nearLiftIds.some((id) => named(lifts.get(id)?.name ?? null)));
+  const liftName = new Map<CarPark, string>();
+  for (const group of chained(serving, PARKING_GROUP_M, (a, b) => a.nearLiftIds.some((id) => b.nearLiftIds.includes(id)))) {
+    const served = [...new Set(group.flatMap((c) => c.nearLiftIds))].map((id) => lifts.get(id))
+      .filter((l): l is Lift => !!l && named(l.name)).sort((a, b) => runOf(b) - runOf(a));
+    const name = (served.find((l) => MAIN_LIFTS.has(l.type)) ?? served[0]).name;
+    for (const c of group) liftName.set(c, name);
+  }
+  const text = new Map<CarPark, string>();
+  for (const c of f.carParks) {
+    const lot = c.name ? lotNumber(c.name) : null;
+    const own = c.name && named(c.name) && !lot ? ownParkingText(c.name) : null;
+    const lift = liftName.get(c);
+    const t = own ?? (lift ? `${lot ?? 'P'} ${lift}` : null);
+    if (t) text.set(c, t);
+  }
+  const byText = new Map<string, CarPark[]>();
+  for (const [c, t] of text) byText.set(t, [...(byText.get(t) ?? []), c]);
+  const out: LabelCandidate[] = [];
+  for (const [t, members] of byText) {
+    for (const group of chained(members, PARKING_GROUP_M)) {
+      const mx = group.reduce((s, c) => s + c.x, 0) / group.length;
+      const mz = group.reduce((s, c) => s + c.z, 0) / group.length;
+      const at = group.reduce((a, c) => (Math.hypot(c.x - mx, c.z - mz) < Math.hypot(a.x - mx, a.z - mz) ? c : a));
+      out.push({ id: at.id, kind: 'parking', text: t, x: at.x, y: at.y + ANCHOR_RISE_M, z: at.z,
+        priority: group.some((c) => liftName.has(c)) ? LIFT_PARKING_PRIORITY : LABEL_RULES.parking.priority,
+        maxDistance: LABEL_RULES.parking.distance });
+    }
+  }
+  return out;
+}
+
+/** What the drawn models tell the labels: the huts' tops (lifts/liftView.ts) and which lifts are drawn. */
+export interface LabelModels {
+  /** The huts are placed: hutTop answers (a hut's top as drawn, m; null where no model is drawn). */
+  hutsKnown: boolean; hutTop(id: string): number | null;
+  /** The lifts are placed: liftDrawn answers. */
+  liftsKnown: boolean; liftDrawn(id: string): boolean;
+}
+
+/** A hut's label stands this far over the top of its chalet or building, m. */
+export const HUT_CLEAR_M = 2;
+
+/**
+ * The labels to place given what is drawn: huts' labels only once the huts are placed, standing HUT_CLEAR_M over their
+ * model's top (never under their point + ANCHOR_RISE_M); lifts' labels only once the lifts are placed, and only for
+ * lifts that are drawn.
+ */
+export function modelledLabels(all: readonly LabelCandidate[], m: LabelModels): LabelCandidate[] {
+  const out: LabelCandidate[] = [];
+  for (const c of all) {
+    if (c.kind === 'hut') {
+      if (!m.hutsKnown) continue;
+      const top = m.hutTop(c.id);
+      out.push(top === null ? c : { ...c, y: Math.max(c.y, top + HUT_CLEAR_M) });
+    } else if (c.kind === 'lift') {
+      if (m.liftsKnown && m.liftDrawn(c.id)) out.push(c);
+    } else {
+      out.push(c);
+    }
+  }
+  return out;
+}
+
+/** Splits points into groups whose members are chained by steps of at most r, m, between members that also match. */
+function chained<T extends { x: number; z: number }>(items: T[], r: number, match: (a: T, b: T) => boolean = () => true): T[][] {
+  const parent = items.map((_, i) => i);
+  const root = (i: number): number => (parent[i] === i ? i : (parent[i] = root(parent[i])));
+  for (let i = 0; i < items.length; i++) {
+    for (let j = i + 1; j < items.length; j++) {
+      if (Math.hypot(items[i].x - items[j].x, items[i].z - items[j].z) <= r && match(items[i], items[j])) parent[root(i)] = root(j);
+    }
+  }
+  const out = new Map<number, T[]>();
+  items.forEach((it, i) => out.set(root(i), [...(out.get(root(i)) ?? []), it]));
+  return [...out.values()];
+}
+
+const overlaps = (a: ScreenBox, b: ScreenBox, pad: number) =>
+  a.x - pad < b.x + b.w && b.x < a.x + a.w + pad && a.y - pad < b.y + b.h && b.y < a.y + a.h + pad;
+
+/**
+ * A label box's left edge: centred over its anchor at x, but slid sideways to stay between left and right where the
+ * anchor is near the edge (so a label near the side of the screen moves smoothly with its point rather than vanishing).
+ */
+export function labelLeft(x: number, w: number, left: number, right: number): number {
+  return Math.max(left, Math.min(right - w, x - w / 2));
+}
+
+/**
+ * Two labels whose texts fold to one (sameText) and whose anchors are at most this far apart, m, are one name shown
+ * twice: only the first placed is kept. The farthest such pair in the data is a piste in two pieces 3.3 km apart; peaks
+ * of one name differ by their height in the text.
+ */
+export const SAME_NAME_M = 5_000;
+
+/** A label's text folded for comparison: case, ß as ss and runs of white space do not count. */
+export function sameText(text: string): string {
+  return text.toLocaleLowerCase('de').replace(/ß/g, 'ss').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * The labels shown in a view. Greedy by priority (among one priority: those shown before first, then the nearer): a
+ * label is kept only if it is within its distance, its anchor is on screen, its box (LABEL_GAP above the anchor, centred
+ * over it or slid sideways to stay on screen, labelLeft, with the anchor still under it) lies wholly inside the view
+ * less the safe-area insets and LABEL_MARGIN, the box padded by LABEL_PAD overlaps
+ * no kept label and no obstacle, no kept label within SAME_NAME_M has the same text (sameText), and the terrain does not
+ * hide its anchor; at most o.max are kept. The occlusion test, the costly one, comes last.
+ */
+export function placeLabels(c: readonly LabelCandidate[], o: PlaceOptions): PlacedLabel[] {
+  const order: { c: LabelCandidate; d: number; shown: number }[] = [];
+  for (const cand of c) {
+    const d = o.distance(cand.x, cand.y, cand.z);
+    if (d <= cand.maxDistance) order.push({ c: cand, d, shown: o.kept?.has(cand.id) ? 1 : 0 });
+  }
+  order.sort((a, b) => b.c.priority - a.c.priority || b.shown - a.shown || a.d - b.d || (a.c.id < b.c.id ? -1 : a.c.id > b.c.id ? 1 : 0));
+  const left = o.safe.left + LABEL_MARGIN;
+  const top = o.safe.top + LABEL_MARGIN;
+  const right = o.width - o.safe.right - LABEL_MARGIN;
+  const bottom = o.height - o.safe.bottom - LABEL_MARGIN;
+  const out: PlacedLabel[] = [];
+  const names: { text: string; x: number; z: number }[] = [];
+  for (const { c: cand } of order) {
+    if (out.length >= o.max) break;
+    const p = o.project(cand.x, cand.y, cand.z);
+    if (!p.visible) continue;
+    const text = sameText(cand.text);
+    if (names.some((n) => n.text === text && Math.hypot(n.x - cand.x, n.z - cand.z) <= SAME_NAME_M)) continue;
+    const { w, h } = o.measure(cand.text, cand.kind);
+    const box = { x: labelLeft(p.x, w, left, right), y: p.y - h - LABEL_GAP, w, h };
+    if (box.x < left || box.y < top || box.x + w > right || box.y + h > bottom || p.x < box.x || p.x > box.x + w) continue;
+    if (o.obstacles.some((b) => overlaps(box, b, LABEL_PAD)) || out.some((b) => overlaps(box, b, LABEL_PAD))) continue;
+    if (o.occluded(cand.x, cand.y, cand.z)) continue;
+    out.push({ id: cand.id, kind: cand.kind, text: cand.text, ...box });
+    names.push({ text, x: cand.x, z: cand.z });
+  }
+  return out;
+}
+
+/**
+ * Whether the ground hides p from the eye: the straight ray from the eye to p, sampled every OCCLUSION.stepM, passes
+ * more than OCCLUSION.toleranceM under the ground somewhere (heightAt: the ground's height at x, z).
+ */
+export function occludedOn(heightAt: (x: number, z: number) => number, eye: { x: number; y: number; z: number },
+  p: { x: number; y: number; z: number }): boolean {
+  const dx = p.x - eye.x;
+  const dy = p.y - eye.y;
+  const dz = p.z - eye.z;
+  const len = Math.hypot(dx, dy, dz);
+  const n = Math.ceil(len / OCCLUSION.stepM);
+  for (let i = 1; i < n; i++) {
+    const t = (i * OCCLUSION.stepM) / len;
+    if (heightAt(eye.x + t * dx, eye.z + t * dz) - (eye.y + t * dy) > OCCLUSION.toleranceM) return true;
+  }
+  return false;
+}

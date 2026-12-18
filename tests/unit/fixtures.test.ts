@@ -207,7 +207,7 @@ test('features sit on the finest terrain and paint refers back', () => {
   const [gondola, chair] = features.lifts;
   expect(gondola.supports.filter((s) => s.osmId !== null).map((s) => s.osmId)).toEqual(['n311', 'n312', 'n313']);
   expect(gondola.path.length).toBe(5 * 3);
-  expect(chair.supports.filter((s) => s.kind === 'pylon' && s.osmId === null).length).toBeGreaterThanOrEqual(8);
+  expect(chair.supports.filter((s) => s.kind === 'pylon' && s.osmId === null).length).toBeGreaterThanOrEqual(6);
   expect(chair.path.length).toBe(2 * 3);
 });
 

@@ -1,5 +1,8 @@
-import { expect, test } from '@playwright/test';
-import { open } from './helpers';
+import { expect, test, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import type { MapFeatures } from '../../src/data/formats';
+import { open, touchscreen } from './helpers';
+import { openView, REVIEW_VIEWS } from './views';
 
 // Literal copy of the whole-frame budgets in the global constraints; shadow pass included.
 const BUDGET = {
@@ -8,11 +11,10 @@ const BUDGET = {
   high: { triangles: 2_100_000, calls: 150, maxPixels: 4_000_000 },
 } as const;
 
-// Runs in both projects, portrait and landscape, at a fixed instant: winter-solstice noon (UTC).
-// The low midday sun stretches the shadow box furthest across the map in the direction all presets
-// look, so the most tiles cast shadows (510 caster draws summed over presets, orientations and
-// qualities, the most of any instant sampled every 20 minutes on the solstices and equinox). The
-// terrain's share of the budget across the year is checked in tests/unit/terrainView.test.ts.
+// Runs in both projects, portrait and landscape, at a fixed instant: winter-solstice noon (UTC),
+// when the low midday sun stretches the shadow box furthest across the map in the direction all
+// presets look. The terrain's share of the budget at every hour of both solstices is checked in
+// tests/unit/terrainBudget.test.ts.
 const WORST_TIME = '2026-12-21T12:00:00Z';
 for (const q of ['low', 'medium', 'high'] as const) {
   for (const v of ['overview', 'classic', 'zugspitze', 'farchant']) {
@@ -21,12 +23,61 @@ for (const q of ['low', 'medium', 'high'] as const) {
       await page.evaluate(() => window.__garmisch.frame());
       const s = await page.evaluate(() => window.__garmisch.stats());
       const b = BUDGET[q];
+      console.log(`budget ${q} ${v}: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls}; parts ${JSON.stringify(s.parts)}, `
+        + `lifts ${((100 * s.parts.lifts) / s.triangles).toFixed(1)} %`);
       expect(s.triangles).toBeLessThanOrEqual(b.triangles);
       expect(s.calls).toBeLessThanOrEqual(b.calls);
       expect(s.pixels).toBeLessThanOrEqual(b.maxPixels);
+      shares(q, s, `${q} ${v}`);
     });
   }
 }
+
+/** Literal copies of each part's share of the budget (global constraints and the tasks' briefs), and the trees' calls. */
+const SHARE = { buildings: 0.2, lifts: 0.08, terrainAndTrees: 0.75 } as const;
+const TREE_CALLS = { low: 24, medium: 44, high: 64 } as const;
+type Stats = { triangles: number; calls: number; treeCalls: number; parts: { terrain: number; trees: number; buildings: number; lifts: number } };
+/** Each part within its share of the quality's budget, from the renderer's own numbers (both passes). */
+function shares(q: keyof typeof BUDGET, s: Stats, label: string): void {
+  const b = BUDGET[q];
+  const where = `${label}: parts ${JSON.stringify(s.parts)}, tree calls ${s.treeCalls}`;
+  expect(s.parts.buildings, where).toBeLessThanOrEqual(SHARE.buildings * b.triangles);
+  expect(s.parts.lifts, where).toBeLessThanOrEqual(SHARE.lifts * b.triangles);
+  expect(s.parts.terrain + s.parts.trees, where).toBeLessThanOrEqual(SHARE.terrainAndTrees * b.triangles);
+  expect(s.treeCalls, where).toBeLessThanOrEqual(TREE_CALLS[q]);
+}
+
+// Where everything is in one frame: the town with its buildings and streets and the forest round it from 1.5 km, and
+// a valley station (lift, station, car park, street, trees) from 450 m. On a phone (device scale 2.625), where the trees
+// reach farthest, the trees take what the terrain, the buildings and the lifts leave: the whole frame holds.
+const BUSY = {
+  'Garmisch 1.5 km': { tx: 1636, tz: -2225, distance: 1500, azimuth: 3.4, tilt: 0.45 },
+  'Hausberg valley station 450 m': { tx: 1568.7, tz: -1032, distance: 450, azimuth: 3.4, tilt: 0.55 },
+} as const;
+test.describe('everything in one frame, on a phone (2.625)', () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  for (const q of ['low', 'medium', 'high'] as const) {
+    for (const [name, cam] of Object.entries(BUSY)) {
+      test(`budget ${q} ${name}: whole frame, and each part within its share`, async ({ page }, info) => {
+        test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
+        await open(page, { still: '1', quality: q, view: 'classic', time: WORST_TIME });
+        await page.evaluate((c) => window.__garmisch.setCamera(c), cam);
+        await page.evaluate(() => window.__garmisch.settle());
+        await page.evaluate(() => window.__garmisch.frame());
+        const s = await page.evaluate(() => window.__garmisch.stats());
+        const b = BUDGET[q];
+        console.log(`budget ${q} ${name}: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls}; parts ${JSON.stringify(s.parts)}, tree calls ${s.treeCalls}`);
+        expect(s.triangles).toBeLessThanOrEqual(b.triangles);
+        expect(s.calls).toBeLessThanOrEqual(b.calls);
+        shares(q, s, `${q} ${name}`);
+        // Exercised: buildings, lifts and trees are all in the frame.
+        expect(s.parts.buildings).toBeGreaterThan(0);
+        expect(s.parts.lifts).toBeGreaterThan(0);
+        expect(s.parts.trees).toBeGreaterThan(0);
+      });
+    }
+  }
+});
 
 // A phone draws at about 2.6 device pixels per CSS pixel (pixel ratio capped by maxPixels). What
 // the app chooses to draw (trees, detail) must follow CSS pixels, so the budgets hold here too.
@@ -40,10 +91,113 @@ test.describe('at a phone\'s pixel density (2.625)', () => {
         await page.evaluate(() => window.__garmisch.frame());
         const s = await page.evaluate(() => window.__garmisch.stats());
         const b = BUDGET[q];
+        console.log(`budget ${q} ${v} at 2.625: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls}; parts ${JSON.stringify(s.parts)}, `
+          + `lifts ${((100 * s.parts.lifts) / s.triangles).toFixed(1)} %`);
         expect(s.triangles).toBeLessThanOrEqual(b.triangles);
         expect(s.calls).toBeLessThanOrEqual(b.calls);
         expect(s.pixels).toBeLessThanOrEqual(b.maxPixels);
+        shares(q, s, `${q} ${v} at 2.625`);
       });
     }
+  }
+});
+
+// The review views (views.ts: the Kandahar close up, the town, the Eibsee, the tracks at Farchant, and the classic preset
+// at night), likewise: upright and on its side at device scale 1, and on a phone held upright.
+const VIEWS = Object.keys(REVIEW_VIEWS);
+for (const q of ['low', 'medium', 'high'] as const) {
+  for (const v of VIEWS) {
+    test(`budget ${q} ${v}`, async ({ page }) => {
+      await openView(page, open, v, { quality: q, time: WORST_TIME });
+      await page.evaluate(() => window.__garmisch.frame());
+      const s = await page.evaluate(() => window.__garmisch.stats());
+      const b = BUDGET[q];
+      console.log(`budget ${q} ${v}: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls}; parts ${JSON.stringify(s.parts)}, tree calls ${s.treeCalls}`);
+      expect(s.triangles).toBeLessThanOrEqual(b.triangles);
+      expect(s.calls).toBeLessThanOrEqual(b.calls);
+      expect(s.pixels).toBeLessThanOrEqual(b.maxPixels);
+      shares(q, s, `${q} ${v}`);
+    });
+  }
+}
+test.describe('the review views at a phone\'s pixel density (2.625)', () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  for (const q of ['low', 'medium', 'high'] as const) {
+    for (const v of VIEWS) {
+      test(`budget ${q} ${v} at device scale 2.625`, async ({ page }, info) => {
+        test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
+        await openView(page, open, v, { quality: q, time: WORST_TIME });
+        await page.evaluate(() => window.__garmisch.frame());
+        const s = await page.evaluate(() => window.__garmisch.stats());
+        const b = BUDGET[q];
+        console.log(`budget ${q} ${v} at 2.625: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls}; parts ${JSON.stringify(s.parts)}, tree calls ${s.treeCalls}`);
+        expect(s.triangles).toBeLessThanOrEqual(b.triangles);
+        expect(s.calls).toBeLessThanOrEqual(b.calls);
+        expect(s.pixels).toBeLessThanOrEqual(b.maxPixels);
+        shares(q, s, `${q} ${v} at 2.625`);
+      });
+    }
+  }
+});
+
+/**
+ * Taps the station drawn nearest the middle of the screen (of those in view, tried in that order) until one is picked;
+ * returns its name. A picked station adds its ring (pick/ringView.ts: two draw calls).
+ */
+async function selectStation(page: Page): Promise<string> {
+  const f = JSON.parse(readFileSync('public/data/features.json', 'utf8')) as MapFeatures;
+  const v = page.viewportSize()!;
+  const placed = await page.evaluate((stations) => stations.map((st) => ({ name: st.name, p: window.__garmisch.project(st.x, st.y + 5, st.z) })),
+    f.stations.map((st) => ({ name: st.name, x: st.x, y: st.y, z: st.z })));
+  const candidates = placed.filter((c) => c.p.visible && c.p.x > 40 && c.p.x < v.width - 40 && c.p.y > 120 && c.p.y < v.height - 120)
+    .sort((a, b) => Math.hypot(a.p.x - v.width / 2, a.p.y - v.height / 2) - Math.hypot(b.p.x - v.width / 2, b.p.y - v.height / 2));
+  for (const c of candidates.slice(0, 8)) {
+    const touch = await touchscreen(page);
+    await touch.send({ 0: { x: c.p.x, y: c.p.y } });
+    await touch.send({});
+    await touch.detach();
+    await page.evaluate(() => window.__garmisch.frame());
+    const card = await page.evaluate(() => window.__garmisch.card());
+    if (card?.sub === 'Lift station') return card.title;
+  }
+  throw new Error(`no station picked among ${candidates.length} in view`);
+}
+
+// With a station picked, its ring adds two draw calls and its triangles: at each quality's busiest view (the most
+// triangles and calls in the runs above, on a phone: Garmisch from 1.5 km at low and medium, the farchant preset at
+// high), the whole frame and the parts still hold.
+const BUSIEST: Record<'low' | 'medium' | 'high', { name: string; view: string; cam: (typeof BUSY)[keyof typeof BUSY] | null }> = {
+  low: { name: 'Garmisch 1.5 km', view: 'classic', cam: BUSY['Garmisch 1.5 km'] },
+  medium: { name: 'Garmisch 1.5 km', view: 'classic', cam: BUSY['Garmisch 1.5 km'] },
+  high: { name: 'farchant', view: 'farchant', cam: null },
+};
+test.describe('a station picked, on a phone (2.625)', () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  for (const q of ['low', 'medium', 'high'] as const) {
+    test(`budget ${q} ${BUSIEST[q].name} with a station picked: whole frame and parts, the ring's two calls included`, async ({ page }, info) => {
+      test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
+      // Opening, the tap and the settle after it take up to about 3 min at high on this machine.
+      test.setTimeout(600_000);
+      await open(page, { still: '1', quality: q, view: BUSIEST[q].view, time: WORST_TIME });
+      const cam = BUSIEST[q].cam;
+      if (cam) {
+        await page.evaluate((c) => window.__garmisch.setCamera(c), cam);
+        await page.evaluate(() => window.__garmisch.settle());
+      }
+      await page.evaluate(() => window.__garmisch.frame());
+      const before = await page.evaluate(() => window.__garmisch.stats());
+      const station = await selectStation(page);
+      await page.evaluate(() => window.__garmisch.settle());
+      await page.evaluate(() => window.__garmisch.frame());
+      const s = await page.evaluate(() => window.__garmisch.stats());
+      const b = BUDGET[q];
+      console.log(`budget ${q} ${BUSIEST[q].name}, ${station} picked: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls} `
+        + `(${before.calls} before); parts ${JSON.stringify(s.parts)} (lifts ${before.parts.lifts} before), tree calls ${s.treeCalls}`);
+      // The ring is drawn: the lifts' share holds its triangles (2 passes of 512).
+      expect(s.parts.lifts).toBeGreaterThanOrEqual(before.parts.lifts + 1024);
+      expect(s.triangles).toBeLessThanOrEqual(b.triangles);
+      expect(s.calls).toBeLessThanOrEqual(b.calls);
+      shares(q, s, `${q} ${BUSIEST[q].name} with ${station} picked`);
+    });
   }
 });

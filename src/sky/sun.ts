@@ -49,6 +49,12 @@ type Look = Omit<LightingParams, 'lightDir' | 'isNight'>;
 
 const DAY: Look = { sunColor: 0xffe0b8, sunIntensity: 3.1, hemiSky: 0xc6dcff, hemiGround: 0xa3add0, hemiIntensity: 1.9,
   skyTop: 0x3f86d8, skyHorizon: 0xcfe2f4, fogColor: 0xb9d3ee };
+/**
+ * The low winter afternoon sun a few degrees up: golden light, and less of the sky's light, so its long shadows read
+ * blue against the warm lit snow instead of the noon fill washing both into one grey.
+ */
+const GOLDEN: Look = { sunColor: 0xffbc7c, sunIntensity: 2.7, hemiSky: 0xbcd2fa, hemiGround: 0x9a98b8, hemiIntensity: 1.55,
+  skyTop: 0x4a7cc8, skyHorizon: 0xf4caa8, fogColor: 0xd8c8cc };
 /** Sun on the horizon: warm orange light, pink-orange horizon. */
 const LOW_SUN: Look = { sunColor: 0xff9a5c, sunIntensity: 1.7, hemiSky: 0xe0b8c8, hemiGround: 0x8a7f9a, hemiIntensity: 1.25,
   skyTop: 0x4a6fb0, skyHorizon: 0xffb48a, fogColor: 0xe8b8a8 };
@@ -64,7 +70,7 @@ const NIGHT: Look = { sunColor: 0x9fb8ff, sunIntensity: 0.7, hemiSky: 0x6680c0, 
   skyTop: 0x0d1a3f, skyHorizon: 0x2a3f72, fogColor: 0x24365f };
 
 /** Looks by sun elevation (degrees), highest first; constant beyond either end, linear in between. */
-const KEYS: ReadonlyArray<readonly [number, Look]> = [[6, DAY], [0, LOW_SUN], [-2, DUSK], [-6, NIGHT]];
+const KEYS: ReadonlyArray<readonly [number, Look]> = [[10, DAY], [4, GOLDEN], [0, LOW_SUN], [-2, DUSK], [-6, NIGHT]];
 
 /** Below this sun elevation (degrees) it is night and the moon provides the direct light. */
 const NIGHT_BELOW_DEG = -2;
@@ -109,7 +115,7 @@ export function direction(azimuthRad: number, elevationRad: number): { x: number
 }
 
 /**
- * Lighting for a sun position. Full day at elevation >= 6°, warm low sun down to the horizon,
+ * Lighting for a sun position. Full day at elevation >= 10°, golden light by 4°, warm low sun down to the horizon,
  * fading to its dimmest at -2°, where the direct light hands over to a fixed moon from the
  * south-east; the moon brightens to the moonlit night look, complete by -6°, while the sky light
  * fades so the scene as a whole only ever darkens. Every value except isNight and the light

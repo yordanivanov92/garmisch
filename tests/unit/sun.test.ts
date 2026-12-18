@@ -37,8 +37,8 @@ test('afternoon sun is in the west', () => {
   expect(a).toBeGreaterThan(200); expect(a).toBeLessThan(260);
 });
 
-test('full day at and above 6°: exact day values', () => {
-  for (const e of [6, 20, 65]) {
+test('full day at and above 10°: exact day values', () => {
+  for (const e of [10, 20, 65]) {
     const L = lightingFor(Math.PI, rad(e));
     expect(L.isNight).toBe(false);
     expect(L.sunIntensity).toBe(3.1); expect(L.hemiIntensity).toBe(1.9);

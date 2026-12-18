@@ -19,18 +19,27 @@ export const FOV_DEG = 32;
 export type PresetName = 'overview' | 'classic' | 'zugspitze' | 'farchant';
 
 /**
- * Preset views. classic looks south-west from above the Hausberg over the Kreuzeck woods and slopes
- * up to the Alpspitze, low enough that its ridge stands against the sky; farchant looks south-west
- * from above Farchant along the valley floor to the mountains behind and the sky over them;
- * zugspitze looks north-east from over the Zugspitzplatt, across the summit ridge to the Wetterstein
- * and the sky beyond. It faces into the map, because looking south or west from there shows the map's
- * edge only a few kilometres away.
+ * Preset views. overview looks south-west from far above the Loisach valley over the whole map: the
+ * Loisach valley from Farchant, the Garmisch basin, the Eibsee, the Zugspitze and the Wetterstein,
+ * with the sky over the cut edges of the map block. The others show no edge of the map in either
+ * orientation: classic looks south-south-west from above the Hausberg over the Kreuzeck woods and
+ * the slopes below the Osterfelderkopf (its target) up to the Alpspitze face and the Wetterstein
+ * crest against the sky (framed so the Alpspitze's summit and its label stand clear of the top edge and the controls
+ * in both orientations); zugspitze looks north-east from high south-west of the Zugspitzplatt, over
+ * the Platt to the summit (its target) and the valleys beyond; farchant looks south-south-west from
+ * low over the valley between Oberau and Farchant, past the wooded slopes west of the valley, along
+ * it to Garmisch and the Wetterstein behind, with the sky over them.
  */
-export const PRESETS: Record<PresetName, { lat: number; lon: number; distance: number; azimuthDeg: number; tiltDeg: number }> = {
-  overview:  { lat: 47.470, lon: 11.060, distance: 16000, azimuthDeg: 190, tiltDeg: 35 },
-  classic:   { lat: 47.440, lon: 11.060, distance: 4000,  azimuthDeg: 212, tiltDeg: 16 },
-  zugspitze: { lat: 47.415, lon: 10.995, distance: 5500,  azimuthDeg: 50,  tiltDeg: 20 },
-  farchant:  { lat: 47.518, lon: 11.100, distance: 5000,  azimuthDeg: 215, tiltDeg: 13.5 } };
+export const PRESETS: Record<PresetName, { lat: number; lon: number; distance: number; azimuthDeg: number; tiltDeg: number;
+  /** Where the view on its side (aspect over 1) differs: its target and distance. */
+  landscape?: { lat: number; lon: number; distance: number } }> = {
+  overview:  { lat: 47.48673, lon: 11.05413, distance: 26000, azimuthDeg: 212, tiltDeg: 32 },
+  classic:   { lat: 47.44277, lon: 11.05613, distance: 3800,  azimuthDeg: 194.5, tiltDeg: 12,
+    // On its side the view is lower and the trees reach less far (TREE_MIN_PX of a lower picture): 300 m nearer and
+    // 150 m back, so the Kreuzeck woods in front are within the trees' reach and the Alpspitze still under the top.
+    landscape: { lat: 47.441477, lon: 11.055581, distance: 3500 } },
+  zugspitze: { lat: 47.42122, lon: 10.98632, distance: 5000,  azimuthDeg: 32,  tiltDeg: 32 },
+  farchant:  { lat: 47.510,   lon: 11.085,   distance: 5500,  azimuthDeg: 204, tiltDeg: 12 } };
 
 const DEG = Math.PI / 180;
 const TWO_PI = 2 * Math.PI;
@@ -48,11 +57,35 @@ function wrapAngle(a: number): number {
   return r >= TWO_PI ? 0 : r;
 }
 
-/** The camera state for a named preset, exactly as defined (not clamped). */
-export function presetState(name: PresetName, hf: Heightfield): CameraState {
+/**
+ * The camera state for a named preset, exactly as defined (not clamped): for a view of this aspect (width / height),
+ * its landscape framing where it has one and the view is wider than high; by default upright.
+ */
+export function presetState(name: PresetName, hf: Heightfield, aspect = 0): CameraState {
   const p = PRESETS[name];
-  const t = hf.proj.toWorld(p.lat, p.lon);
-  return { tx: t.x, tz: t.z, distance: p.distance, azimuth: p.azimuthDeg * DEG, tilt: p.tiltDeg * DEG };
+  const at = aspect > 1 && p.landscape ? p.landscape : p;
+  const t = hf.proj.toWorld(at.lat, at.lon);
+  return { tx: t.x, tz: t.z, distance: at.distance, azimuth: p.azimuthDeg * DEG, tilt: p.tiltDeg * DEG };
+}
+
+/** True when two views are the same to within a millimetre and a milliradian. */
+export function sameView(a: CameraState, b: CameraState): boolean {
+  const turn = Math.abs(a.azimuth - b.azimuth) % TWO_PI;
+  return Math.abs(a.tx - b.tx) < 1e-3 && Math.abs(a.tz - b.tz) < 1e-3 && Math.abs(a.distance - b.distance) < 1e-3
+    && Math.min(turn, TWO_PI - turn) < 1e-3 && Math.abs(a.tilt - b.tilt) < 1e-3;
+}
+
+/**
+ * When the view turns between upright and on its side (aspect from, to) while the camera is at a preset framed for
+ * the shape before, and the preset is framed differently for the new shape: that framing. Otherwise null.
+ */
+export function turnedPreset(s: CameraState, hf: Heightfield, from: number, to: number): CameraState | null {
+  if ((from > 1) === (to > 1)) return null;
+  for (const name of Object.keys(PRESETS) as PresetName[]) {
+    if (!PRESETS[name].landscape || !sameView(s, presetState(name, hf, from))) continue;
+    return presetState(name, hf, to);
+  }
+  return null;
 }
 
 /** World position of the target: the ground point the camera looks at. */

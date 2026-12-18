@@ -3,15 +3,35 @@ import { activeIntervals, consoleErrors, distinctCanvasColours, open, setHidden,
 
 const DATA_ERROR = 'Map data could not be loaded.';
 
-test('missing data shows a message', async ({ page }) => {
-  await page.route('**/data/height.bin', (r) => r.abort());
+for (const file of ['map.json', 'terrain/logic.bin', 'terrain/0/*.bin']) {
+  test(`missing ${file} shows a message`, async ({ page }) => {
+    await page.route(`**/data/${file}`, (r) => r.abort());
+    await page.goto('/?still=1');
+    await expect(page.locator('#error')).toHaveText(DATA_ERROR);
+    await expect(page.locator('#loading')).toBeHidden();
+  });
+}
+
+// The live loop schedules no frame before the level-0 terrain tiles are in (App.create): when they cannot be loaded,
+// the start fails with the data message, as in still mode.
+test('missing level-0 terrain tiles in the live loop show a message', async ({ page }) => {
+  await page.route('**/data/terrain/0/*.bin', (r) => r.abort());
+  await page.goto('/');
+  await expect(page.locator('#error')).toHaveText(DATA_ERROR);
+  await expect(page.locator('#loading')).toBeHidden();
+  const outcome = await page.evaluate(() => window.__garmisch.ready.then(() => 'resolved', (e: Error) => e.name + ': ' + e.message));
+  expect(outcome).toMatch(/could not be loaded/);
+});
+
+test('truncated logic grid shows a message', async ({ page }) => {
+  await page.route('**/data/terrain/logic.bin', (r) => r.fulfill({ status: 200, contentType: 'application/octet-stream', body: Buffer.alloc(100) }));
   await page.goto('/?still=1');
   await expect(page.locator('#error')).toHaveText(DATA_ERROR);
   await expect(page.locator('#loading')).toBeHidden();
 });
 
-test('truncated data shows a message', async ({ page }) => {
-  await page.route('**/data/height.bin', (r) => r.fulfill({ status: 200, contentType: 'application/octet-stream', body: Buffer.alloc(100) }));
+test('a map.json of another format shows a message', async ({ page }) => {
+  await page.route('**/data/map.json', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ W: 1536, H: 1792 }) }));
   await page.goto('/?still=1');
   await expect(page.locator('#error')).toHaveText(DATA_ERROR);
   await expect(page.locator('#loading')).toBeHidden();
@@ -29,8 +49,11 @@ test('no WebGL 2 shows a message', async ({ page }) => {
   await expect(page.locator('#loading')).toBeHidden();
 });
 
-test('recovers from a lost graphics context', async ({ page }) => {
-  await open(page, { still: '1' });
+test('recovers from a lost graphics context: every part of the scene comes back', async ({ page }) => {
+  // The classic preset, where terrain, trees, buildings and lifts are all drawn.
+  await open(page, { still: '1', view: 'classic' });
+  await page.evaluate(() => window.__garmisch.frame());
+  const before = await page.evaluate(() => window.__garmisch.stats());
   // The extension is fetched while the context is alive; it cannot be fetched from a lost one.
   const ext = await page.evaluateHandle(() => document.querySelector('canvas')!.getContext('webgl2')!.getExtension('WEBGL_lose_context')!);
   await ext.evaluate(async (e) => {
@@ -45,11 +68,21 @@ test('recovers from a lost graphics context', async ({ page }) => {
     const restored = new Promise((r) => canvas.addEventListener('webglcontextrestored', r, { once: true }));
     e.restoreContext();
     await restored;
+    await window.__garmisch.settle();
     await window.__garmisch.frame();
   });
   await expect(page.locator('#loading')).toBeHidden();
   const s = await page.evaluate(() => window.__garmisch.stats());
   expect(s.triangles).toBeGreaterThan(10_000);
+  // Each part draws again what it drew before the loss (within a few percent), the trees in as many calls.
+  for (const [part, was] of Object.entries(before.parts)) {
+    const now = s.parts[part as keyof typeof s.parts];
+    expect(was, `${part} before`).toBeGreaterThan(0);
+    expect(Math.abs(now - was) / was, `${part}: ${was} triangles before, ${now} after`).toBeLessThanOrEqual(0.05);
+  }
+  expect(before.treeCalls).toBeGreaterThan(0);
+  expect(Math.abs(s.treeCalls - before.treeCalls) / before.treeCalls, `tree calls ${before.treeCalls} before, ${s.treeCalls} after`)
+    .toBeLessThanOrEqual(0.05);
   expect(await distinctCanvasColours(page)).toBeGreaterThanOrEqual(4);
   expect(consoleErrors(page)).toEqual([]);
 });

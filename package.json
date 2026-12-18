@@ -9,7 +9,6 @@
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
     "e2e": "playwright test --trace off",
-    "bake:terrain": "tsx tools/bake/terrain.ts",
     "bake:snow-freeze": "tsx tools/bake/snow.ts freeze",
     "bake:snow": "tsx tools/bake/snow.ts bake",
     "bake:probe": "NODE_OPTIONS=--max-old-space-size=6144 tsx tools/bake/probe.ts",
@@ -21,7 +20,10 @@
     "bake:features": "NODE_OPTIONS=--max-old-space-size=6144 tsx tools/bake/features.ts",
     "bake:masks": "NODE_OPTIONS=--max-old-space-size=6144 tsx tools/bake/masks.ts",
     "bake:trees": "NODE_OPTIONS=--max-old-space-size=6144 tsx tools/bake/trees.ts",
-    "android:build": "node tools/android/check-node.mjs && npm run build && npx cap sync android && cd android && ./gradlew assembleDebug"
+    "android:build": "node tools/android/check-node.mjs && npm run build && npx cap sync android && cd android && ./gradlew assembleDebug",
+    "models:trees": "tsx tools/models/importTrees.ts",
+    "models:measure": "tsx tools/models/measureTreeScreen.ts",
+    "models:impostors": "tsx tools/models/bakeImpostors.ts"
   },
   "dependencies": {
     "@capacitor/android": "^9.1.0",
