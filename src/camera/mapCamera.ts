@@ -68,6 +68,26 @@ export function presetState(name: PresetName, hf: Heightfield, aspect = 0): Came
   return { tx: t.x, tz: t.z, distance: at.distance, azimuth: p.azimuthDeg * DEG, tilt: p.tiltDeg * DEG };
 }
 
+/** True when two views are the same to within a millimetre and a milliradian. */
+export function sameView(a: CameraState, b: CameraState): boolean {
+  const turn = Math.abs(a.azimuth - b.azimuth) % TWO_PI;
+  return Math.abs(a.tx - b.tx) < 1e-3 && Math.abs(a.tz - b.tz) < 1e-3 && Math.abs(a.distance - b.distance) < 1e-3
+    && Math.min(turn, TWO_PI - turn) < 1e-3 && Math.abs(a.tilt - b.tilt) < 1e-3;
+}
+
+/**
+ * When the view turns between upright and on its side (aspect from, to) while the camera is at a preset framed for
+ * the shape before, and the preset is framed differently for the new shape: that framing. Otherwise null.
+ */
+export function turnedPreset(s: CameraState, hf: Heightfield, from: number, to: number): CameraState | null {
+  if ((from > 1) === (to > 1)) return null;
+  for (const name of Object.keys(PRESETS) as PresetName[]) {
+    if (!PRESETS[name].landscape || !sameView(s, presetState(name, hf, from))) continue;
+    return presetState(name, hf, to);
+  }
+  return null;
+}
+
 /** World position of the target: the ground point the camera looks at. */
 export function targetPosition(s: CameraState, hf: Heightfield): { x: number; y: number; z: number } {
   return { x: s.tx, y: hf.heightAt(s.tx, s.tz), z: s.tz };

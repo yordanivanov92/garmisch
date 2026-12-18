@@ -6,7 +6,7 @@ import {
 } from 'three';
 import { BuildingView, windowLight } from './buildings/buildingView';
 import { isMoving } from './camera/flyTo';
-import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, type CameraState } from './camera/mapCamera';
+import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, turnedPreset, type CameraState } from './camera/mapCamera';
 import type { MapFeatures } from './data/formats';
 import { DataError, loadCore, loadFeatures, loadLandcover, type CoreData } from './data/load';
 import { sharedTiles } from './data/sharedTiles';
@@ -537,6 +537,10 @@ export class App {
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(w, h);
     this.post?.setSize(w, h, ratio);
+    // A view at a preset framed differently on its side takes that preset's framing for the new shape when turned
+    // (the picture a fresh page of this shape shows); a view anywhere else, or on its way somewhere, stays.
+    const turned = isMoving(this) ? null : turnedPreset(this.state, this.hf, this.view.aspect, w / h);
+    if (turned) this.state = clampState(turned, this.hf);
     this.view.aspect = w / h;
     this.cleared = true;
     this.invalidate();

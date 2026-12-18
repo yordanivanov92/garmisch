@@ -1,7 +1,7 @@
 import { PerspectiveCamera, Plane, Raycaster, Vector2, Vector3 } from 'three';
 import { expect, test } from 'vitest';
 import {
-  FOV_DEG, LIMITS, PRESETS, cameraPosition, clampState, pan, presetState, rotate, targetPosition, tiltBy, zoom, zoomAt,
+  FOV_DEG, LIMITS, PRESETS, cameraPosition, clampState, pan, presetState, rotate, targetPosition, tiltBy, turnedPreset, zoom, zoomAt,
   type CameraState,
 } from '../../src/camera/mapCamera';
 import { Heightfield } from '../../src/geo/heightfield';
@@ -470,4 +470,20 @@ test('zoomAt on a ray that never enters the map zooms about the centre', () => {
   expect(hf.contains(eye.x, eye.z)).toBe(false);
   expect(terrainUnder(s0, 3000, 0, hf)).toBeNull();
   expect(zoomAt(s0, 1.5, 3000, 0, VIEW_H, hf)).toEqual(zoom(s0, 1.5, hf));
+});
+
+test('turning the view at a preset frames that preset for the new shape; anywhere else, or without a turn, the camera stays', () => {
+  const up = 412 / 915, side = 915 / 412;
+  // Classic has its own framing on its side: a turn takes the camera from one to the other, and back.
+  expect(turnedPreset(presetState('classic', hf, up), hf, up, side)).toEqual(presetState('classic', hf, side));
+  expect(turnedPreset(presetState('classic', hf, side), hf, side, up)).toEqual(presetState('classic', hf, up));
+  // No turn (still upright, or still on its side): nothing to do.
+  expect(turnedPreset(presetState('classic', hf, up), hf, up, 0.6)).toBeNull();
+  expect(turnedPreset(presetState('classic', hf, side), hf, side, 1.5)).toBeNull();
+  // A preset framed alike either way, or a view moved off the preset, stays where it is.
+  expect(turnedPreset(presetState('zugspitze', hf, up), hf, up, side)).toBeNull();
+  const moved = { ...presetState('classic', hf, up), azimuth: presetState('classic', hf, up).azimuth + 0.01 };
+  expect(turnedPreset(moved, hf, up, side)).toBeNull();
+  // The framing on its side is the preset only on its side: turned upright from it, but not turned to it from upright.
+  expect(turnedPreset(presetState('classic', hf, side), hf, up, side)).toBeNull();
 });

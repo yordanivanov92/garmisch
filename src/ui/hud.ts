@@ -3,15 +3,13 @@
  */
 import type { App } from '../app';
 import { flyTo, isMoving } from '../camera/flyTo';
-import { presetState, type CameraState, type PresetName } from '../camera/mapCamera';
+import { presetState, sameView, type PresetName } from '../camera/mapCamera';
 
 const BUTTONS: { name: Exclude<PresetName, 'overview'>; label: string }[] = [
   { name: 'classic', label: 'Classic' },
   { name: 'zugspitze', label: 'Zugspitze' },
   { name: 'farchant', label: 'Farchant' },
 ];
-
-const TWO_PI = 2 * Math.PI;
 
 /** An eight-toothed gear with a hole, centred in a 24 x 24 box. */
 function gearPath(): string {
@@ -41,13 +39,6 @@ const NEEDLE = `<svg class="needle" viewBox="-16 -16 32 32" width="36" height="3
   <path d="M0 13 L4.6 0 L-4.6 0 Z" fill="#8494a8" stroke="#8494a8" stroke-width="1" stroke-linejoin="round"/>
   <circle r="1.9" fill="#fff"/>
 </svg>`;
-
-/** True when two views are the same to within a millimetre and a milliradian. */
-function sameView(a: CameraState, b: CameraState): boolean {
-  const turn = Math.abs(a.azimuth - b.azimuth) % TWO_PI;
-  return Math.abs(a.tx - b.tx) < 1e-3 && Math.abs(a.tz - b.tz) < 1e-3 && Math.abs(a.distance - b.distance) < 1e-3
-    && Math.min(turn, TWO_PI - turn) < 1e-3 && Math.abs(a.tilt - b.tilt) < 1e-3;
-}
 
 /** Builds the controls and keeps the compass and the selected view in step with the camera. */
 export function createHud(app: App, opts: { openSettings: () => void }): void {
