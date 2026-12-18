@@ -223,7 +223,9 @@ test('detail where it matters', async ({ page }) => {
 });
 
 test('changing quality while live keeps the terrain drawn', async ({ page }) => {
-  test.setTimeout(300_000);
+  // (Opening in the live loop waits for the trees, the buildings and the lifts, and each switch loads a quality's
+  // tiles: in software rendering, minutes. The live-loop tests' allowance, as in ondemand.spec and forest.spec.)
+  test.setTimeout(1_200_000);
   // The live loop (no still mode): every frame drawn in between counts.
   await open(page, { view: 'classic', time: '2026-12-21T12:00:00Z' });
   const pinned = realIndex.tiles.filter((t) => t[0] === 0).length;
