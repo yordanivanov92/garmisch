@@ -468,7 +468,7 @@ export class App {
         return { origin: [eye.x, eye.y, eye.z], dir: [d.x, d.y, d.z] };
       },
       hf: this.hf, paintIdAt: (x, z) => this.terrain.paintIdAt(x, z), features,
-      cables: this.lifts.object.visible ? this.lifts.cableLines : new Map(),
+      cables: this.lifts.object.visible ? this.lifts.pickLines() : new Map(),
       labels: this.labelsOn ? this.labels() : [],
     });
   }
@@ -638,7 +638,7 @@ export class App {
     const lifts = this.lifts.update(this.view, this.sky.shadowCamera, {
       timeMs: date.getTime(), clockRuns: this.time === null && !this.still, windows: windowLight(sun.elevationRad),
       pxPerRad: size.y / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), width: size.x, height: size.y,
-      heightAt: (x, z) => this.terrain.heightAt(x, z),
+      heightAt: (x, z) => this.terrain.heightAt(x, z), dt: this.still ? Infinity : dt, jumped: this.buildings.jumped,
     });
     // The ring round a picked hut or station, on the terrain as drawn this frame.
     this.ring.update(this.pickRing(this.renderer.getSize(this.cssSize).y), (x, z) => hf.heightAt(x, z),
@@ -659,9 +659,9 @@ export class App {
     // which stations and huts have buildings and are fitted. The lifts come in after the map: a frame waits for them
     // only in still mode (complete pictures only); otherwise they keep the loop going (busy) until they are in.
     const complete = !trees.pending && this.terrain.isSettled && !houses.pending && (!lifts.pending || !this.still);
-    // The lifts keep the loop going only for what they add (they ask for a frame then): not while they wait for their
-    // tiles or their fit.
-    const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed;
+    // The lifts keep the loop going only for what they add (they ask for a frame then) and while a lift's cables fade in:
+    // not while they wait for their tiles or their fit.
+    const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed || lifts.changing;
     // The map is in but for the lifts: they may now ask for their terrain tiles.
     if (this.mapDrawn && !trees.pending && this.terrain.isSettled && !houses.pending) {
       this.mapDrawn();
