@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type { MapFeatures } from '../../src/data/formats';
 import { liftMidpoint, sameText } from '../../src/labels/labelModel';
-import { consoleErrors, open, touchscreen, type Point } from './helpers';
+import { expect, open, test, testConsoleErrors, touchscreen, type Point } from './helpers';
 import { KANDAHAR, NOON, openView, PRESET_NAMES } from './views';
 
 // The real map (public/data), end to end: the name labels at each preset, taps on the Kandahar and on the Zugspitze's
@@ -37,7 +37,7 @@ const cardShown = async (page: Page) => ({
   sub: (await page.locator('#card-sub').textContent()) ?? '',
 });
 
-test.afterEach(async ({ page }) => { expect(consoleErrors(page)).toEqual([]); });
+test.afterEach(() => { expect(testConsoleErrors()).toEqual([]); });
 
 /** The peak each preset must name: the Zugspitze over its platt, the Alpspitze over the classic area. */
 const MUST: Partial<Record<string, { name: string; text: RegExp }>> = {
@@ -45,7 +45,7 @@ const MUST: Partial<Record<string, { name: string; text: RegExp }>> = {
 };
 
 for (const v of PRESET_NAMES) {
-  test(`labels on the real map: ${v}, none overlapping, clipped or under a control`, async ({ page }) => {
+  test(`labels on the real map: ${v}, none overlapping, clipped or under a control`, async ({ map: page }) => {
     await openView(page, open, v, { quality: 'medium', labels: 'on' });
     const rects = await shown(page);
     console.log(`${v}: ${rects.map((r) => r.text).join(' | ')}`);
@@ -70,7 +70,7 @@ for (const v of PRESET_NAMES) {
   });
 }
 
-test('tap Kandahar: five points of its centreline close up, in the forest, each pick the Kandahar', async ({ page }) => {
+test('tap Kandahar: five points of its centreline close up, in the forest, each pick the Kandahar', async ({ map: page }) => {
   await openView(page, open, 'classic-close', { quality: 'medium' });
   // Points every 25 m along the centreline of its ribbons, on screen, nearest the middle first: five of them.
   const size = page.viewportSize()!;
@@ -100,7 +100,7 @@ test('tap Kandahar: five points of its centreline close up, in the forest, each 
   }
 });
 
-test('tap Kandahar where a tree is drawn over it: the tap goes through the tree to the piste', async ({ page }) => {
+test('tap Kandahar where a tree is drawn over it: the tap goes through the tree to the piste', async ({ map: page }) => {
   // The Kandahar's lane through the forest seen low (22°) from 600 m: the trees on its near side stand over it on screen.
   await openView(page, open, 'classic-close', { quality: 'medium' });
   await page.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.settle(); },
@@ -147,7 +147,7 @@ test('tap Kandahar where a tree is drawn over it: the tap goes through the tree 
   }
 });
 
-test('tap the Zugspitze cable car: mid-span, from the zugspitze preset', async ({ page }) => {
+test('tap the Zugspitze cable car: mid-span, from the zugspitze preset', async ({ map: page }) => {
   await openView(page, open, 'zugspitze', { quality: 'medium' });
   const size = page.viewportSize()!;
   let tapped = false;

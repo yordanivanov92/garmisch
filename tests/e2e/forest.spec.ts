@@ -1,6 +1,6 @@
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { PNG } from 'pngjs';
-import { advanceClock, handClockBack, open, takeClock, virtualClock } from './helpers';
+import { advanceClock, expect, handClockBack, open, takeClock, test, virtualClock } from './helpers';
 
 // The forest on the real map: its share of the frame, its draw calls, and its fade with distance.
 
@@ -46,7 +46,7 @@ async function figures(page: Page) {
 
 for (const q of ['low', 'medium', 'high'] as const) {
   for (const v of ['overview', 'classic', 'zugspitze', 'farchant', 'kreuzeck 400 m']) {
-    test(`terrain and trees within ${TERRAIN_AND_TREES * 100} % of the budget: ${q} ${v}`, async ({ page }) => {
+    test(`terrain and trees within ${TERRAIN_AND_TREES * 100} % of the budget: ${q} ${v}`, async ({ map: page }) => {
       await open(page, { still: '1', quality: q, view: v === 'kreuzeck 400 m' ? 'classic' : v, time: WORST_TIME });
       if (v === 'kreuzeck 400 m') {
         await page.evaluate((c) => window.__garmisch.setCamera(c), KREUZECK);

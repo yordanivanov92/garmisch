@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs';
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { presetState } from '../../src/camera/mapCamera';
 import type { Attribution, MapFeatures } from '../../src/data/formats';
 import { creditLines } from '../../src/ui/attribution';
 import { berlinMinutes } from '../../src/ui/settings';
 import { FIXTURE_DIR } from '../fixtures/serve';
 import { hf } from '../unit/terrain';
-import { activeIntervals, consoleErrors, meanBrightness, open, setHidden, watchTimers } from './helpers';
+import { activeIntervals, expect, meanBrightness, open, setHidden, test, testConsoleErrors, watchTimers } from './helpers';
 
 const TWO_PI = 2 * Math.PI;
 /** Minutes between two times of day, the short way round midnight. */
@@ -25,9 +25,9 @@ async function closeSettings(page: Page) {
   await expect(page.locator('#settings')).toBeHidden();
 }
 
-test.afterEach(async ({ page }) => { expect(consoleErrors(page)).toEqual([]); });
+test.afterEach(() => { expect(testConsoleErrors()).toEqual([]); });
 
-test('HUD controls are there, with their copy', async ({ page }) => {
+test('HUD controls are there, with their copy', async ({ map: page }) => {
   await open(page, { still: '1' });
   await expect(page.locator('#go-classic')).toHaveText('Classic');
   await expect(page.locator('#go-zugspitze')).toHaveText('Zugspitze');
@@ -43,7 +43,7 @@ test('HUD controls are there, with their copy', async ({ page }) => {
   }
 });
 
-test('fly-to buttons', async ({ page }) => {
+test('fly-to buttons', async ({ map: page }) => {
   await open(page, { still: '1' });
   await page.locator('#go-zugspitze').click();
   await frame(page);
@@ -69,7 +69,7 @@ test('fly-to buttons fly in live mode', async ({ page }) => {
   for (const k of ['tx', 'tz', 'distance', 'azimuth', 'tilt'] as const) expect(Math.abs(cam[k] - want[k]), k).toBeLessThan(1e-3);
 });
 
-test('compass resets north', async ({ page }) => {
+test('compass resets north', async ({ map: page }) => {
   await open(page, { still: '1' });
   await page.evaluate(() => window.__garmisch.setCamera({ azimuth: 2 }));
   await frame(page);
@@ -104,7 +104,7 @@ test('quality persists', async ({ page }) => {
   await expect(page.locator('#q-low')).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('Back (from the Android shell) closes the settings sheet; with nothing open it is left to the system', async ({ page }) => {
+test('Back (from the Android shell) closes the settings sheet; with nothing open it is left to the system', async ({ map: page }) => {
   await open(page, { still: '1' });
   const back = () => page.evaluate(() => window.garmischBack!());
   expect(await back()).toBe(false);
@@ -114,7 +114,7 @@ test('Back (from the Android shell) closes the settings sheet; with nothing open
   expect(await back()).toBe(false);
 });
 
-test('the settings credit the map data and the software by name and licence, and nothing of the first version\'s terrain', async ({ page }) => {
+test('the settings credit the map data and the software by name and licence, and nothing of the first version\'s terrain', async ({ map: page }) => {
   await open(page, { still: '1' });
   await openSettings(page);
   const credits = page.locator('#settings .credits');
@@ -134,7 +134,7 @@ test('the settings credit the map data and the software by name and licence, and
   await expect(credits).not.toContainText('Mapzen');
 });
 
-test('the data notice ships with the map data, and the bundle carries the software licences', async ({ page }) => {
+test('the data notice ships with the map data, and the bundle carries the software licences', async ({ map: page }) => {
   await open(page, { still: '1' });
   const fetchText = (url: string) => page.evaluate(async (u) => {
     const r = await fetch(u);
@@ -151,7 +151,7 @@ test('the data notice ships with the map data, and the bundle carries the softwa
   expect(licences.text).toContain('Permission is hereby granted, free of charge');
 });
 
-test('diagnostics shows speed and chip', async ({ page }) => {
+test('diagnostics shows speed and chip', async ({ map: page }) => {
   await open(page, { still: '1' });
   await expect(page.locator('#diag')).toBeHidden();
   await openSettings(page);
@@ -189,7 +189,7 @@ test('time of day starts on Now, or on the time asked for', async ({ page }) => 
   await expect(page.locator('#time-label')).toHaveText('13:30');
 });
 
-test('time slider moves the sun and turns Now off', async ({ page }) => {
+test('time slider moves the sun and turns Now off', async ({ map: page }) => {
   await open(page, { still: '1' });
   await openSettings(page);
   await page.locator('#time-slider').fill('720');
@@ -226,7 +226,7 @@ test('rotation keeps the picture right', async ({ page }) => {
   expect((await stats(page)).pixels).toBeLessThanOrEqual(4_000_000);
 });
 
-test('settings sheet opens and closes, and the scrim closes it too', async ({ page }) => {
+test('settings sheet opens and closes, and the scrim closes it too', async ({ map: page }) => {
   await open(page, { still: '1' });
   await openSettings(page);
   await expect(page.locator('#settings')).toContainText('Quality');
@@ -257,7 +257,7 @@ test('the clock and the diagnostics pause while the app is hidden, and catch up 
   expect(await activeIntervals(page)).toEqual([500]);
 });
 
-test('hooks draw nothing yet', async ({ page }) => {
+test('hooks draw nothing yet', async ({ map: page }) => {
   const features = JSON.parse(readFileSync(`${FIXTURE_DIR}/features.json`, 'utf8')) as MapFeatures;
   const ids = { pistes: features.pistes.map((p) => p.id), lifts: features.lifts.map((l) => l.id), carParks: features.carParks.map((c) => c.id) };
   await open(page, { still: '1', time: '2026-12-21T12:30:00Z' }, { fixture: true });
@@ -295,7 +295,7 @@ const BUILT_IN_CREDITS = {
     + 'GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.',
 };
 
-test('attribution', async ({ page }) => {
+test('attribution', async ({ map: page }) => {
   const attribution = JSON.parse(readFileSync(`${FIXTURE_DIR}/attribution.json`, 'utf8')) as Attribution;
   await open(page, { still: '1' }, { fixture: true });
   await openSettings(page);

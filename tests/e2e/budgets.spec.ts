@@ -1,7 +1,7 @@
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import type { MapFeatures } from '../../src/data/formats';
-import { open, touchscreen } from './helpers';
+import { expect, open, test, touchscreen } from './helpers';
 import { openView, REVIEW_VIEWS } from './views';
 
 // Literal copy of the whole-frame budgets in the global constraints; shadow pass included.
@@ -18,7 +18,7 @@ const BUDGET = {
 const WORST_TIME = '2026-12-21T12:00:00Z';
 for (const q of ['low', 'medium', 'high'] as const) {
   for (const v of ['overview', 'classic', 'zugspitze', 'farchant']) {
-    test(`budget ${q} ${v}`, async ({ page }) => {
+    test(`budget ${q} ${v}`, async ({ map: page }) => {
       await open(page, { still: '1', quality: q, view: v, time: WORST_TIME });
       await page.evaluate(() => window.__garmisch.frame());
       const s = await page.evaluate(() => window.__garmisch.stats());
@@ -58,7 +58,7 @@ test.describe('everything in one frame, on a phone (2.625)', () => {
   test.use({ deviceScaleFactor: 2.625 });
   for (const q of ['low', 'medium', 'high'] as const) {
     for (const [name, cam] of Object.entries(BUSY)) {
-      test(`budget ${q} ${name}: whole frame, and each part within its share`, async ({ page }, info) => {
+      test(`budget ${q} ${name}: whole frame, and each part within its share`, async ({ map: page }, info) => {
         test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
         await open(page, { still: '1', quality: q, view: 'classic', time: WORST_TIME });
         await page.evaluate((c) => window.__garmisch.setCamera(c), cam);
@@ -85,7 +85,7 @@ test.describe('at a phone\'s pixel density (2.625)', () => {
   test.use({ deviceScaleFactor: 2.625 });
   for (const q of ['low', 'medium', 'high'] as const) {
     for (const v of ['overview', 'classic', 'zugspitze', 'farchant']) {
-      test(`budget ${q} ${v} at device scale 2.625`, async ({ page }, info) => {
+      test(`budget ${q} ${v} at device scale 2.625`, async ({ map: page }, info) => {
         test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
         await open(page, { still: '1', quality: q, view: v, time: WORST_TIME });
         await page.evaluate(() => window.__garmisch.frame());
@@ -107,7 +107,7 @@ test.describe('at a phone\'s pixel density (2.625)', () => {
 const VIEWS = Object.keys(REVIEW_VIEWS);
 for (const q of ['low', 'medium', 'high'] as const) {
   for (const v of VIEWS) {
-    test(`budget ${q} ${v}`, async ({ page }) => {
+    test(`budget ${q} ${v}`, async ({ map: page }) => {
       await openView(page, open, v, { quality: q, time: WORST_TIME });
       await page.evaluate(() => window.__garmisch.frame());
       const s = await page.evaluate(() => window.__garmisch.stats());
@@ -124,7 +124,7 @@ test.describe('the review views at a phone\'s pixel density (2.625)', () => {
   test.use({ deviceScaleFactor: 2.625 });
   for (const q of ['low', 'medium', 'high'] as const) {
     for (const v of VIEWS) {
-      test(`budget ${q} ${v} at device scale 2.625`, async ({ page }, info) => {
+      test(`budget ${q} ${v} at device scale 2.625`, async ({ map: page }, info) => {
         test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
         await openView(page, open, v, { quality: q, time: WORST_TIME });
         await page.evaluate(() => window.__garmisch.frame());

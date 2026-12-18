@@ -1,10 +1,10 @@
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type { CameraState } from '../../src/camera/mapCamera';
 import { SLICE, WORKER_SILENCE_MS } from '../../src/lifts/liftView';
 import { STEP_READS } from '../../src/lifts/profile';
 import { PATCH_TILES_IN_FLIGHT } from '../../src/lifts/drawnGround';
-import { consoleErrors, open } from './helpers';
+import { consoleErrors, expect, open, test } from './helpers';
 
 // The lifts (src/lifts): cables, pylons, moving carriers, stations and chalets; within their share of the frame budget.
 
@@ -46,7 +46,7 @@ async function added(page: Page): Promise<{ triangles: number; calls: number; pa
   return { triangles: shown.triangles - hidden.triangles, calls: shown.calls - hidden.calls, parts: shown.parts.lifts };
 }
 
-test('lifts are drawn and move', async ({ page }) => {
+test('lifts are drawn and move', async ({ map: page }) => {
   await open(page, { still: '1', quality: 'medium', time: TEN }, { fixture: true });
   await look(page, FIXTURE_GONDOLA);
   if (process.env.LIFT_SHOTS) await page.screenshot({ path: `${process.env.LIFT_SHOTS}/fixture-gondola.png` });
@@ -64,7 +64,7 @@ test('lifts are drawn and move', async ({ page }) => {
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('unmatched huts get a chalet, matched ones do not', async ({ page }) => {
+test('unmatched huts get a chalet, matched ones do not', async ({ map: page }) => {
   await open(page, { still: '1', quality: 'medium', time: TEN }, { fixture: true });
   const s = await page.evaluate(() => window.__garmisch.liftStats());
   // The Fixture Hut stands in a building (buildings/index.json matches it); the Fixture Restaurant has none.
@@ -180,7 +180,7 @@ test.describe('real map', () => {
   };
   for (const q of ['low', 'medium', 'high'] as const) {
     for (const [name, v] of Object.entries(VIEWS)) {
-      test(`lifts within 8% of the budget: ${q} ${name}`, async ({ page }) => {
+      test(`lifts within 8% of the budget: ${q} ${name}`, async ({ map: page }) => {
         await open(page, { still: '1', quality: q, time: TEN, ...(typeof v === 'string' ? { view: v } : {}) });
         if (typeof v !== 'string') await look(page, v);
         const a = await added(page);
@@ -198,7 +198,7 @@ test.describe('real map', () => {
     }
   }
 
-  test('lifts are drawn and move on the real map; no chalet stands on a matched building', async ({ page }) => {
+  test('lifts are drawn and move on the real map; no chalet stands on a matched building', async ({ map: page }) => {
     await open(page, { still: '1', quality: 'medium', time: TEN });
     const v = VIEWS['kreuzeck-400m'] as CameraState;
     await look(page, v);
@@ -215,7 +215,7 @@ test.describe('real map', () => {
     expect(consoleErrors(page)).toEqual([]);
   });
 
-  test('stations in their buildings: the cable comes in under the roof; a building near a hut takes its chalet', async ({ page }) => {
+  test('stations in their buildings: the cable comes in under the roof; a building near a hut takes its chalet', async ({ map: page }) => {
     await open(page, { still: '1', quality: 'medium', time: TEN });
     await look(page, VIEWS['kreuzeck-400m'] as CameraState);
     const s = await page.evaluate(() => window.__garmisch.liftStats());

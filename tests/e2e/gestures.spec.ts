@@ -1,7 +1,7 @@
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { LIMITS, pan, presetState } from '../../src/camera/mapCamera';
 import { hf } from '../unit/terrain';
-import { cameraAfterFrame, centre, consoleErrors, open, touchscreen } from './helpers';
+import { cameraAfterFrame, centre, expect, open, test, testConsoleErrors, touchscreen } from './helpers';
 
 // Touch input through the DevTools protocol, in still mode: there is no glide after a gesture, so
 // the camera state after it is exact. Small viewports keep the software-rendered frames quick.
@@ -12,16 +12,18 @@ const angleDiff = (x: number, y: number) => {
   return d > Math.PI ? d - TWO_PI : d;
 };
 
-test.beforeEach(async ({ page }, info) => {
-  await page.setViewportSize(info.project.name === 'landscape' ? { width: 480, height: 360 } : { width: 360, height: 480 });
+// The page opens at this size (rather than being resized after it opens), so the tests can share one page.
+test.use({ viewport: async ({}, use, info) => { await use(info.project.name === 'landscape' ? { width: 480, height: 360 } : { width: 360, height: 480 }); } });
+
+test.beforeEach(async ({ map: page }, info) => {
   await open(page, { still: info.title.startsWith('live mode') ? '0' : '1', time: '2026-12-21T12:30:00Z' });
 });
 
-test.afterEach(async ({ page }) => { expect(consoleErrors(page)).toEqual([]); });
+test.afterEach(() => { expect(testConsoleErrors()).toEqual([]); });
 
 const camera = (page: Page) => page.evaluate(() => window.__garmisch.getCamera());
 
-test('one-finger drag pans', async ({ page }) => {
+test('one-finger drag pans', async ({ map: page }) => {
   await page.evaluate(() => window.__garmisch.setCamera({ azimuth: 0 }));
   const before = await camera(page);
   const c = centre(page);
@@ -35,7 +37,7 @@ test('one-finger drag pans', async ({ page }) => {
   expect(after.tilt).toBe(before.tilt);
 });
 
-test('pinch out zooms in', async ({ page }) => {
+test('pinch out zooms in', async ({ map: page }) => {
   const before = await camera(page);
   const c = centre(page);
   const touch = await touchscreen(page);
@@ -46,7 +48,7 @@ test('pinch out zooms in', async ({ page }) => {
   expect(after.distance / (before.distance / 3)).toBeLessThan(1.1);
 });
 
-test('twist rotates', async ({ page }) => {
+test('twist rotates', async ({ map: page }) => {
   const before = await camera(page);
   const c = centre(page);
   const touch = await touchscreen(page);
@@ -59,7 +61,7 @@ test('twist rotates', async ({ page }) => {
   expect(after.distance).toBeCloseTo(before.distance, 6);
 });
 
-test('two-finger vertical drag tilts', async ({ page }) => {
+test('two-finger vertical drag tilts', async ({ map: page }) => {
   const before = await camera(page);
   const c = centre(page);
   const touch = await touchscreen(page);
@@ -72,7 +74,7 @@ test('two-finger vertical drag tilts', async ({ page }) => {
   expect(after.distance).toBeCloseTo(before.distance, 6);
 });
 
-test('pinching to nothing is safe', async ({ page }) => {
+test('pinching to nothing is safe', async ({ map: page }) => {
   const c = centre(page);
   const touch = await touchscreen(page);
   const half = (t: number) => 120 * (1 - t);
@@ -87,7 +89,7 @@ test('pinching to nothing is safe', async ({ page }) => {
   await page.evaluate(() => window.__garmisch.frame());
 });
 
-test('a finger landing or lifting mid-gesture does not make the map jump', async ({ page }) => {
+test('a finger landing or lifting mid-gesture does not make the map jump', async ({ map: page }) => {
   const c = centre(page);
   const touch = await touchscreen(page);
   const a = (dy: number) => ({ x: c.x - 60, y: c.y - 100 + dy });
@@ -107,7 +109,7 @@ test('a finger landing or lifting mid-gesture does not make the map jump', async
   await touch.send({});
 });
 
-test('a cancelled touch ends the gesture cleanly', async ({ page }) => {
+test('a cancelled touch ends the gesture cleanly', async ({ map: page }) => {
   await page.evaluate(() => window.__garmisch.setCamera({ azimuth: 0 }));
   const c = centre(page);
   const touch = await touchscreen(page);
@@ -124,7 +126,7 @@ test('a cancelled touch ends the gesture cleanly', async ({ page }) => {
   expect(after.azimuth).toBe(before.azimuth);
 });
 
-test('mouse: drag pans, wheel zooms, right-drag turns and tilts', async ({ page }) => {
+test('mouse: drag pans, wheel zooms, right-drag turns and tilts', async ({ map: page }) => {
   await page.evaluate(() => window.__garmisch.setCamera({ azimuth: 0 }));
   const c = centre(page);
   let before = await camera(page);
@@ -148,7 +150,7 @@ test('mouse: drag pans, wheel zooms, right-drag turns and tilts', async ({ page 
   expect(after.tilt).toBeLessThan(before.tilt);
 });
 
-test('live mode: a quick flick glides on briefly, and a new touch stops a flight at once', async ({ page }) => {
+test('live mode: a quick flick glides on briefly, and a new touch stops a flight at once', async ({ map: page }) => {
   await page.evaluate(() => window.__garmisch.setCamera({ azimuth: 0 }));
   const start = await camera(page);
   const c = centre(page);
@@ -174,7 +176,7 @@ test('live mode: a quick flick glides on briefly, and a new touch stops a flight
   expect(Math.hypot(stopped.tx - goal.tx, stopped.tz - goal.tz)).toBeGreaterThan(100);
 });
 
-test('live mode: lifting a map finger while a preset flight is on its way does not stop it', async ({ page }) => {
+test('live mode: lifting a map finger while a preset flight is on its way does not stop it', async ({ map: page }) => {
   const c = centre(page);
   const touch = await touchscreen(page);
   const t0 = Date.now() / 1000;

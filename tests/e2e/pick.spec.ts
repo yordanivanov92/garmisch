@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs';
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { pan, type CameraState } from '../../src/camera/mapCamera';
 import type { MapFeatures, MapMeta } from '../../src/data/formats';
 import { Heightfield } from '../../src/geo/heightfield';
 import { liftMidpoint } from '../../src/labels/labelModel';
 import { FIXTURE_VIEWS } from '../fixtures/makeFixtures';
 import { FIXTURE_DIR } from '../fixtures/serve';
-import { consoleErrors, open, touchscreen, type Point } from './helpers';
+import { expect, open, test, testConsoleErrors, touchscreen, type Point } from './helpers';
 
 // Tapping the map: a tap on a piste, a lift, a hut, a station or a cross-country track opens its card; a tap on empty
 // ground or the card's close button closes it; a pan is not a tap. Taps go through the DevTools protocol's touch input.
@@ -110,14 +110,14 @@ function rendersOver(page: Page, n: number): Promise<number> {
   }, n);
 }
 
-test.afterEach(async ({ page }) => { expect(consoleErrors(page)).toEqual([]); });
+test.afterEach(() => { expect(testConsoleErrors()).toEqual([]); });
 
 test.describe('fixture', () => {
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async ({ map: page }) => {
     await open(page, { still: '1', quality: 'low', time: NOON }, { fixture: true });
   });
 
-  test('tap opens the right card', async ({ page }) => {
+  test('tap opens the right card', async ({ map: page }) => {
     await expect(page.locator('#card')).toBeHidden();
     // The Kandahar's centreline, half way down its second leg ((300, 200) to (0, 800)).
     expect(await tapGround(page, 150, 500)).toMatchObject({ title: 'Fixture Kandahar', sub: 'Black piste · groomed' });
@@ -142,7 +142,7 @@ test.describe('fixture', () => {
     await expect(page.locator('#card')).toBeHidden();
   });
 
-  test('the close button closes the card; Back closes it first', async ({ page }) => {
+  test('the close button closes the card; Back closes it first', async ({ map: page }) => {
     expect(await tapGround(page, 150, 500)).not.toBeNull();
     await page.locator('#card-close').click();
     await expect(page.locator('#card')).toBeHidden();
@@ -153,7 +153,7 @@ test.describe('fixture', () => {
     expect(await page.evaluate(() => window.garmischBack!())).toBe(false);
   });
 
-  test('a tap on the map where the card\'s close button will appear opens the card, and it stays open', async ({ page }) => {
+  test('a tap on the map where the card\'s close button will appear opens the card, and it stays open', async ({ map: page }) => {
     // Where the close button and the card's body stand when the Kandahar's card is open.
     expect(await tapGround(page, 150, 500)).not.toBeNull();
     const close = (await page.locator('#card-close').boundingBox())!;
@@ -172,7 +172,7 @@ test.describe('fixture', () => {
     await expect(page.locator('#card')).toBeHidden();
   });
 
-  test('a tap on the map where the card\'s body will appear opens the card; a tap on its body leaves it open', async ({ page }) => {
+  test('a tap on the map where the card\'s body will appear opens the card; a tap on its body leaves it open', async ({ map: page }) => {
     expect(await tapGround(page, 150, 500)).not.toBeNull();
     const body = (await page.locator('#card .card-text').boundingBox())!;
     await page.locator('#card-close').click();
@@ -187,7 +187,7 @@ test.describe('fixture', () => {
     await expect(page.locator('#card')).toBeVisible();
   });
 
-  test('a press on the card beside the close button whose click the browser moves onto the button closes the card', async ({ page }) => {
+  test('a press on the card beside the close button whose click the browser moves onto the button closes the card', async ({ map: page }) => {
     // On a phone the browser may move a finger's click onto the nearest button (touch adjustment, by the finger's
     // contact area) but not its pointerdown, which stays on the card's text. That sequence, as events: the card's own
     // press, then a click (detail 1) on the button. (Desktop Chromium's emulated wide touch moves the press as well, so
@@ -210,7 +210,7 @@ test.describe('fixture', () => {
     expect(await cardAfterTap(page)).toBeNull();
   });
 
-  test('the close button works from the keyboard: Enter and Space close the card', async ({ page }) => {
+  test('the close button works from the keyboard: Enter and Space close the card', async ({ map: page }) => {
     for (const key of ['Enter', ' ']) {
       expect(await tapGround(page, 150, 500)).not.toBeNull();
       await page.locator('#card-close').focus();
@@ -220,7 +220,7 @@ test.describe('fixture', () => {
     }
   });
 
-  test('card fits on screen', async ({ page }) => {
+  test('card fits on screen', async ({ map: page }) => {
     const hut = fixture.pois.find((p) => p.id === 'poi:fixture-hut')!;
     expect(await tapPoint(page, hut.x, hut.y + 3, hut.z)).not.toBeNull();
     const box = (await page.locator('#card').boundingBox())!;
@@ -247,7 +247,7 @@ test.describe('fixture', () => {
     expect(box.y + box.height).toBeGreaterThan(v.height * 0.7);
   });
 
-  test('a pan is not a tap', async ({ page }) => {
+  test('a pan is not a tap', async ({ map: page }) => {
     await lookAt(page, 150, 500);
     const y = await page.evaluate(() => window.__garmisch.heightAt(150, 500));
     const p = await onScreen(page, 150, y, 500);
@@ -260,7 +260,7 @@ test.describe('fixture', () => {
     await expect(page.locator('#card')).toBeHidden();
   });
 
-  test('a long press is not a tap', async ({ page }) => {
+  test('a long press is not a tap', async ({ map: page }) => {
     await lookAt(page, 150, 500);
     const y = await page.evaluate(() => window.__garmisch.heightAt(150, 500));
     const p = await onScreen(page, 150, y, 500);
@@ -274,7 +274,7 @@ test.describe('fixture', () => {
     expect(await card(page)).toBeNull();
   });
 
-  test('a card and its highlight draw one frame and leave the loop at rest', async ({ page }) => {
+  test('a card and its highlight draw one frame and leave the loop at rest', async ({ map: page }) => {
     await lookAt(page, 150, 500);
     const y = await page.evaluate(() => window.__garmisch.heightAt(150, 500));
     const p = await onScreen(page, 150, y, 500);

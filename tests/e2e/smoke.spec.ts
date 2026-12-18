@@ -1,13 +1,12 @@
 import { readFileSync } from 'node:fs';
-import { expect, test } from '@playwright/test';
 import { clampState, presetState } from '../../src/camera/mapCamera';
 import type { MapMeta } from '../../src/data/formats';
 import { Heightfield } from '../../src/geo/heightfield';
 import { FIXTURE_DIR } from '../fixtures/serve';
 import { hf } from '../unit/terrain';
-import { consoleErrors, distinctCanvasColours, open } from './helpers';
+import { consoleErrors, distinctCanvasColours, expect, open, test } from './helpers';
 
-test('boots, shows terrain, no console errors', async ({ page }) => {
+test('boots, shows terrain, no console errors', async ({ map: page }) => {
   await open(page, { still: '1' });
   await expect(page.locator('#loading')).toBeHidden();
   await expect(page.locator('#error')).toBeHidden();
@@ -45,7 +44,7 @@ test('view parameter selects a preset', async ({ page }) => {
   for (const k of ['tx', 'tz', 'distance', 'azimuth', 'tilt'] as const) expect(Math.abs(cam[k] - want[k])).toBeLessThan(1e-6);
 });
 
-test('in still mode a frame is complete when it resolves: the forest is all there, later frames add nothing', async ({ page }) => {
+test('in still mode a frame is complete when it resolves: the forest is all there, later frames add nothing', async ({ map: page }) => {
   await open(page, { still: '1', view: 'classic' });
   const stats = () => page.evaluate(() => window.__garmisch.stats());
   const settled = async () => { const s = await stats(); return [s.triangles, s.calls]; };

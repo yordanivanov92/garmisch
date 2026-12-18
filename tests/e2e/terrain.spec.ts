@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type { MapMeta, TerrainIndex } from '../../src/data/formats';
 import { Projection } from '../../src/geo/projection';
 import { FIXTURE_DIR } from '../fixtures/serve';
-import { consoleErrors, open } from './helpers';
+import { consoleErrors, expect, open, test } from './helpers';
 
 // The quadtree terrain, end to end: no cracks between levels, no pops while zooming, tiles kept within their layers,
 // and the finest data where the camera looks. Still mode throughout: every picture is drawn settled.
@@ -78,7 +78,7 @@ for (const data of ['fixture', 'real'] as const) {
   const meta = data === 'real' ? realMeta : fixtureMeta;
   const index = data === 'real' ? realIndex : fixtureIndex;
   for (const [where, p] of Object.entries(detailPoints(meta, index))) {
-    test(`no cracks: ${data} data, detail-area ${where}`, async ({ page }) => {
+    test(`no cracks: ${data} data, detail-area ${where}`, async ({ map: page }) => {
       test.setTimeout(600_000);
       await open(page, { still: '1', debug: 'cracks', time: '2026-12-21T12:00:00Z' }, { fixture: data === 'fixture' });
       for (const tilt of [60, 88]) {
@@ -126,7 +126,7 @@ function blockDiff(a: PNG, b: PNG): number {
   return worst / 255;
 }
 
-test('no pops on a zoom path', async ({ page }) => {
+test('no pops on a zoom path', async ({ map: page }) => {
   test.setTimeout(900_000);
   await open(page, { still: '1', view: 'classic', time: '2026-12-21T12:00:00Z', shadows: 'off' });
   const start = await page.evaluate(() => window.__garmisch.getCamera());
@@ -149,7 +149,7 @@ test('no pops on a zoom path', async ({ page }) => {
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('no pops as the levels change', async ({ page }) => {
+test('no pops as the levels change', async ({ map: page }) => {
   test.setTimeout(900_000);
   // The camera stays put and only the level-of-detail ranges grow, 1% a step, so every change to the picture is the
   // levels' doing: with the morph, a node splits where its children already look like it and the picture changes a
