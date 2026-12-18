@@ -82,18 +82,41 @@ test('an area\'s card says its level is an estimate, and why it is uncertain', a
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('a lift\'s label and card say its estimated wait, the estimate\'s minutes', async ({ page }, info) => {
+/** Shows the busyness hook `b` with these lifts' shares of the longest wait shown (30 min), and waits for a frame. */
+async function withWaits(page: Page, lifts: Record<string, number>): Promise<void> {
+  await page.evaluate((ls) => {
+    const b = window.__garmisch.overlays.busyness.get();
+    return window.__garmisch.setBusyness({ at: b?.at ?? new Date(), estimate: true, pistes: { ...(b?.pistes ?? {}) }, lifts: ls, queues: { ...(b?.queues ?? {}) } });
+  }, lifts);
+  await page.evaluate(() => window.__garmisch.frame());
+}
+
+const overlapping = (ls: { text: string; x: number; y: number; w: number; h: number }[]): string[] =>
+  ls.flatMap((a, i) => ls.slice(i + 1).filter((b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h)
+    .map((b) => `${a.text} / ${b.text}`));
+
+// The wait is set here, on the lift the classic preset labels (the Längenfelderbahn): the fixture's estimate gives a
+// wait of 5 minutes or more only to the Hochalmbahn, whose label the placement leaves out in this view and in the
+// views round it that were tried (the lift labels' placement is not this task's).
+test('a lift\'s label and card say its estimated wait; none under 5 minutes', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   test.setTimeout(400_000);
-  // 11:00: the estimate gives the Hochalmbahn a 5-minute queue
-  await open(page, { still: '1', live: 'fixture', view: 'classic', time: VERY_BUSY, labels: 'on' });
-  const ids = features.lifts.filter((l) => l.name === 'Hochalmbahn').map((l) => l.id);
-  await page.waitForFunction((ls) => window.__garmisch.labels().some((l) => ls.includes(l.id) && l.text === 'Hochalmbahn · ~5 min'), ids);
-  const box = (await page.evaluate(() => window.__garmisch.labels())).find((l) => ids.includes(l.id))!;
+  await open(page, { still: '1', live: 'off', view: 'classic', time: VERY_BUSY, labels: 'on' });
+  const id = (name: string) => features.lifts.find((l) => l.name === name)!.id;
+  const L = id('Längenfelderbahn');
+  await withWaits(page, { [L]: 0.5, [id('Osterfelderkopflift')]: 0.05 });
+  await page.waitForFunction((l) => window.__garmisch.labels().some((x) => x.id === l && x.text === 'Längenfelderbahn · ~15 min'), L);
+  const labels = await page.evaluate(() => window.__garmisch.labels());
+  // no wait said for a lift under 5 minutes or without one
+  expect(labels.filter((l) => l.kind === 'lift' && l.id !== L && / · ~\d+ min$/.test(l.text))).toEqual([]);
+  expect(overlapping(labels)).toEqual([]);
+  const box = labels.find((l) => l.id === L)!;
   await page.mouse.click(box.x + box.w / 2, box.y + box.h / 2);
-  await expect.poll(async () => (await page.evaluate(() => window.__garmisch.card()))?.facts.at(-1)).toBe('~5 min queue');
-  // no wait said for a lift without one
-  expect((await page.evaluate(() => window.__garmisch.labels())).filter((l) => l.kind === 'lift' && !ids.includes(l.id) && / · ~\d+ min$/.test(l.text))).toEqual([]);
+  await expect.poll(async () => (await page.evaluate(() => window.__garmisch.card()))?.title).toBe('Längenfelderbahn');
+  expect((await page.evaluate(() => window.__garmisch.card()))!.facts.at(-1)).toBe('~15 min queue');
+  // busyness off: the label is the name again
+  await page.evaluate(() => window.__garmisch.setBusyness(null));
+  await page.waitForFunction((l) => window.__garmisch.labels().some((x) => x.id === l && x.text === 'Längenfelderbahn'), L);
   expect(consoleErrors(page)).toEqual([]);
 });
 
@@ -202,6 +225,39 @@ test.describe('pictures', () => {
     });
   }
 
+  // The longest lift labels: the fixture's estimate at very busy with every lift's wait at 30 minutes, so each lift
+  // label is as long as it gets ("· ~30 min"); no two labels overlap. Then a lift's card with its wait.
+  test('pictures of the waits on the lift labels, classic and Zugspitze at very busy; a lift card', async ({ page }, info) => {
+    test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+    test.setTimeout(900_000);
+    await open(page, { still: '1', live: 'fixture', view: 'classic', time: VERY_BUSY, quality: 'medium', labels: 'on' });
+    const all = Object.fromEntries(features.lifts.map((l) => [l.id, 1]));
+    await showTime(page, VERY_BUSY);
+    const estimated = await page.evaluate(() => window.__garmisch.overlays.busyness.get());
+    for (const view of ['classic', 'zugspitze'] as const) {
+      await page.evaluate((v) => window.__garmisch.flyTo(v, false), view);
+      await page.evaluate((b) => window.__garmisch.setBusyness(b), estimated);
+      const texts = async () => (await page.evaluate(() => window.__garmisch.labels())).map((l) => l.text);
+      const before = await texts();
+      await withWaits(page, all);
+      await page.waitForFunction(() => window.__garmisch.labels().filter((l) => l.kind === 'lift').every((l) => l.text.endsWith(' · ~30 min')));
+      const labels = await page.evaluate(() => window.__garmisch.labels());
+      console.log(`${view} labels without waits: ${JSON.stringify(before)}; with every lift at 30 min: ${JSON.stringify(labels.map((l) => l.text))}`);
+      expect(overlapping(labels)).toEqual([]);
+      await page.screenshot({ path: `${dir}/${view}-very-busy-waits.png` });
+    }
+    await page.evaluate(() => window.__garmisch.flyTo('classic', false));
+    await showTime(page, VERY_BUSY);
+    const L = features.lifts.find((l) => l.name === 'Längenfelderbahn')!.id;
+    await withWaits(page, { [L]: 0.5 });
+    await page.waitForFunction((l) => window.__garmisch.labels().some((x) => x.id === l && x.text.endsWith(' · ~15 min')), L);
+    const box = (await page.evaluate(() => window.__garmisch.labels())).find((l) => l.id === L)!;
+    await page.mouse.click(box.x + box.w / 2, box.y + box.h / 2);
+    await expect.poll(async () => (await page.evaluate(() => window.__garmisch.card()))?.facts.at(-1)).toBe('~15 min queue');
+    await page.evaluate(() => window.__garmisch.frame());
+    await page.screenshot({ path: `${dir}/classic-lift-card.png` });
+  });
+
   const DEG = Math.PI / 180;
   test('pictures close up: two queues at 110 m, 1.5 km and 3 km; skiers from 1.2 km, 2 s apart', async ({ page }, info) => {
     test.skip(info.project.name !== 'portrait', 'one orientation is enough');
@@ -243,6 +299,9 @@ test.describe('pictures', () => {
   });
 });
 
+/** A skier that rose by more than this between two frames started its run again at the top, m. */
+const LOOP_RISE_M = 20;
+
 // The live motion in the running app: the time follows the clock (the page's clock set to the fixture's day and
 // running), not still mode. While in use the skiers move down their pistes; idle, everything holds and no frame is
 // drawn; a touch, and they go on from where they stood.
@@ -269,15 +328,18 @@ test('the figures move while the map is in use, hold still when idle, and go on 
   expect(shotA.equals(shotB)).toBe(false);
   // the same skiers, moved down their pistes by the motion time between the two frames (measured: however slow the
   // frames, the bounds follow it) at 6-14 m/s along their runs; seen from above, and slowed where a run climbs, at least
-  // 1 m/s; at most 14 m/s and the turns (× 1.5). A few that reached the bottom of their run start again at the top
-  // (left out by the bounds)
+  // 1 m/s; at most 14 m/s and the turns (× 1.5). Those that reached the bottom of their run meanwhile start again at
+  // the top: they rose (by more than LOOP_RISE_M, which no skier on a run climbs in that time) and are left out; the
+  // longer the time between the frames, the more of them
   const dt = (b.motionMs - a.motionMs) / 1000;
   expect(dt).toBeGreaterThan(1);
-  const moves = a.sample.flatMap((p) => {
+  const all = a.sample.flatMap((p) => {
     const q = b.sample.find((x) => x.id === p.id && x.k === p.k);
     return q ? [{ d: Math.hypot(q.x - p.x, q.z - p.z), dy: q.y - p.y }] : [];
   });
-  console.log(`motion over ${dt.toFixed(2)} s: ${moves.length} skiers tracked; moved ${moves.map((m) => m.d.toFixed(1)).join(', ')} m; down ${moves.map((m) => (-m.dy).toFixed(1)).join(', ')} m`);
+  const moves = all.filter((m) => m.dy <= LOOP_RISE_M);
+  console.log(`motion over ${dt.toFixed(2)} s: ${all.length} skiers tracked, ${all.length - moves.length} started again at the top; `
+    + `moved ${all.map((m) => m.d.toFixed(1)).join(', ')} m; down ${all.map((m) => (-m.dy).toFixed(1)).join(', ')} m`);
   expect(moves.length).toBeGreaterThanOrEqual(5);
   const plausible = moves.filter((m) => m.d >= 1 * dt && m.d <= 21 * dt + 5);
   expect(plausible.length).toBeGreaterThanOrEqual(Math.ceil(moves.length * 0.8));
@@ -300,13 +362,13 @@ test('the figures move while the map is in use, hold still when idle, and go on 
   console.log(`resume: ${wall.toFixed(1)} s on the clock since held, ${dtResume.toFixed(2)} s of motion`);
   expect(dtResume).toBeLessThan(wall - 2.5);
   if (dir) await page.screenshot({ path: `${dir}/idle-resumed.png` });
+  // (one that reached the bottom of its run meanwhile starts again at the top: left out, as above)
   const jumps = heldStats.sample.flatMap((p) => {
     const q = resumed.sample.find((x) => x.id === p.id && x.k === p.k);
-    return q ? [Math.hypot(q.x - p.x, q.z - p.z)] : [];
+    return q && q.y - p.y <= LOOP_RISE_M ? [Math.hypot(q.x - p.x, q.z - p.z)] : [];
   });
   console.log(`resume: ${jumps.length} skiers tracked; moved ${jumps.map((d) => d.toFixed(1)).join(', ')} m`);
   expect(jumps.length).toBeGreaterThanOrEqual(5);
-  // (one that reached the bottom of its run meanwhile starts again at the top: a few long ones are loops)
   expect(jumps.filter((d) => d <= 21 * dtResume + 5).length).toBeGreaterThanOrEqual(Math.ceil(jumps.length * 0.8));
   expect(consoleErrors(page)).toEqual([]);
 });
