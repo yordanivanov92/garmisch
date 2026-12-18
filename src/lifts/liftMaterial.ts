@@ -17,7 +17,8 @@
  * Cables (cableMaterial) are screen-aligned ribbons: each vertex of a cable's strip is pushed across the cable on screen
  * by half the drawn width plus a pixel; the fragment's coverage is worked out from its distance to the centre line, so
  * the line is antialiased and keeps its width and darkness as the camera moves (it neither crawls nor beads). The width
- * is the cable's own, at least MIN_CABLE_PX device pixels; past each lift's fade distances the line fades out.
+ * is the cable's own, at least MIN_CABLE_PX device pixels; past each lift's fade distances the line fades out, and a
+ * lift's cables are drawn only as far as they are shown (CABLE_SHOWN_GLSL: held back, faded in), picked or not.
  */
 import { Color, DoubleSide, FrontSide, MeshDepthMaterial, MeshStandardMaterial, ShaderMaterial, UniformsLib, UniformsUtils, Vector2 } from 'three';
 import { DARK_BUILDINGS, ROOF_SNOW_COLOUR, ROOF_SNOW_MIN_NY, WALL_COLOURS, WINDOW, WINDOW_COLOUR, WOOD_COLOUR } from '../buildings/buildingMaterial';
@@ -269,15 +270,28 @@ if (vLPattern > ${f(PATTERN.lattice - 0.5)} && vLPattern < ${f(PATTERN.lattice +
   return material;
 }
 
+/**
+ * How much of a cable's line is drawn at dist m from the eye: it fades out between its lift's distances (fadeFrom,
+ * fadeTo) unless picked (picked 1: drawn whole at any distance), and never more than its lift's cables are shown
+ * (shown, 0..1: liftView.ts holds a lift's cables back, at 0, while a station's building is not in, and fades them in
+ * once released). A held lift's cables are not drawn, picked or not.
+ */
+export const CABLE_SHOWN_GLSL = /* glsl */ `
+float liftCableFade(float dist, float fadeFrom, float fadeTo, float picked, float shown) {
+  return max(1.0 - smoothstep(fadeFrom, fadeTo, dist), picked) * shown;
+}`;
+
 const CABLE_VERTEX = /* glsl */ `
 attribute vec3 aPrev;
 attribute vec3 aNext;
 attribute float aSide;
-attribute vec3 aCable;   // the cable's diameter (m), and the distances (m) its line fades out between
+// The cable's diameter (m), the distances (m) its line fades out between, and how much of its lift's cables is shown.
+attribute vec4 aCable;
 uniform vec2 uResolution;
 uniform float uMinPx;
-// The picked lift's vertices [first, end): drawn wider, in the pick colour, unfaded.
+// The picked lift's vertices [first, end): drawn wider, in the pick colour, unfaded by distance.
 uniform vec2 uPicked;
+${CABLE_SHOWN_GLSL}
 varying float vEdge;
 varying float vHalf;
 varying float vFade;
@@ -304,7 +318,7 @@ void main() {
   vEdge = aSide * out_;
   clip.xy += vec2(-dir.y, dir.x) * aSide * out_ / half_ * clip.w;
   gl_Position = clip;
-  vFade = max(1.0 - smoothstep(aCable.y, aCable.z, dist), vPicked);
+  vFade = liftCableFade(dist, aCable.y, aCable.z, vPicked, aCable.w);
   #include <fog_vertex>
 }`;
 

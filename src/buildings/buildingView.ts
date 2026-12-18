@@ -103,8 +103,8 @@ const RANGE_EPS_M = 0.01;
  * second moves the eye about 250 m a frame, a third of this.)
  */
 export const JUMP_PER_DISTANCE = 0.5;
-/** A frame steps at most this many seconds. */
-const MAX_DT_S = 0.1;
+/** A frame steps at most this many seconds (the lifts' cables fade by the same step: liftView.ts). */
+export const MAX_DT_S = 0.1;
 /**
  * In the fit, a cell level counts once for each pass whose frustum it is in (in the view, and by its caster), and less
  * as it lies further outside, to nothing at this distance outside: what the fit counts changes smoothly as the camera

@@ -26,6 +26,9 @@
  * not drawn at all past that: carriers from FADE.carrier's pixels across down to its lower bound (in the overview none is
  * drawn), pylons and belts by their width, stations and chalets by their size. Distance alone decides, so the picture
  * changes smoothly with the camera, and a resting camera shows a resting picture.
+ * A lift's cables and its carriers are held back, not drawn, while the building of the map at one of its stations is
+ * not in yet (endReady): from the first frame it is not, so no frame shows them ahead of the building. Once both are in
+ * they fade in over the buildings' FADE_S. The lift is not picked meanwhile (pickLines).
  *
  * Fitting the lifts to their stations' buildings and the ground (profile.ts) is work of the order of a second in all:
  * it runs in the lifts' worker (liftWorker.ts), or where there is none (or it fails, or falls silent for
@@ -37,7 +40,8 @@
  * stations and huts are in and every lift is fitted and placed (the frames keep coming meanwhile; a frame waits for
  * it only in still mode, app.ts), and `animating`
  * while the lifts are moving (the clock runs, the lifts run at this hour) and at least one carrier is drawn in the
- * view: then the app keeps drawing frames (at most 30 a second for this alone).
+ * view: then the app keeps drawing frames (at most 30 a second for this alone); `changing` while a lift's cables fade
+ * in.
  *
  * Per lift, station and hut the view keeps which instances are theirs (lifts, huts, carrierOwner), by id.
  */
@@ -47,7 +51,7 @@ import {
 } from 'three';
 import { CHUNK_SIZE, type BuildingIndex, type Lift, type LiftType, type MapFeatures, type MapMeta, type Poi, type TerrainIndex } from '../data/formats';
 import { fetchBuildingChunk, fetchTerrainTile, loadBuildingIndex, type BuildingChunk } from '../data/load';
-import type { LiftEnd } from '../buildings/buildingView';
+import { FADE_S, MAX_DT_S, type LiftEnd } from '../buildings/buildingView';
 import type { Quality } from '../quality';
 import { RAIL_M, supportAxis } from './cable';
 import { forEachCarrier, funicularPath, HANGER, liftClock, liftsRunning, type CarrierKind } from './carriers';
@@ -123,8 +127,9 @@ export const WORKER_SILENCE_MS = 15_000;
 /** A static model to place: where it stands and its shape (by its key). */
 type Item = Omit<StaticItem, 'instance' | 'sphere' | 'triangles' | 'alpha' | 'sink' | 'shown'> & { key: string; m: ModelData };
 /**
- * A lift's cables as strips (cablesOf): per vertex its point, the points before and after, its side and its cable; and
- * the cables' lines themselves (line: x, y, z, runs split by a NaN point) for picking.
+ * A lift's cables as strips (cablesOf): per vertex its point, the points before and after, its side and its cable (its
+ * diameter, its fade distances and how much of it is shown: liftMaterial.ts aCable); and the cables' lines themselves
+ * (line: x, y, z, runs split by a NaN point) for picking.
  */
 interface Strips { pos: number[]; prev: number[]; next: number[]; side: number[]; cable: number[]; index: number[]; line: number[] }
 /** The cables' buffers, room to grow (vertices and indices used so far), and their geometry. */
@@ -199,7 +204,7 @@ function cablesOf(lift: Lift, fits: readonly StationFit[]): Strips {
         out.prev.push(pts[3 * p], pts[3 * p + 1], pts[3 * p + 2]);
         out.next.push(pts[3 * q], pts[3 * q + 1], pts[3 * q + 2]);
         out.side.push(s);
-        out.cable.push(c.d, c.fade[0], c.fade[1]);
+        out.cable.push(c.d, c.fade[0], c.fade[1], 1);
       }
     }
     for (let i = 0; i + 1 < n; i++) {
@@ -253,6 +258,8 @@ export interface LiftFrame {
   animating: boolean;
   /** Something was added to the meshes (or the last lift came in) since the last frame: this one shows it. */
   changed: boolean;
+  /** A lift's cables (and carriers) fade in, let go once its stations' buildings are in (endReady): the next frame differs. */
+  changing: boolean;
 }
 
 export interface LiftInput {
@@ -266,6 +273,11 @@ export interface LiftInput {
   windows: number;
   /** Height of the terrain as drawn at (x, z) (NaN where not known). */
   heightAt: (x: number, z: number) => number;
+  /**
+   * Seconds since the last frame: the cables let go after being held back fade in by it (at most MAX_DT_S a frame, as
+   * the buildings do); Infinity (still mode) at once.
+   */
+  dt: number;
 }
 
 export interface LiftStats {
@@ -296,8 +308,13 @@ export interface LiftStats {
   build: { mode: 'worker' | 'slices' | ''; fallback: '' | 'refused' | 'failed' | 'silent'; tiles: PatchLoad; lifts: number; of: number; startMs: number; tasks: number; maxPieces: number; maxTaskMs: number;
     maxPieceMs: number; slices: number; steps: number; maxSteps: number; maxReads: number; maxSliceMs: number; workerMs: number; ms: number };
   pending: boolean; animating: boolean;
-  /** Ids of the lifts whose cables are held back this frame: a station's building of the map is not in yet (endReady). */
-  held: string[];
+  /**
+   * Ids of the lifts whose cables are held back this frame (a station's building of the map is not in yet: endReady),
+   * and of those whose cables are fading in this frame (let go, not yet wholly drawn).
+   */
+  held: string[]; fading: string[];
+  /** Carriers in the view not drawn this frame because their lift's cables are held back. */
+  heldCarriers: number;
   /** The lifts' clock at the frame's time, s. */
   clock: number;
 }
@@ -325,8 +342,9 @@ export interface LiftViewOptions {
   requestFrame?: () => void;
   /**
    * Whether the building of the map at a station (its id) is in, where it should be drawn (BuildingView.liftEndReady):
-   * a lift's cables are held back, not drawn, until both its ends' are, so no cable ends in the air while a station's
-   * building is still loading. Default: always.
+   * a lift's cables, and its carriers with them, are held back, not drawn, until both its ends' are, so no cable ends in
+   * the air while a station's building is still loading; then they fade in over FADE_S, as the buildings do. Default:
+   * always.
    */
   endReady?: (station: string) => boolean;
 }
@@ -392,10 +410,17 @@ export class LiftView {
   readonly cableLines = new Map<string, Float32Array>();
   /** Per lift drawn: its cables' vertices in the strip mesh [first, end), for its highlight. */
   private readonly cableRanges = new Map<string, [number, number]>();
-  /** Per lift drawn with cables: its two stations and its cables' fade (CABLE), for holding them back (endReady). */
-  private readonly cableEnds = new Map<string, { stations: [string, string]; fade: [number, number] }>();
-  /** The lifts whose cables are held back now: their vertices fade out at any distance. */
+  /** Per lift drawn with cables: its two stations, for holding them back (endReady). */
+  private readonly cableEnds = new Map<string, [string, string]>();
+  /**
+   * Per lift drawn with cables: how much of its cables and carriers is shown (0..1; its cables' aCable.w), and those
+   * placed since the last frame (not drawn yet: shown at once in their first frame unless held). The lifts whose cables
+   * are held back now (shown 0), and those whose cables are fading in.
+   */
+  private readonly shownOf = new Map<string, number>();
+  private readonly fresh = new Set<string>();
   private readonly held = new Set<string>();
+  private readonly fading = new Set<string>();
   private readonly endReady: (station: string) => boolean;
   /** Per station and hut: the circle round what stands there (its building's footprint, or its model), m. */
   private readonly footprints = new Map<string, { x: number; z: number; r: number }>();
@@ -449,13 +474,13 @@ export class LiftView {
     build: { mode: '', fallback: '', tiles: { tiles: 0, maxInFlight: 0, firstAt: NaN }, lifts: 0, of: 0, startMs: 0, tasks: 0, maxPieces: 0, maxTaskMs: 0, maxPieceMs: 0, slices: 0, steps: 0, maxSteps: 0, maxReads: 0, maxSliceMs: 0,
       workerMs: 0, ms: 0 },
   };
-  private readonly frame: LiftFrame = { triangles: 0, pending: true, animating: false, changed: false };
+  private readonly frame: LiftFrame = { triangles: 0, pending: true, animating: false, changed: false, changing: false };
   /** Something new to show since the last frame (changed); and who to tell (LiftViewOptions.requestFrame). */
   private news = false;
   private readonly requestFrame: () => void;
   private readonly last: LiftStats = { models: 0, modelsDrawn: 0, carriers: 0, carriersInView: 0, triangles: 0, cableTriangles: 0,
     shadowTriangles: 0, chalets: [], stations: [], crowded: [], fits: [], clipped: [], unfit: [], build: this.lists.build,
-    pending: true, animating: false, held: [], clock: 0 };
+    pending: true, animating: false, held: [], fading: [], heldCarriers: 0, clock: 0 };
 
   constructor(features: MapFeatures | null, quality: Quality, opts: LiftViewOptions) {
     this.features = features;
@@ -555,10 +580,28 @@ export class LiftView {
     return this.footprints.get(id) ?? null;
   }
 
-  /** Draws a lift's cables in the pick colour (liftMaterial.ts), or none (null); from the next frame on. */
+  /**
+   * Draws a lift's cables in the pick colour (liftMaterial.ts), or none (null); from the next frame on. Its cables are
+   * drawn so only as far as they are shown: a held lift's not at all.
+   */
   highlight(liftId: string | null): void {
     const [a, b] = (liftId !== null ? this.cableRanges.get(liftId) : undefined) ?? [0, 0];
     (this.cableMaterial.uniforms.uPicked.value as Vector2).set(a, b);
+  }
+
+  /**
+   * The lines of the lifts that may be picked now (cableLines, for pick.ts): every lift drawn but those whose cables are
+   * held back, not yet drawn (placed since the last frame) or not yet half faded in. The map itself where none is left
+   * out (no copy).
+   */
+  pickLines(): Map<string, Float32Array> {
+    let out: Map<string, Float32Array> | null = null;
+    for (const [id, shown] of this.shownOf) {
+      if (!this.held.has(id) && !this.fresh.has(id) && shown >= 0.5) continue;
+      out ??= new Map(this.cableLines);
+      out.delete(id);
+    }
+    return out ?? this.cableLines;
   }
 
   /** Which lift's carrier a carrier instance showed in the last frame, or null. */
@@ -870,7 +913,11 @@ export class LiftView {
     const first = this.cableBuffers?.vertices ?? 0;
     this.appendCables(strips);
     this.cableRanges.set(shown.id, [first, this.cableBuffers?.vertices ?? first]);
-    if ((this.cableBuffers?.vertices ?? first) > first) this.cableEnds.set(shown.id, { stations: shown.stationIds, fade: CABLE[shown.type].fade });
+    if ((this.cableBuffers?.vertices ?? first) > first) {
+      this.cableEnds.set(shown.id, shown.stationIds);
+      this.shownOf.set(shown.id, 1);
+      this.fresh.add(shown.id);
+    }
     this.cableLines.set(shown.id, new Float32Array(strips.line.length > 0 ? strips.line
       : shown.supports.flatMap((p) => [p.x, p.groundY + GROUND_LINE_M, p.z])));
     this.addItems(items);
@@ -907,25 +954,35 @@ export class LiftView {
 
   /**
    * Holds back the cables of each lift whose end has a building of the map not in yet (endReady), and lets them go
-   * once both are: a held lift's cable vertices fade out at every distance (fade from -2 m to -1 m).
+   * once both are. A lift's cables are shown (aCable.w, which its carriers follow) from 0 to 1: 0 from the first frame
+   * held (no frame shows them ahead of the building); let go, they go up to 1 by step (dt over FADE_S) a frame, as the
+   * buildings fade in. A lift placed since the last frame (not drawn yet) and not held is shown at once. Returns whether
+   * any is still fading in (the next frame differs).
    */
-  private holdCables(): void {
+  private holdCables(step: number): boolean {
     const buf = this.cableBuffers;
-    if (!buf) return;
+    if (!buf) return false;
     const cable = buf.geometry.getAttribute('aCable') as BufferAttribute;
-    for (const [id, { stations, fade }] of this.cableEnds) {
+    let changing = false;
+    for (const [id, stations] of this.cableEnds) {
       const hold = !this.endReady(stations[0]) || !this.endReady(stations[1]);
-      if (hold === this.held.has(id)) continue;
       if (hold) this.held.add(id);
       else this.held.delete(id);
+      const was = this.shownOf.get(id)!;
+      const to = hold ? 0 : 1;
+      const now = hold || this.fresh.has(id) ? to : Math.min(1, was + step);
+      if (now !== to) changing = true;
+      if (now > 0 && now < 1) this.fading.add(id);
+      else this.fading.delete(id);
+      if (now === was) continue;
+      this.shownOf.set(id, now);
       const [a, b] = this.cableRanges.get(id)!;
-      for (let v = a; v < b; v++) {
-        buf.cable[3 * v + 1] = hold ? -2 : fade[0];
-        buf.cable[3 * v + 2] = hold ? -1 : fade[1];
-      }
-      cable.addUpdateRange(3 * a, 3 * (b - a));
+      for (let v = a; v < b; v++) buf.cable[4 * v + 3] = now;
+      cable.addUpdateRange(4 * a, 4 * (b - a));
       cable.needsUpdate = true;
     }
+    this.fresh.clear();
+    return changing;
   }
 
   /** Appends a lift's cables to the one strip mesh (its buffers grow by doubling; only what is added is uploaded). */
@@ -938,7 +995,7 @@ export class LiftView {
       const indices = Math.max(2 * (buf ? buf.index.length : 0), (buf?.indices ?? 0) + c.index.length, 6144);
       const next: CableBuffers = {
         pos: new Float32Array(3 * vertices), prev: new Float32Array(3 * vertices), next: new Float32Array(3 * vertices),
-        side: new Float32Array(vertices), cable: new Float32Array(3 * vertices), index: new Uint32Array(indices),
+        side: new Float32Array(vertices), cable: new Float32Array(4 * vertices), index: new Uint32Array(indices),
         vertices: buf?.vertices ?? 0, indices: buf?.indices ?? 0, geometry: new BufferGeometry(),
       };
       if (buf) {
@@ -950,7 +1007,7 @@ export class LiftView {
       g.setAttribute('aPrev', new BufferAttribute(next.prev, 3));
       g.setAttribute('aNext', new BufferAttribute(next.next, 3));
       g.setAttribute('aSide', new BufferAttribute(next.side, 1));
-      g.setAttribute('aCable', new BufferAttribute(next.cable, 3));
+      g.setAttribute('aCable', new BufferAttribute(next.cable, 4));
       g.setIndex(new BufferAttribute(next.index, 1));
       if (!this.cables) {
         const mesh = new Mesh(g, this.cableMaterial);
@@ -969,7 +1026,7 @@ export class LiftView {
       // Only what is added goes up to the graphics chip. The range is added to those not yet uploaded (several lifts
       // can come in between two frames); three.js uploads them all at the next frame, then clears them.
       const g = buf.geometry;
-      for (const [name, size] of [['position', 3], ['aPrev', 3], ['aNext', 3], ['aSide', 1], ['aCable', 3]] as const) {
+      for (const [name, size] of [['position', 3], ['aPrev', 3], ['aNext', 3], ['aSide', 1], ['aCable', 4]] as const) {
         const a = g.getAttribute(name) as BufferAttribute;
         a.addUpdateRange(buf.vertices * size, add * size);
         a.needsUpdate = true;
@@ -983,7 +1040,7 @@ export class LiftView {
     buf.prev.set(c.prev, 3 * v);
     buf.next.set(c.next, 3 * v);
     buf.side.set(c.side, v);
-    buf.cable.set(c.cable, 3 * v);
+    buf.cable.set(c.cable, 4 * v);
     for (let k = 0; k < c.index.length; k++) buf.index[buf.indices + k] = c.index[k] + v;
     buf.vertices += add;
     buf.indices += c.index.length;
@@ -1201,7 +1258,7 @@ export class LiftView {
     const shadowCarriers = shadow !== null && this.carriers.castShadow;
     let triangles = this.cables ? this.cableTriangles : 0;
     let shadowTriangles = 0;
-    this.holdCables();
+    const changing = this.holdCables(input.dt === Infinity ? 1 : Math.min(MAX_DT_S, Math.max(0, input.dt)) / FADE_S);
 
     // Static models: fade, sink to the drawn ground.
     let modelsDrawn = 0;
@@ -1240,6 +1297,7 @@ export class LiftView {
     const moving = input.clockRuns && liftsRunning(input.timeMs);
     let used = 0;
     let inViewCount = 0;
+    let heldCarriers = 0;
     const pool = this.carriers;
     // Each lift once it is fitted to its stations' buildings and placed.
     for (const r of this.reach) {
@@ -1253,6 +1311,8 @@ export class LiftView {
       _s.center.set(r.cx, r.cy, r.cz);
       _s.radius = r.r + CARRIER_SHADOW_REACH_M;
       if (!view.intersectsSphere(_s)) continue;
+      // Its carriers are shown as far as its cables are: held back with them, faded in with them.
+      const liftShown = this.shownOf.get(r.id) ?? 1;
       forEachCarrier(r.lift, clock, (index, x, y, z, yaw, kind) => {
         const variant = this.variants.get(r.variant[kind]!)!;
         // While it overlaps a station's building: not drawn.
@@ -1270,6 +1330,10 @@ export class LiftView {
         if (!view.intersectsSphere(_s)) return;
         _s.radius = variant.size + HANGER[kind];
         const inView = view.intersectsSphere(_s);
+        if (liftShown <= 0) {
+          if (inView) heldCarriers++;
+          return;
+        }
         if (inView) {
           inViewCount++;
           triangles += variant.triangles;
@@ -1280,7 +1344,7 @@ export class LiftView {
         }
         const i = this.carrierInstance(used++, variant.id);
         pool.setMatrixAt(i, _m.makeRotationY(yaw).setPosition(x, y, z));
-        pool.setColorAt(i, _c.set(alpha, 0, (r.seed + index * 7) % 4096, r.body));
+        pool.setColorAt(i, _c.set(alpha * liftShown, 0, (r.seed + index * 7) % 4096, r.body));
         this.owners[i] = { liftId: r.lift.id, index };
       });
     }
@@ -1312,12 +1376,15 @@ export class LiftView {
     st.pending = pending;
     st.animating = animating;
     if (st.held.length !== this.held.size || st.held.some((id) => !this.held.has(id))) st.held = [...this.held];
+    if (st.fading.length !== this.fading.size || st.fading.some((id) => !this.fading.has(id))) st.fading = [...this.fading];
+    st.heldCarriers = heldCarriers;
     st.clock = clock;
     const frame = this.frame;
     frame.triangles = this.object.visible ? triangles : 0;
     frame.pending = pending;
     frame.animating = this.object.visible && animating;
     frame.changed = this.news;
+    frame.changing = this.object.visible && changing;
     this.news = false;
     return frame;
   }

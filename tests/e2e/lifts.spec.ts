@@ -1,10 +1,11 @@
 import { expect, test, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type { CameraState } from '../../src/camera/mapCamera';
+import { FADE_S } from '../../src/buildings/buildingView';
 import { SLICE, WORKER_SILENCE_MS } from '../../src/lifts/liftView';
 import { STEP_READS } from '../../src/lifts/profile';
 import { PATCH_TILES_IN_FLIGHT } from '../../src/lifts/drawnGround';
-import { consoleErrors, open } from './helpers';
+import { advanceClock, consoleErrors, handClockBack, open, takeClock, virtualClock } from './helpers';
 
 // The lifts (src/lifts): cables, pylons, moving carriers, stations and chalets; within their share of the frame budget.
 
@@ -450,29 +451,132 @@ test('after 17:00 the lifts stand where 17:00 left them, until 08:00', async ({ 
   expect((await page.evaluate(() => window.__garmisch.liftStats())).clock).toBe(closing + 10);
 });
 
+/** The Seilbahn Zugspitze: its summit station's building is in a chunk the overview does not load. */
+const SEILBAHN = 'lift:w547665876';
+/**
+ * The Seilbahn's summit station and its upper cabin at 10:00 (450 m below it) seen from 2.5 km, as the zugspitze preset
+ * looks: near enough that the cabin is drawn at device scale 1 (at the preset, 5 km off, it is drawn only at a phone's).
+ */
+const SEILBAHN_TOP: CameraState = { tx: -6466, tz: 5717, distance: 2500, azimuth: 32 * DEG, tilt: 32 * DEG };
+
+/**
+ * Points near the Seilbahn's cables (on the chord of each span, near its ends, and at its pylon's top), for picks: the
+ * lift's supports from the page's own features.json.
+ */
+async function seilbahnPoints(page: Page): Promise<[number, number, number][]> {
+  return page.evaluate(async (id) => {
+    const f = await (await fetch('data/features.json')).json() as { lifts: { id: string; supports: { x: number; z: number; topY: number }[] }[] };
+    const s = f.lifts.find((l) => l.id === id)!.supports;
+    const out: [number, number, number][] = [];
+    for (let i = 0; i + 1 < s.length; i++) {
+      for (const t of [0.03, 0.06, 0.1, 0.9, 0.94, 0.97]) {
+        out.push([s[i].x + t * (s[i + 1].x - s[i].x), s[i].topY + t * (s[i + 1].topY - s[i].topY), s[i].z + t * (s[i + 1].z - s[i].z)]);
+      }
+    }
+    for (const p of s.slice(1, -1)) out.push([p.x, p.topY, p.z]);
+    return out;
+  }, SEILBAHN);
+}
+
 test('a cable waits for its station\'s building: after a jump to the Zugspitze its cables are held until the summit building is in', async ({ page }) => {
   test.setTimeout(600_000);
   // Far off first (the overview: the summit's building chunk is not in), then at once to the zugspitze preset.
   await open(page, { still: '1', quality: 'low', view: 'overview', time: TEN });
-  const seilbahn = 'lift:w547665876';
+  const seilbahn = SEILBAHN;
   expect((await page.evaluate(() => window.__garmisch.liftStats())).unfit.map((u) => u.lift)).not.toContain(seilbahn);
-  const seen = await page.evaluate(async (id) => {
+  const points = await seilbahnPoints(page);
+  const seen = await page.evaluate(async ({ id, points }) => {
     const g = window.__garmisch;
     const s = g.getCamera();
     void g.flyTo('zugspitze', false);
     let heldSeen = false;
-    // Every frame until it settles: the Seilbahn held while its summit building is not in.
+    let heldFading = 0;
+    let pickedHeld = 0;
+    // Every frame until it settles: the Seilbahn held while its summit building is not in; meanwhile neither it nor
+    // its carriers are drawn, and a tap on its cables does not pick it.
     for (let k = 0; k < 2000; k++) {
       await new Promise((r) => requestAnimationFrame(r));
-      if (g.liftStats().held.includes(id)) heldSeen = true;
+      const l = g.liftStats();
+      if (l.held.includes(id)) {
+        heldSeen = true;
+        if (l.fading.includes(id)) heldFading++;
+        for (const [x, y, z] of points) {
+          const p = g.project(x, y, z);
+          if (p.visible && g.pick(p.x, p.y)?.id === id) pickedHeld++;
+        }
+      }
       if (k > 10 && !g.liftStats().held.includes(id) && !g.buildingStats().pending) break;
     }
-    return { heldSeen, moved: g.getCamera().tx !== s.tx };
-  }, seilbahn);
+    return { heldSeen, heldFading, pickedHeld, moved: g.getCamera().tx !== s.tx };
+  }, { id: seilbahn, points });
   await page.evaluate(() => window.__garmisch.settle());
   expect(seen.moved).toBe(true);
   expect(seen.heldSeen, 'the Seilbahn\'s cables held while the summit building was on its way').toBe(true);
-  // Settled: nothing held, the cables drawn.
-  expect((await page.evaluate(() => window.__garmisch.liftStats())).held).toEqual([]);
+  expect(seen.heldFading, 'frames that drew the held Seilbahn\'s cables part way').toBe(0);
+  expect(seen.pickedHeld, 'taps on the held Seilbahn\'s cables that picked it').toBe(0);
+  // Settled: nothing held or fading, the cables and carriers drawn, and the same taps pick the Seilbahn.
+  const st = await page.evaluate(() => window.__garmisch.liftStats());
+  expect(st.held).toEqual([]);
+  expect(st.fading).toEqual([]);
+  expect(st.heldCarriers).toBe(0);
+  const picked = await page.evaluate(({ id, points }) => points.filter(([x, y, z]) => {
+    const p = window.__garmisch.project(x, y, z);
+    return p.visible && window.__garmisch.pick(p.x, p.y)?.id === id;
+  }).length, { id: seilbahn, points });
+  expect(picked, 'taps on the drawn Seilbahn\'s cables that pick it').toBeGreaterThan(0);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('in the live loop a cable let go fades in over FADE_S, its carriers with it, as the buildings do', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  // (Opening in the live loop waits for the map and the lifts: in software rendering, minutes.)
+  test.setTimeout(1_200_000);
+  // The app's clock in steps of STEP_MS whatever a frame of software rendering takes, so the fade is seen part way.
+  const STEP_MS = 50;
+  await virtualClock(page);
+  await open(page, { quality: 'low', view: 'overview', time: TEN });
+  await takeClock(page);
+  await page.evaluate((c) => window.__garmisch.setCamera(c), SEILBAHN_TOP);
+  const shots = process.env.LIFT_SHOTS;
+  let held = 0;
+  let heldCarriers = 0;
+  let heldFading = 0;
+  const fadingFrames: number[] = [];
+  for (let k = 0; ; k++) {
+    await page.waitForTimeout(30);
+    await advanceClock(page, STEP_MS);
+    const l = await page.evaluate((id) => {
+      const s = window.__garmisch.liftStats();
+      return { held: s.held.includes(id), fading: s.fading.includes(id), heldCarriers: s.heldCarriers };
+    }, SEILBAHN);
+    if (l.held) {
+      held++;
+      heldCarriers = Math.max(heldCarriers, l.heldCarriers);
+      if (l.fading) heldFading++;
+      if (shots && held === 1) await page.screenshot({ path: `${shots}/zugspitze-held.png` });
+    }
+    if (l.fading && !l.held) {
+      fadingFrames.push(k);
+      if (shots && (fadingFrames.length === 2 || fadingFrames.length === 5)) {
+        await page.screenshot({ path: `${shots}/zugspitze-fade-${fadingFrames.length}.png` });
+      }
+    }
+    if (held > 0 && !l.held && !l.fading) break;
+    expect(k).toBeLessThan(3000);
+  }
+  if (shots) await page.screenshot({ path: `${shots}/zugspitze-fade-done.png` });
+  console.log(`the Seilbahn held for ${held} frames (at most ${heldCarriers} carriers held with it), then fading in for ${fadingFrames.length} frames of ${STEP_MS} ms`);
+  expect(held).toBeGreaterThan(0);
+  // Held from the first frame, wholly: not drawn part way, its carriers in the view held back with it.
+  expect(heldFading).toBe(0);
+  expect(heldCarriers, 'carriers in the view held back with their cables').toBeGreaterThan(0);
+  // Released, it fades in frame by frame, over FADE_S: not in one frame.
+  expect(fadingFrames.length).toBeGreaterThanOrEqual(Math.floor((FADE_S * 1000) / STEP_MS) - 2);
+  expect(fadingFrames.length).toBeLessThanOrEqual(Math.ceil((FADE_S * 1000) / STEP_MS));
+  expect(fadingFrames.every((f, i) => i === 0 || f === fadingFrames[i - 1] + 1), 'one fade, without a break').toBe(true);
+  const st = await page.evaluate(() => window.__garmisch.liftStats());
+  expect(st.heldCarriers).toBe(0);
+  expect(st.carriersInView, 'the carriers drawn once their cables are').toBeGreaterThan(0);
+  await handClockBack(page);
   expect(consoleErrors(page)).toEqual([]);
 });
