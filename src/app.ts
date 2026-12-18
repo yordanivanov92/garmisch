@@ -690,9 +690,11 @@ export class App {
   /**
    * A live hook was set to a value that differs from the one before by more than a layer could show (see
    * LiveClient.onHooksChanged): the figures take the busyness, and a frame shows it when their plan changed. (Weather
-   * and car parks are not drawn yet: no frame for them.) Tests that set a hook themselves call it too.
+   * and car parks are not drawn yet: no frame for them.) The labels' waits follow the hook too (showBusyness). Tests that
+   * set a hook themselves call it too.
    */
   hooksChanged(): void {
+    this.showBusyness();
     if (this.figures.setBusyness(this.overlays.busyness.get())) this.invalidate();
   }
 

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import type { MapFeatures } from '../../src/data/formats';
-import { AREA_ANCHOR_M, AREA_LABELS, AREA_RISE_M, areaOf, labelCandidates } from '../../src/labels/labelModel';
+import { AREA_ANCHOR_M, AREA_LABELS, AREA_RISE_M, areaOf, LABEL_RULES, labelCandidates } from '../../src/labels/labelModel';
 import { AREA_BOXES } from '../../src/live/names';
 
 const REAL = join(__dirname, '../../public/data/features.json');
@@ -20,7 +20,9 @@ describe('area labels', () => {
       const under = [...f.pistes.map((p) => p.label), ...f.stations.map((s) => [s.x, s.y, s.z])]
         .find(([x, , z]) => x === c.x && z === c.z)!;
       expect(c.y).toBeCloseTo(under[1] + AREA_RISE_M, 6);
-      expect(c.priority).toBeGreaterThan(70);
+      // over the pistes and huts it stands among, under the lifts (whose labels carry their waits)
+      expect(c.priority).toBeGreaterThan(Math.max(LABEL_RULES.piste.priority, LABEL_RULES.hut.priority));
+      expect(c.priority).toBeLessThan(LABEL_RULES.lift.priority);
     }
     // the points of one area lie close enough together that only one of its labels is shown (one per name, 5 km)
     for (const a of AREA_LABELS) {

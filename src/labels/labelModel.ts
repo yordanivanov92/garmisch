@@ -66,7 +66,9 @@ export const LABEL_RULES = {
   hut: { priority: 50, distance: 5_000 },
   piste: { priority: 45, distance: 6_000 },
   parking: { priority: 20, distance: 3_000 },
-  area: { priority: 85, distance: 40_000 },
+  // under the lifts (their labels carry the waits), over the pistes and huts the area's anchors stand among: an area's
+  // label has many anchors, so it finds room where a single lift or piste label would not
+  area: { priority: 52, distance: 40_000 },
 } as const;
 
 /**
