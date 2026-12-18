@@ -459,23 +459,30 @@ const SEILBAHN = 'lift:w547665876';
  */
 const SEILBAHN_TOP: CameraState = { tx: -6466, tz: 5717, distance: 2500, azimuth: 32 * DEG, tilt: 32 * DEG };
 
+/** The three cable cars that end at the Zugspitze's summit building: the Seilbahn, the Tiroler Zugspitzbahn, the Gletscherbahn. */
+const SUMMIT_LIFTS = [SEILBAHN, 'lift:w124074408', 'lift:w837978514'];
+
 /**
- * Points near the Seilbahn's cables (on the chord of each span, near its ends, and at its pylon's top), for picks: the
- * lift's supports from the page's own features.json.
+ * Per lift, points near its cables (on the chord of each span, near its ends, and at its pylons' tops), for taps: from
+ * the page's own features.json.
  */
-async function seilbahnPoints(page: Page): Promise<[number, number, number][]> {
-  return page.evaluate(async (id) => {
+async function cablePoints(page: Page, ids: string[]): Promise<Record<string, [number, number, number][]>> {
+  return page.evaluate(async (ids) => {
     const f = await (await fetch('data/features.json')).json() as { lifts: { id: string; supports: { x: number; z: number; topY: number }[] }[] };
-    const s = f.lifts.find((l) => l.id === id)!.supports;
-    const out: [number, number, number][] = [];
-    for (let i = 0; i + 1 < s.length; i++) {
-      for (const t of [0.03, 0.06, 0.1, 0.9, 0.94, 0.97]) {
-        out.push([s[i].x + t * (s[i + 1].x - s[i].x), s[i].topY + t * (s[i + 1].topY - s[i].topY), s[i].z + t * (s[i + 1].z - s[i].z)]);
+    const out: Record<string, [number, number, number][]> = {};
+    for (const id of ids) {
+      const s = f.lifts.find((l) => l.id === id)!.supports;
+      const pts: [number, number, number][] = [];
+      for (let i = 0; i + 1 < s.length; i++) {
+        for (const t of [0.03, 0.06, 0.1, 0.9, 0.94, 0.97]) {
+          pts.push([s[i].x + t * (s[i + 1].x - s[i].x), s[i].topY + t * (s[i + 1].topY - s[i].topY), s[i].z + t * (s[i + 1].z - s[i].z)]);
+        }
       }
+      for (const p of s.slice(1, -1)) pts.push([p.x, p.topY, p.z]);
+      out[id] = pts;
     }
-    for (const p of s.slice(1, -1)) out.push([p.x, p.topY, p.z]);
     return out;
-  }, SEILBAHN);
+  }, ids);
 }
 
 test('a cable waits for its station\'s building: after a jump to the Zugspitze its cables are held until the summit building is in', async ({ page }) => {
@@ -484,46 +491,33 @@ test('a cable waits for its station\'s building: after a jump to the Zugspitze i
   await open(page, { still: '1', quality: 'low', view: 'overview', time: TEN });
   const seilbahn = SEILBAHN;
   expect((await page.evaluate(() => window.__garmisch.liftStats())).unfit.map((u) => u.lift)).not.toContain(seilbahn);
-  const points = await seilbahnPoints(page);
-  const seen = await page.evaluate(async ({ id, points }) => {
+  const seen = await page.evaluate(async (id) => {
     const g = window.__garmisch;
     const s = g.getCamera();
     void g.flyTo('zugspitze', false);
     let heldSeen = false;
     let heldFading = 0;
-    let pickedHeld = 0;
-    // Every frame until it settles: the Seilbahn held while its summit building is not in; meanwhile neither it nor
-    // its carriers are drawn, and a tap on its cables does not pick it.
+    // Every frame until it settles: the Seilbahn held while its summit building is not in, wholly (not drawn part way).
     for (let k = 0; k < 2000; k++) {
       await new Promise((r) => requestAnimationFrame(r));
       const l = g.liftStats();
       if (l.held.includes(id)) {
         heldSeen = true;
         if (l.fading.includes(id)) heldFading++;
-        for (const [x, y, z] of points) {
-          const p = g.project(x, y, z);
-          if (p.visible && g.pick(p.x, p.y)?.id === id) pickedHeld++;
-        }
       }
       if (k > 10 && !g.liftStats().held.includes(id) && !g.buildingStats().pending) break;
     }
-    return { heldSeen, heldFading, pickedHeld, moved: g.getCamera().tx !== s.tx };
-  }, { id: seilbahn, points });
+    return { heldSeen, heldFading, moved: g.getCamera().tx !== s.tx };
+  }, seilbahn);
   await page.evaluate(() => window.__garmisch.settle());
   expect(seen.moved).toBe(true);
   expect(seen.heldSeen, 'the Seilbahn\'s cables held while the summit building was on its way').toBe(true);
   expect(seen.heldFading, 'frames that drew the held Seilbahn\'s cables part way').toBe(0);
-  expect(seen.pickedHeld, 'taps on the held Seilbahn\'s cables that picked it').toBe(0);
-  // Settled: nothing held or fading, the cables and carriers drawn, and the same taps pick the Seilbahn.
+  // Settled: nothing held or fading, the cables and carriers drawn (still mode: at once).
   const st = await page.evaluate(() => window.__garmisch.liftStats());
   expect(st.held).toEqual([]);
   expect(st.fading).toEqual([]);
   expect(st.heldCarriers).toBe(0);
-  const picked = await page.evaluate(({ id, points }) => points.filter(([x, y, z]) => {
-    const p = window.__garmisch.project(x, y, z);
-    return p.visible && window.__garmisch.pick(p.x, p.y)?.id === id;
-  }).length, { id: seilbahn, points });
-  expect(picked, 'taps on the drawn Seilbahn\'s cables that pick it').toBeGreaterThan(0);
   expect(consoleErrors(page)).toEqual([]);
 });
 
@@ -535,9 +529,25 @@ test('in the live loop a cable let go fades in over FADE_S, its carriers with it
   const STEP_MS = 50;
   await virtualClock(page);
   await open(page, { quality: 'low', view: 'overview', time: TEN });
+  const points = await cablePoints(page, SUMMIT_LIFTS);
+  /** Taps near the cables of the summit's lifts (all, or those held now) that pick the lift they are near. */
+  const picks = (heldOnly: boolean) => page.evaluate(({ points, heldOnly }) => {
+    const g = window.__garmisch;
+    const held = g.liftStats().held;
+    let n = 0;
+    for (const [id, pts] of Object.entries(points)) {
+      if (heldOnly && !held.includes(id)) continue;
+      for (const [x, y, z] of pts) {
+        const p = g.project(x, y, z);
+        if (p.visible && g.pick(p.x, p.y)?.id === id) n++;
+      }
+    }
+    return n;
+  }, { points, heldOnly });
   await takeClock(page);
   await page.evaluate((c) => window.__garmisch.setCamera(c), SEILBAHN_TOP);
   const shots = process.env.LIFT_SHOTS;
+  let pickedHeld = 0;
   let held = 0;
   let heldCarriers = 0;
   let heldFading = 0;
@@ -553,6 +563,7 @@ test('in the live loop a cable let go fades in over FADE_S, its carriers with it
       held++;
       heldCarriers = Math.max(heldCarriers, l.heldCarriers);
       if (l.fading) heldFading++;
+      pickedHeld += await picks(true);
       if (shots && held === 1) await page.screenshot({ path: `${shots}/zugspitze-held.png` });
     }
     if (l.fading && !l.held) {
@@ -570,6 +581,9 @@ test('in the live loop a cable let go fades in over FADE_S, its carriers with it
   // Held from the first frame, wholly: not drawn part way, its carriers in the view held back with it.
   expect(heldFading).toBe(0);
   expect(heldCarriers, 'carriers in the view held back with their cables').toBeGreaterThan(0);
+  // A lift held is not picked; the same taps pick the summit's lifts once drawn.
+  expect(pickedHeld, 'taps on a held lift\'s cables that picked it').toBe(0);
+  expect(await picks(false), 'taps on the drawn summit lifts\' cables that pick them').toBeGreaterThan(0);
   // Released, it fades in frame by frame, over FADE_S: not in one frame.
   expect(fadingFrames.length).toBeGreaterThanOrEqual(Math.floor((FADE_S * 1000) / STEP_MS) - 2);
   expect(fadingFrames.length).toBeLessThanOrEqual(Math.ceil((FADE_S * 1000) / STEP_MS));
