@@ -1,10 +1,12 @@
 import { expect, test } from '@playwright/test';
-import { activeIntervals, consoleErrors, distinctCanvasColours, open, setHidden, watchTimers } from './helpers';
+import { activeIntervals, ASPECT_FREE, consoleErrors, distinctCanvasColours, open, setHidden, watchTimers } from './helpers';
 
 const DATA_ERROR = 'Map data could not be loaded.';
 
 for (const file of ['map.json', 'terrain/logic.bin', 'terrain/0/*.bin']) {
-  test(`missing ${file} shows a message`, async ({ page }) => {
+  // Aspect-free: DataError is thrown in App.create while the core data or the level-0 tiles load; the message, the hidden
+  // loading box (and the rejected ready) take no viewport input.
+  test(`missing ${file} shows a message`, { tag: ASPECT_FREE }, async ({ page }) => {
     await page.route(`**/data/${file}`, (r) => r.abort());
     await page.goto('/?still=1');
     await expect(page.locator('#error')).toHaveText(DATA_ERROR);
@@ -14,7 +16,8 @@ for (const file of ['map.json', 'terrain/logic.bin', 'terrain/0/*.bin']) {
 
 // The live loop schedules no frame before the level-0 terrain tiles are in (App.create): when they cannot be loaded,
 // the start fails with the data message, as in still mode.
-test('missing level-0 terrain tiles in the live loop show a message', async ({ page }) => {
+// Aspect-free: terrain.ready() rejects on the missing level-0 tiles before any frame; no viewport input on that path.
+test('missing level-0 terrain tiles in the live loop show a message', { tag: ASPECT_FREE }, async ({ page }) => {
   await page.route('**/data/terrain/0/*.bin', (r) => r.abort());
   await page.goto('/');
   await expect(page.locator('#error')).toHaveText(DATA_ERROR);
@@ -23,21 +26,24 @@ test('missing level-0 terrain tiles in the live loop show a message', async ({ p
   expect(outcome).toMatch(/could not be loaded/);
 });
 
-test('truncated logic grid shows a message', async ({ page }) => {
+// Aspect-free: the logic grid's length check fails in loadCoreData, before the canvas is sized.
+test('truncated logic grid shows a message', { tag: ASPECT_FREE }, async ({ page }) => {
   await page.route('**/data/terrain/logic.bin', (r) => r.fulfill({ status: 200, contentType: 'application/octet-stream', body: Buffer.alloc(100) }));
   await page.goto('/?still=1');
   await expect(page.locator('#error')).toHaveText(DATA_ERROR);
   await expect(page.locator('#loading')).toBeHidden();
 });
 
-test('a map.json of another format shows a message', async ({ page }) => {
+// Aspect-free: map.json's format check fails in loadCoreData, before the canvas is sized.
+test('a map.json of another format shows a message', { tag: ASPECT_FREE }, async ({ page }) => {
   await page.route('**/data/map.json', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ W: 1536, H: 1792 }) }));
   await page.goto('/?still=1');
   await expect(page.locator('#error')).toHaveText(DATA_ERROR);
   await expect(page.locator('#loading')).toBeHidden();
 });
 
-test('no WebGL 2 shows a message', async ({ page }) => {
+// Aspect-free: getContext('webgl2') returns null in App.create before anything is sized.
+test('no WebGL 2 shows a message', { tag: ASPECT_FREE }, async ({ page }) => {
   await page.addInitScript(() => {
     const g = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, t: string, ...a: unknown[]) {
@@ -49,6 +55,7 @@ test('no WebGL 2 shows a message', async ({ page }) => {
   await expect(page.locator('#loading')).toBeHidden();
 });
 
+// Not aspect-free: the parts it compares before and after the loss are what the view draws.
 test('recovers from a lost graphics context: every part of the scene comes back', async ({ page }) => {
   // The classic preset, where terrain, trees, buildings and lifts are all drawn.
   await open(page, { still: '1', view: 'classic' });
@@ -87,7 +94,9 @@ test('recovers from a lost graphics context: every part of the scene comes back'
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('a frame that throws shows a message instead of hanging', async ({ page }) => {
+// Aspect-free: every frame calls drawElements for the sky dome (an indexed SphereGeometry, frustumCulled false:
+// skyRig.ts), at any viewport; the failure path in App.tick takes no viewport input.
+test('a frame that throws shows a message instead of hanging', { tag: ASPECT_FREE }, async ({ page }) => {
   // The test handle cannot add a frame callback, so the frame is made to throw from inside the
   // render instead: every draw fails. Callbacks and render share the same guarded path in the loop.
   await page.addInitScript(() => {
@@ -100,7 +109,8 @@ test('a frame that throws shows a message instead of hanging', async ({ page }) 
   expect(outcome).toBe('draw failed');
 });
 
-test('in the live loop, a frame that throws stops the loop: the error is reported once, not every frame', async ({ page }) => {
+// Aspect-free: as above (the dome's drawElements throws on the first frame at any viewport); the loop stops in tick.
+test('in the live loop, a frame that throws stops the loop: the error is reported once, not every frame', { tag: ASPECT_FREE }, async ({ page }) => {
   const errors: string[] = [];
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push(e.message));
@@ -120,7 +130,8 @@ test('in the live loop, a frame that throws stops the loop: the error is reporte
   expect(errors).toHaveLength(1);
 });
 
-test('a frame that throws after start-up says the map stopped, instead of freezing silently', async ({ page }) => {
+// Aspect-free: the test sets the viewport to 360 x 480 itself before it loads: the same test in both projects.
+test('a frame that throws after start-up says the map stopped, instead of freezing silently', { tag: ASPECT_FREE }, async ({ page }) => {
   const errors: string[] = [];
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push(e.message));

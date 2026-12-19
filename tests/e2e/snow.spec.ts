@@ -7,7 +7,7 @@ import type { SnowStartMeta } from '../../src/data/load';
 import type { BrightSkyRow } from '../../src/snow/weather';
 import { ROOT } from '../fixtures/makeFixtures';
 import { FIXTURE_DIR } from '../fixtures/serve';
-import { consoleErrors, open } from './helpers';
+import { ASPECT_FREE, consoleErrors, open } from './helpers';
 
 // The snow worker on the fixture map's baked snow start (the map itself is the app's own). No request leaves the
 // machine: the start comes from the fixture map, the weather and DWD's files from tests/fixtures/snow/start.
@@ -92,13 +92,18 @@ async function recordPhases(page: Page): Promise<void> {
   });
 }
 
+// Every test here is aspect-free (ASPECT_FREE: the landscape project leaves them out): src/snow (client, worker, engine,
+// persist) takes no camera, canvas or viewport input, and what these tests check is the snow client's phases, its frames
+// (their grid is the bake's), depthAt, requests, IndexedDB, console messages and timers. The one about the first frame
+// checks that ready resolves while the snow start is held: ready resolves on the first complete frame at any viewport.
+
 /** The phases the worker posted, a phase repeated in a row counted once (a start posts two frame sets). */
 const phases = async (page: Page) => (await page.evaluate(() => (window as unknown as { snowPhases: string[] }).snowPhases))
   .filter((p, k, all) => k === 0 || all[k - 1] !== p);
 const snowView = (page: Page) => page.evaluate(() => window.__garmisch.snow().view());
 const frameInfo = (page: Page) => page.evaluate(() => window.__garmisch.snow().frames().map((f) => ({ at: f.at, w: f.w, h: f.h, bytes: f.rgba.length })));
 
-test('baked mode shows frames without any request leaving the page', async ({ page, baseURL }) => {
+test('baked mode shows frames without any request leaving the page', { tag: ASPECT_FREE }, async ({ page, baseURL }) => {
   const outside: string[] = [];
   page.context().on('request', (r) => { if (new URL(r.url()).origin !== new URL(baseURL!).origin) outside.push(r.url()); });
   await serveSnowStart(page);
@@ -123,7 +128,7 @@ test('baked mode shows frames without any request leaving the page', async ({ pa
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('a start whose .gz member is served with Content-Encoding: gzip loads, and the snow runs', async ({ page }) => {
+test('a start whose .gz member is served with Content-Encoding: gzip loads, and the snow runs', { tag: ASPECT_FREE }, async ({ page }) => {
   const messages: string[] = [];
   page.on('console', (m) => { if (m.text().includes('snow')) messages.push(`${m.type()}: ${m.text()}`); });
   await recordPhases(page);
@@ -137,7 +142,7 @@ test('a start whose .gz member is served with Content-Encoding: gzip loads, and 
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('live mode: one round reaches phase current and survives a reload from IndexedDB', async ({ page }) => {
+test('live mode: one round reaches phase current and survives a reload from IndexedDB', { tag: ASPECT_FREE }, async ({ page }) => {
   await recordPhases(page);
   await serveSnowStart(page);
   const seen = await serveWeather(page);
@@ -169,7 +174,7 @@ test('live mode: one round reaches phase current and survives a reload from Inde
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('idbStore: a torn write is not visible; snapshots that left keep are deleted', async ({ page }) => {
+test('idbStore: a torn write is not visible; snapshots that left keep are deleted', { tag: ASPECT_FREE }, async ({ page }) => {
   // the store and its contract (tests/unit/snow/storeContract.ts), bundled for the page
   const out = await build({
     configFile: false, logLevel: 'silent',
@@ -211,7 +216,7 @@ test('idbStore: a torn write is not visible; snapshots that left keep are delete
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('without a baked snow start the snow is off: one console.info, no error, nothing retried', async ({ page }) => {
+test('without a baked snow start the snow is off: one console.info, no error, nothing retried', { tag: ASPECT_FREE }, async ({ page }) => {
   const messages: { type: string; text: string }[] = [];
   page.on('console', (m) => { if (m.text().includes('snow')) messages.push({ type: m.type(), text: m.text() }); });
   const snowRequests: string[] = [];
@@ -231,7 +236,7 @@ test('without a baked snow start the snow is off: one console.info, no error, no
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('a baked snow start of another version is off with one console.warn naming why', async ({ page }) => {
+test('a baked snow start of another version is off with one console.warn naming why', { tag: ASPECT_FREE }, async ({ page }) => {
   const messages: { type: string; text: string }[] = [];
   page.on('console', (m) => { if (m.text().includes('snow')) messages.push({ type: m.type(), text: m.text() }); });
   await serveSnowStart(page);
@@ -243,7 +248,7 @@ test('a baked snow start of another version is off with one console.warn naming 
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('the map does not wait for the snow: its first frame is drawn while the baked snow start is still loading', async ({ page }) => {
+test('the map does not wait for the snow: its first frame is drawn while the baked snow start is still loading', { tag: ASPECT_FREE }, async ({ page }) => {
   let release = () => {};
   const held = new Promise<void>((resolve) => { release = resolve; });
   await serveSnowStart(page);
@@ -256,7 +261,7 @@ test('the map does not wait for the snow: its first frame is drawn while the bak
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('a snow worker that cannot be made leaves the map without snow, with one console.warn', async ({ page }) => {
+test('a snow worker that cannot be made leaves the map without snow, with one console.warn', { tag: ASPECT_FREE }, async ({ page }) => {
   const messages: { type: string; text: string }[] = [];
   page.on('console', (m) => { if (m.text().includes('snow')) messages.push({ type: m.type(), text: m.text() }); });
   await page.addInitScript(() => {
@@ -274,7 +279,7 @@ test('a snow worker that cannot be made leaves the map without snow, with one co
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('live mode: a round every 30 min while visible, no timer while hidden, a round on return after 10 min; dispose stops all', async ({ page }) => {
+test('live mode: a round every 30 min while visible, no timer while hidden, a round on return after 10 min; dispose stops all', { tag: ASPECT_FREE }, async ({ page }) => {
   // The page's timers of 30 min and the rounds asked of the worker are recorded; the page's two clocks, monotonic
   // (performance.now) and wall (Date.now), can be moved by hand. The browser cannot be put to sleep here: that the
   // monotonic clock stands still while an Android phone sleeps, and the wall clock goes on, is what the moved clocks

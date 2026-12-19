@@ -23,7 +23,8 @@ export default defineConfig({
   },
   projects: [
     { name: 'portrait', use: { viewport: { width: 412, height: 915 } } },
-    { name: 'landscape', use: { viewport: { width: 915, height: 412 } } },
+    // Tests tagged ASPECT_FREE (helpers.ts) check nothing that reads the viewport; each says why. Portrait runs them.
+    { name: 'landscape', use: { viewport: { width: 915, height: 412 } }, grepInvert: /@aspect-free/ },
   ],
   webServer: {
     command: `npm run build && npx vite preview --port ${PORT} --strictPort`,

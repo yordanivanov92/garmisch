@@ -683,3 +683,9 @@ function guardScreenshots(page: Page): void {
     return locShot.apply(this, a);
   };
 }
+
+/**
+ * Tag of a test whose outcome cannot depend on the page's shape: nothing it checks reads the viewport, and each such
+ * test says why next to the tag. The landscape project leaves it out (playwright.config.ts); portrait runs it.
+ */
+export const ASPECT_FREE = '@aspect-free';
