@@ -25,6 +25,7 @@ for (const q of ['low', 'medium', 'high'] as const) {
       await open(page, { still: '1', quality: q, view: v, time: WORST_TIME });
       await page.evaluate(() => window.__garmisch.frame());
       const s = await page.evaluate(() => window.__garmisch.stats());
+      const f = await page.evaluate(() => window.__garmisch.forestStats());
       const b = BUDGET[q];
       console.log(`budget ${q} ${v}: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls}; parts ${JSON.stringify(s.parts)}, `
         + `lifts ${((100 * s.parts.lifts) / s.triangles).toFixed(1)} %`);
@@ -32,8 +33,27 @@ for (const q of ['low', 'medium', 'high'] as const) {
       expect(s.calls).toBeLessThanOrEqual(b.calls);
       expect(s.pixels).toBeLessThanOrEqual(b.maxPixels);
       shares(q, s, `${q} ${v}`);
+      treesWithin(q, v, s, f);
     });
   }
+}
+
+/**
+ * forest.spec's "terrain and trees within 75 % of the budget" for these four presets, on the same cold page (it opened
+ * exactly this page: still, quality q, view v, WORST_TIME, then a frame): everything the renderer drew, both passes,
+ * within TERRAIN_AND_TREES of the budget's triangles and calls; the trees' calls within their bound; nothing of the
+ * forest pending; and trees drawn in the nearer forests of every view but the overview (the tint's alone, 26 km off) and
+ * the Zugspitze (at device scale 1 its nearest forest is farther than a tree stays TREE_MIN_PX high). The same log line.
+ */
+function treesWithin(q: keyof typeof BUDGET, v: string, s: Stats & { trees: number }, f: { pending: boolean }): void {
+  const b = BUDGET[q];
+  const label = `${q} ${v}: ${s.triangles} triangles (terrain ${s.parts.terrain}, trees ${s.parts.trees}), ${s.calls} calls (trees ${s.treeCalls}), ${s.trees} trees`;
+  console.log(label);
+  expect(s.triangles, label).toBeLessThanOrEqual(SHARE.terrainAndTrees * b.triangles);
+  expect(s.calls, label).toBeLessThanOrEqual(SHARE.terrainAndTrees * b.calls);
+  expect(s.treeCalls, label).toBeLessThanOrEqual(TREE_CALLS[q]);
+  expect(f.pending, label).toBe(false);
+  if (v !== 'overview' && v !== 'zugspitze') expect(s.trees, label).toBeGreaterThan(1000);
 }
 
 /** Literal copies of each part's share of the budget (global constraints and the tasks' briefs), and the trees' calls. */

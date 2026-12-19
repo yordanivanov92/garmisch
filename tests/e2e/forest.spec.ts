@@ -44,8 +44,10 @@ async function figures(page: Page) {
   return page.evaluate(() => ({ s: window.__garmisch.stats(), f: window.__garmisch.forestStats() }));
 }
 
+// For the four presets this check runs in budgets.spec ("budget q v", treesWithin): that test opens exactly the same
+// cold page, so one load serves both. Kreuzeck 400 m is only here.
 for (const q of ['low', 'medium', 'high'] as const) {
-  for (const v of ['overview', 'classic', 'zugspitze', 'farchant', 'kreuzeck 400 m']) {
+  for (const v of ['kreuzeck 400 m']) {
     test(`terrain and trees within ${TERRAIN_AND_TREES * 100} % of the budget: ${q} ${v}`, async ({ page }) => {
       await cheapRaster(page);
       await open(page, { still: '1', quality: q, view: v === 'kreuzeck 400 m' ? 'classic' : v, time: WORST_TIME });
