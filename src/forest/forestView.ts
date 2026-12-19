@@ -615,7 +615,7 @@ export class ForestView {
   readonly tint: ForestTint;
   private readonly hook: TreeShaderHook;
   private readonly meta: MapMeta;
-  private readonly still: boolean;
+  private still: boolean;
   private readonly source: ForestSource;
   private quality: Quality;
   private plan: TreePlan;
@@ -743,6 +743,11 @@ export class ForestView {
   private seatGrids: [ChunkGrid, ChunkGrid] | null = null;
 
   /** ground: the map's height at (x, z), which trees are seated by (null: on their stored bases). */
+  /** Leaves still mode (App.goLive, for tests): from the next update on, the trees fade, arrive and change level over time. */
+  goLive(): void {
+    this.still = false;
+  }
+
   constructor(meta: MapMeta, quality: Quality, still: boolean, source: ForestSource = DEFAULT_SOURCE,
     ground: ((x: number, z: number) => number) | null = null) {
     this.meta = meta;

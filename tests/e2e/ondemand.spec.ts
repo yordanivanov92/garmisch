@@ -6,6 +6,10 @@ import { advanceClock, centre, cheapRaster, consoleErrors, handClockBack, open, 
 // The live loop draws only when something changed: an idle map on the table must not keep the
 // phone's graphics chip busy. These tests run the live loop (not still mode).
 //
+// All but the first test open with still=open: the first complete frame in still mode, then the live loop (App.goLive).
+// Their subject is what the loop does once open, not how it opens. The first test opens in the live loop from cold, so
+// that path stays covered (as do labels', pick's and lifts' live-loop tests and failure's).
+//
 // Pixels are read only where a test compares the frame the loop rested on with a forced one: those tests draw with
 // cheapRaster (helpers.ts) until rasterOn, before the step under test; the others read figures only and draw cheap
 // throughout.
@@ -46,6 +50,7 @@ function changed(a: PNG, b: PNG): number {
 }
 
 test('once settled, the map draws nothing until something changes; then it draws', async ({ page }) => {
+  // A cold start in the live loop (not still=open): this is the run that covers the live loop's own opening.
   await cheapRaster(page);
   await open(page, { quality: 'low', view: 'classic', time: TIME });
   await settle(page);
@@ -79,7 +84,7 @@ test('following the clock, the sun moves on by itself each minute', async ({ pag
   // waited for.
   await page.clock.install();
   await cheapRaster(page);
-  await open(page, { quality: 'low', view: 'classic' }); // no time: "Now"
+  await open(page, { still: 'open', quality: 'low', view: 'classic' }); // no time: "Now"
   await settle(page);
   const before = await page.evaluate(() => window.__garmisch.stats().renders);
   // A minute and the clock's 10 s polling later on the page's clock, a new minute has arrived: it is drawn.
@@ -90,7 +95,7 @@ test('following the clock, the sun moves on by itself each minute', async ({ pag
 
 test('with diagnostics shown the loop runs continuously, and says so; hidden again, it stops', async ({ page }) => {
   await cheapRaster(page);
-  await open(page, { quality: 'low', view: 'overview', time: TIME, diag: '1' });
+  await open(page, { still: 'open', quality: 'low', view: 'overview', time: TIME, diag: '1' });
   expect(await rendersOver(page, 10)).toBeGreaterThanOrEqual(5);
   expect((await page.evaluate(() => window.__garmisch.stats())).loop).toBe('continuous');
   await expect(page.locator('#diag [data-k="loop"]')).toHaveText('every frame while shown');
@@ -105,7 +110,7 @@ test('with diagnostics shown the loop runs continuously, and says so; hidden aga
 
 test('the last frame drawn after a flight and the forest fading in is the settled picture', async ({ page }) => {
   await cheapRaster(page);
-  await open(page, { quality: 'medium', view: 'overview', time: TIME });
+  await open(page, { still: 'open', quality: 'medium', view: 'overview', time: TIME });
   await settle(page);
   await rasterOn(page);
   await page.evaluate(() => window.__garmisch.flyTo('classic'));
@@ -121,7 +126,7 @@ test('the last frame drawn after a flight and the forest fading in is the settle
 test('the last frame drawn after the trees fade back in is the settled picture', async ({ page }) => {
   // Three settles of the whole Classic view, two of them after a 6 km jump: slow in software rendering.
   await cheapRaster(page);
-  await open(page, { quality: 'medium', view: 'classic', time: TIME });
+  await open(page, { still: 'open', quality: 'medium', view: 'classic', time: TIME });
   await settle(page);
   const home = await page.evaluate(() => window.__garmisch.getCamera());
   // Away, out of reach of the trees, and straight back: the trees fade in again over a few frames
@@ -143,7 +148,7 @@ test('trees streaming in and fading in keep the loop drawing until all have arri
   await cheapRaster(page);
   await virtualClock(page);
   // From the overview (26 km out: no tree chunk is loaded) ...
-  await open(page, { quality: 'medium', view: 'overview', time: TIME });
+  await open(page, { still: 'open', quality: 'medium', view: 'overview', time: TIME });
   await settle(page);
   await rasterOn(page);
   expect((await page.evaluate(() => window.__garmisch.forestStats())).chunks).toBe(0);
@@ -209,7 +214,7 @@ test('a short pan over the forest at rest: its thinning fades keep the loop draw
   // The app's clock in steps of 0.1 s, so the thinning's fade (0.4 s) is seen part way.
   await cheapRaster(page);
   await virtualClock(page);
-  await open(page, { quality: 'medium', view: 'classic', time: TIME });
+  await open(page, { still: 'open', quality: 'medium', view: 'classic', time: TIME });
   await settle(page);
   await rasterOn(page);
   await takeClock(page);
@@ -262,7 +267,7 @@ test('a short pan over the forest at rest: its thinning fades keep the loop draw
 
 test('the last frame drawn after a flick and its glide is the settled picture', async ({ page }) => {
   await cheapRaster(page);
-  await open(page, { quality: 'low', view: 'classic', time: TIME });
+  await open(page, { still: 'open', quality: 'low', view: 'classic', time: TIME });
   await settle(page);
   await rasterOn(page);
   const before = await page.evaluate(() => window.__garmisch.getCamera());
@@ -293,7 +298,7 @@ test('after a pan over the whole map, the terrain holds the preset\'s layers and
   // the pan itself takes a minute or two. The look at a chairlift first adds a settle or two.)
   test.setTimeout(1_800_000);
   await cheapRaster(page);
-  await open(page, { quality: 'medium', view: 'classic', time: TIME });
+  await open(page, { still: 'open', quality: 'medium', view: 'classic', time: TIME });
   // The lifts' carriers hold their few textures on the graphics chip once they draw one (the pan below passes some):
   // a look at a chairlift first, so that they are counted from the start.
   await page.evaluate(() => window.__garmisch.setCamera({ tx: 246, tz: 1455, distance: 400, azimuth: 1.27, tilt: 0.35 }));
@@ -353,7 +358,7 @@ test('after a pan over the whole map, the terrain holds the preset\'s layers and
 
 test('tile loads and level fades keep the loop drawing until they are done; the last frame is the settled picture', async ({ page }) => {
   await cheapRaster(page);
-  await open(page, { quality: 'medium', view: 'classic', time: TIME });
+  await open(page, { still: 'open', quality: 'medium', view: 'classic', time: TIME });
   await settle(page);
   await rasterOn(page);
   const home = await page.evaluate(() => window.__garmisch.getCamera());
@@ -403,7 +408,7 @@ test('building loads, uploads and fades keep the loop drawing until they are don
   // turned round again: what the buildings do (cells arriving, fading in; the ranges growing back towards their fit
   // for the new view) is about all that keeps the loop going.
   await cheapRaster(page);
-  await open(page, { quality: 'medium', view: 'overview', time: TIME });
+  await open(page, { still: 'open', quality: 'medium', view: 'overview', time: TIME });
   for (const deg of [200, 20, 200]) {
     await page.evaluate((a) => window.__garmisch.setCamera({ tx: 800, tz: -2100, distance: 700, azimuth: a * Math.PI / 180, tilt: 30 * Math.PI / 180 }), deg);
     await settle(page);
@@ -454,7 +459,7 @@ test.describe('lifts', () => {
   test('by day the overview, with no carrier on screen, draws nothing at rest', async ({ page }) => {
     await page.clock.install({ time: DAY });
     await cheapRaster(page);
-    await open(page, { quality: 'low', view: 'overview' });
+    await open(page, { still: 'open', quality: 'low', view: 'overview' });
     await settle(page);
     expect(await rendersOver(page, 60)).toBe(0);
     const s = await page.evaluate(() => window.__garmisch.liftStats());
@@ -465,7 +470,7 @@ test.describe('lifts', () => {
   test('by day, 400 m from a running chairlift, frames keep coming at up to 30 a second', async ({ page }) => {
     await page.clock.install({ time: DAY });
     await cheapRaster(page);
-    await open(page, { quality: 'low' });
+    await open(page, { still: 'open', quality: 'low' });
     await page.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.settle(); }, CHAIRLIFT);
     const s = await page.evaluate(() => window.__garmisch.liftStats());
     expect(s.carriersInView).toBeGreaterThan(0);
@@ -487,7 +492,7 @@ test.describe('lifts', () => {
   test('at night, 400 m from the same chairlift, the lifts stand still and nothing is drawn at rest', async ({ page }) => {
     await page.clock.install({ time: NIGHT });
     await cheapRaster(page);
-    await open(page, { quality: 'low' });
+    await open(page, { still: 'open', quality: 'low' });
     await page.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.settle(); }, CHAIRLIFT);
     await settle(page);
     // Nothing is drawn at rest, but the sun's step when the clock turns a minute (settings.ts followClock) if it does.

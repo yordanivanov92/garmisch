@@ -530,7 +530,7 @@ test('in the live loop a cable let go fades in over FADE_S, its carriers with it
   // Figures and picks only, unless pictures are asked for (LIFT_SHOTS): then every frame is drawn whole.
   if (!process.env.LIFT_SHOTS) await cheapRaster(page);
   await virtualClock(page);
-  await open(page, { quality: 'low', view: 'overview', time: TEN });
+  await open(page, { still: 'open', quality: 'low', view: 'overview', time: TEN });
   const points = await cablePoints(page, SUMMIT_LIFTS);
   /** Taps near the cables of the summit's lifts (all, or those held now) that pick the lift they are near. */
   const picks = (heldOnly: boolean) => page.evaluate(({ points, heldOnly }) => {

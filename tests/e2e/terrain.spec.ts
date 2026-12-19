@@ -229,7 +229,7 @@ test('changing quality while live keeps the terrain drawn', async ({ page }) => 
   // Figures only (the selection, the drawn instances, the level-0 tiles): no pixel is read.
   await cheapRaster(page);
   // The live loop (no still mode): every frame drawn in between counts.
-  await open(page, { view: 'classic', time: '2026-12-21T12:00:00Z' });
+  await open(page, { still: 'open', view: 'classic', time: '2026-12-21T12:00:00Z' });
   const pinned = realIndex.tiles.filter((t) => t[0] === 0).length;
   for (const q of ['low', 'high', 'medium'] as const) {
     // Every frame after the switch until the new quality's tiles have loaded (at least 5, at most 60 s): what the

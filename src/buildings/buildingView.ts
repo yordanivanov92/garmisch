@@ -540,7 +540,7 @@ export class BuildingView {
   private readonly uniforms: BuildingUniforms = createBuildingUniforms();
   private readonly corner: MapCorner;
   private readonly minElev: number;
-  private readonly still: boolean;
+  private still: boolean;
   private quality: Quality;
   private readonly loadChunk: (key: string, place: ChunkPlace, want?: PackWant | null) => Promise<PackedChunk>;
   private readonly multiDraw: boolean;
@@ -596,6 +596,11 @@ export class BuildingView {
   private worstHeld = 0;
   private updateMs = 0;
   private worstUpdateMs = 0;
+
+  /** Leaves still mode (App.goLive, for tests): from the next update on, cells upload a few a frame and fade in over time. */
+  goLive(): void {
+    this.still = false;
+  }
 
   constructor(meta: MapMeta, quality: Quality, still: boolean, opts: BuildingViewOptions = {}) {
     this.minElev = meta.minElev;

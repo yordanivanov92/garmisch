@@ -165,7 +165,7 @@ test('hidden, the live client stands still; shown again, it ticks and asks at on
 test('filling the hooks every second draws no frame', async ({ page }) => {
   // The render count only: no pixel is read.
   await cheapRaster(page);
-  await open(page, { live: 'fixture' });
+  await open(page, { still: 'open', live: 'fixture' });
   await page.waitForFunction(() => window.__garmisch.overlays.weather.get() !== null);
   await page.evaluate(() => window.__garmisch.settle());
   const before = await page.evaluate(() => window.__garmisch.stats().renders);

@@ -16,7 +16,7 @@ const angleDiff = (x: number, y: number) => {
 test.use({ viewport: async ({}, use, info) => { await use(info.project.name === 'landscape' ? { width: 480, height: 360 } : { width: 360, height: 480 }); } });
 
 test.beforeEach(async ({ map: page }, info) => {
-  await open(page, { still: info.title.startsWith('live mode') ? '0' : '1', time: '2026-12-21T12:30:00Z' });
+  await open(page, { still: info.title.startsWith('live mode') ? 'open' : '1', time: '2026-12-21T12:30:00Z' });
 });
 
 test.afterEach(() => { expect(testConsoleErrors()).toEqual([]); });

@@ -62,7 +62,7 @@ test('fly-to buttons fly in live mode', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 480 });
   // The camera only: no pixel is read.
   await cheapRaster(page);
-  await open(page, { time: '2026-12-21T12:30:00Z' });
+  await open(page, { still: 'open', time: '2026-12-21T12:30:00Z' });
   await page.locator('#go-farchant').click();
   expect(await page.evaluate(() => window.__garmisch.moving())).toBe(true);
   await expect.poll(() => page.evaluate(() => window.__garmisch.moving()), { timeout: 60_000 }).toBe(false);

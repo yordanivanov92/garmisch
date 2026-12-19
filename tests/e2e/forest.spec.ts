@@ -140,7 +140,7 @@ for (const [name, cam] of [['Kreuzeck 400 m', KREUZECK], ['Hausberg 150 m', HAUS
     await cheapRaster(page);
     // The app's clock in steps of 0.1 s whatever a frame of software rendering takes, so the fades are seen part way.
     await virtualClock(page);
-    await open(page, { quality: 'medium', view: 'classic', time: WORST_TIME });
+    await open(page, { still: 'open', quality: 'medium', view: 'classic', time: WORST_TIME });
     await takeClock(page);
     await page.evaluate((c) => window.__garmisch.setCamera(c), cam);
     let sawPartial = false;
@@ -214,7 +214,7 @@ for (const q of ['low', 'medium'] as const) {
     // The opening and the rest before the flight are not read: cheap; every frame of the flight is drawn whole.
     await cheapRaster(page);
     await virtualClock(page);
-    await open(page, { quality: q, view: 'overview', time: WORST_TIME });
+    await open(page, { still: 'open', quality: q, view: 'overview', time: WORST_TIME });
     const from = await page.evaluate(() => window.__garmisch.getCamera());
     await takeClock(page);
     await rest(page);
@@ -267,7 +267,7 @@ function motion(q: 'low' | 'medium' | 'high') {
     // Figures only: no pixel is read.
     await cheapRaster(page);
     await virtualClock(page);
-    await open(page, { quality: q, view: 'overview', time: WORST_TIME });
+    await open(page, { still: 'open', quality: q, view: 'overview', time: WORST_TIME });
     const overview = await page.evaluate(() => window.__garmisch.getCamera());
     await takeClock(page);
     const b = BUDGET[q];

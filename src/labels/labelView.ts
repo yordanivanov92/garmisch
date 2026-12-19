@@ -215,6 +215,13 @@ export class LabelView {
     this.measure(this.candidates.filter((c) => !this.items.has(c.id) && Math.hypot(c.x - eye.x, c.y - eye.y, c.z - eye.z) <= c.maxDistance));
   }
 
+  /** Leaves still mode (App.goLive, for tests): labels fade in and out, and are measured ahead, as in the live loop. */
+  goLive(): void {
+    if (!this.layer.classList.contains('still')) return;
+    this.layer.classList.remove('still');
+    this.measureAhead();
+  }
+
   /**
    * Out of still mode, every label's element is made and measured ahead, a few dozen at a time while the page is idle, so
    * that a frame that brings many labels into view (a flight to another valley) does not wait for their layout.

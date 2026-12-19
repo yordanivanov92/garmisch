@@ -35,6 +35,10 @@ export class NoWebGL2Error extends Error {}
 
 export interface AppOptions {
   quality: Quality;
+  /**
+   * Still mode (for tests and pictures): a frame is drawn only once the scene is complete, and nothing moves or fades.
+   * goLive() leaves it for the live loop (still=open: a test that is about the live loop, not about how it opens).
+   */
   still: boolean;
   time: Date | null;
   /** How post-processing gets the scene (see choosePostPath); 'auto' unless a test forces one. */
@@ -170,11 +174,13 @@ export class App {
    * state at once (for tests and pictures). Either way frames are drawn only on demand: when
    * something changed, while something moves or fades, or when one is asked for.
    */
-  readonly still: boolean;
+  private stillMode: boolean;
   /** In still mode without a time, the time of its first frame: every later frame keeps it (the sun, the carriers). */
   private stillAt: Date | null = null;
   /** Draw every animation frame regardless (while diagnostics measure the frame rate). */
   private continuous = false;
+  /** What setContinuous last asked for (still mode ignores it until goLive). */
+  private continuousWanted = false;
   /** Frames drawn so far. */
   private renders = 0;
   /** Resolves the lifts' wait for the map's first complete frame (then null). */
@@ -241,7 +247,7 @@ export class App {
     this.debug = opts.debug ?? null;
     this.snow = opts.snow ?? createSnowClient('off', null);
     this.level = opts.quality;
-    this.still = opts.still;
+    this.stillMode = opts.still;
     this.time = opts.time;
     this.postPath = opts.postPath ?? 'auto';
     this.state = clampState(presetState('overview', hf), hf);
@@ -318,6 +324,28 @@ export class App {
 
   get camera(): CameraState {
     return { ...this.state };
+  }
+
+  /** Still mode: see AppOptions.still. */
+  get still(): boolean {
+    return this.stillMode;
+  }
+
+  /**
+   * For tests (still=open): leaves still mode for the live loop. The page has opened in still mode, so the picture it
+   * rests on is complete; from the next frame on it is the live loop's: frames are drawn as they come, fades, arrivals
+   * and flights run on the clock, the time follows the clock where no time was given, and diagnostics draw every frame.
+   */
+  goLive(): void {
+    if (!this.stillMode) return;
+    this.stillMode = false;
+    this.stillAt = null;
+    this.forest.goLive();
+    this.terrain.goLive();
+    this.buildings.goLive();
+    this.labelView?.goLive();
+    this.continuous = this.continuousWanted;
+    this.invalidate();
   }
 
   get quality(): Quality {
@@ -405,6 +433,7 @@ export class App {
    * only when something changed. Still mode ignores it.
    */
   setContinuous(on: boolean): void {
+    this.continuousWanted = on;
     this.continuous = on && !this.still;
     this.invalidate();
   }

@@ -121,7 +121,7 @@ test('in the app, turning, the ranges follow the fit over about 0.75 s, and the 
   await page.clock.install();
   // Figures only (the buildings' ranges and cells): no pixel is read.
   await cheapRaster(page);
-  await open(page, { quality: 'medium', time: NOON });
+  await open(page, { still: 'open', quality: 'medium', time: NOON });
   // The trees held to a 1 m reach (none drawn): this is the buildings' timing, and a frame of software rendering with
   // the forest takes seconds, 180 of them here.
   await page.evaluate(() => window.__garmisch.forestReach(1));
