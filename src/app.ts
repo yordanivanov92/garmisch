@@ -212,6 +212,11 @@ export class App {
   private started = false;
   /** What is picked (select): highlighted on the map. */
   private picked: PickHit | null = null;
+  /**
+   * Start-up compile (startCompile): 'idle' before the first frame that would be drawn; 'compiling' while the scene's
+   * programs compile off the frame; 'done' once they have, or where the browser cannot compile in parallel.
+   */
+  private startup: 'idle' | 'compiling' | 'done' = 'idle';
 
   /**
    * Creates the app inside host: checks for WebGL 2, loads the map data and builds the scene.
@@ -588,6 +593,25 @@ export class App {
     this.schedule();
   }
 
+  /**
+   * Compiles the programs of the scene and of the post chain in parallel (KHR_parallel_shader_compile, through
+   * three's compileAsync), as the frame would draw them. Where the browser lacks the extension (some Android GPUs) it
+   * does nothing: the first frame drawn compiles them, as it always did.
+   */
+  private startCompile(): void {
+    if (!this.renderer.extensions.has('KHR_parallel_shader_compile')) {
+      this.startup = 'done';
+      return;
+    }
+    this.startup = 'compiling';
+    const done = () => {
+      this.startup = 'done';
+      this.invalidate();
+    };
+    // A program that fails to compile throws when the frame draws with it, as before: here, only wait for the rest.
+    Promise.all([this.renderer.compileAsync(this.scene, this.view), this.post?.compileAsync() ?? Promise.resolve()]).then(done, done);
+  }
+
   private schedule(): void {
     if (this.rafId === 0 && this.started && !this.failure) this.rafId = requestAnimationFrame((t) => this.tick(t));
   }
@@ -692,13 +716,20 @@ export class App {
     // not while they wait for their tiles or their fit.
     const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed || lifts.changing;
     // The map is in but for the lifts: they may now ask for their terrain tiles.
-    if (this.mapDrawn && !trees.pending && this.terrain.isSettled && !houses.pending) {
+    if (this.mapDrawn && !trees.pending && this.terrain.isSettled && !houses.pending && this.startup !== 'compiling') {
       this.mapDrawn();
       this.mapDrawn = null;
     }
     // Still mode draws only complete pictures, except right after a resize (a cleared canvas would show black) and while
     // the tree assets need a frame drawn to get ready.
     if (this.still && !complete && !this.cleared && !trees.mustDraw) return { settled: false, busy: true, animating: false };
+    // Start-up: the first frame to be drawn would compile every program of the scene, one after another, while
+    // nothing else runs (seconds on a phone, 15 s in software). They compile in parallel instead, and the loop goes on
+    // stepping meanwhile (the data keeps loading); the frame is drawn once they are in.
+    if (this.startup !== 'done') {
+      if (this.startup === 'idle') this.startCompile();
+      if (this.startup === 'compiling') return { settled: false, busy: true, animating: false };
+    }
     this.cleared = false;
     this.lastTrees = trees.trees;
 
