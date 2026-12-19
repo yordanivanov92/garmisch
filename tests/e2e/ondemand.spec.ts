@@ -75,12 +75,16 @@ test('once settled, the map draws nothing until something changes; then it draws
 });
 
 test('following the clock, the sun moves on by itself each minute', async ({ page }) => {
+  // The page's clock in the test's hands (it runs on as real time does until moved on), so that the minute need not be
+  // waited for.
+  await page.clock.install();
   await cheapRaster(page);
   await open(page, { quality: 'low', view: 'classic' }); // no time: "Now"
   await settle(page);
   const before = await page.evaluate(() => window.__garmisch.stats().renders);
-  // Within a minute and the clock's 10 s polling, a new minute arrives and is drawn.
-  await expect.poll(() => page.evaluate(() => window.__garmisch.stats().renders), { timeout: 80_000 })
+  // A minute and the clock's 10 s polling later on the page's clock, a new minute has arrived: it is drawn.
+  await page.clock.fastForward(70_000);
+  await expect.poll(() => page.evaluate(() => window.__garmisch.stats().renders), { timeout: 30_000 })
     .toBeGreaterThan(before);
 });
 

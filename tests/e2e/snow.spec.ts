@@ -181,7 +181,13 @@ test('idbStore: a torn write is not visible; snapshots that left keep are delete
     build: { write: false, minify: false, lib: { entry: resolve(ROOT, 'tests/e2e/storeEntry.ts'), name: 'snowStoreCheck', formats: ['iife'] } },
   });
   const code = (Array.isArray(out) ? out[0] : out as { output: { code?: string }[] }).output[0].code!;
-  await open(page, { still: '1', snow: 'off' });
+  // A blank page of the app's origin: the contract runs on Chromium's IndexedDB there, as on the map's page (the map
+  // itself plays no part).
+  const errors: string[] = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.route('**/idb-contract.html', (r) => r.fulfill({ contentType: 'text/html', body: '<!doctype html><title>idbStore</title>' }));
+  await page.goto('/idb-contract.html');
   await page.addScriptTag({ content: code });
   const results = await page.evaluate(async () => {
     type Check = { name: string; run(): Promise<void> };
@@ -213,7 +219,7 @@ test('idbStore: a torn write is not visible; snapshots that left keep are delete
   });
   expect(results.length).toBe(4);
   for (const [name, result] of results) expect(`${name}: ${result}`).toBe(`${name}: ok`);
-  expect(consoleErrors(page)).toEqual([]);
+  expect(errors).toEqual([]);
 });
 
 test('without a baked snow start the snow is off: one console.info, no error, nothing retried', { tag: ASPECT_FREE }, async ({ page }) => {
