@@ -9,6 +9,8 @@
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
     "e2e": "playwright test --trace off",
+    "test:gate": "tsc --noEmit -p . && vitest run && playwright test --trace off --project portrait --grep-invert @full",
+    "test:full": "tsc --noEmit -p . && vitest run && playwright test --trace off",
     "bake:snow-freeze": "tsx tools/bake/snow.ts freeze",
     "bake:snow": "tsx tools/bake/snow.ts bake",
     "bake:probe": "NODE_OPTIONS=--max-old-space-size=6144 tsx tools/bake/probe.ts",

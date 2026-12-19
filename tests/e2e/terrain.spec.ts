@@ -4,7 +4,7 @@ import { PNG } from 'pngjs';
 import type { MapMeta, TerrainIndex } from '../../src/data/formats';
 import { Projection } from '../../src/geo/projection';
 import { FIXTURE_DIR } from '../fixtures/serve';
-import { cheapRaster, consoleErrors, expect, open, test } from './helpers';
+import { cheapRaster, consoleErrors, expect, FULL, open, test } from './helpers';
 
 // The quadtree terrain, end to end: no cracks between levels, no pops while zooming, tiles kept within their layers,
 // and the finest data where the camera looks. Still mode throughout: every picture is drawn settled.
@@ -149,7 +149,7 @@ test('no pops on a zoom path', async ({ map: page }) => {
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('no pops as the levels change', async ({ map: page }) => {
+test('no pops as the levels change', { tag: FULL }, async ({ map: page }) => {
   test.setTimeout(900_000);
   // The camera stays put and only the level-of-detail ranges grow, 1% a step, so every change to the picture is the
   // levels' doing: with the morph, a node splits where its children already look like it and the picture changes a
@@ -260,7 +260,7 @@ test('changing quality while live keeps the terrain drawn', async ({ page }) => 
 // drops to 0 m. The camera moves with the first switch so that tiles must load (with a fixed view, as in visual.spec's
 // round trip, every tile wanted is carried over and the upload is whole); each picture is compared with the same
 // quality and camera on a page that never switched.
-test('after a quality round trip in still mode the ground is drawn as on a fresh page', async ({ page }) => {
+test('after a quality round trip in still mode the ground is drawn as on a fresh page', { tag: FULL }, async ({ page }) => {
   test.setTimeout(240_000);
   const params = { still: '1', view: 'classic', time: '2026-12-21T12:30:00Z' };
   await open(page, { ...params, quality: 'medium' });

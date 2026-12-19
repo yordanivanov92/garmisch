@@ -6,6 +6,9 @@ import { HOUR, radarBody, rainCell, stationBody } from '../unit/live/answers';
 import { makeResortHtml, type GroupSpec } from '../unit/live/makeResortHtml';
 import { ASPECT_FREE, cheapRaster, consoleErrors, open, setHidden } from './helpers';
 
+// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts).
+test.describe.configure({ mode: 'parallel' });
+
 // The live client in the app (src/live/start.ts). No request leaves the machine: fixture mode answers from
 // tests/fixtures/live inside the page; on mode is served by the routes below.
 

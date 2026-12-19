@@ -3,6 +3,9 @@ import { INFRA_KINDS } from '../../src/data/formats';
 import { detachedPieces, edgeStrays, shownKindFragment, shownKinds } from './paintComponents';
 import { probePaint, realMask } from './paintProbe';
 
+// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts).
+test.describe.configure({ mode: 'parallel' });
+
 // Where a railway meets a street, a road or a car park, its edge is one clean boundary: no piece of one kind's colour
 // lies apart inside another's (a lens, a sliver, a drop hanging on by a thread), and the railway's edge is a straight
 // line, no tab, tick, jog or saw. The terrain material's own paint stage (paintProbe.ts) draws the real finest masks

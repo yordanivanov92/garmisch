@@ -1,6 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
-import { advanceClock, cheapRaster, handClockBack, open, rasterOn, takeClock, virtualClock } from './helpers';
+import { advanceClock, cheapRaster, FULL, handClockBack, open, rasterOn, takeClock, virtualClock } from './helpers';
+
+// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts).
+test.describe.configure({ mode: 'parallel' });
 
 // The forest on the real map: its share of the frame, its draw calls, and its fade with distance.
 
@@ -132,7 +135,7 @@ test('the camera still, the reach swept from 800 m to 6 km: where the tint stand
 });
 
 for (const [name, cam] of [['Kreuzeck 400 m', KREUZECK], ['Hausberg 150 m', HAUSBERG]] as const) {
-  test(`at rest over ${name}, the live loop shows no tree part way: no fade, no level change, no arrival left`, async ({ page }, info) => {
+  test(`at rest over ${name}, the live loop shows no tree part way: no fade, no level change, no arrival left`, { tag: name === 'Hausberg 150 m' ? FULL : [] }, async ({ page }, info) => {
     test.skip(info.project.name !== 'portrait', 'one orientation is enough');
     // (Opening in the live loop waits for the trees, the buildings and the lifts: in software rendering, minutes.)
     test.setTimeout(1_200_000);
@@ -208,7 +211,7 @@ function marked(png: PNG, colour: 'magenta' | 'cyan' = 'magenta'): number {
 }
 
 for (const q of ['low', 'medium'] as const) {
-  test(`a fly-to into the Kreuzeck forest at ${q}: in no frame, while the chunks arrive close up, does a pixel where the trees stand whole (within 0.6 of their reach) under a chunk whose trees are drawn draw the stand-in's crown pattern; under the chunks not drawn (not loaded, not taken up) it is drawn there, as beyond the reach; the near share counts the arriving chunks`, async ({ page }, info) => {
+  test(`a fly-to into the Kreuzeck forest at ${q}: in no frame, while the chunks arrive close up, does a pixel where the trees stand whole (within 0.6 of their reach) under a chunk whose trees are drawn draw the stand-in's crown pattern; under the chunks not drawn (not loaded, not taken up) it is drawn there, as beyond the reach; the near share counts the arriving chunks`, { tag: FULL }, async ({ page }, info) => {
     test.skip(info.project.name !== 'portrait', 'one orientation is enough');
     test.setTimeout(1_200_000);
     // The opening and the rest before the flight are not read: cheap; every frame of the flight is drawn whole.
@@ -361,7 +364,7 @@ test.describe('after many jumps', () => {
     return figures(page);
   };
 
-  test('a view after a history of jumps draws the forest a fresh page draws there: the same reach and trees, within the budgets', async ({ page, browser }, info) => {
+  test('a view after a history of jumps draws the forest a fresh page draws there: the same reach and trees, within the budgets', { tag: FULL }, async ({ page, browser }, info) => {
     test.skip(info.project.name !== 'portrait', 'one orientation is enough');
     test.setTimeout(1_800_000);
     // Figures only: no pixel is read, on either page.

@@ -9,6 +9,9 @@ import { ROOT } from '../fixtures/makeFixtures';
 import { FIXTURE_DIR } from '../fixtures/serve';
 import { ASPECT_FREE, consoleErrors, open } from './helpers';
 
+// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts).
+test.describe.configure({ mode: 'parallel' });
+
 // The snow worker on the fixture map's baked snow start (the map itself is the app's own). No request leaves the
 // machine: the start comes from the fixture map, the weather and DWD's files from tests/fixtures/snow/start.
 

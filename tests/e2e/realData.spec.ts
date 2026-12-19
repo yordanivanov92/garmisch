@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type { MapFeatures } from '../../src/data/formats';
 import { liftMidpoint, sameText } from '../../src/labels/labelModel';
-import { cheapRaster, expect, open, test, testConsoleErrors, touchscreen, type Point } from './helpers';
+import { cheapRaster, expect, FULL, open, test, testConsoleErrors, touchscreen, type Point } from './helpers';
 import { KANDAHAR, NOON, openView, PRESET_NAMES } from './views';
 
 // The real map (public/data), end to end: the name labels at each preset, taps on the Kandahar and on the Zugspitze's
@@ -169,7 +169,7 @@ test('tap the Zugspitze cable car: mid-span, from the zugspitze preset', async (
 
 test.describe('three-area flight', () => {
   for (const q of ['low', 'high'] as const) {
-    test(`three-area flight stays within caps, ${q}: classic, zugspitze, farchant, three times`, async ({ page }, info) => {
+    test(`three-area flight stays within caps, ${q}: classic, zugspitze, farchant, three times`, { tag: FULL }, async ({ page }, info) => {
       test.skip(info.project.name !== 'portrait', 'one orientation is enough');
       test.setTimeout(3_600_000);
       // Figures and the JS heap only: no pixel is read.

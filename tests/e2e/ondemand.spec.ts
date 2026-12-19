@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import { QUALITY } from '../../src/quality';
-import { advanceClock, centre, cheapRaster, consoleErrors, handClockBack, open, rasterOn, setHidden, takeClock, touchscreen, virtualClock } from './helpers';
+import { advanceClock, centre, cheapRaster, consoleErrors, FULL, handClockBack, open, rasterOn, setHidden, takeClock, touchscreen, virtualClock } from './helpers';
 
 // The live loop draws only when something changed: an idle map on the table must not keep the
 // phone's graphics chip busy. These tests run the live loop (not still mode).
@@ -21,7 +21,8 @@ const TIME = '2026-12-21T12:30:00Z';
 // minutes more. The tests wait as long as that takes: up to SETTLE_MS for a settle, LIVE_TEST_MS for a test.
 const SETTLE_MS = 450_000;
 const LIVE_TEST_MS = 1_200_000;
-test.describe.configure({ timeout: LIVE_TEST_MS });
+// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts).
+test.describe.configure({ mode: 'parallel', timeout: LIVE_TEST_MS });
 
 /** Renders the app made while the page ran n animation frames. */
 function rendersOver(page: Page, n: number): Promise<number> {
@@ -123,7 +124,7 @@ test('the last frame drawn after a flight and the forest fading in is the settle
   expect((await page.evaluate(() => window.__garmisch.stats())).trees).toBeGreaterThan(0);
 });
 
-test('the last frame drawn after the trees fade back in is the settled picture', async ({ page }) => {
+test('the last frame drawn after the trees fade back in is the settled picture', { tag: FULL }, async ({ page }) => {
   // Three settles of the whole Classic view, two of them after a 6 km jump: slow in software rendering.
   await cheapRaster(page);
   await open(page, { still: 'open', quality: 'medium', view: 'classic', time: TIME });
@@ -142,7 +143,7 @@ test('the last frame drawn after the trees fade back in is the settled picture',
   expect((await page.evaluate(() => window.__garmisch.stats())).trees).toBeGreaterThan(0);
 });
 
-test('trees streaming in and fading in keep the loop drawing until all have arrived; then it rests with none half faded', async ({ page }, info) => {
+test('trees streaming in and fading in keep the loop drawing until all have arrived; then it rests with none half faded', { tag: FULL }, async ({ page }, info) => {
   // The app's clock in steps of 0.1 s, whatever a frame of software rendering takes, so that the arrivals and fades
   // (1 s and 0.4 s) are seen part way; the chunks load in real time between steps.
   await cheapRaster(page);
@@ -210,7 +211,7 @@ test('trees streaming in and fading in keep the loop drawing until all have arri
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('a short pan over the forest at rest: its thinning fades keep the loop drawing until they are done; then it rests with none part way', async ({ page }) => {
+test('a short pan over the forest at rest: its thinning fades keep the loop drawing until they are done; then it rests with none part way', { tag: FULL }, async ({ page }) => {
   // The app's clock in steps of 0.1 s, so the thinning's fade (0.4 s) is seen part way.
   await cheapRaster(page);
   await virtualClock(page);
@@ -265,7 +266,7 @@ test('a short pan over the forest at rest: its thinning fades keep the loop draw
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('the last frame drawn after a flick and its glide is the settled picture', async ({ page }) => {
+test('the last frame drawn after a flick and its glide is the settled picture', { tag: FULL }, async ({ page }) => {
   await cheapRaster(page);
   await open(page, { still: 'open', quality: 'low', view: 'classic', time: TIME });
   await settle(page);
@@ -292,7 +293,7 @@ test('the last frame drawn after a flick and its glide is the settled picture', 
 /** The most the whole-map pan waits at a point for the terrain's tiles. */
 const POINT_WAIT_MS = 6_000;
 
-test('after a pan over the whole map, the terrain holds the preset\'s layers and no more textures, and nothing is drawn at rest', async ({ page }) => {
+test('after a pan over the whole map, the terrain holds the preset\'s layers and no more textures, and nothing is drawn at rest', { tag: FULL }, async ({ page }) => {
   // (The forest reaches 8 km: at each of the 64 points its chunks stream in and fade in, and software rendering draws
   // the trees slowly, seconds a frame on a busy machine. A frame writes at most CARDS_MOST cards, however long it took:
   // the pan itself takes a minute or two. The look at a chairlift first adds a settle or two.)
@@ -356,7 +357,7 @@ test('after a pan over the whole map, the terrain holds the preset\'s layers and
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('tile loads and level fades keep the loop drawing until they are done; the last frame is the settled picture', async ({ page }) => {
+test('tile loads and level fades keep the loop drawing until they are done; the last frame is the settled picture', { tag: FULL }, async ({ page }) => {
   await cheapRaster(page);
   await open(page, { still: 'open', quality: 'medium', view: 'classic', time: TIME });
   await settle(page);

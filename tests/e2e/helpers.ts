@@ -689,3 +689,10 @@ function guardScreenshots(page: Page): void {
  * test says why next to the tag. The landscape project leaves it out (playwright.config.ts); portrait runs it.
  */
 export const ASPECT_FREE = '@aspect-free';
+
+/**
+ * Tag of a release-only test: the full run (npm run test:full) runs it, the gate (npm run test:gate) leaves it out. For
+ * sweeps that repeat the gate's code paths at more cameras, densities or qualities, and the slowest sign-offs; see the
+ * note in playwright.config.ts. A test without the tag is in the gate (in portrait).
+ */
+export const FULL = '@full';

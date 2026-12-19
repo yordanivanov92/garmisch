@@ -1,6 +1,9 @@
 import { expect, test } from '@playwright/test';
 import { activeIntervals, ASPECT_FREE, consoleErrors, distinctCanvasColours, open, setHidden, watchTimers } from './helpers';
 
+// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts).
+test.describe.configure({ mode: 'parallel' });
+
 const DATA_ERROR = 'Map data could not be loaded.';
 
 for (const file of ['map.json', 'terrain/logic.bin', 'terrain/0/*.bin']) {

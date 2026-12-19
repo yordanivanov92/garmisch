@@ -5,6 +5,9 @@ import { PAINT_COLOURS } from '../../src/terrain/paint';
 import { ASPECT_FREE } from './helpers';
 import { probePaint, type ProbeImage, type ProbeMask } from './paintProbe';
 
+// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts).
+test.describe.configure({ mode: 'parallel' });
+
 // Edges the paint draws between mask pixels, drawn by the terrain material's own paint stage (paintProbe.ts: the shader
 // in the browser's WebGL2, square from above, on masks of our making) and measured against the true shapes.
 

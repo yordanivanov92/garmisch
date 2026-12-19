@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { PNG } from 'pngjs';
-import { consoleErrors, distinctCanvasColours, expect, open, test } from './helpers';
+import { consoleErrors, distinctCanvasColours, expect, FULL, open, test } from './helpers';
 import { openView } from './views';
 
 // Visual baselines: a fixed winter noon, medium quality, still mode, the projects' fixed viewports.
@@ -130,7 +130,7 @@ function differing(a: PNG, b: PNG): number {
   return n / x.length;
 }
 
-test('turning the phone: the post chain follows the canvas, sharp and filling it, never black in between', async ({ page, browser }, info) => {
+test('turning the phone: the post chain follows the canvas, sharp and filling it, never black in between', { tag: FULL }, async ({ page, browser }, info) => {
   const gl = watchGl(page);
   const params = { still: '1', quality: 'medium', view: 'classic', time: '2026-12-21T12:30:00Z' };
   await open(page, params);

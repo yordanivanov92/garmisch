@@ -5,7 +5,7 @@ import { FADE_S } from '../../src/buildings/buildingView';
 import { SLICE, WORKER_SILENCE_MS } from '../../src/lifts/liftView';
 import { STEP_READS } from '../../src/lifts/profile';
 import { PATCH_TILES_IN_FLIGHT } from '../../src/lifts/drawnGround';
-import { advanceClock, cheapRaster, consoleErrors, expect, handClockBack, open, takeClock, test, virtualClock } from './helpers';
+import { advanceClock, cheapRaster, consoleErrors, expect, FULL, handClockBack, open, takeClock, test, virtualClock } from './helpers';
 
 // The lifts (src/lifts): cables, pylons, moving carriers, stations and chalets; within their share of the frame budget.
 
@@ -181,7 +181,7 @@ test.describe('real map', () => {
   };
   for (const q of ['low', 'medium', 'high'] as const) {
     for (const [name, v] of Object.entries(VIEWS)) {
-      test(`lifts within 8% of the budget: ${q} ${name}`, async ({ map: page }) => {
+      test(`lifts within 8% of the budget: ${q} ${name}`, { tag: q === 'high' && (name === 'overview' || name === 'kreuzeck-400m') ? [] : FULL }, async ({ map: page }) => {
         await open(page, { still: '1', quality: q, time: TEN, ...(typeof v === 'string' ? { view: v } : {}) });
         if (typeof v !== 'string') await look(page, v);
         const a = await added(page);

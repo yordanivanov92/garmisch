@@ -1,8 +1,11 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import type { MapFeatures } from '../../src/data/formats';
-import { cheapRaster, open, touchscreen } from './helpers';
+import { cheapRaster, FULL, open, touchscreen } from './helpers';
 import { openView, REVIEW_VIEWS } from './views';
+
+// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts).
+test.describe.configure({ mode: 'parallel' });
 
 // Every test here reads figures only, never pixels: each page draws with cheapRaster (helpers.ts).
 
@@ -77,7 +80,7 @@ const BUSY = {
   'Garmisch 1.5 km': { tx: 1636, tz: -2225, distance: 1500, azimuth: 3.4, tilt: 0.45 },
   'Hausberg valley station 450 m': { tx: 1568.7, tz: -1032, distance: 450, azimuth: 3.4, tilt: 0.55 },
 } as const;
-test.describe('everything in one frame, on a phone (2.625)', () => {
+test.describe('everything in one frame, on a phone (2.625)', { tag: FULL }, () => {
   test.use({ deviceScaleFactor: 2.625 });
   for (const q of ['low', 'medium', 'high'] as const) {
     for (const [name, cam] of Object.entries(BUSY)) {
@@ -105,7 +108,7 @@ test.describe('everything in one frame, on a phone (2.625)', () => {
 
 // A phone draws at about 2.6 device pixels per CSS pixel (pixel ratio capped by maxPixels). What
 // the app chooses to draw (trees, detail) must follow CSS pixels, so the budgets hold here too.
-test.describe('at a phone\'s pixel density (2.625)', () => {
+test.describe('at a phone\'s pixel density (2.625)', { tag: FULL }, () => {
   test.use({ deviceScaleFactor: 2.625 });
   for (const q of ['low', 'medium', 'high'] as const) {
     for (const v of ['overview', 'classic', 'zugspitze', 'farchant']) {
@@ -132,7 +135,7 @@ test.describe('at a phone\'s pixel density (2.625)', () => {
 const VIEWS = Object.keys(REVIEW_VIEWS);
 for (const q of ['low', 'medium', 'high'] as const) {
   for (const v of VIEWS) {
-    test(`budget ${q} ${v}`, async ({ page }) => {
+    test(`budget ${q} ${v}`, { tag: FULL }, async ({ page }) => {
       await cheapRaster(page);
       await openView(page, open, v, { quality: q, time: WORST_TIME });
       await page.evaluate(() => window.__garmisch.frame());
@@ -146,7 +149,7 @@ for (const q of ['low', 'medium', 'high'] as const) {
     });
   }
 }
-test.describe('the review views at a phone\'s pixel density (2.625)', () => {
+test.describe('the review views at a phone\'s pixel density (2.625)', { tag: FULL }, () => {
   test.use({ deviceScaleFactor: 2.625 });
   for (const q of ['low', 'medium', 'high'] as const) {
     for (const v of VIEWS) {

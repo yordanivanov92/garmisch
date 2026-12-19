@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type { CameraState } from '../../src/camera/mapCamera';
 import { FIXTURE_VIEWS } from '../fixtures/makeFixtures';
-import { cheapRaster, expect, open, test } from './helpers';
+import { cheapRaster, expect, FULL, open, test } from './helpers';
 
 // The buildings (src/buildings): drawn, lit at night, and within their share of the frame budget.
 
@@ -88,7 +88,7 @@ const VIEWS: Record<string, { camera: Partial<CameraState>; time?: string } | nu
   'hand-over b': { camera: { tx: 800, tz: -2140, distance: 1100, azimuth: 20 * DEG, tilt: 22 * DEG } },
 };
 for (const [name, view] of Object.entries(VIEWS)) {
-  test(`buildings within 20% of the budget: ${name}`, async ({ map: page }) => {
+  test(`buildings within 20% of the budget: ${name}`, { tag: FULL }, async ({ map: page }) => {
     test.setTimeout(180_000);
     await open(page, { still: '1', quality: 'low', time: view?.time ?? '2026-12-21T12:00:00Z', ...(view ? {} : { view: name }) });
     if (view) await page.evaluate((v) => window.__garmisch.setCamera(v), view.camera);
