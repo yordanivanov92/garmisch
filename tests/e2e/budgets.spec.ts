@@ -1,8 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import type { MapFeatures } from '../../src/data/formats';
-import { open, touchscreen } from './helpers';
+import { cheapRaster, open, touchscreen } from './helpers';
 import { openView, REVIEW_VIEWS } from './views';
+
+// Every test here reads figures only, never pixels: each page draws with cheapRaster (helpers.ts).
 
 // Literal copy of the whole-frame budgets in the global constraints; shadow pass included.
 const BUDGET = {
@@ -19,6 +21,7 @@ const WORST_TIME = '2026-12-21T12:00:00Z';
 for (const q of ['low', 'medium', 'high'] as const) {
   for (const v of ['overview', 'classic', 'zugspitze', 'farchant']) {
     test(`budget ${q} ${v}`, async ({ page }) => {
+      await cheapRaster(page);
       await open(page, { still: '1', quality: q, view: v, time: WORST_TIME });
       await page.evaluate(() => window.__garmisch.frame());
       const s = await page.evaluate(() => window.__garmisch.stats());
@@ -60,6 +63,7 @@ test.describe('everything in one frame, on a phone (2.625)', () => {
     for (const [name, cam] of Object.entries(BUSY)) {
       test(`budget ${q} ${name}: whole frame, and each part within its share`, async ({ page }, info) => {
         test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
+        await cheapRaster(page);
         await open(page, { still: '1', quality: q, view: 'classic', time: WORST_TIME });
         await page.evaluate((c) => window.__garmisch.setCamera(c), cam);
         await page.evaluate(() => window.__garmisch.settle());
@@ -87,6 +91,7 @@ test.describe('at a phone\'s pixel density (2.625)', () => {
     for (const v of ['overview', 'classic', 'zugspitze', 'farchant']) {
       test(`budget ${q} ${v} at device scale 2.625`, async ({ page }, info) => {
         test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
+        await cheapRaster(page);
         await open(page, { still: '1', quality: q, view: v, time: WORST_TIME });
         await page.evaluate(() => window.__garmisch.frame());
         const s = await page.evaluate(() => window.__garmisch.stats());
@@ -108,6 +113,7 @@ const VIEWS = Object.keys(REVIEW_VIEWS);
 for (const q of ['low', 'medium', 'high'] as const) {
   for (const v of VIEWS) {
     test(`budget ${q} ${v}`, async ({ page }) => {
+      await cheapRaster(page);
       await openView(page, open, v, { quality: q, time: WORST_TIME });
       await page.evaluate(() => window.__garmisch.frame());
       const s = await page.evaluate(() => window.__garmisch.stats());
@@ -126,6 +132,7 @@ test.describe('the review views at a phone\'s pixel density (2.625)', () => {
     for (const v of VIEWS) {
       test(`budget ${q} ${v} at device scale 2.625`, async ({ page }, info) => {
         test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
+        await cheapRaster(page);
         await openView(page, open, v, { quality: q, time: WORST_TIME });
         await page.evaluate(() => window.__garmisch.frame());
         const s = await page.evaluate(() => window.__garmisch.stats());
@@ -178,6 +185,7 @@ test.describe('a station picked, on a phone (2.625)', () => {
       test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
       // Opening, the tap and the settle after it take up to about 3 min at high on this machine.
       test.setTimeout(600_000);
+      await cheapRaster(page);
       await open(page, { still: '1', quality: q, view: BUSIEST[q].view, time: WORST_TIME });
       const cam = BUSIEST[q].cam;
       if (cam) {

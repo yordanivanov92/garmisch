@@ -4,7 +4,7 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 import { ROOT } from '../fixtures/makeFixtures';
 import { HOUR, radarBody, rainCell, stationBody } from '../unit/live/answers';
 import { makeResortHtml, type GroupSpec } from '../unit/live/makeResortHtml';
-import { consoleErrors, open, setHidden } from './helpers';
+import { cheapRaster, consoleErrors, open, setHidden } from './helpers';
 
 // The live client in the app (src/live/start.ts). No request leaves the machine: fixture mode answers from
 // tests/fixtures/live inside the page; on mode is served by the routes below.
@@ -159,6 +159,8 @@ test('hidden, the live client stands still; shown again, it ticks and asks at on
 });
 
 test('filling the hooks every second draws no frame', async ({ page }) => {
+  // The render count only: no pixel is read.
+  await cheapRaster(page);
   await open(page, { live: 'fixture' });
   await page.waitForFunction(() => window.__garmisch.overlays.weather.get() !== null);
   await page.evaluate(() => window.__garmisch.settle());

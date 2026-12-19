@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type { CameraState } from '../../src/camera/mapCamera';
 import { FIXTURE_VIEWS } from '../fixtures/makeFixtures';
-import { expect, open, test } from './helpers';
+import { cheapRaster, expect, open, test } from './helpers';
 
 // The buildings (src/buildings): drawn, lit at night, and within their share of the frame budget.
 
@@ -119,6 +119,8 @@ test('in the app, turning, the ranges follow the fit over about 0.75 s, and the 
   // (Opening and settling the live loop with the trees, buildings and lifts in one frame: minutes in software rendering.)
   test.setTimeout(1_200_000);
   await page.clock.install();
+  // Figures only (the buildings' ranges and cells): no pixel is read.
+  await cheapRaster(page);
   await open(page, { quality: 'medium', time: NOON });
   // The trees held to a 1 m reach (none drawn): this is the buildings' timing, and a frame of software rendering with
   // the forest takes seconds, 180 of them here.

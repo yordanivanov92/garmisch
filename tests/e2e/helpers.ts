@@ -528,3 +528,158 @@ export function setHidden(page: Page, hidden: boolean): Promise<void> {
     document.dispatchEvent(new Event('visibilitychange'));
   }, hidden);
 }
+
+// --- Cheap raster: for tests that read no pixel ---
+//
+// SwiftShader spends most of a test's time filling pixels (one thread a browser). A test that reads only figures (the
+// renderer's triangles and calls, the forest's, the terrain's, the lifts' stats) can have every pass rasterise one
+// pixel: cheapRaster(page), before the page loads, forces the WebGL scissor test on with a 1 x 1 box. Three.js and the
+// app make the same calls, with the same geometry and programs, and count the same: nothing in the app reads the GPU
+// back (no readPixels, queries or getBufferSubData in src/). rasterOn(page) gives the scissor back to the app; the
+// frames drawn after it are whole pictures.
+//
+// It cannot be on while a test reads pixels: while it is on, the page throws on every read-back (readPixels,
+// getBufferSubData, getQueryParameter, getSyncParameter, toDataURL, toBlob, drawImage or createImageBitmap of a
+// canvas), and a screenshot of a page that ran cheap throws unless rasterOn was called and a frame has been drawn
+// since. It cannot be put on the shared map page (it would outlive the test).
+
+/** Pages that loaded with cheapRaster (screenshots of them are checked). */
+const cheapPages = new WeakSet<Page>();
+let screenshotsGuarded = false;
+
+/** From the next load on, every pass of the page rasterises at most one pixel, until rasterOn(page). */
+export async function cheapRaster(page: Page): Promise<void> {
+  if (sharedPages.has(page)) throw new Error('cheapRaster: not on the shared map page (it would outlive the test)');
+  guardScreenshots(page);
+  cheapPages.add(page);
+  await page.addInitScript(() => {
+    type Cheap = { on: boolean; drawsSinceOn: number; contexts: WebGL2RenderingContext[] };
+    const w = window as unknown as { __cheapRaster: Cheap; __rasterOn: () => void };
+    if (w.__cheapRaster) return;
+    const cheap: Cheap = { on: true, drawsSinceOn: 0, contexts: [] };
+    w.__cheapRaster = cheap;
+    const P = WebGL2RenderingContext.prototype;
+    const enable = P.enable;
+    const disable = P.disable;
+    const scissor = P.scissor;
+    // What the app last asked for, per context: given back by rasterOn.
+    const asked = new WeakMap<WebGL2RenderingContext, { on: boolean; box: [number, number, number, number] }>();
+    const state = (gl: WebGL2RenderingContext) => {
+      let s = asked.get(gl);
+      if (!s) {
+        s = { on: false, box: [0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight] };
+        asked.set(gl, s);
+        cheap.contexts.push(gl);
+      }
+      return s;
+    };
+    const apply = (gl: WebGL2RenderingContext) => {
+      const s = state(gl);
+      if (cheap.on) {
+        enable.call(gl, gl.SCISSOR_TEST);
+        scissor.call(gl, 0, 0, 1, 1);
+      } else {
+        (s.on ? enable : disable).call(gl, gl.SCISSOR_TEST);
+        scissor.call(gl, ...s.box);
+      }
+    };
+    P.enable = function (this: WebGL2RenderingContext, cap: number) {
+      if (cap !== this.SCISSOR_TEST) return enable.call(this, cap);
+      state(this).on = true;
+      apply(this);
+    };
+    P.disable = function (this: WebGL2RenderingContext, cap: number) {
+      if (cap !== this.SCISSOR_TEST) return disable.call(this, cap);
+      state(this).on = false;
+      apply(this);
+    };
+    P.scissor = function (this: WebGL2RenderingContext, x: number, y: number, width: number, height: number) {
+      state(this).box = [x, y, width, height];
+      apply(this);
+    };
+    // Every draw counts once the raster is on: a screenshot needs one drawn whole.
+    for (const name of ['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced', 'drawRangeElements'] as const) {
+      const draw = P[name] as (...a: unknown[]) => void;
+      (P as unknown as Record<string, unknown>)[name] = function (this: WebGL2RenderingContext, ...a: unknown[]) {
+        if (!cheap.on) cheap.drawsSinceOn++;
+        return draw.apply(this, a);
+      };
+    }
+    const refuse = (what: string) => {
+      throw new Error(`cheap raster: ${what} reads pixels that were not drawn (call rasterOn(page) before the frames read)`);
+    };
+    const guard = <T extends object>(proto: T, names: string[], when: (args: unknown[]) => boolean = () => true) => {
+      for (const name of names) {
+        const f = (proto as Record<string, unknown>)[name] as ((...a: unknown[]) => unknown) | undefined;
+        if (typeof f !== 'function') continue;
+        (proto as Record<string, unknown>)[name] = function (this: unknown, ...a: unknown[]) {
+          if (cheap.on && when(a)) refuse(name);
+          return f.apply(this, a);
+        };
+      }
+    };
+    guard(P, ['readPixels', 'getBufferSubData', 'getQueryParameter', 'getSyncParameter']);
+    guard(WebGLRenderingContext.prototype, ['readPixels']);
+    guard(HTMLCanvasElement.prototype, ['toDataURL', 'toBlob']);
+    if (typeof OffscreenCanvas !== 'undefined') guard(OffscreenCanvas.prototype, ['convertToBlob', 'transferToImageBitmap']);
+    const isCanvas = (a: unknown[]) => a[0] instanceof HTMLCanvasElement || (typeof OffscreenCanvas !== 'undefined' && a[0] instanceof OffscreenCanvas);
+    guard(CanvasRenderingContext2D.prototype, ['drawImage'], isCanvas);
+    const bitmap = window.createImageBitmap;
+    window.createImageBitmap = function (this: unknown, ...a: unknown[]) {
+      if (cheap.on && isCanvas(a)) refuse('createImageBitmap');
+      return (bitmap as (...x: unknown[]) => Promise<ImageBitmap>).apply(this, a);
+    } as typeof window.createImageBitmap;
+    w.__rasterOn = () => {
+      cheap.on = false;
+      cheap.drawsSinceOn = 0;
+      for (const gl of cheap.contexts) apply(gl);
+    };
+  });
+}
+
+/** Gives the scissor back to the app: frames drawn from now on are whole pictures. Draws nothing itself. */
+export async function rasterOn(page: Page): Promise<void> {
+  await page.evaluate(() => (window as unknown as { __rasterOn: () => void }).__rasterOn());
+}
+
+/** Why a screenshot of this page now would read pixels cheap raster did not draw, or null. */
+async function cheapRefusal(page: Page): Promise<string | null> {
+  if (!cheapPages.has(page)) return null;
+  const s = await page.evaluate(() => {
+    const c = (window as unknown as { __cheapRaster?: { on: boolean; drawsSinceOn: number } }).__cheapRaster;
+    return c ? { on: c.on, draws: c.drawsSinceOn } : null;
+  }).catch(() => null);
+  if (s === null) return null;
+  if (s.on) return 'cheap raster is on: call rasterOn(page) before the frames a screenshot reads';
+  if (s.draws === 0) return 'no frame has been drawn since rasterOn(page): the canvas still holds a cheap frame';
+  return null;
+}
+
+/** Makes page.screenshot and locator.screenshot refuse pages whose canvas holds pixels cheap raster did not draw. */
+function guardScreenshots(page: Page): void {
+  if (screenshotsGuarded) return;
+  screenshotsGuarded = true;
+  const pageProto = Object.getPrototypeOf(page) as { screenshot: (...a: unknown[]) => Promise<Buffer> };
+  const shot = pageProto.screenshot;
+  pageProto.screenshot = async function (this: Page, ...a: unknown[]) {
+    const why = await cheapRefusal(this);
+    if (why) throw new Error(`screenshot refused: ${why}`);
+    return shot.apply(this, a);
+  };
+  // expect(page).toHaveScreenshot goes through the page's own (internal) _expectScreenshot.
+  const expectShot = (pageProto as unknown as Record<string, unknown>)._expectScreenshot as ((...a: unknown[]) => Promise<unknown>) | undefined;
+  if (typeof expectShot === 'function') {
+    (pageProto as unknown as Record<string, unknown>)._expectScreenshot = async function (this: Page, ...a: unknown[]) {
+      const why = await cheapRefusal(this);
+      if (why) throw new Error(`screenshot refused: ${why}`);
+      return expectShot.apply(this, a);
+    };
+  }
+  const locatorProto = Object.getPrototypeOf(page.locator('canvas')) as { screenshot: (...a: unknown[]) => Promise<Buffer>; page(): Page };
+  const locShot = locatorProto.screenshot;
+  locatorProto.screenshot = async function (this: { page(): Page }, ...a: unknown[]) {
+    const why = await cheapRefusal(this.page());
+    if (why) throw new Error(`screenshot refused: ${why}`);
+    return locShot.apply(this, a);
+  };
+}

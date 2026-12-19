@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
-import { advanceClock, handClockBack, open, takeClock, virtualClock } from './helpers';
+import { advanceClock, cheapRaster, handClockBack, open, rasterOn, takeClock, virtualClock } from './helpers';
 
 // The forest on the real map: its share of the frame, its draw calls, and its fade with distance.
 
@@ -47,6 +47,7 @@ async function figures(page: Page) {
 for (const q of ['low', 'medium', 'high'] as const) {
   for (const v of ['overview', 'classic', 'zugspitze', 'farchant', 'kreuzeck 400 m']) {
     test(`terrain and trees within ${TERRAIN_AND_TREES * 100} % of the budget: ${q} ${v}`, async ({ page }) => {
+      await cheapRaster(page);
       await open(page, { still: '1', quality: q, view: v === 'kreuzeck 400 m' ? 'classic' : v, time: WORST_TIME });
       if (v === 'kreuzeck 400 m') {
         await page.evaluate((c) => window.__garmisch.setCamera(c), KREUZECK);
@@ -133,6 +134,8 @@ for (const [name, cam] of [['Kreuzeck 400 m', KREUZECK], ['Hausberg 150 m', HAUS
     test.skip(info.project.name !== 'portrait', 'one orientation is enough');
     // (Opening in the live loop waits for the trees, the buildings and the lifts: in software rendering, minutes.)
     test.setTimeout(1_200_000);
+    // Figures only: no pixel is read.
+    await cheapRaster(page);
     // The app's clock in steps of 0.1 s whatever a frame of software rendering takes, so the fades are seen part way.
     await virtualClock(page);
     await open(page, { quality: 'medium', view: 'classic', time: WORST_TIME });
@@ -206,11 +209,14 @@ for (const q of ['low', 'medium'] as const) {
   test(`a fly-to into the Kreuzeck forest at ${q}: in no frame, while the chunks arrive close up, does a pixel where the trees stand whole (within 0.6 of their reach) under a chunk whose trees are drawn draw the stand-in's crown pattern; under the chunks not drawn (not loaded, not taken up) it is drawn there, as beyond the reach; the near share counts the arriving chunks`, async ({ page }, info) => {
     test.skip(info.project.name !== 'portrait', 'one orientation is enough');
     test.setTimeout(1_200_000);
+    // The opening and the rest before the flight are not read: cheap; every frame of the flight is drawn whole.
+    await cheapRaster(page);
     await virtualClock(page);
     await open(page, { quality: q, view: 'overview', time: WORST_TIME });
     const from = await page.evaluate(() => window.__garmisch.getCamera());
     await takeClock(page);
     await rest(page);
+    await rasterOn(page);
     await page.evaluate(() => window.__garmisch.forestProbe(true));
     const fly = PATHS[0];
     // Frames 0.1 s apart through the flight, then 2 s more for the last chunks to arrive.
@@ -256,6 +262,8 @@ function motion(q: 'low' | 'medium' | 'high') {
   test(`in motion (fly-to, orbit, pan, fast pan) on a phone at ${q}: the reach moves smoothly, the trees keep the cap, the calls, the triangles and the memory, nothing is cut without a fade, and near trees never give way`, async ({ page }, info) => {
     test.skip(info.project.name !== 'portrait', 'one orientation is enough');
     test.setTimeout(3_600_000);
+    // Figures only: no pixel is read.
+    await cheapRaster(page);
     await virtualClock(page);
     await open(page, { quality: q, view: 'overview', time: WORST_TIME });
     const overview = await page.evaluate(() => window.__garmisch.getCamera());
@@ -354,6 +362,8 @@ test.describe('after many jumps', () => {
   test('a view after a history of jumps draws the forest a fresh page draws there: the same reach and trees, within the budgets', async ({ page, browser }, info) => {
     test.skip(info.project.name !== 'portrait', 'one orientation is enough');
     test.setTimeout(1_800_000);
+    // Figures only: no pixel is read, on either page.
+    await cheapRaster(page);
     await open(page, { still: '1', quality: 'medium', view: 'classic', time: WORST_TIME });
     for (const cam of JUMPS) {
       await page.evaluate((c) => window.__garmisch.setCamera(c), cam);
@@ -361,6 +371,7 @@ test.describe('after many jumps', () => {
     }
     const after = await farchant(page);
     const freshPage = await browser.newPage({ viewport: page.viewportSize()!, deviceScaleFactor: 2 });
+    await cheapRaster(freshPage);
     await open(freshPage, { still: '1', quality: 'medium', view: 'farchant', time: WORST_TIME });
     const fresh = await farchant(freshPage);
     await freshPage.close();

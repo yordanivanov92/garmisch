@@ -5,7 +5,7 @@ import { FADE_S } from '../../src/buildings/buildingView';
 import { SLICE, WORKER_SILENCE_MS } from '../../src/lifts/liftView';
 import { STEP_READS } from '../../src/lifts/profile';
 import { PATCH_TILES_IN_FLIGHT } from '../../src/lifts/drawnGround';
-import { advanceClock, consoleErrors, expect, handClockBack, open, takeClock, test, virtualClock } from './helpers';
+import { advanceClock, cheapRaster, consoleErrors, expect, handClockBack, open, takeClock, test, virtualClock } from './helpers';
 
 // The lifts (src/lifts): cables, pylons, moving carriers, stations and chalets; within their share of the frame budget.
 
@@ -527,6 +527,8 @@ test('in the live loop a cable let go fades in over FADE_S, its carriers with it
   test.setTimeout(1_200_000);
   // The app's clock in steps of STEP_MS whatever a frame of software rendering takes, so the fade is seen part way.
   const STEP_MS = 50;
+  // Figures and picks only, unless pictures are asked for (LIFT_SHOTS): then every frame is drawn whole.
+  if (!process.env.LIFT_SHOTS) await cheapRaster(page);
   await virtualClock(page);
   await open(page, { quality: 'low', view: 'overview', time: TEN });
   const points = await cablePoints(page, SUMMIT_LIFTS);

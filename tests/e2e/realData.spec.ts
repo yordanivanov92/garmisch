@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type { MapFeatures } from '../../src/data/formats';
 import { liftMidpoint, sameText } from '../../src/labels/labelModel';
-import { expect, open, test, testConsoleErrors, touchscreen, type Point } from './helpers';
+import { cheapRaster, expect, open, test, testConsoleErrors, touchscreen, type Point } from './helpers';
 import { KANDAHAR, NOON, openView, PRESET_NAMES } from './views';
 
 // The real map (public/data), end to end: the name labels at each preset, taps on the Kandahar and on the Zugspitze's
@@ -172,6 +172,8 @@ test.describe('three-area flight', () => {
     test(`three-area flight stays within caps, ${q}: classic, zugspitze, farchant, three times`, async ({ page }, info) => {
       test.skip(info.project.name !== 'portrait', 'one orientation is enough');
       test.setTimeout(3_600_000);
+      // Figures and the JS heap only: no pixel is read.
+      await cheapRaster(page);
       await open(page, { still: '1', quality: q, view: 'classic', time: NOON });
       // Garbage is collected before the heap is read, so only what is kept counts.
       const cdp = await page.context().newCDPSession(page);

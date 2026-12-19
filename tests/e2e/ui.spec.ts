@@ -6,7 +6,7 @@ import { creditLines } from '../../src/ui/attribution';
 import { berlinMinutes } from '../../src/ui/settings';
 import { FIXTURE_DIR } from '../fixtures/serve';
 import { hf } from '../unit/terrain';
-import { activeIntervals, expect, meanBrightness, open, setHidden, test, testConsoleErrors, watchTimers } from './helpers';
+import { activeIntervals, cheapRaster, expect, meanBrightness, open, setHidden, test, testConsoleErrors, watchTimers } from './helpers';
 
 const TWO_PI = 2 * Math.PI;
 /** Minutes between two times of day, the short way round midnight. */
@@ -60,6 +60,8 @@ test('fly-to buttons', async ({ map: page }) => {
 
 test('fly-to buttons fly in live mode', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 480 });
+  // The camera only: no pixel is read.
+  await cheapRaster(page);
   await open(page, { time: '2026-12-21T12:30:00Z' });
   await page.locator('#go-farchant').click();
   expect(await page.evaluate(() => window.__garmisch.moving())).toBe(true);

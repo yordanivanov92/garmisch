@@ -4,7 +4,7 @@ import { PNG } from 'pngjs';
 import type { MapMeta, TerrainIndex } from '../../src/data/formats';
 import { Projection } from '../../src/geo/projection';
 import { FIXTURE_DIR } from '../fixtures/serve';
-import { consoleErrors, expect, open, test } from './helpers';
+import { cheapRaster, consoleErrors, expect, open, test } from './helpers';
 
 // The quadtree terrain, end to end: no cracks between levels, no pops while zooming, tiles kept within their layers,
 // and the finest data where the camera looks. Still mode throughout: every picture is drawn settled.
@@ -226,6 +226,8 @@ test('changing quality while live keeps the terrain drawn', async ({ page }) => 
   // (Opening in the live loop waits for the trees, the buildings and the lifts, and each switch loads a quality's
   // tiles: in software rendering, minutes. The live-loop tests' allowance, as in ondemand.spec and forest.spec.)
   test.setTimeout(1_200_000);
+  // Figures only (the selection, the drawn instances, the level-0 tiles): no pixel is read.
+  await cheapRaster(page);
   // The live loop (no still mode): every frame drawn in between counts.
   await open(page, { view: 'classic', time: '2026-12-21T12:00:00Z' });
   const pinned = realIndex.tiles.filter((t) => t[0] === 0).length;
