@@ -6,7 +6,7 @@ import {
 } from 'three';
 import { BuildingView, windowLight } from './buildings/buildingView';
 import { isMoving } from './camera/flyTo';
-import { cameraPosition, clampState, FOV_DEG, presetState, targetPosition, turnedPreset, type CameraState } from './camera/mapCamera';
+import { cameraPosition, clampState, FOV_DEG, LIMITS, presetState, targetPosition, turnedPreset, type CameraState } from './camera/mapCamera';
 import type { MapFeatures } from './data/formats';
 import { DataError, loadCore, loadFeatures, loadLandcover, type CoreData } from './data/load';
 import { sharedTiles } from './data/sharedTiles';
@@ -21,6 +21,7 @@ import type { LiveClient } from './live/client';
 import { FigureView, snowCoverAt } from './live/figureView';
 import { lateLive, type LiveContext } from './live/late';
 import { MotionClock } from './live/motionClock';
+import { SkyLayer, type SkyFrame } from './live/skyLayer';
 import type { Overlays } from './overlays/hooks';
 import { createOverlays } from './overlays/overlays';
 import { cardFor, paintIdsOf, pickAt, type PickHit } from './pick/pick';
@@ -172,6 +173,12 @@ export class App {
   private readonly lifts: LiftView;
   /** The busyness drawn as skiers and queues (live/figureView.ts). */
   private readonly figures: FigureView;
+  /** The live sky: cloud shells, cloud shadows, slab fog, overcast light (live/skyLayer.ts). */
+  private readonly skyLayer: SkyLayer;
+  /** What the sky layer reads in this frame (set before it updates); null before the first frame. */
+  skyFrame: SkyFrame | null = null;
+  /** The height of the map block's floor (the table under it), m. */
+  readonly floorY: number;
   private readonly labelView: LabelView | null;
   private readonly ring = new RingView();
   /** Triangles of the last frame's parts, both passes. */
@@ -329,6 +336,10 @@ export class App {
       },
     });
     this.scene.add(this.terrain.object, this.forest.object, this.buildings.object, this.lifts.object, this.figures.object, this.ring.object);
+    // The live sky reads the live client's sampler at its time, through the frame the app gives it (skyFrame).
+    this.floorY = hf.meta.minElev - BASE_DEPTH;
+    this.skyLayer = new SkyLayer(this, this.live, () => QUALITY[this.level]);
+    this.scene.add(this.skyLayer.object);
     // The labels come from the features; the huts' and lifts' wait until those are placed (only drawn lifts are labelled).
     this.labelView = opts.labels && this.debug !== 'cracks' ? new LabelView(opts.labels.layer, features,
       { still: this.still, on: opts.labels.on, heightAt: (x, z) => hf.heightAt(x, z), models: this.lifts }) : null;
@@ -336,6 +347,7 @@ export class App {
       this.buildings.object.visible = false;
       this.lifts.object.visible = false;
       this.scene.remove(this.figures.object);
+      this.scene.remove(this.skyLayer.object);
       // The trees and the pick ring would cover the gaps too (the ring shows and hides itself, so it leaves the scene).
       this.forest.object.visible = false;
       this.scene.remove(this.ring.object);
@@ -703,6 +715,16 @@ export class App {
     if (this.figures.setBusyness(this.overlays.busyness.get())) this.invalidate();
   }
 
+  /** Asks for a frame (something drawn has changed). */
+  requestFrame(): void {
+    this.invalidate();
+  }
+
+  /** The live sky as drawn: its test skies and test modes (for tests and pictures). */
+  get liveSky(): Pick<SkyLayer, 'setTestSky' | 'setDebug' | 'light' | 'object'> {
+    return this.skyLayer;
+  }
+
   /** Something changed: draw a frame. */
   private invalidate(): void {
     this.dirty = true;
@@ -780,10 +802,15 @@ export class App {
     const motionMs = clockRuns ? this.motion.at(date.getTime(), moving) : date.getTime();
     const sun = sunPosition(date, GARMISCH.lat, GARMISCH.lon);
     const lighting = lightingFor(sun.azimuthRad, sun.elevationRad);
+    // The live sky for this frame: its clouds drift on the live motion's clock (held while the map is idle).
+    this.skyFrame = { camera: this.view, target, distance: this.state.distance, aspect: this.view.aspect, fovDeg: FOV_DEG,
+      maxDistance: LIMITS.maxDistance, heightPx: this.renderer.domElement.height, lighting, wallMs: date.getTime(), motionMs, moving,
+      fixedTime: !clockRuns };
+    if (this.debug !== 'cracks') this.skyLayer.update();
     this.sky.update(lighting, direction(sun.azimuthRad, sun.elevationRad), {
       target, distance: this.state.distance, cameraPosition: this.view.position, domeRadius,
       minY: hf.meta.minElev, maxY: hf.meta.maxElev,
-    });
+    }, this.skyLayer.light);
     const ground = this.terrain.update(this.view, this.sky.shadowCamera, performance.now() / 1000, paintNightShare(sun.elevationRad));
     const houses = this.buildings.update(this.view, this.sky.shadowCamera, windowLight(sun.elevationRad), dt, this.state.distance);
     // The streets end before the buildings do, at the range the buildings are drawn to this frame.
@@ -847,7 +874,7 @@ export class App {
     // The labels follow the frame just drawn (placed again only if the camera or the view changed).
     const css = this.renderer.getSize(this.cssSize);
     this.labelView?.update(this.view, css.x, css.y);
-    return { settled: complete, busy, animating: lifts.animating || figs.animating };
+    return { settled: complete, busy, animating: lifts.animating || figs.animating || this.skyLayer.animating };
   }
 }
 

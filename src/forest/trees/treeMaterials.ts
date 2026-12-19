@@ -54,6 +54,7 @@ import {
 } from 'three';
 import { frameWeightsGlsl, TREE_BLEND_COVER_GLSL } from './frames';
 import { FRAME_PX, type StripLayout } from './textureMemory';
+import { addSky } from '../../live/skyGlsl';
 
 /** Coverage at which a needle card or impostor pixel is opaque (alpha to coverage softens the edge on MSAA). */
 export const TREE_ALPHA_CUT = 0.5;
@@ -298,6 +299,7 @@ float treeBarkTop = treeLeaf ? 0.0 : ${f(TREE_BARK_SNOW)} * smoothstep(0.35, 0.8
 // Looking down from high above, needles catch less (TREE_SPRUCE_TOP_CATCH, as on the cards).
 float treeTopCatch = treeLeaf ? ${f(TREE_SPRUCE_TOP_CATCH)} * uTreeTopView : 0.0;
 diffuseColor.rgb = treeSnowy(diffuseColor.rgb, treeSnowCatch(treeObjN, vTreeObjPos, treeBright) + treeBarkTop - treeTopCatch, vTreeSnowOffset);`);
+    addSky(shader);
   };
   m.customProgramCacheKey = () => `garmisch-tree-mesh${hook.key}`;
   return m;
@@ -613,6 +615,7 @@ vec3 treeObjN = normalize(treeN + vec3(0.0, 1e-5, 0.0));`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 normal = normalize(vTreeToView * treeObjN);
 diffuseColor.rgb = treeSnowy(diffuseColor.rgb, treeCatch, vTreeSnowOffset);`);
+    addSky(shader);
   };
   m.customProgramCacheKey = () => `garmisch-tree-impostor-${near ? 'near' : 'far'}-${strips}${hook.key}`;
   return m;

@@ -168,6 +168,9 @@ test('filling the hooks every second draws no frame within a minute; a new minut
   await open(page, { live: 'fixture' });
   await page.waitForFunction(() => window.__garmisch.overlays.weather.get() !== null);
   await page.evaluate(() => window.__garmisch.settle());
+  // the live motion held still (as after two minutes untouched): the fixture's clouds drift while the map is in use, and
+  // what is measured here is what the hooks alone draw
+  await page.evaluate(() => window.__garmisch.holdStill());
   // held at 15 s into the next minute: the settings' clock has seen the minute by then; its frame is drawn
   const now = await page.evaluate(() => Date.now());
   const minute = Math.ceil(now / 60_000) * 60_000;

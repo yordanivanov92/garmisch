@@ -1175,3 +1175,38 @@ test.describe('task 12', () => {
     await page.screenshot({ path: `${dir}/card-over-forest-${info.project.name}.png` });
   });
 });
+
+/**
+ * Stage 4B task 3, the live sky: each test sky over each preset (medium, noon), the fixture's own sky (live=fixture, its
+ * clock on 5 December 2026) over each preset, and two frames 10 s apart of the broken deck at the classic preset for the
+ * drift. Run with the name filter "4b-3".
+ */
+test.describe('4b-3', () => {
+  for (const v of PRESET_NAMES) {
+    test(`review screenshot 4b-3 test skies ${v}`, async ({ page }, info) => {
+      test.setTimeout(900_000);
+      await open(page, { still: '1', quality: 'medium', time: TIME, view: v });
+      for (const kind of ['clear', 'broken-low', 'overcast-mid', 'sea-of-fog', 'summit-in-cloud'] as const) {
+        await page.evaluate((k) => window.__garmisch.setTestSky(k), kind);
+        await page.screenshot({ path: `${dir}/${kind}-${v}-${info.project.name}.png` });
+      }
+    });
+    test(`review screenshot 4b-3 fixture sky ${v}`, async ({ page }, info) => {
+      test.setTimeout(900_000);
+      await open(page, { still: '1', quality: 'medium', view: v, live: 'fixture', time: '2026-12-05T10:00:00Z' });
+      await page.waitForFunction(() => window.__garmisch.live().snapshot() !== null);
+      await page.evaluate(() => window.__garmisch.frame());
+      console.log(`SKY ${v}: ${JSON.stringify(await page.evaluate(() => window.__garmisch.skyLight()))}`);
+      await page.screenshot({ path: `${dir}/fixture-sky-${v}-${info.project.name}.png` });
+    });
+  }
+  test('review screenshot 4b-3 drift', async ({ page }, info) => {
+    test.setTimeout(900_000);
+    await open(page, { still: '1', quality: 'medium', time: TIME, view: 'classic' });
+    await page.evaluate(() => window.__garmisch.setTestSky('broken-low'));
+    await page.screenshot({ path: `${dir}/drift-0s-${info.project.name}.png` });
+    await page.evaluate((t) => window.__garmisch.setTime(new Date(Date.parse(t) + 10_000).toISOString()), TIME);
+    await page.evaluate(() => window.__garmisch.frame());
+    await page.screenshot({ path: `${dir}/drift-10s-${info.project.name}.png` });
+  });
+});

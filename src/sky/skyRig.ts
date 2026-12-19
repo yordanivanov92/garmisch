@@ -110,6 +110,22 @@ void main() {
   ${SKY_OUTPUT}
 }`;
 
+/**
+ * The weather's effect on the light (src/live/skyLayer.ts skyLight): the direct light's scale, how far the sky's
+ * colours move towards grey, and the haze's density as a multiple of its clear value. CLEAR_WEATHER changes nothing.
+ */
+export interface SkyWeather { sunScale: number; grey: number; haze: number }
+export const CLEAR_WEATHER: SkyWeather = Object.freeze({ sunScale: 1, grey: 0, haze: 1 });
+
+/** Moves colour c towards a grey of its own brightness, lifted a little towards the grey of an overcast sky. */
+function towardsGrey(c: Color, share: number): Color {
+  if (!(share > 0)) return c;
+  const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  const g = lum * 1.1;
+  return c.lerp(GREY.setRGB(g, g, g * 1.03), share);
+}
+const GREY = new Color();
+
 /** Where the map block stands: the height of its floor and its half-size in x and z, in metres. */
 export interface TableFootprint { floorY: number; halfX: number; halfZ: number }
 
@@ -198,15 +214,17 @@ export class SkyRig {
    * Applies the lighting and fits light, shadow box and dome to the view. sunDir points at the
    * true sun (it may be below the horizon); the glow follows it, the light follows lightDir.
    */
-  update(l: LightingParams, sunDir: { x: number; y: number; z: number }, view: SkyView): void {
+  update(l: LightingParams, sunDir: { x: number; y: number; z: number }, view: SkyView, weather: SkyWeather = CLEAR_WEATHER): void {
     const { target, distance } = view;
+    const grey = weather.grey;
 
     this.sun.color.setHex(l.sunColor);
-    this.sun.intensity = l.sunIntensity;
-    this.hemi.color.setHex(l.hemiSky);
+    this.sun.intensity = l.sunIntensity * weather.sunScale;
+    towardsGrey(this.hemi.color.setHex(l.hemiSky), grey);
     this.hemi.groundColor.setHex(l.hemiGround);
     this.hemi.intensity = l.hemiIntensity;
-    this.fog.color.setHex(l.fogColor);
+    towardsGrey(this.fog.color.setHex(l.fogColor), grey);
+    this.fog.density = HAZE_DENSITY * weather.haze;
 
     // Shadow box: a square of half-size `half` across the light, centred on the target. Its depth
     // runs from where the light's path first meets terrain height to where it leaves the lowest
@@ -238,7 +256,7 @@ export class SkyRig {
     const h = Math.hypot(l.lightDir.x, l.lightDir.z) || 1;
     const be = BOUNCE_ELEVATION_DEG * Math.PI / 180;
     this.bounce.color.setHex(l.sunColor).multiply(BOUNCE_TINT);
-    this.bounce.intensity = l.isNight ? 0 : BOUNCE_SHARE * l.sunIntensity;
+    this.bounce.intensity = l.isNight ? 0 : BOUNCE_SHARE * l.sunIntensity * weather.sunScale;
     this.bounce.target.position.set(target.x, target.y, target.z);
     this.bounce.position.set(
       target.x - (l.lightDir.x / h) * Math.cos(be) * 1000, target.y + Math.sin(be) * 1000, target.z - (l.lightDir.z / h) * Math.cos(be) * 1000);
@@ -246,14 +264,14 @@ export class SkyRig {
     this.bounce.target.updateMatrixWorld();
 
     const u = this.dome.material.uniforms;
-    (u.uTop.value as Color).setHex(l.skyTop);
-    (u.uHorizon.value as Color).setHex(l.skyHorizon);
-    (u.uBelow.value as Color).setHex(l.fogColor);
+    towardsGrey((u.uTop.value as Color).setHex(l.skyTop), grey);
+    towardsGrey((u.uHorizon.value as Color).setHex(l.skyHorizon), grey);
+    towardsGrey((u.uBelow.value as Color).setHex(l.fogColor), grey);
     (u.uSunDir.value as Vector3).set(sunDir.x, sunDir.y, sunDir.z).normalize();
     (u.uGlowColour.value as Color).setHex(l.sunColor);
     // Full glow from 2 degrees above the horizon, gone 4 degrees below it.
     const elevDeg = Math.asin(Math.max(-1, Math.min(1, sunDir.y))) * (180 / Math.PI);
-    u.uGlow.value = Math.min(Math.max((elevDeg + 4) / 6, 0), 1);
+    u.uGlow.value = Math.min(Math.max((elevDeg + 4) / 6, 0), 1) * (1 - grey);
     this.dome.position.copy(view.cameraPosition);
     this.dome.scale.setScalar(view.domeRadius);
     if (this.table) {

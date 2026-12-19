@@ -14,6 +14,7 @@
  */
 import { Color, DataTexture, MeshDepthMaterial, MeshStandardMaterial, NearestFilter, RGBAFormat, UnsignedByteType, Vector3 } from 'three';
 import { KIND_BRIDGE, KIND_WOOD } from './chunkGeometry';
+import { addSky } from '../live/skyGlsl';
 
 /** Roof faces whose normal points up more steeply than this (ny) carry snow; steeper ones show their tiles. */
 export const ROOF_SNOW_MIN_NY = 0.42;
@@ -301,6 +302,7 @@ vWall.z -= bSkirt;`);
       .replace('#include <color_fragment>', COLOUR)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 totalEmissiveRadiance += uWindowColour * (${f(WINDOW_INTENSITY)} * bGlow);`);
+    addSky(shader);
   };
   material.customProgramCacheKey = () => `garmisch-building-${level}`;
   return material;

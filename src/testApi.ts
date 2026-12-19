@@ -5,6 +5,7 @@ import { clampState, presetState, type CameraState, type PresetName } from './ca
 import type { Busyness, Overlays } from './overlays/hooks';
 import type { PickHit } from './pick/pick';
 import type { Quality } from './quality';
+import type { TestSky } from './live/skyLayer';
 import { setForestProbe } from './terrain/terrainMaterial';
 import { shownCard } from './ui/card';
 
@@ -90,6 +91,15 @@ export interface TestApi {
   setBusyness(b: Busyness | null): Promise<void>;
   /** As if the map had not been touched for two minutes: the live motion holds still; resolves after a frame. */
   holdStill(): Promise<void>;
+  /** Draws a fixed test sky instead of the live one (null: the live one again); resolves once a frame shows it. */
+  setTestSky(kind: TestSky | null): Promise<void>;
+  /**
+   * The sky's test modes: 'opacity' draws clouds and fog in magenta (255, 0, 255) at their opacity, 'shadow' shows every
+   * surface's cloud shadow alone (grey: the share of direct light left), null draws them normally; resolves after a frame.
+   */
+  skyDebug(mode: 'opacity' | 'shadow' | null): Promise<void>;
+  /** The light under the live sky this frame: the sun's scale, the sky's grey, the haze's scale. */
+  skyLight(): { sunScale: number; grey: number; haze: number };
 }
 
 declare global {
@@ -187,6 +197,17 @@ export function createTestApi(appReady: Promise<App>): TestApi {
       a.hooksChanged();
       await a.frame();
     },
+    setTestSky: async (kind) => {
+      const a = need();
+      await a.liveSky.setTestSky(kind);
+      await a.frame();
+    },
+    skyDebug: async (mode) => {
+      const a = need();
+      a.liveSky.setDebug(mode === 'opacity' ? 1 : mode === 'shadow' ? 2 : 0);
+      await a.frame();
+    },
+    skyLight: () => ({ ...need().liveSky.light }),
     figureSnow: async (cover) => {
       const a = need();
       a.figureView.setSnowOverride(cover);

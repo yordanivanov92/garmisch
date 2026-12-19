@@ -23,6 +23,7 @@ import { Color, DoubleSide, FrontSide, MeshDepthMaterial, MeshStandardMaterial, 
 import { DARK_BUILDINGS, ROOF_SNOW_COLOUR, ROOF_SNOW_MIN_NY, WALL_COLOURS, WINDOW, WINDOW_COLOUR, WOOD_COLOUR } from '../buildings/buildingMaterial';
 import { CHALET_PITCH, PART, PATTERN } from './models';
 import { PICK_COLOURS } from '../terrain/paint';
+import { addSky } from '../live/skyGlsl';
 
 /**
  * Colours per part, chosen by how they render after tone mapping against snow, forest and sky: steel mid grey (it
@@ -235,6 +236,7 @@ export function createLiftMaterial(kind: 'static' | 'carriers', u: LiftUniforms)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.3, lGlass);`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 totalEmissiveRadiance += uWindowColour * (${f(WINDOW_INTENSITY)} * lGlow);`);
+    addSky(shader);
   };
   material.customProgramCacheKey = () => `garmisch-lift-${kind}`;
   return material;
@@ -282,9 +284,11 @@ varying float vEdge;
 varying float vHalf;
 varying float vFade;
 varying float vPicked;
+varying vec3 vViewPosition;
 #include <fog_pars_vertex>
 void main() {
   vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+  vViewPosition = -mvPosition.xyz;
   vec4 clip = projectionMatrix * mvPosition;
   // The cable's direction on screen: from this point to one a little further along it.
   float dist = length(mvPosition.xyz);
@@ -315,6 +319,7 @@ varying float vEdge;
 varying float vHalf;
 varying float vFade;
 varying float vPicked;
+varying vec3 vViewPosition;
 #include <common>
 #include <fog_pars_fragment>
 void main() {
@@ -330,7 +335,7 @@ void main() {
 
 /** The cables' material: dark antialiased ribbons, blended, writing no depth, hazed like everything else. */
 export function createCableMaterial(): ShaderMaterial {
-  return new ShaderMaterial({
+  const material = new ShaderMaterial({
     uniforms: UniformsUtils.merge([UniformsLib.fog, {
       uResolution: { value: new Vector2(1, 1) }, uMinPx: { value: MIN_CABLE_PX }, uColour: { value: new Color(CABLE_COLOUR) },
       uPicked: { value: new Vector2(0, 0) }, uPickColour: { value: new Color(PICK_COLOURS.ring) },
@@ -339,4 +344,8 @@ export function createCableMaterial(): ShaderMaterial {
     // Both faces: a ribbon's winding on screen depends on which way its cable runs across the view.
     transparent: true, depthWrite: false, fog: true, side: DoubleSide,
   });
+  // The live sky's slab fog, as on everything else (live/skyGlsl.ts; the cables take no light, so no cloud shadow).
+  material.onBeforeCompile = (shader) => addSky(shader);
+  material.customProgramCacheKey = () => 'garmisch-lift-cable';
+  return material;
 }

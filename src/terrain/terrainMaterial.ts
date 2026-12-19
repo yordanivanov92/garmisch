@@ -29,6 +29,7 @@ import {
   CDLOD_BEGIN_NORMAL_LIT, CDLOD_BEGIN_VERTEX, CDLOD_BEGIN_VERTEX_LIT, CDLOD_FRAGMENT_PARS, CDLOD_NORMAL_PARS, CDLOD_VERTEX_PARS,
 } from './cdlodShader';
 import { PAINT_FRAGMENT, PAINT_VERTEX, PAINT_VERTEX_PARS } from './paint';
+import { addSky } from '../live/skyGlsl';
 
 export type { ForestTint };
 
@@ -771,6 +772,8 @@ if (vWall > 0.5) {
 if (forestProbeHit > 1.5) gl_FragColor = vec4(0.0, 1.0, 1.0, 1.0);
 else if (forestProbeHit > 0.5) gl_FragColor = vec4(1.0, 0.0, 1.0, 1.0);
 #endif`);
+    // The live sky's cloud shadows and slab fog (live/skyGlsl.ts).
+    addSky(shader);
   };
   material.customProgramCacheKey = () => 'garmisch-terrain-cdlod';
   material.addEventListener('dispose', () => { noTrees?.dispose(); terrainMaterials.delete(material); });

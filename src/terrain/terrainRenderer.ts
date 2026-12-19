@@ -38,6 +38,7 @@ import {
   buildMapTextures, createTerrainDepthMaterial, createTerrainMaterial, type CdlodUniforms, type ForestTint, type PaintUniforms,
 } from './terrainMaterial';
 import { TileCache } from './tileCache';
+import { addSky } from '../live/skyGlsl';
 
 /** Depth of the block below the lowest terrain, in metres: the walls drop to minElev − BASE_DEPTH. */
 export const BASE_DEPTH = 1000;
@@ -486,6 +487,9 @@ export class TerrainRenderer {
 
     const floorMaterial = new MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
     floorMaterial.color.setRGB(0.09, 0.075, 0.07);
+    // The block's sides take the live sky's shadows and fog as the terrain does.
+    floorMaterial.onBeforeCompile = (shader) => addSky(shader);
+    floorMaterial.customProgramCacheKey = () => 'garmisch-floor';
     this.floor = new Mesh(buildFloor(core.meta, floorY), floorMaterial);
     this.floor.name = 'floor';
     this.floor.castShadow = true;

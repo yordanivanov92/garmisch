@@ -1,0 +1,260 @@
+import { expect, test, type Page } from '@playwright/test';
+import { PNG } from 'pngjs';
+import { consoleErrors, open } from './helpers';
+
+// The live sky (src/live/skyLayer.ts, skyGlsl.ts) on the fixture map (tests/fixtures/makeFixtures.ts: a hill to 1800 m
+// over a valley at about 1100 m), still mode, winter noon, with the sky layer's test skies (heights fit the fixture map
+// and the real one alike): broken-low 1250-1650 m, overcast-mid 3300-3900 m, sea-of-fog to 1350 m.
+// Opacities are read in the sky's test mode 'opacity' at low quality (no post-processing): clouds and fog are drawn
+// magenta at their opacity, without their shadows or light, so a pixel's green is (1 - opacity) times the clear one's.
+
+const NOON = '2026-12-21T11:15:00Z';
+const DEG = Math.PI / 180;
+/** The fixture's hill top, and the Kandahar piste's label point on its flank. */
+const HILL = { x: 800, z: -600 };
+const KANDAHAR = { x: 536.5, z: -184.2 };
+
+type Cam = { tx: number; tz: number; distance: number; azimuth: number; tilt: number };
+
+/** The canvas, with the controls over it masked (magenta: no green, so never read as cloud; see opacity). */
+async function shot(page: Page): Promise<PNG> {
+  return PNG.sync.read(await page.locator('canvas').screenshot({ mask: [page.locator('.hud-corner'), page.locator('nav.presets')] }));
+}
+
+/** The masked controls, and MASK_MARGIN px round them (their shadows): unknown. */
+const MASK_MARGIN = 12;
+function masked(png: PNG): Uint8Array {
+  const w = png.width, h = png.height;
+  const m = new Uint8Array(w * h);
+  for (let k = 0; k < m.length; k++) m[k] = png.data[k * 4] === 255 && png.data[k * 4 + 1] === 0 && png.data[k * 4 + 2] === 255 ? 1 : 0;
+  // grown by the margin, across and then down
+  const across = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (!m[y * w + x]) continue;
+    for (let d = Math.max(0, x - MASK_MARGIN); d <= Math.min(w - 1, x + MASK_MARGIN); d++) across[y * w + d] = 1;
+  }
+  const out = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (!across[y * w + x]) continue;
+    for (let d = Math.max(0, y - MASK_MARGIN); d <= Math.min(h - 1, y + MASK_MARGIN); d++) out[d * w + x] = 1;
+  }
+  return out;
+}
+
+async function look(page: Page, cam: Cam): Promise<void> {
+  await page.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.settle(); }, cam);
+}
+
+async function sky(page: Page, kind: 'clear' | 'broken-low' | 'overcast-mid' | 'sea-of-fog' | null): Promise<void> {
+  await page.evaluate((k) => window.__garmisch.setTestSky(k), kind);
+}
+
+/** Where world (x, z), on the terrain as drawn, appears on screen. */
+async function screenAt(page: Page, x: number, z: number): Promise<{ x: number; y: number; visible: boolean }> {
+  return page.evaluate(([px, pz]) => {
+    const g = window.__garmisch;
+    return g.project(px, g.heightAt(px, pz), pz);
+  }, [x, z]);
+}
+
+const lum = (png: PNG, k: number): number => 0.2126 * png.data[k * 4] + 0.7152 * png.data[k * 4 + 1] + 0.0722 * png.data[k * 4 + 2];
+
+/** Per pixel, the opacity of the clouds and fog drawn magenta over `clear` (NaN where the clear picture is too dark to
+ *  tell, and at the controls). */
+function opacity(clear: PNG, cloudy: PNG): Float64Array {
+  const out = new Float64Array(clear.width * clear.height);
+  const ui = masked(clear);
+  for (let k = 0; k < out.length; k++) {
+    const g0 = clear.data[k * 4 + 1];
+    out[k] = g0 < 24 || ui[k] ? NaN : Math.min(Math.max(1 - cloudy.data[k * 4 + 1] / g0, 0), 1);
+  }
+  return out;
+}
+
+/** The largest change of a between neighbouring pixels, per pixel (NaN where unknown). */
+function jumps(a: Float64Array, w: number, h: number): number[] {
+  const out: number[] = [];
+  for (let y = 0; y < h - 1; y++) {
+    for (let x = 0; x < w - 1; x++) {
+      const k = y * w + x;
+      const j = Math.max(Math.abs(a[k + 1] - a[k]), Math.abs(a[k + w] - a[k]));
+      if (Number.isFinite(j)) out.push(j);
+    }
+  }
+  return out.sort((p, q) => p - q);
+}
+
+const quantile = (sorted: number[], q: number): number => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+
+/** Michelson contrast of the luminance in a (2r + 1)² window: (p95 − p5) / (p95 + p5). */
+function contrast(png: PNG, cx: number, cy: number, r: number): number {
+  const v: number[] = [];
+  for (let y = Math.round(cy) - r; y <= Math.round(cy) + r; y++) for (let x = Math.round(cx) - r; x <= Math.round(cx) + r; x++) v.push(lum(png, y * png.width + x));
+  v.sort((p, q) => p - q);
+  const lo = quantile(v, 0.05), hi = quantile(v, 0.95);
+  return (hi - lo) / (hi + lo);
+}
+
+test('clear equals live=off', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
+  await look(page, { tx: 300, tz: -200, distance: 4500, azimuth: 200 * DEG, tilt: 35 * DEG });
+  const off = await shot(page);
+  const stats0 = await page.evaluate(() => window.__garmisch.stats());
+  await sky(page, 'clear');
+  const clear = await shot(page);
+  const stats1 = await page.evaluate(() => window.__garmisch.stats());
+  let changed = 0, most = 0;
+  for (let k = 0; k < off.data.length; k += 4) {
+    const d = Math.max(Math.abs(off.data[k] - clear.data[k]), Math.abs(off.data[k + 1] - clear.data[k + 1]), Math.abs(off.data[k + 2] - clear.data[k + 2]));
+    most = Math.max(most, d);
+    if (d > 0.05 * 255) changed++;
+  }
+  console.log(`clear vs live=off: ${changed} pixels changed, largest change ${most}; calls ${stats0.calls} / ${stats1.calls}`);
+  // the visual baselines' threshold (visual.spec.ts LOOK)
+  expect(changed / (off.width * off.height)).toBeLessThanOrEqual(0.003);
+  expect(stats1.calls).toBe(stats0.calls);
+  expect(await page.evaluate(() => window.__garmisch.skyLight())).toEqual({ sunScale: 1, grey: 0, haze: 1 });
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('overcast from above: piste and lift pixels at the target stay readable', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  // far above the deck (3300-3900 m), looking down at the Kandahar piste
+  await open(page, { still: '1', quality: 'low', time: NOON }, { fixture: true });
+  await look(page, { tx: KANDAHAR.x, tz: KANDAHAR.z, distance: 9000, azimuth: 200 * DEG, tilt: 50 * DEG });
+  const at = await screenAt(page, KANDAHAR.x, KANDAHAR.z);
+  // the chair lift's lower station, away from the target
+  const lift = await page.evaluate(() => { const g = window.__garmisch; return g.project(300, g.heightAt(300, 900) + 10, 900); });
+  expect(at.visible && lift.visible).toBe(true);
+  const clear = await shot(page);
+  await sky(page, 'overcast-mid');
+  const cloudy = await shot(page);
+  const c0 = contrast(clear, at.x, at.y, 24), c1 = contrast(cloudy, at.x, at.y, 24);
+  const l0 = contrast(clear, lift.x, lift.y, 24), l1 = contrast(cloudy, lift.x, lift.y, 24);
+  console.log(`piste at the target: contrast ${c0.toFixed(3)} clear, ${c1.toFixed(3)} overcast; lift station: ${l0.toFixed(3)} / ${l1.toFixed(3)}; `
+    + `light ${JSON.stringify(await page.evaluate(() => window.__garmisch.skyLight()))}`);
+  expect(c1).toBeGreaterThanOrEqual(0.6 * c0);
+  // away from the target the deck is there, at most at its cap: the lift keeps a good part of its contrast
+  expect(l1).toBeGreaterThanOrEqual(0.3 * l0);
+  // the deck seen from above: never more than the cap anywhere, clear at the target, and really there round it
+  await page.evaluate(() => window.__garmisch.skyDebug('opacity'));
+  const q = opacity(clear, await shot(page));
+  const w = clear.width;
+  const finite = [...q].filter(Number.isFinite).sort((p, r) => p - r);
+  const atTarget = q[Math.round(at.y) * w + Math.round(at.x)];
+  console.log(`deck opacity from above: at the target ${atTarget.toFixed(3)}, median ${quantile(finite, 0.5).toFixed(3)}, most ${finite[finite.length - 1].toFixed(3)}`);
+  expect(finite[finite.length - 1]).toBeLessThanOrEqual(0.55 + 0.02);
+  expect(atTarget).toBeLessThan(0.05);
+  expect(quantile(finite, 0.9)).toBeGreaterThan(0.3);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('no hard line where a ridge meets a cloud', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  // the classic preset's distance (3.8 km), looking down on the hill, which rises through the broken deck (1250-1650 m)
+  // to 1800 m; steep enough that no ridge stands in front of a cloud behind it (that edge is the ridge's own)
+  await open(page, { still: '1', quality: 'low', time: NOON }, { fixture: true });
+  await look(page, { tx: HILL.x, tz: HILL.z, distance: 3800, azimuth: 200 * DEG, tilt: 45 * DEG });
+  const plain = await shot(page);
+  await page.evaluate(() => window.__garmisch.skyDebug('opacity'));
+  await sky(page, 'broken-low');
+  const a = opacity(plain, await shot(page));
+  const w = plain.width, h = plain.height;
+  const top = await screenAt(page, HILL.x, HILL.z);
+  const finite = [...a].filter(Number.isFinite).sort((p, q) => p - q);
+  const j = jumps(a, w, h);
+  console.log(`broken deck round the hill: opacity at the hill top ${a[Math.round(top.y) * w + Math.round(top.x)].toFixed(3)}, `
+    + `90 % ${quantile(finite, 0.9).toFixed(3)}; neighbour jumps 99.9 % ${quantile(j, 0.999).toFixed(4)}, most ${j[j.length - 1].toFixed(4)}`);
+  // the hill stands clear of the deck, which is there round it
+  expect(a[Math.round(top.y) * w + Math.round(top.x)]).toBeLessThan(0.02);
+  expect(quantile(finite, 0.9)).toBeGreaterThan(0.3);
+  // every change of opacity, where the terrain meets a shell as at a cloud's edge, spans at least 8 px: no step between
+  // two pixels is more than an eighth of the most a deck seen from above can show
+  expect(quantile(j, 0.999)).toBeLessThanOrEqual(0.55 / 8);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('sea of fog: valley floor fogged, summits clear, soft top', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  // under 3 km from the target: no clear window, the fog at its cap seen from above
+  await open(page, { still: '1', quality: 'low', time: NOON }, { fixture: true });
+  // looking along the line from the hill top down to the valley floor north-west of it
+  const cam = { tx: 250, tz: -150, distance: 2800, azimuth: 218 * DEG, tilt: 45 * DEG };
+  await look(page, cam);
+  const plain = await shot(page);
+  await page.evaluate(() => window.__garmisch.skyDebug('opacity'));
+  await sky(page, 'sea-of-fog');
+  const a = opacity(plain, await shot(page));
+  const w = plain.width;
+  const valley = await screenAt(page, -300, 300);
+  const summit = await screenAt(page, HILL.x, HILL.z);
+  expect(valley.visible && summit.visible).toBe(true);
+  const at = (p: { x: number; y: number }): number => a[Math.round(p.y) * w + Math.round(p.x)];
+  // along the line from the valley floor to the summit: from fogged to clear, softly
+  const n = Math.ceil(Math.hypot(summit.x - valley.x, summit.y - valley.y));
+  const line: number[] = [];
+  for (let s = 0; s <= n; s++) line.push(at({ x: valley.x + ((summit.x - valley.x) * s) / n, y: valley.y + ((summit.y - valley.y) * s) / n }));
+  const between = line.filter((v) => v > 0.05 && v < 0.35).length;
+  let step = 0;
+  for (let s = 1; s < line.length; s++) if (Number.isFinite(line[s]) && Number.isFinite(line[s - 1])) step = Math.max(step, Math.abs(line[s] - line[s - 1]));
+  console.log(`sea of fog: valley floor ${at(valley).toFixed(3)}, summit ${at(summit).toFixed(3)}; the top spans ${between} px, `
+    + `largest step ${step.toFixed(4)}`);
+  expect(at(valley)).toBeGreaterThan(0.4);
+  expect(at(valley)).toBeLessThanOrEqual(0.57);
+  expect(at(summit)).toBeLessThan(0.02);
+  expect(between).toBeGreaterThanOrEqual(8);
+  expect(step).toBeLessThanOrEqual(0.55 / 8);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('cloud shadows move with the drift and never exceed 60 %', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  await open(page, { still: '1', quality: 'low', time: NOON }, { fixture: true });
+  await look(page, { tx: HILL.x, tz: HILL.z, distance: 3800, azimuth: 200 * DEG, tilt: 45 * DEG });
+  await page.evaluate(() => window.__garmisch.skyDebug('shadow'));
+  await sky(page, 'broken-low');
+  /** The share of direct light left, per pixel of the terrain (grey pixels), NaN elsewhere. */
+  const left = async (): Promise<{ v: Float64Array; w: number; h: number }> => {
+    const png = await shot(page);
+    const v = new Float64Array(png.width * png.height);
+    for (let k = 0; k < v.length; k++) {
+      const r = png.data[k * 4], g = png.data[k * 4 + 1], b = png.data[k * 4 + 2];
+      v[k] = Math.max(Math.abs(r - g), Math.abs(g - b)) <= 2 ? g / 255 : NaN;
+    }
+    return { v, w: png.width, h: png.height };
+  };
+  const t0 = await left();
+  const known = [...t0.v].filter(Number.isFinite);
+  const least = known.reduce((m, v) => Math.min(m, v), 1);
+  const shaded = known.filter((v) => v < 0.85).length / known.length;
+  // 20 s later the drift (about 4 m/s at the deck's height) has moved the shadows on
+  await page.evaluate(() => window.__garmisch.setTime('2026-12-21T11:15:20Z'));
+  await page.evaluate(() => window.__garmisch.frame());
+  const t1 = await left();
+  const diff = (dx: number, dy: number): number => {
+    let s = 0, n = 0;
+    for (let y = 60; y < t0.h - 60; y += 2) {
+      for (let x = 60; x < t0.w - 60; x += 2) {
+        const p = t0.v[y * t0.w + x], q = t1.v[(y + dy) * t0.w + x + dx];
+        if (Number.isFinite(p) && Number.isFinite(q)) { s += Math.abs(p - q); n++; }
+      }
+    }
+    return s / n;
+  };
+  let best = { dx: 0, dy: 0, d: diff(0, 0) };
+  const still = best.d;
+  for (let dy = -40; dy <= 40; dy++) for (let dx = -40; dx <= 40; dx++) {
+    const d = diff(dx, dy);
+    if (d < best.d) best = { dx, dy, d };
+  }
+  console.log(`cloud shadow: least light left ${least.toFixed(3)}, ${(100 * shaded).toFixed(1)} % of the ground shaded; `
+    + `20 s later: unmoved ${still.toFixed(4)}, best match moved (${best.dx}, ${best.dy}) px at ${best.d.toFixed(4)}`);
+  expect(least).toBeGreaterThanOrEqual(0.4 - 1.5 / 255);
+  expect(shaded).toBeGreaterThan(0.05);
+  expect(still).toBeGreaterThan(0.005);
+  expect(Math.hypot(best.dx, best.dy)).toBeGreaterThan(2);
+  // one shift for the whole picture: nearer ground moves more pixels than farther, so the match is not exact
+  expect(best.d).toBeLessThan(0.6 * still);
+  expect(consoleErrors(page)).toEqual([]);
+});

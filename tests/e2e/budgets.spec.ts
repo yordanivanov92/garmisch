@@ -201,3 +201,38 @@ test.describe('a station picked, on a phone (2.625)', () => {
     });
   }
 });
+
+// The live sky (src/live/skyLayer.ts): its cloud shells are one draw call however many there are (2 to 4 a layer, 2 or 3
+// layers), and the shadows and fog are drawn by the materials already there. With an overcast, a broken low deck and a
+// sea of fog over the busiest frame of each quality, on a phone: at most 6 calls more than the clear sky (the global
+// constraints' share for the sky), and the whole frame within its budget.
+const SKY_CALLS = 6;
+test.describe('the live sky over the busiest frames, on a phone (2.625)', () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  for (const q of ['low', 'medium', 'high'] as const) {
+    test(`budgets hold with an overcast and fog (${q}, ${BUSIEST[q].name})`, async ({ page }, info) => {
+      test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
+      test.setTimeout(600_000);
+      await open(page, { still: '1', quality: q, view: BUSIEST[q].view, time: WORST_TIME });
+      const cam = BUSIEST[q].cam;
+      if (cam) {
+        await page.evaluate((c) => window.__garmisch.setCamera(c), cam);
+        await page.evaluate(() => window.__garmisch.settle());
+      }
+      await page.evaluate(() => window.__garmisch.frame());
+      const clear = await page.evaluate(() => window.__garmisch.stats());
+      const b = BUDGET[q];
+      for (const kind of ['overcast-mid', 'broken-low', 'sea-of-fog'] as const) {
+        await page.evaluate((k) => window.__garmisch.setTestSky(k), kind);
+        await page.evaluate(() => window.__garmisch.frame());
+        const s = await page.evaluate(() => window.__garmisch.stats());
+        console.log(`budget ${q} ${BUSIEST[q].name}, ${kind}: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls} `
+          + `(${clear.calls} clear, ${clear.triangles} triangles)`);
+        expect(s.calls - clear.calls).toBeLessThanOrEqual(SKY_CALLS);
+        expect(s.triangles).toBeLessThanOrEqual(b.triangles);
+        expect(s.calls).toBeLessThanOrEqual(b.calls);
+        shares(q, s, `${q} ${BUSIEST[q].name} under ${kind}`);
+      }
+    });
+  }
+});
