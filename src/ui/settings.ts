@@ -177,7 +177,7 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
     const m = berlinMinutes(new Date());
     if (Number(slider.value) === m) return;
     showMinutes(m);
-    app.setTime(null); // a new minute: the sun moves on
+    app.setTime(null, false); // a new minute: the sun moves on (no jump: the live motion stays where it stands)
   };
   // The clock runs only while "Now" is on, the app is in view and the map has not stopped (after
   // a failure, moving the sun would only re-run a failing frame). Back in view it catches up at once.

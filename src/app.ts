@@ -507,11 +507,15 @@ export class App {
     this.post?.setSize(size.x, size.y, this.renderer.getPixelRatio());
   }
 
-  /** Fixes the time shown (lighting, the live layers: the busyness then); null follows the clock. */
-  setTime(d: Date | null): void {
+  /**
+   * Fixes the time shown (lighting, the live layers: the busyness then); null follows the clock. `jump` false: the clock
+   * shown moved on by itself (the settings' clock at a new minute, the sun moving on), which is no jump: the live motion
+   * stays where it stands, held or running.
+   */
+  setTime(d: Date | null, jump = true): void {
     this.time = d;
     // the motion follows the clock again from the time set (a jump the user asked for)
-    this.motion.reset();
+    if (jump) this.motion.reset();
     this.live.setTime(d === null ? null : d.getTime());
     this.invalidate();
   }

@@ -359,16 +359,28 @@ test('the figures move while the map is in use, hold still when idle, and go on 
   const plausible = moves.filter((m) => m.d >= 1 * dt && m.d <= 21 * dt + 5);
   expect(plausible.length).toBeGreaterThanOrEqual(Math.ceil(moves.length * 0.8));
   expect(moves.filter((m) => m.dy < 0).length).toBeGreaterThanOrEqual(Math.ceil(moves.length * 0.6));
-  // idle: held, no frame drawn
+  // idle: held, no frame drawn. Watched on the page's clock, within one minute: a new minute draws a frame of its own
+  // (the settings' clock moves the sun on, every 10 s; the live client's busyness is the new minute's), as in live.spec's
+  // hooks test. A window of real time can cross a minute (one frame more was seen in a gate run at 4 workers). Held at
+  // 15 s into the next minute: 5 s later the settings' clock has seen it.
   await page.evaluate(() => window.__garmisch.holdStill());
   const heldAt = await page.evaluate(() => Date.now());
-  const held = await page.evaluate(() => window.__garmisch.stats().renders);
   const heldStats = await figureStats(page);
+  const heldFrom = await page.evaluate(() => window.__garmisch.stats().renders);
+  await page.clock.pauseAt(Math.ceil(heldAt / 60_000) * 60_000 + 15_000);
+  await page.clock.runFor(5_000);
+  const held = await page.evaluate(() => window.__garmisch.stats().renders);
+  // the new minute's frame was drawn (the sun moved on), and the held figures stand where they stood in it: the motion's
+  // time unchanged (no jump to the clock's time in a picture held still)
+  expect(held).toBeGreaterThan(heldFrom);
+  expect((await figureStats(page)).motionMs).toBe(heldStats.motionMs);
   if (dir) await page.screenshot({ path: `${dir}/idle-held.png` });
-  await page.waitForTimeout(3000);
+  await page.clock.runFor(3_000);
   expect(await page.evaluate(() => window.__garmisch.stats().renders)).toBe(held);
   if (dir) await page.screenshot({ path: `${dir}/idle-held-3s-later.png` });
-  // a touch: on from where they stood. The motion's time goes on by the frame's time only, not by the idle time
+  await page.clock.resume();
+  // a touch: on from where they stood. The motion's time goes on by the frame's time only, not by the idle time (from
+  // the hold, through the clock's move to the next minute, to the touch)
   await page.evaluate(() => window.__garmisch.setCamera({}));
   await page.evaluate(() => window.__garmisch.frame());
   const resumed = await figureStats(page);
