@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import type { MapMeta } from '../../src/data/formats';
@@ -6,6 +9,7 @@ import { loadCore, loadLandcover, loadMapTextures } from '../../src/data/load';
 import { Heightfield } from '../../src/geo/heightfield';
 import { decodeMapTextures, encodeMapTextures, inputsHash, MAP_TEXTURES_VERSION, readMapTexturesHeader } from '../../src/terrain/mapTextures';
 import { buildMapTextures, makeMapTextures, mapTextureData } from '../../src/terrain/terrainMaterial';
+import { mapTexturesProblem } from '../../tools/android/checkMapTextures';
 import { mapTexturesFile } from '../../tools/bake/mapTextures';
 import { FIXTURE_BASE, readFileFetcher } from '../fixtures/serve';
 
@@ -127,5 +131,29 @@ describe('the baked map textures (mapTextures.zl)', () => {
     const out = buildMapTextures(new Heightfield(meta, logic), landcover);
     expect(MAP_TEXTURES_VERSION).toBe(1);
     expect(digest({ normal: out.normal.image.data as Uint8Array, cover: out.cover.image.data as Uint8Array })).toBe('05ed0c0625f819f9');
+  });
+
+  it('are checked before an APK is built or shipped: missing or stale, the check says so', () => {
+    expect(mapTexturesProblem(FIXTURE_BASE)).toBeNull();
+    const dir = mkdtempSync(join(tmpdir(), 'maptex-'));
+    try {
+      for (const rel of ['map.json', 'landcover.zl', 'terrain/logic.bin']) {
+        mkdirSync(join(dir, dirname(rel)), { recursive: true });
+        copyFileSync(join(FIXTURE_BASE, rel), join(dir, rel));
+      }
+      expect(mapTexturesProblem(dir)).toMatch(/mapTextures\.zl is missing/);
+      // baked before the terrain was baked again
+      const meta = JSON.parse(readFileSync(join(dir, 'map.json'), 'utf8')) as MapMeta;
+      const logic = new Uint16Array(new Uint8Array(readFileSync(join(dir, 'terrain/logic.bin'))).buffer);
+      const landcover = new Uint8Array(inflateSync(readFileSync(join(dir, 'landcover.zl'))));
+      const old = logic.slice();
+      old[100] += 10;
+      writeFileSync(join(dir, 'mapTextures.zl'), mapTexturesFile(meta, old, landcover));
+      expect(mapTexturesProblem(dir)).toMatch(/stale/);
+      writeFileSync(join(dir, 'mapTextures.zl'), mapTexturesFile(meta, logic, landcover));
+      expect(mapTexturesProblem(dir)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

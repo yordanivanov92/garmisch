@@ -15,8 +15,13 @@ npm run android:build
 `setup-sdk.sh` installs the Android SDK pieces the build uses into `$HOME/android-sdk` (or
 `$ANDROID_HOME`) and writes `android/local.properties`; running it again changes nothing.
 
+The map data comes from `public/data` (baked locally, not in the repository). The build stops if
+`public/data/mapTextures.zl` is missing or was baked from other terrain or land cover: run
+`npm run bake:map-textures` after any terrain (`bake:pyramid`) or forest (`bake:trees`) bake.
+
 The debug APK lands in `android/app/build/outputs/apk/debug/app-debug.apk`.
-`tools/android/verify-apk.sh` checks it and prints its size and SHA-256. It is signed with the
+`tools/android/verify-apk.sh` checks it (the data it needs, and that its `mapTextures.zl` applies to that data) and
+prints its size and SHA-256. It is signed with the
 Android debug key that Gradle creates in `~/.android/debug.keystore`, outside the repository.
 
 ## Install on a phone

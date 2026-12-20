@@ -23,7 +23,7 @@
     "bake:masks": "NODE_OPTIONS=--max-old-space-size=6144 tsx tools/bake/masks.ts",
     "bake:trees": "NODE_OPTIONS=--max-old-space-size=6144 tsx tools/bake/trees.ts",
     "bake:map-textures": "NODE_OPTIONS=--max-old-space-size=6144 tsx tools/bake/mapTextures.ts",
-    "android:build": "node tools/android/check-node.mjs && npm run build && npx cap sync android && cd android && ./gradlew assembleDebug",
+    "android:build": "node tools/android/check-node.mjs && tsx tools/android/checkMapTextures.ts public/data && npm run build && npx cap sync android && cd android && ./gradlew assembleDebug",
     "models:trees": "tsx tools/models/importTrees.ts",
     "models:measure": "tsx tools/models/measureTreeScreen.ts",
     "models:impostors": "tsx tools/models/bakeImpostors.ts"
