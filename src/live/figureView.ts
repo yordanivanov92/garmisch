@@ -793,7 +793,9 @@ export class FigureView {
     st.drawn = { skiers, queuers };
     st.sample = sample;
     st.triangles = used * this.trianglesEach;
-    st.animating = used > 0 && !input.paused && (moving || changing);
+    // the next frame is wanted while figures drawn move, or while a count fades (a fade in from none draws none at its
+    // first frame: without one more frame it would never start, at a fixed time with nothing else moving)
+    st.animating = !input.paused && ((used > 0 && moving) || changing);
     st.pending = pending;
     return { triangles: st.triangles, animating: st.animating, pending };
   }

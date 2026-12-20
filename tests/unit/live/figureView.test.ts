@@ -133,6 +133,24 @@ describe('FigureView', () => {
     expect(v.stats().drawn.skiers).toBe(0);
   });
 
+  test('a fade in from none asks for the next frame, though its first frame draws none (a fixed time, nothing else moving)', async () => {
+    const v = new FigureView(FEATURES, 'high', false, { meta: META, groundAt: ground, loadBoxes: boxes });
+    const cam = camera();
+    await ready(v, cam, input({ nowS: 0 }));
+    v.setBusyness(busy(0.4));
+    let f = v.update(cam, input({ nowS: 1 }));
+    for (let k = 0; k < 10 && f.pending; k++) {
+      await new Promise((r) => setTimeout(r, 0));
+      f = v.update(cam, input({ nowS: 1 }));
+    }
+    // the fade starts here: no figure yet, and the next frame is wanted (else none would come: the loop rests)
+    expect(v.stats().drawn.skiers).toBe(0);
+    expect(f.animating).toBe(true);
+    v.update(cam, input({ nowS: 1 + COUNT_RAMP_S / 2 }));
+    expect(v.stats().drawn.skiers).toBeGreaterThan(0);
+    expect(v.update(cam, input({ nowS: 2 + COUNT_RAMP_S })).animating).toBe(false);
+  });
+
   test('goLive (still=open): the counts still mode showed stay, then figures move with the clock and changes fade', async () => {
     const v = new FigureView(FEATURES, 'high', true, { meta: META, groundAt: ground, loadBoxes: boxes });
     const cam = camera();
