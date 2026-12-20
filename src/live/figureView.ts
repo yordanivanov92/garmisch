@@ -296,7 +296,7 @@ export class FigureView {
   private readonly lengths: Record<string, number> = {};
   private readonly opts: FigureViewOptions;
   private readonly corner: { x: number; z: number };
-  private readonly still: boolean;
+  private still: boolean;
   private level: Quality;
   private busyness: Busyness | null = null;
   /** Counts by piste id and by lift id, each with its fade. */
@@ -400,6 +400,21 @@ export class FigureView {
     this.object.receiveShadow = true;
     this.object.visible = false;
     this.object.name = 'figures';
+  }
+
+  /**
+   * Leaves still mode (App.goLive, for tests): from the next update on, the figures move with the clock and changed
+   * counts fade. Each count stays where still mode showed it (its end), rather than fading on from where it began.
+   */
+  goLive(): void {
+    if (!this.still) return;
+    this.still = false;
+    for (const ramps of [this.pisteRamps, this.queueRamps]) {
+      for (const [id, r] of ramps) {
+        if (r.to === 0) ramps.delete(id);
+        else ramps.set(id, { from: r.to, to: r.to, t0: r.t0 });
+      }
+    }
   }
 
   setQuality(q: Quality): void {

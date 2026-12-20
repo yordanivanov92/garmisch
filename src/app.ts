@@ -441,6 +441,7 @@ export class App {
     this.terrain.goLive();
     this.buildings.goLive();
     this.labelView?.goLive();
+    this.figures.goLive();
     this.continuous = this.continuousWanted;
     this.invalidate();
   }

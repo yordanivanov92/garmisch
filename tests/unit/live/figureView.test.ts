@@ -133,6 +133,30 @@ describe('FigureView', () => {
     expect(v.stats().drawn.skiers).toBe(0);
   });
 
+  test('goLive (still=open): the counts still mode showed stay, then figures move with the clock and changes fade', async () => {
+    const v = new FigureView(FEATURES, 'high', true, { meta: META, groundAt: ground, loadBoxes: boxes });
+    const cam = camera();
+    v.setBusyness(busy(0.4));
+    await ready(v, cam, input({ nowS: 0 }));
+    const shown = v.stats().drawn.skiers;
+    expect(shown).toBeGreaterThan(5);
+    // still mode: a running clock moves nothing
+    expect(v.update(cam, input({ nowS: 1, clockRuns: true })).animating).toBe(false);
+    v.goLive();
+    // the counts stand where still mode had them (no fade from where their ramps began), and the clock now moves them
+    expect(v.update(cam, input({ nowS: 2, clockRuns: true })).animating).toBe(true);
+    expect(v.stats().drawn.skiers).toBe(shown);
+    // a fixed time: they stand still, nothing left to fade
+    expect(v.update(cam, input({ nowS: 3 })).animating).toBe(false);
+    // a change now fades in over COUNT_RAMP_S, as in the live loop
+    v.setBusyness(busy(0.8));
+    v.update(cam, input({ nowS: 4 }));
+    expect(v.update(cam, input({ nowS: 5 })).animating).toBe(true);
+    expect(v.stats().drawn.skiers).toBeLessThan(2 * shown - 2);
+    expect(v.update(cam, input({ nowS: 5 + COUNT_RAMP_S })).animating).toBe(false);
+    expect(v.stats().drawn.skiers).toBeGreaterThan(shown + 5);
+  });
+
   test('none on a bare piste; paused, the figures hold still and go on from where they stood', async () => {
     const v = new FigureView(FEATURES, 'high', true, { meta: META, groundAt: ground, loadBoxes: boxes, snowAt: () => 0, snowGate: true });
     const cam = camera();
