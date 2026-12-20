@@ -69,6 +69,12 @@ test('opacity from above is capped and opens around the target', () => {
   expect(aboveCap(1500, 1500, 2100)).toBe(D.insideCap);
   expect(D.insideCap).toBeLessThan(1);
   expect(aboveCap(1000, 1500, 2100)).toBe(1);
+  // inside, looking down at a target under the layer (a camera in the summit cloud): the cap from above, and it comes
+  // in smoothly as the target goes down
+  expect(aboveCap(1800, 1500, 2100, 1000)).toBeCloseTo(0.55, 12);
+  expect(aboveCap(1500, 1500, 2100, 1000)).toBeCloseTo(0.55, 12);
+  expect(aboveCap(1800, 1500, 2100, 1900)).toBeGreaterThan(0.55);
+  for (let ty = 900; ty < 1500; ty += 5) expect(Math.abs(aboveCap(1500, 1500, 2100, ty + 5) - aboveCap(1500, 1500, 2100, ty))).toBeLessThan(0.02);
   // heights near each other give caps near each other: nothing steps as the camera moves through
   for (let y = 900; y < 2500; y += 5) expect(Math.abs(aboveCap(y + 5, 1500, 2100) - aboveCap(y, 1500, 2100))).toBeLessThan(0.02);
   // capped: a closed deck at the cap, thin cloud as it is
@@ -178,7 +184,7 @@ describe('the noise field', () => {
   });
 });
 
-test('cloud drift follows the live motion clock: held while the map is idle, on from there without a jump', async () => {
+test('cloud drift follows the live motion clock: held while the map is idle, on from there without a jump; the weather follows the client\'s time', async () => {
   const { MotionClock } = await import('../../../src/live/motionClock');
   const { SkyLayer } = await import('../../../src/live/skyLayer');
   const { SKY_UNIFORMS } = await import('../../../src/live/skyGlsl');
@@ -188,13 +194,15 @@ test('cloud drift follows the live motion clock: held while the map is idle, on 
   type Client = ConstructorParameters<typeof SkyLayer>[1];
   // one deck, its air moving east at 10 m/s at every height (the sampler's drift: wind × time in the engine's clock)
   let snap = { nowMs: Date.UTC(2026, 11, 5, 10) };
+  /** The times the sky asked the sampler for, this frame. */
+  let asked: number[] = [];
   const clouds = (t: number) => ({
     available: true, timeMs: t, count: 1, layers: [slot(1800, 2400, 0.8, { low: 1 })], valleyCover: 0.8, summitCover: 0.8,
     summitInCloud: 0, seaOfFog: 0, visibilityValleyM: 30_000, visibilitySummitM: 30_000, windValley: { x: 10, z: 0 },
     windSummit: { x: 10, z: 0 }, driftValley: { x: (10 * t) / 1000, z: 0 }, driftSummit: { x: (10 * t) / 1000, z: 0 }, amountSource: 'observed',
   });
   const client = {
-    snapshot: () => snap, sampler: () => ({ cloudsAt: (_s: unknown, t: number) => clouds(t) }), time: () => snap.nowMs,
+    snapshot: () => snap, sampler: () => ({ cloudsAt: (_s: unknown, t: number) => { asked.push(t); return clouds(t); } }), time: () => snap.nowMs,
     onTick: () => () => {},
   } as unknown as Client;
   let perf = 1_000_000;
@@ -217,6 +225,7 @@ test('cloud drift follows the live motion clock: held while the map is idle, on 
     const motionMs = motion.at(wall0 + ms, moving);
     frame = { camera, target: { x: 0, y: 1000, z: 0 }, distance: dist, aspect: 0.45, fovDeg: 32, maxDistance: 32_000, heightPx: 2400, lighting,
       wallMs: wall0 + ms, motionMs, moving, fixedTime: false };
+    asked = [];
     layer.update();
     return SKY_UNIFORMS.uSkyL2.value[0].x;
   };
@@ -234,6 +243,9 @@ test('cloud drift follows the live motion clock: held while the map is idle, on 
   expect(moved(60_100, false)).toBeCloseTo(1 / SKY_DRAW.periodA, 6);
   for (let ms = 60_200; ms <= 150_000; ms += 100) expect(moved(ms, false)).toBe(0);
   expect(layer.animating).toBe(false);
+  // while the drift holds, the covers, fog and light are still read at the client's time (the weather goes on)
+  expect(Math.max(...asked)).toBe(wall0 + 150_000);
+  expect(Math.min(...asked)).toBeLessThan(wall0 + 100_000);
   // touched again: on from where it stood
   // (the first frame after the touch shows where it stood)
   expect(moved(150_100, true)).toBe(0);

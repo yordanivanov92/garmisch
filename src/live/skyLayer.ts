@@ -14,8 +14,9 @@
  * Everything follows the sampler's blended numbers, and the rank of a layer (which layers get shells or a row of the
  * table) fades instead of switching, so nothing steps.
  *
- * Time: the sampler is read at the client's time; while that follows the clock, the cloud drift follows the app's live
- * motion clock (MotionClock): it holds still while the map is idle and goes on from there, so a held picture never jumps.
+ * Time: the covers, layers, fog and light are read at the client's time (they move on while the map is idle, drawn when
+ * they have changed by a step); the drift alone is read at the app's live motion clock's time (MotionClock): it holds
+ * still while the map is idle and goes on from there, so a held picture's clouds never jump.
  *
  * The live core (sampler.ts, for driftAtHeight) is imported only once there is a sky to draw: the main bundle does not
  * carry it (see late.ts).
@@ -51,6 +52,8 @@ const GROUND_EDGE_M = 600;
 const GRAZING_PATTERN = [0.03, 0.15], GRAZING_FADE = [0.015, 0.08];
 /** The clouds want every frame while they move at least this many pixels a frame; slower, a frame each SKY_STEP_PX. */
 const SKY_FRAME_PX = 0.3, SKY_STEP_PX = 0.5;
+/** The clouds' colours move this far towards a neutral grey of the same brightness. */
+const CLOUD_NEUTRAL = 0.4;
 /** The fog's colour moves this far from the clouds' towards a neutral grey of the same brightness. */
 const FOG_NEUTRAL = 0.75;
 /** Clouds' brightness: albedo (above 1: a cloud's many scatterings brighten its top beyond a flat surface's), and the
@@ -269,6 +272,18 @@ export function testClouds(kind: TestSky, tMs: number): SkyClouds {
 
 // ---------------------------------------------------------------------------------------------------- the shells
 
+/** Moves c by `share` towards a neutral grey of its own brightness (scratch: a spare colour). */
+function neutral(c: Color, share: number, scratch: Color): void {
+  const mean = (c.r + c.g + c.b) / 3;
+  c.lerp(scratch.setRGB(mean, mean, mean), share);
+}
+
+/** Copies a sky's drift (valley and summit) into out. */
+function copyDrift(c: Pick<SkyClouds, 'driftValley' | 'driftSummit'>, out: { driftValley: { x: number; z: number }; driftSummit: { x: number; z: number } }): void {
+  out.driftValley.x = c.driftValley.x; out.driftValley.z = c.driftValley.z;
+  out.driftSummit.x = c.driftSummit.x; out.driftSummit.z = c.driftSummit.z;
+}
+
 /** What of a cloud sky shows (covers, heights, fog and summit cloud), coarsely: a change of it is worth a frame. */
 function signature(c: SkyClouds | null): string {
   if (!c) return 'none';
@@ -410,8 +425,11 @@ export class SkyLayer {
   /** Engine time minus performance.now(), as last seen (ms), and the snapshot it was taken from. */
   private offset: number | null = null;
   private seenSnap: unknown = null;
-  /** The time (engine's) and the clouds' signature the last frame was drawn with. */
+  /** The client's time (engine's) and the clouds' signature the last frame was drawn with; the drift's time. */
   private drawnT: number | null = null;
+  private driftT = 0;
+  /** The drift (valley and summit, m) the layers move by, at the motion clock's time. */
+  private readonly driftSrc = { driftValley: { x: 0, z: 0 }, driftSummit: { x: 0, z: 0 } };
   private drawnSig = 'none';
   private readonly drift = { x: 0, z: 0 };
   private readonly unsubscribe: () => void;
@@ -479,42 +497,64 @@ export class SkyLayer {
   }
 
   /** The clouds to draw now, or null. */
+  /**
+   * The clouds to draw now, or null: their covers, layers, fog and light at the client's time (clientTime); their drift
+   * (this.driftSrc) at the motion clock's time (driftTime), which holds still while the map is idle. A test sky is all
+   * at the motion clock's time.
+   */
   private clouds(frame: SkyFrame): SkyClouds | null {
-    if (this.testSky) return this.core ? testClouds(this.testSky, frame.motionMs) : null;
+    if (this.testSky) {
+      if (!this.core) return null;
+      const c = testClouds(this.testSky, frame.motionMs);
+      this.driftT = frame.motionMs;
+      copyDrift(c, this.driftSrc);
+      return c;
+    }
     const snap = this.client.snapshot();
     if (!snap) return null;
     if (!this.core) { void this.load(); return null; }
-    this.drawnT = this.timeFor(snap, frame);
-    const c = this.client.sampler().cloudsAt(snap, this.drawnT);
-    return c.available ? c : null;
+    const sampler = this.client.sampler();
+    const t = this.clientTime(snap, frame);
+    this.drawnT = t;
+    this.driftT = frame.fixedTime ? t : t - (frame.wallMs - frame.motionMs);
+    // (the sampler's object is overwritten by its next call: the drift is copied out first)
+    if (this.driftT !== t) {
+      const m = sampler.cloudsAt(snap, this.driftT);
+      if (m.available) copyDrift(m, this.driftSrc);
+    }
+    const c = sampler.cloudsAt(snap, t);
+    if (!c.available) return null;
+    if (this.driftT === t) copyDrift(c, this.driftSrc);
+    return c;
   }
 
   /**
-   * The engine's time to sample at: the client's while it is fixed; while it follows the clock, the snapshot's time
-   * carried on by performance.now() (smoothed, so a new snapshot does not step it), held back by as much as the motion
-   * clock is behind the wall clock (paused while idle).
+   * The client's time: its own while it is fixed; while it follows the clock, the snapshot's time carried on by
+   * performance.now() (smoothed, so a new snapshot does not step it; `learn` false leaves the smoothing as it is).
    */
-  private timeFor(snap: { nowMs: number }, frame: SkyFrame): number {
+  private clientTime(snap: { nowMs: number }, frame: SkyFrame, learn = true): number {
     if (frame.fixedTime) return this.client.time();
     const now = performance.now();
-    if (snap !== this.seenSnap) {
+    if (learn && snap !== this.seenSnap) {
       this.seenSnap = snap;
       const seen = snap.nowMs - now;
       this.offset = this.offset === null || Math.abs(seen - this.offset) > 2000 ? seen : this.offset + 0.1 * (seen - this.offset);
     }
-    return now + (this.offset ?? 0) - (frame.wallMs - frame.motionMs);
+    return now + (this.offset ?? snap.nowMs - now);
   }
 
   /**
-   * New weather asks for a frame: the latest snapshot's clouds at the time last drawn, if they differ from those drawn.
-   * Nothing else does: while the map is idle the motion clock holds the sky's time (timeFor), so the held picture stays
-   * as it is (the client makes a new snapshot every tick, with the same weather).
+   * Changed weather asks for a frame: the latest snapshot's clouds at the client's time now, if they differ (coarsely,
+   * see signature) from those drawn. Nothing else does: the drift holds still while the map is idle, and a cover that
+   * moves on is drawn when it has moved by a step of the signature (or with the next frame drawn for anything else).
+   * The client makes a new snapshot every tick, mostly with the same weather.
    */
   private ticked(): void {
-    if (!this.app.skyFrame || this.testSky || !this.core || this.drawnT === null) return;
+    const frame = this.app.skyFrame;
+    if (!frame || this.testSky || !this.core || this.drawnT === null) return;
     const snap = this.client.snapshot();
     if (!snap) return;
-    const c = this.client.sampler().cloudsAt(snap, this.drawnT);
+    const c = this.client.sampler().cloudsAt(snap, this.clientTime(snap, frame, false));
     if (signature(c.available ? c : null) !== this.drawnSig) this.app.requestFrame();
   }
 
@@ -541,11 +581,11 @@ export class SkyLayer {
     const fract = (v: number): number => v - Math.floor(v);
     const TWO_PI = 2 * Math.PI;
     const kA = TWO_PI / D.waveA, kB = TWO_PI / D.waveB;
-    const t = this.testSky ? frame.motionMs : (this.drawnT as number);
+    const t = this.driftT;
     let speed = this.lastDriftT !== null && t > this.lastDriftT ? 0 : NaN;
     plan.layers.forEach((l, i) => {
       const mid = 0.5 * (l.baseM + l.topM);
-      const d = core.driftAtHeight(c as CloudsNow, mid, this.drift);
+      const d = core.driftAtHeight(this.driftSrc as unknown as CloudsNow, mid, this.drift);
       if (!Number.isNaN(speed)) {
         const v = Math.hypot(d.x - this.lastDrift[2 * i], d.z - this.lastDrift[2 * i + 1]) / ((t - (this.lastDriftT as number)) / 1000);
         speed = Math.max(speed, v);
@@ -567,6 +607,7 @@ export class SkyLayer {
     u.uSkySun.value.set(lighting.lightDir.x, lighting.lightDir.y, lighting.lightDir.z);
     u.uSkyView.value.set(target.x, target.z, windowRadius(frame.distance, frame.aspect, frame.fovDeg, frame.maxDistance), this.debug);
     u.uSkyOpen.value = windowOpen(frame.distance, frame.maxDistance);
+    u.uSkyTargetY.value = target.y;
 
     // (the test mode that reads the clouds' opacity leaves the light as it is)
     const light = this.debug === 1 ? { sunScale: 1, grey: 0, haze: 1 } : skyLight(c, target.y, eye.y);
@@ -625,10 +666,11 @@ export class SkyLayer {
     ground.setHex(l.hemiGround).multiplyScalar(l.hemiIntensity);
     lit.setHex(l.sunColor).multiplyScalar(l.sunIntensity * sunScale * (CLOUD_TOP_SUN + (1 - CLOUD_TOP_SUN) * Math.max(l.lightDir.y, 0))).add(shade).multiplyScalar(k);
     shade.lerp(ground, 0.5).multiplyScalar(0.8 * k).lerp(lit, 0.15 * grey);
+    // less tinted than the light and the sky they take it from (a warm low sun and a blue sky make them mauve)
+    neutral(lit, CLOUD_NEUTRAL, ground);
+    neutral(shade, CLOUD_NEUTRAL, ground);
     // fog seen from above is lit like a cloud top, a little greyer, and less tinted (lit through, not on its top)
-    const fog = this.uniforms.uSkyFogColour.value.copy(lit).lerp(shade, 0.25);
-    const mean = (fog.r + fog.g + fog.b) / 3;
-    fog.lerp(ground.setRGB(mean, mean, mean), FOG_NEUTRAL);
+    neutral(this.uniforms.uSkyFogColour.value.copy(lit).lerp(shade, 0.25), FOG_NEUTRAL, ground);
   }
 
   private noiseTexture(): void {

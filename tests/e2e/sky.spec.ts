@@ -4,7 +4,8 @@ import { consoleErrors, open } from './helpers';
 
 // The live sky (src/live/skyLayer.ts, skyGlsl.ts) on the fixture map (tests/fixtures/makeFixtures.ts: a hill to 1800 m
 // over a valley at about 1100 m), still mode, winter noon, with the sky layer's test skies (heights fit the fixture map
-// and the real one alike): broken-low 1250-1650 m, overcast-mid 3300-3900 m, sea-of-fog to 1350 m.
+// and the real one alike): broken-low 1250-1650 m, overcast-mid 3300-3900 m, sea-of-fog to 1350 m; and summit-in-cloud
+// (2300-3600 m) on the real map, whose ridges reach into it.
 // Opacities are read in the sky's test mode 'opacity' at low quality (no post-processing): clouds and fog are drawn
 // magenta at their opacity, without their shadows or light, so a pixel's green is (1 - opacity) times the clear one's.
 
@@ -45,7 +46,7 @@ async function look(page: Page, cam: Cam): Promise<void> {
   await page.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.settle(); }, cam);
 }
 
-async function sky(page: Page, kind: 'clear' | 'broken-low' | 'overcast-mid' | 'sea-of-fog' | null): Promise<void> {
+async function sky(page: Page, kind: 'clear' | 'broken-low' | 'overcast-mid' | 'sea-of-fog' | 'summit-in-cloud' | null): Promise<void> {
   await page.evaluate((k) => window.__garmisch.setTestSky(k), kind);
 }
 
@@ -170,8 +171,8 @@ test('no hard line where a ridge meets a cloud', async ({ page }, info) => {
   expect(a[Math.round(top.y) * w + Math.round(top.x)]).toBeLessThan(0.02);
   expect(quantile(finite, 0.9)).toBeGreaterThan(0.3);
   // every change of opacity, where the terrain meets a shell as at a cloud's edge, spans at least 8 px: no step between
-  // two pixels is more than an eighth of the most a deck seen from above can show
-  expect(quantile(j, 0.999)).toBeLessThanOrEqual(0.55 / 8);
+  // any two neighbouring pixels is more than an eighth of the most a deck seen from above can show
+  expect(j[j.length - 1]).toBeLessThanOrEqual(0.55 / 8);
   expect(consoleErrors(page)).toEqual([]);
 });
 
@@ -205,6 +206,41 @@ test('sea of fog: valley floor fogged, summits clear, soft top', async ({ page }
   expect(at(summit)).toBeLessThan(0.02);
   expect(between).toBeGreaterThanOrEqual(8);
   expect(step).toBeLessThanOrEqual(0.55 / 8);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('summit in cloud: its base meets the ridges softly, never in a line', async ({ page }) => {
+  // the real map's farchant view (both orientations): from low over the valley, the summit layer (2300-3600 m, the
+  // summit's 80 m visibility) lies on the Wetterstein ridges behind; seen from below its base, at 15-20 km
+  test.setTimeout(300_000);
+  await open(page, { still: '1', quality: 'low', time: NOON, view: 'farchant' });
+  const plain = await shot(page);
+  await page.evaluate(() => window.__garmisch.skyDebug('opacity'));
+  await sky(page, 'summit-in-cloud');
+  const a = opacity(plain, await shot(page));
+  const w = plain.width, h = plain.height;
+  // Up each column from the bottom, through the cloud's base: from where it starts (opacity over 0.05) to where it is
+  // well there (0.2; above that the ridges' own outlines inside the cloud begin). Every step between neighbouring pixels
+  // is at most an eighth of the most the cloud can show from below (1): no line.
+  let columns = 0, most = 0;
+  for (let x = 0; x < w; x += 4) {
+    const at = (yy: number): number => a[yy * w + x];
+    let y = h - 1;
+    while (y > 0 && !(at(y) > 0.05)) y--;
+    if (y <= 0) continue;
+    let step = 0;
+    while (y > 0 && Number.isFinite(at(y - 1)) && at(y) < 0.2) {
+      step = Math.max(step, Math.abs(at(y - 1) - at(y)));
+      y--;
+    }
+    if (!(at(y) >= 0.2)) continue;
+    columns++;
+    most = Math.max(most, step);
+  }
+  console.log(`summit in cloud (${page.viewportSize()?.width}x${page.viewportSize()?.height}): ${columns} columns reach the cloud; `
+    + `largest step in its base ${most.toFixed(4)}`);
+  expect(columns).toBeGreaterThan(20);
+  expect(most).toBeLessThanOrEqual(1 / 8);
   expect(consoleErrors(page)).toEqual([]);
 });
 

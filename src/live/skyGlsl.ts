@@ -36,6 +36,10 @@ export const SKY_DRAW = Object.freeze({
    * none below the base over insideFadeM: the map never vanishes into white while the eye passes through a deck.
    */
   insideCap: 0.85, insideFadeM: 300,
+  /** ... but while the point looked at lies below the layer (the view looks down out of it), the cap from above
+   *  holds inside it too, reached as the target goes from targetBelowM under the base to farther below: a camera in
+   *  the summit cloud still shows the map below it. */
+  targetBelowM: 200,
   /** The clear window seen from above: this times the view's ground width at full zoom-out, none below windowFromM
    *  of camera distance (brief); clear within windowCore of its radius, the layer's whole opacity at its edge. In
    *  between, its radius grows with the square root of how far the view is zoomed out (a window a few hundred metres
@@ -47,11 +51,15 @@ export const SKY_DRAW = Object.freeze({
    *  farSoft more per metre of distance from the eye: 60 m is a few pixels at 4 km but under one at 15 km, where a
    *  cloud would end in a line against the mountain behind it (the slab's soft top likewise). */
   terrainFadeM: 60, farSoft: 0.015,
+  /** A slab's base widens faster with distance (m per m): seen from below, far off, a dense base meets the mountain
+   *  faces nearly edge-on, and only a wide band keeps it from reading as a line. */
+  farSoftBase: 0.05,
   /** The shells reach this far beyond the map (m; brief), fading out over the last edgeFadeM. */
   beyondM: 15_000, edgeFadeM: 5000,
   /** The slab's top is varied by ± this much (m) by the noise field. Brief. */
   slabTopNoiseM: 40,
-  /** Density in a slab falls to none over this much height below its top (m): a soft top. */
+  /** Density in a slab falls to none over this much height below its top and above its base (m): soft top and base
+   *  (each widened farther off by farSoft, and at most half the slab). The base too is varied by ± slabTopNoiseM. */
   slabTopSoftM: 80,
   /** Fog base when the layer gives none (the valley station, m). Brief. */
   fogBaseM: 719,
@@ -94,6 +102,8 @@ export interface SkyUniforms {
   uSkyView: IUniform<Vector4>;
   /** How far the clear window is open, 0..1. */
   uSkyOpen: IUniform<number>;
+  /** The height of the point looked at (m). */
+  uSkyTargetY: IUniform<number>;
   /** The fog's colour (as the haze's: linear). */
   uSkyFogColour: IUniform<Color>;
 }
@@ -115,6 +125,7 @@ export const SKY_UNIFORMS: SkyUniforms = {
   uSkySun: { value: new Vector3(0, 1, 0) },
   uSkyView: { value: new Vector4(0, 0, 0, 0) },
   uSkyOpen: { value: 0 },
+  uSkyTargetY: { value: 0 },
   uSkyFogColour: { value: new Color(1, 1, 1) },
 };
 
@@ -131,6 +142,7 @@ uniform vec4 uSkyL4[SKY_LAYERS];
 uniform vec3 uSkySun;
 uniform vec4 uSkyView;
 uniform float uSkyOpen;
+uniform float uSkyTargetY;
 uniform vec3 uSkyFogColour;
 
 // The noise field of layer i at world (x, z): two lookups of the tiling texture and two large waves, all moved by the
@@ -152,12 +164,14 @@ float skyDensity(int i, vec2 xz, float soft, float shift) {
   return smoothstep(t - soft, t + soft, skyNoise(i, xz));
 }
 
-// The most opacity layer i may have seen from eye height y: capped from above and while inside, none below.
+// The most opacity layer i may have seen from eye height y: capped from above and while inside (as from above while
+// the target lies below the layer), none below.
 float skyCap(int i, float y) {
   float b = uSkyL0[i].x, t = uSkyL0[i].y;
+  float inside = mix(${f(SKY_DRAW.insideCap)}, ${f(SKY_DRAW.aboveCap)}, 1.0 - smoothstep(b - ${f(2 * SKY_DRAW.targetBelowM)}, b - ${f(SKY_DRAW.targetBelowM)}, uSkyTargetY));
   if (y >= t) return ${f(SKY_DRAW.aboveCap)};
-  if (y >= b) return mix(${f(SKY_DRAW.insideCap)}, ${f(SKY_DRAW.aboveCap)}, (y - b) / max(t - b, 1.0));
-  return mix(1.0, ${f(SKY_DRAW.insideCap)}, smoothstep(b - ${f(SKY_DRAW.insideFadeM)}, b, y));
+  if (y >= b) return mix(inside, ${f(SKY_DRAW.aboveCap)}, (y - b) / max(t - b, 1.0));
+  return mix(1.0, inside, smoothstep(b - ${f(SKY_DRAW.insideFadeM)}, b, y));
 }
 
 // Opacity op of layer i as seen from eye: softly capped (skyCap), and opened towards centre within the clear window
@@ -201,6 +215,15 @@ float skySlabF(float y, float top, float s) {
   return min(y, top - s) + s * (u - u * u * u + 0.5 * u * u * u * u);
 }
 
+// The same with a soft base too (0 at base, rising smoothly to 1 at base + sb; the bands apart): the integral from
+// base to y of smoothstep(base, base + sb), plus skySlabF (top band st) less y.
+float skySlabG(float y, float base, float top, float sb, float st) {
+  float u = clamp((y - base) / sb, 0.0, 1.0);
+  // integral over the band of (3u^2 - 2u^3) du = u^3 - u^4 / 2
+  float rise = sb * (u * u * u - 0.5 * u * u * u * u) + max(y - (base + sb), 0.0);
+  return rise + skySlabF(y, top, st) - y;
+}
+
 // Fog and low stratus: p fades into the fog colour with the length of the ray eye -> p inside each slab.
 vec3 slabFog(vec3 colour, vec3 p, vec3 eye) {
   if (uSkyCount == 0) return colour;
@@ -208,22 +231,26 @@ vec3 slabFog(vec3 colour, vec3 p, vec3 eye) {
     if (i >= uSkyCount) break;
     float w = uSkyL1[i].y;
     if (w <= 0.0) continue;
-    float base = uSkyL0[i].x;
+    float base = uSkyL0[i].x + ${f(SKY_DRAW.slabTopNoiseM)} * (2.0 * texture2D(uSkyNoise, p.xz * ${f(1 / 1900)} + uSkyL2[i].xy).r - 1.0);
     float top = uSkyL0[i].y + ${f(SKY_DRAW.slabTopNoiseM)} * (2.0 * texture2D(uSkyNoise, p.xz * ${f(1 / 1700)} + uSkyL2[i].zw).r - 1.0);
     float y0 = eye.y, y1 = p.y;
     float lo = max(min(y0, y1), base), hi = min(max(y0, y1), top);
     if (hi <= lo) continue;
     float len = length(p - eye);
     float dy = abs(y1 - y0);
-    // the soft top, softer far off
-    float soft = ${f(SKY_DRAW.slabTopSoftM)} + ${f(SKY_DRAW.farSoft)} * len;
+    // the soft top and base, softer far off (the base more), the bands apart
+    float soft = min(${f(SKY_DRAW.slabTopSoftM)} + ${f(SKY_DRAW.farSoft)} * len, 0.5 * (top - base));
+    float softB = min(${f(SKY_DRAW.slabTopSoftM)} + ${f(SKY_DRAW.farSoftBase)} * len, top - base - soft);
     // the ray's length inside [base, top], times the mean of the density profile over it
-    float inside = dy > 0.5 ? len * (skySlabF(hi, top, soft) - skySlabF(lo, top, soft)) / dy
-      : len * (1.0 - smoothstep(top - soft, top, 0.5 * (lo + hi)));
+    float inside = dy > 0.5 ? len * (skySlabG(hi, base, top, softB, soft) - skySlabG(lo, base, top, softB, soft)) / dy
+      : len * (1.0 - smoothstep(top - soft, top, 0.5 * (lo + hi))) * smoothstep(base, base + softB, 0.5 * (lo + hi));
     float n = skyNoise(i, p.xz);
     float t = uSkyL0[i].z;
     float cover = smoothstep(t - ${f(SKY_DRAW.shadowSoft)}, t + ${f(SKY_DRAW.shadowSoft)}, n);
     float op = 1.0 - exp(-uSkyL1[i].z * w * cover * inside);
+    // A dense slab is full a few metres into it, so its edges would be lines where they cross the terrain: the opacity
+    // rises with how far the ray reaches into the slab past its base and top, over the soft band (as the profile).
+    op *= smoothstep(0.0, softB, hi - base) * smoothstep(0.0, soft, top - lo);
     float seen = skySeen(i, op, eye, p.xz, uSkyView.xy, n);
     colour = mix(colour, uSkyView.w > 0.5 ? vec3(1.0, 0.0, 1.0) : uSkyFogColour, seen);
   }
@@ -266,12 +293,15 @@ if (uSkyView.w > 1.5) gl_FragColor.rgb = vec3(cloudShadow(skyWorldPos()));`);
 
 // ---------------------------------------------------------------------------------------------------- the same in JS
 
-/** The most opacity a layer from base to top may have, seen from eye height y (as skyCap). */
-export function aboveCap(y: number, base: number, top: number): number {
+/** The most opacity a layer from base to top may have, seen from eye height y, looking at a target at targetY (as
+ *  skyCap). */
+export function aboveCap(y: number, base: number, top: number, targetY = Infinity): number {
   const D = SKY_DRAW;
+  const below = 1 - smoothstep(base - 2 * D.targetBelowM, base - D.targetBelowM, targetY);
+  const inside = D.insideCap + (D.aboveCap - D.insideCap) * below;
   if (y >= top) return D.aboveCap;
-  if (y >= base) return D.insideCap + (D.aboveCap - D.insideCap) * ((y - base) / Math.max(top - base, 1));
-  return 1 + (D.insideCap - 1) * smoothstep(base - D.insideFadeM, base, y);
+  if (y >= base) return inside + (D.aboveCap - inside) * ((y - base) / Math.max(top - base, 1));
+  return 1 + (inside - 1) * smoothstep(base - D.insideFadeM, base, y);
 }
 
 /** Opacity op softly capped at cap (as skySeen): unchanged for small op, cap for op 1. */
