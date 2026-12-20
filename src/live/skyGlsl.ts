@@ -31,7 +31,7 @@
  * cell centres (precipLayer.ts upsampleField) and encoded (encodeRate); the snow share by height is a table of the
  * stations' wet-bulb split (precipCore.ts snowShareAt).
  */
-import { DataTexture, RedFormat, UnsignedByteType, Vector3, Vector4, Color, type IUniform, type Texture } from 'three';
+import { DataTexture, RedFormat, UnsignedByteType, Vector3, Vector4, Color, type IUniform, type Material, type Texture } from 'three';
 import { P, SUMMIT, VALLEY } from '../snow/params';
 
 /** Every number of the sky's drawing. "Brief" marks a value the task brief gives. */
@@ -447,27 +447,89 @@ vec3 skyWorldPos() {
   return (${own ? 'vSkyView' : '-vViewPosition'} - viewMatrix[3].xyz) * mat3(viewMatrix);
 }`;
 
+// ---------------------------------------------------------------------------------------------------- on and off
+
+/**
+ * The include is compiled into the materials only while the live sky or rain is drawn: its code is behind
+ * `#if LIVE_SKY`, a define each material that takes it carries (skyMaterial), 1 or 0. Without it the materials' programs
+ * are those of the map without the live layers (with it and no sky or rain, the picture is the same: every function
+ * returns its input). That saves its compile at every start (a third of the shader compile in software). The app turns
+ * it on and off (setSkyCompiled) only once the programs for the new state are compiled (live/skySwitch.ts), so no frame
+ * is drawn half switched and none compiles a program.
+ */
+export const SKY_DEFINE = 'LIVE_SKY';
+const skyMaterials = new Set<Material>();
+let skyCompiled = false;
+
+/** Registers a material that takes the include (addSky in its onBeforeCompile, or skyGlsl in its source behind
+ *  `#if LIVE_SKY`): its define follows setSkyCompiled. Returns the material. */
+export function skyMaterial<M extends Material>(material: M): M {
+  material.defines = { ...material.defines, [SKY_DEFINE]: skyCompiled ? 1 : 0 };
+  skyMaterials.add(material);
+  const forget = (): void => {
+    skyMaterials.delete(material);
+    material.removeEventListener('dispose', forget);
+  };
+  material.addEventListener('dispose', forget);
+  return material;
+}
+
+/** Whether the materials carry the include's code. */
+export function isSkyCompiled(): boolean {
+  return skyCompiled;
+}
+
+/** Puts the include's code into every registered material, or takes it out (their programs change at their next use). */
+export function setSkyCompiled(on: boolean): void {
+  if (on === skyCompiled) return;
+  skyCompiled = on;
+  for (const m of skyMaterials) {
+    m.defines![SKY_DEFINE] = on ? 1 : 0;
+    m.needsUpdate = true;
+  }
+}
+
+/** The registered materials (for the app's compile of the other state). */
+export function skyMaterialsNow(): readonly Material[] {
+  return [...skyMaterials];
+}
+
+/**
+ * Whether the include changes anything with the uniforms as they are: a cloud layer (or the test mode that shows the
+ * cloud shadow alone, which paints a surface white with none), or rain or snow. Otherwise it returns its inputs.
+ */
+export function skyUniformsDraw(u: SkyUniforms = SKY_UNIFORMS): boolean {
+  return u.uSkyCount.value > 0 || u.uSkyView.value.w > 1.5 || u.uPrecipOn.value.x >= 0.5;
+}
+
 /**
  * Adds the include to a lit material's shaders (in its onBeforeCompile, after its own replacements): the uniforms, the
- * code, the cloud shadow on the direct light, and the slab fog and the rain and snow's veil after the haze. A test mode shows the cloud shadow alone.
+ * code, the cloud shadow on the direct light, and the slab fog and the rain and snow's veil after the haze. A test mode
+ * shows the cloud shadow alone. All of it behind `#if LIVE_SKY`: the material must be registered (skyMaterial).
  */
-export function addSky(shader: { uniforms: Record<string, IUniform>; vertexShader: string; fragmentShader: string }): void {
+export function addSky(shader: { uniforms: Record<string, IUniform>; vertexShader: string; fragmentShader: string;
+  defines?: Record<string, unknown> }): void {
+  if (shader.defines?.[SKY_DEFINE] === undefined) throw new Error('addSky: the material does not carry LIVE_SKY (skyMaterial)');
   Object.assign(shader.uniforms, SKY_UNIFORMS);
   const own = shader.vertexShader.includes('#include <project_vertex>');
   if (own) {
-    shader.vertexShader = `${VIEW_VARYING}\n${shader.vertexShader}`
-      .replace('#include <project_vertex>', '#include <project_vertex>\nvSkyView = mvPosition.xyz;');
+    shader.vertexShader = `#if ${SKY_DEFINE}\n${VIEW_VARYING}\n#endif\n${shader.vertexShader}`
+      .replace('#include <project_vertex>', `#include <project_vertex>\n#if ${SKY_DEFINE}\nvSkyView = mvPosition.xyz;\n#endif`);
   }
   shader.fragmentShader = shader.fragmentShader
-    .replace('#include <common>', `#include <common>\n${skyGlsl}\n${own ? VIEW_VARYING : ''}\n${worldPos(own)}`)
+    .replace('#include <common>', `#include <common>\n#if ${SKY_DEFINE}\n${skyGlsl}\n${own ? VIEW_VARYING : ''}\n${worldPos(own)}\n#endif`)
     .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+#if ${SKY_DEFINE}
 float skyShade = cloudShadow(skyWorldPos());
 reflectedLight.directDiffuse *= skyShade;
-reflectedLight.directSpecular *= skyShade;`)
+reflectedLight.directSpecular *= skyShade;
+#endif`)
     .replace('#include <fog_fragment>', `#include <fog_fragment>
+#if ${SKY_DEFINE}
 gl_FragColor.rgb = slabFog(gl_FragColor.rgb, skyWorldPos(), cameraPosition);
 gl_FragColor.rgb = precipVeil(gl_FragColor.rgb, skyWorldPos(), cameraPosition);
-if (uSkyView.w > 1.5) gl_FragColor.rgb = vec3(cloudShadow(skyWorldPos()));`);
+if (uSkyView.w > 1.5) gl_FragColor.rgb = vec3(cloudShadow(skyWorldPos()));
+#endif`);
 }
 
 // ---------------------------------------------------------------------------------------------------- the same in JS

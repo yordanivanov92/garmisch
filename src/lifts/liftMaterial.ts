@@ -24,7 +24,7 @@ import { Color, DoubleSide, FrontSide, MeshDepthMaterial, MeshStandardMaterial, 
 import { DARK_BUILDINGS, ROOF_SNOW_COLOUR, ROOF_SNOW_MIN_NY, WALL_COLOURS, WINDOW, WINDOW_COLOUR, WOOD_COLOUR } from '../buildings/buildingMaterial';
 import { CHALET_PITCH, PART, PATTERN } from './models';
 import { PICK_COLOURS } from '../terrain/paint';
-import { addSky } from '../live/skyGlsl';
+import { addSky, skyMaterial } from '../live/skyGlsl';
 
 /**
  * Colours per part, chosen by how they render after tone mapping against snow, forest and sky: steel mid grey (it
@@ -240,7 +240,7 @@ totalEmissiveRadiance += uWindowColour * (${f(WINDOW_INTENSITY)} * lGlow);`);
     addSky(shader);
   };
   material.customProgramCacheKey = () => `garmisch-lift-${kind}`;
-  return material;
+  return skyMaterial(material);
 }
 
 /**
@@ -361,5 +361,5 @@ export function createCableMaterial(): ShaderMaterial {
   // The live sky's slab fog, as on everything else (live/skyGlsl.ts; the cables take no light, so no cloud shadow).
   material.onBeforeCompile = (shader) => addSky(shader);
   material.customProgramCacheKey = () => 'garmisch-lift-cable';
-  return material;
+  return skyMaterial(material);
 }

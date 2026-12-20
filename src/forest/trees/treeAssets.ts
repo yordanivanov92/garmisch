@@ -75,6 +75,7 @@ import {
   TREE_ALPHA_CUT, TREE_BARE_COVER_GAIN, TREE_CARD_SLIDE, type TreeShaderHook, type TreeUniforms,
 } from './treeMaterials';
 import { TREE_VARIANTS } from './variants';
+import { addSkyStandIns } from '../../live/skySwitch';
 
 export { buildAtlasLevels, loadTreeMeshData, TreeAssetError } from './treeAssetData';
 
@@ -377,6 +378,7 @@ export async function loadTreeAssets(plan: TreePlan, opts: TreeAssetOptions = {}
   shadowCaster.setMatrixAt(0, new Matrix4().makeTranslation(0, -1e6, 0));
   let stage: 'upload' | 'compile' | 'compiling' | 'shadow' | 'ready' | 'failed' = 'upload';
   let failure: TreeAssetError | null = null;
+  let leaveStandIns: (() => void) | null = null;
 
   return {
     plan,
@@ -406,6 +408,8 @@ export async function loadTreeAssets(plan: TreePlan, opts: TreeAssetOptions = {}
           dummies.add(shadowCaster, instanced(impostor.geometry, impostor.material, 1, true));
           if (impostor.nearMaterial) dummies.add(instanced(impostor.geometry, impostor.nearMaterial, 1, false));
           for (const s of meshes.values()) dummies.add(instanced(s.geometry, s.material, 1, false));
+          // The live sky's switch compiles the trees' programs through them too: the scene may hold no trees then.
+          leaveStandIns = addSkyStandIns(dummies);
           stage = 'compiling';
           renderer.compileAsync(dummies, camera, scene).then(() => { if (stage === 'compiling') stage = 'shadow'; }, (e: unknown) => {
             if (stage !== 'compiling') return;
@@ -430,6 +434,7 @@ export async function loadTreeAssets(plan: TreePlan, opts: TreeAssetOptions = {}
       }
     },
     dispose() {
+      leaveStandIns?.();
       uploaded = steps.length;
       stage = 'ready';
       shadowCaster.removeFromParent();

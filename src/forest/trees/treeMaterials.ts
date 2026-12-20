@@ -54,7 +54,7 @@ import {
 } from 'three';
 import { frameWeightsGlsl, TREE_BLEND_COVER_GLSL } from './frames';
 import { FRAME_PX, type StripLayout } from './textureMemory';
-import { addSky } from '../../live/skyGlsl';
+import { addSky, skyMaterial } from '../../live/skyGlsl';
 
 /** Coverage at which a needle card or impostor pixel is opaque (alpha to coverage softens the edge on MSAA). */
 export const TREE_ALPHA_CUT = 0.5;
@@ -302,7 +302,7 @@ diffuseColor.rgb = treeSnowy(diffuseColor.rgb, treeSnowCatch(treeObjN, vTreeObjP
     addSky(shader);
   };
   m.customProgramCacheKey = () => `garmisch-tree-mesh${hook.key}`;
-  return m;
+  return skyMaterial(m);
 }
 
 /** What the impostor materials need to know about the atlas. */
@@ -618,7 +618,7 @@ diffuseColor.rgb = treeSnowy(diffuseColor.rgb, treeCatch, vTreeSnowOffset);`);
     addSky(shader);
   };
   m.customProgramCacheKey = () => `garmisch-tree-impostor-${near ? 'near' : 'far'}-${strips}${hook.key}`;
-  return m;
+  return skyMaterial(m);
 }
 
 /**

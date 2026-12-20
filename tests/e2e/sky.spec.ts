@@ -301,3 +301,63 @@ test('cloud shadows move with the drift and never exceed 60 %', async ({ page },
   expect(best.d).toBeLessThan(0.6 * still);
   expect(consoleErrors(page)).toEqual([]);
 });
+
+// The live sky's include is in the map's materials only while a sky or rain is drawn (src/live/skySwitch.ts): when one
+// comes, its programs are compiled off the frames first, and the switch is made in one frame once they are in.
+
+test('a sky or rain that comes compiles no program in a frame, nor does one that goes and comes back', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  // medium: the post chain draws the scene into a target of its own, which the programs are compiled for
+  await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
+  await look(page, { tx: 300, tz: -200, distance: 4500, azimuth: 200 * DEG, tilt: 35 * DEG });
+  const stats = () => page.evaluate(() => window.__garmisch.stats());
+  const s0 = await stats();
+  await sky(page, 'overcast-mid');
+  const s1 = await stats();
+  await page.evaluate(() => window.__garmisch.setTestRain('rain-east'));
+  const s2 = await stats();
+  await sky(page, null);
+  await page.evaluate(() => window.__garmisch.setTestRain(null));
+  await page.evaluate(() => window.__garmisch.frame());
+  const s3 = await stats();
+  await sky(page, 'broken-low');
+  await page.evaluate(() => window.__garmisch.frame());
+  const s4 = await stats();
+  console.log(`programs ${[s0, s1, s2, s3, s4].map((s) => s.programs).join(' / ')}; made in a frame ${[s0, s1, s2, s3, s4].map((s) => s.frameLinks).join(' / ')}`);
+  // the sky's programs were made when it came, none of them in a frame
+  expect(s1.programs).toBeGreaterThan(s0.programs);
+  for (const s of [s1, s2, s3, s4]) expect(s.frameLinks).toBe(s0.frameLinks);
+  // coming back makes none: both states' programs are kept (going may make those of materials never drawn without it)
+  expect(s4.programs).toBe(s3.programs);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('the first frame drawn once a sky comes shows it whole', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  await open(page, { still: '1', quality: 'low', time: NOON }, { fixture: true });
+  await look(page, { tx: HILL.x, tz: HILL.z, distance: 3800, azimuth: 200 * DEG, tilt: 45 * DEG });
+  const renders = async () => (await page.evaluate(() => window.__garmisch.stats())).renders;
+  const clear = await shot(page);
+  const r0 = await renders();
+  await sky(page, 'broken-low');
+  const r1 = await renders();
+  const first = await shot(page);
+  await page.evaluate(() => window.__garmisch.frame());
+  const later = await shot(page);
+  const changed = (a: PNG, b: PNG, by: number): number => {
+    let n = 0;
+    for (let k = 0; k < a.data.length; k += 4) {
+      const d = Math.max(Math.abs(a.data[k] - b.data[k]), Math.abs(a.data[k + 1] - b.data[k + 1]), Math.abs(a.data[k + 2] - b.data[k + 2]));
+      if (d > by) n++;
+    }
+    return n / (a.width * a.height);
+  };
+  const shown = changed(clear, first, 0.05 * 255), after = changed(first, later, 0.05 * 255);
+  console.log(`frames drawn for the sky ${r1 - r0}; changed by it ${(100 * shown).toFixed(1)} %; by the next frame ${(100 * after).toFixed(2)} %`);
+  // one frame drawn: none without the sky while its programs compiled; it shows the clouds, and the next frame adds
+  // nothing (the visual baselines' threshold, visual.spec.ts LOOK)
+  expect(r1 - r0).toBe(1);
+  expect(shown).toBeGreaterThan(0.05);
+  expect(after).toBeLessThanOrEqual(0.003);
+  expect(consoleErrors(page)).toEqual([]);
+});

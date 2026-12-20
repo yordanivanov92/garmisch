@@ -24,13 +24,15 @@ import { MotionClock } from './live/motionClock';
 import { PrecipLayer, type PrecipAt } from './live/precipLayer';
 import type { TestRain } from './live/precipCore';
 import { SkyLayer, type SkyFrame } from './live/skyLayer';
+import { isSkyCompiled, skyUniformsDraw } from './live/skyGlsl';
+import { SkySwitch } from './live/skySwitch';
 import type { Overlays } from './overlays/hooks';
 import { createOverlays } from './overlays/overlays';
 import { cardFor, paintIdsOf, pickAt, type PickHit } from './pick/pick';
 import { RingView } from './pick/ringView';
 import { PostPipeline, type PostPath } from './post/pipeline';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
-import { SkyRig } from './sky/skyRig';
+import { CLEAR_WEATHER, SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
 import { createSnowClient, type SnowClient } from './snow/client';
 import { paintInfo, paintNightShare } from './terrain/paint';
@@ -282,6 +284,10 @@ export class App {
    * programs compile off the frame; 'done' once they have, or where the browser cannot compile in parallel.
    */
   private startup: 'idle' | 'compiling' | 'done' = 'idle';
+  /** The live sky's include in the materials, switched once compiled (live/skySwitch.ts). */
+  private readonly skySwitch: SkySwitch;
+  /** Programs linked while frames were drawn (for tests: a frame that links one waits for it). */
+  private frameLinks = 0;
 
   /**
    * Creates the app inside host: checks for WebGL 2, loads the map data and builds the scene.
@@ -384,6 +390,8 @@ export class App {
     this.scene.add(this.skyLayer.object);
     this.precipLayer = new PrecipLayer(this, this.live, () => QUALITY[this.level]);
     this.scene.add(this.precipLayer.object);
+    this.skySwitch = new SkySwitch({ renderer: this.renderer, scene: this.scene, camera: this.view,
+      sceneTarget: () => this.post?.sceneDrawTarget ?? null, requestFrame: () => this.invalidate() });
     // The labels come from the features; the huts' and lifts' wait until those are placed (only drawn lifts are labelled).
     this.labelView = opts.labels && this.debug !== 'cracks' ? new LabelView(opts.labels.layer, features,
       { still: this.still, on: opts.labels.on, heightAt: (x, z) => hf.heightAt(x, z), models: this.lifts }) : null;
@@ -564,18 +572,19 @@ export class App {
    * the scene asked for, both passes (the trees' as the renderer counted them). trees: trees drawn, treeCalls: their draw
    * calls (both passes, as counted). renders: frames drawn so far; loop: whether
    * every animation frame is drawn (diagnostics shown) or only those something asks for; textures: those held on the
-   * graphics chip.
+   * graphics chip; programs: the shader programs made so far; frameLinks: those of them made while a frame was drawn.
    */
   stats(): { triangles: number; calls: number; pixels: number; fps: number; gpu: string; quality: Quality; post: PostPath | null;
     parts: { terrain: number; trees: number; buildings: number; lifts: number; figures: number };
-    trees: number; treeCalls: number; renders: number; loop: 'continuous' | 'on demand'; textures: number } {
+    trees: number; treeCalls: number; renders: number; loop: 'continuous' | 'on demand'; textures: number;
+    programs: number; frameLinks: number } {
     const { render } = this.renderer.info;
     const c = this.renderer.domElement;
     return { triangles: render.triangles, calls: render.calls, pixels: c.width * c.height, fps: this.frameTimes.length,
       gpu: this.gpu, quality: this.level, post: this.post?.path ?? null,
       parts: { ...this.parts, trees: this.forest.measured.triangles },
       trees: this.lastTrees, treeCalls: this.forest.measured.calls, renders: this.renders, loop: this.continuous ? 'continuous' : 'on demand',
-      textures: this.renderer.info.memory.textures };
+      textures: this.renderer.info.memory.textures, programs: this.renderer.info.programs?.length ?? 0, frameLinks: this.frameLinks };
   }
 
   /**
@@ -926,10 +935,20 @@ export class App {
     if (this.debug !== 'cracks') this.skyLayer.update();
     // Rain and snow after the sky (its light), before the terrain and the rest draw with the veil.
     if (this.debug !== 'cracks') this.precipLayer.update();
+    // The live sky's include is in the materials only while the sky or rain is drawn; it comes in once its programs are
+    // compiled (live/skySwitch.ts). Until then they wait: this frame is the one without them (no clouds, rain, veil or
+    // overcast light), and is not complete.
+    const skyWanted = skyUniformsDraw() || this.skyLayer.object.visible || this.precipLayer.object.visible;
+    this.skySwitch.step(skyWanted);
+    const skyHeld = skyWanted && !isSkyCompiled();
+    if (skyHeld) {
+      this.skyLayer.object.visible = false;
+      this.precipLayer.object.visible = false;
+    }
     this.sky.update(lighting, direction(sun.azimuthRad, sun.elevationRad), {
       target, distance: this.state.distance, cameraPosition: this.view.position, domeRadius,
       minY: hf.meta.minElev, maxY: hf.meta.maxElev,
-    }, this.skyLayer.light);
+    }, skyHeld ? CLEAR_WEATHER : this.skyLayer.light);
     const ground = this.terrain.update(this.view, this.sky.shadowCamera, performance.now() / 1000, paintNightShare(sun.elevationRad));
     const houses = this.buildings.update(this.view, this.sky.shadowCamera, windowLight(sun.elevationRad), dt, this.state.distance);
     // The streets end before the buildings do, at the range the buildings are drawn to this frame.
@@ -954,7 +973,7 @@ export class App {
     // whole frame after the terrain, the buildings, the lifts and the ring; at most their plan. Draw calls likewise, after
     // everything else the last frame drew (at least OTHER_CALLS).
     const { room, callRoom } = treeRoom(QUALITY[this.level].budget, ground.triangles,
-      houses.triangles + lifts.triangles + this.ring.triangles + figs.triangles + this.precipLayer.triangles,
+      houses.triangles + lifts.triangles + this.ring.triangles + figs.triangles + (skyHeld ? 0 : this.precipLayer.triangles),
       this.renderer.info.render.calls - this.lastTreeCalls);
     const shadow = this.renderer.shadowMap.enabled ? { camera: this.sky.shadowCamera, mapSize: QUALITY[this.level].shadowMap } : null;
     const trees = this.forest.update({ camera: this.view, renderer: this.renderer, scene: this.scene,
@@ -967,7 +986,7 @@ export class App {
     // which stations and huts have buildings and are fitted. The lifts come in after the map: a frame waits for them
     // only in still mode (complete pictures only); otherwise they keep the loop going (busy) until they are in.
     const complete = !trees.pending && this.terrain.isSettled && !houses.pending && (!lifts.pending || !this.still)
-      && (!figs.pending || !this.still);
+      && (!figs.pending || !this.still) && !skyHeld;
     // The lifts keep the loop going only for what they add (they ask for a frame then) and while a lift's cables fade in:
     // not while they wait for their tiles or their fit.
     const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed || lifts.changing;
@@ -995,8 +1014,10 @@ export class App {
     }
 
     this.renderer.info.reset();
+    const programs = this.renderer.info.programs?.length ?? 0;
     if (this.post) this.post.render(this.state.distance, lighting.isNight, this.state.tilt);
     else this.renderer.render(this.scene, this.view);
+    this.frameLinks += (this.renderer.info.programs?.length ?? 0) - programs;
     this.lastTreeCalls = this.forest.measured.calls;
     this.renders++;
     // The labels follow the frame just drawn (placed again only if the camera or the view changed).

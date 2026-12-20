@@ -70,7 +70,7 @@ describe('tree materials', () => {
 
   /** Runs a material's onBeforeCompile on three's own shader source, as the renderer would. */
   function compiled(m: Material, lib: 'standard' | 'depth'): { vertexShader: string; fragmentShader: string } {
-    const shader = { vertexShader: ShaderLib[lib].vertexShader, fragmentShader: ShaderLib[lib].fragmentShader, uniforms: {} };
+    const shader = { vertexShader: ShaderLib[lib].vertexShader, fragmentShader: ShaderLib[lib].fragmentShader, uniforms: {}, defines: m.defines };
     m.onBeforeCompile(shader as never, null as never);
     return shader;
   }

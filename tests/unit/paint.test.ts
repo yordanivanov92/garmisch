@@ -1296,7 +1296,8 @@ describe('the paint reads three\'s vViewPosition', () => {
       uFreeride: { value: one }, uFreerideCount: { value: 0 } };
     const material = createTerrainMaterial(hf, cdlod, { normal: one, cover: one }, null, paint);
     expect(material).toBeInstanceOf(MeshStandardMaterial);
-    const shader = { uniforms: {}, vertexShader: ShaderLib.standard.vertexShader, fragmentShader: ShaderLib.standard.fragmentShader };
+    const shader = { uniforms: {}, vertexShader: ShaderLib.standard.vertexShader, fragmentShader: ShaderLib.standard.fragmentShader,
+      defines: material.defines };
     material.onBeforeCompile(shader as unknown as WebGLProgramParametersWithUniforms, undefined as never);
     for (const program of [shader.vertexShader, shader.fragmentShader]) expect(program).toMatch(/varying vec3 vViewPosition;/);
     expect(shader.fragmentShader).toContain('length(vViewPosition)');

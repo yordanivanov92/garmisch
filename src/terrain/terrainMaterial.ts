@@ -29,7 +29,7 @@ import {
   CDLOD_BEGIN_NORMAL_LIT, CDLOD_BEGIN_VERTEX, CDLOD_BEGIN_VERTEX_LIT, CDLOD_FRAGMENT_PARS, CDLOD_NORMAL_PARS, CDLOD_VERTEX_PARS,
 } from './cdlodShader';
 import { PAINT_FRAGMENT, PAINT_VERTEX, PAINT_VERTEX_PARS } from './paint';
-import { addSky } from '../live/skyGlsl';
+import { addSky, skyMaterial } from '../live/skyGlsl';
 
 export type { ForestTint };
 
@@ -738,6 +738,7 @@ export function createTerrainMaterial(hf: Heightfield, cdlod: CdlodUniforms, map
   };
   material.defines = forestProbeOn ? { CDLOD_NORMALS: '', FOREST_PROBE: '' } : { CDLOD_NORMALS: '' };
   terrainMaterials.add(material);
+  skyMaterial(material);
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader

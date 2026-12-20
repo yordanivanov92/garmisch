@@ -31,7 +31,7 @@ import {
   QUEUE, figureHash, pisteLines, planFigures, queueEntrance, queueFigureAt, queueIdentity, queueSpot, skierAt,
   type PisteLine, type XYZ,
 } from './figures';
-import { addSky } from './skyGlsl';
+import { addSky, skyMaterial } from './skyGlsl';
 
 /** A figure's height, m. */
 export const FIGURE_H = 1.9;
@@ -392,6 +392,7 @@ export class FigureView {
     // The live sky's cloud shadows and slab fog, as on the ground they stand on.
     material.onBeforeCompile = (shader) => addSky(shader);
     material.customProgramCacheKey = () => 'garmisch-figures';
+    skyMaterial(material);
     this.object = new InstancedMesh(geometry, material, this.capacity);
     this.object.instanceColor = new InstancedBufferAttribute(new Float32Array(3 * this.capacity), 3);
     this.object.count = 0;

@@ -267,6 +267,11 @@ export class PostPipeline {
     return this.current;
   }
 
+  /** The render target the scene is drawn into: null on the copy path (the canvas) and before the first frame. */
+  get sceneDrawTarget(): WebGLRenderTarget | null {
+    return this.current === 'target' ? this.sceneTarget : null;
+  }
+
   /**
    * Fits the textures to a canvas of w x h CSS pixels drawn at pixelRatio, as the renderer sizes
    * its drawing buffer. Does nothing if they already fit.

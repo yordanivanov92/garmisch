@@ -9,7 +9,7 @@ import {
   BackSide, BufferAttribute, BufferGeometry, Color, DirectionalLight, FogExp2, HemisphereLight, Mesh, ShaderMaterial,
   SphereGeometry, Vector2, Vector3, type OrthographicCamera, type Scene,
 } from 'three';
-import { SKY_UNIFORMS, skyGlsl } from '../live/skyGlsl';
+import { SKY_DEFINE, SKY_UNIFORMS, skyGlsl, skyMaterial } from '../live/skyGlsl';
 import type { LightingParams } from './sun';
 
 /** Haze density per metre for FogExp2: about a third of the way to the haze colour 25 km out. */
@@ -76,10 +76,17 @@ const SKY_OUTPUT = /* glsl */ `
   gl_FragColor.rgb += (domeHash(gl_FragCoord.xy) - 0.5) / 255.0;`;
 
 /** Rain and snow (src/live/skyGlsl.ts precipVeil) veil the sky and the table as they do the map, so a shower's veil does
- *  not end at the skyline or the block's edge. Nothing changes without them. */
+ *  not end at the skyline or the block's edge. Nothing changes without them: compiled in only while the live sky or
+ *  rain is drawn (skyGlsl.ts skyMaterial). */
 const SKY_VEIL = /* glsl */ `
 #include <common>
-${skyGlsl}`;
+#if ${SKY_DEFINE}
+${skyGlsl}
+#endif`;
+const VEIL = /* glsl */ `
+#if ${SKY_DEFINE}
+  gl_FragColor.rgb = precipVeil(gl_FragColor.rgb, vWorld, cameraPosition);
+#endif`;
 
 const DOME_FRAGMENT = /* glsl */ `
 ${SKY_COLOUR}
@@ -89,7 +96,7 @@ varying vec3 vWorld;
 
 void main() {
   gl_FragColor = vec4(skyColour(normalize(vDir)), 1.0);
-  gl_FragColor.rgb = precipVeil(gl_FragColor.rgb, vWorld, cameraPosition);
+  ${VEIL}
   ${SKY_OUTPUT}
 }`;
 
@@ -120,7 +127,7 @@ void main() {
   float fade = max(smoothstep(0.0, ${TABLE_FADE_M.toFixed(1)}, length(outside)),
     smoothstep(0.55 * uFadeEnd, uFadeEnd, length(toTable.xz)));
   gl_FragColor = vec4(mix(uBelow * ${TABLE_SHADE.toFixed(3)}, sky, fade), 1.0);
-  gl_FragColor.rgb = precipVeil(gl_FragColor.rgb, vWorld, cameraPosition);
+  ${VEIL}
   ${SKY_OUTPUT}
 }`;
 
@@ -184,7 +191,7 @@ export class SkyRig {
     });
     // the rain and snow's veil (shared uniforms by reference; the table takes them with the dome's)
     Object.assign(material.uniforms, SKY_UNIFORMS);
-    this.dome = new Mesh(new SphereGeometry(1, 48, 24), material);
+    this.dome = new Mesh(new SphereGeometry(1, 48, 24), skyMaterial(material));
     // Drawn after the opaque terrain so it only fills pixels the terrain left empty.
     this.dome.renderOrder = 1;
     this.dome.frustumCulled = false;
@@ -201,7 +208,7 @@ export class SkyRig {
         uniforms: { ...material.uniforms, uMapHalf: { value: new Vector2(footprint.halfX, footprint.halfZ) }, uFadeEnd: { value: 1 } },
         fog: false,
       });
-      this.table = new Mesh(g, tableMaterial);
+      this.table = new Mesh(g, skyMaterial(tableMaterial));
       this.table.name = 'table';
       this.table.position.y = footprint.floorY - TABLE_DROP_M;
       this.table.frustumCulled = false;
