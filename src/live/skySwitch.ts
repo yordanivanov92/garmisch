@@ -79,16 +79,23 @@ export class SkySwitch {
     const before = new Set(renderer.info.programs ?? []);
     const was = isSkyCompiled();
     const target = renderer.getRenderTarget();
+    let fresh: Program[] = [];
     try {
-      setSkyCompiled(on);
-      renderer.setRenderTarget(this.host.sceneTarget());
-      renderer.compile(scene, camera);
-      for (const s of standIns) renderer.compile(s, camera, scene);
-    } finally {
-      renderer.setRenderTarget(target);
-      setSkyCompiled(was);
+      try {
+        setSkyCompiled(on);
+        renderer.setRenderTarget(this.host.sceneTarget());
+        renderer.compile(scene, camera);
+        for (const s of standIns) renderer.compile(s, camera, scene);
+      } finally {
+        renderer.setRenderTarget(target);
+        setSkyCompiled(was);
+      }
+      fresh = (renderer.info.programs ?? []).filter((p) => !before.has(p)) as unknown as Program[];
+    } catch (e) {
+      // (a lost context, say): the switch goes ahead, and the frame makes what it needs, as it always could
+      this.done(on);
+      throw e;
     }
-    const fresh = (renderer.info.programs ?? []).filter((p) => !before.has(p)) as unknown as Program[];
     this.compiled += fresh.length;
     const parallel = renderer.extensions.has('KHR_parallel_shader_compile');
     let k = 0;
@@ -99,14 +106,24 @@ export class SkySwitch {
       }
       // Its first use waits for the link (at once where it is ready): one program a task, so frames go on between.
       if (k < fresh.length) {
-        fresh[k++].getUniforms();
+        try {
+          fresh[k++].getUniforms();
+        } catch (e) {
+          this.done(on);
+          throw e;
+        }
         setTimeout(next, 0);
         return;
       }
-      this.compiling = null;
-      this.ready = on;
-      this.host.requestFrame();
+      this.done(on);
     };
     next();
+  }
+
+  /** The programs of state `on` are in: the next frame switches. */
+  private done(on: boolean): void {
+    this.compiling = null;
+    this.ready = on;
+    this.host.requestFrame();
   }
 }

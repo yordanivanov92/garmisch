@@ -141,3 +141,18 @@ test('a compile ready for a sky that has gone switches nothing', () => {
   sw.step(true);
   expect(isSkyCompiled()).toBe(false);
 });
+
+test('a compile that throws (a lost context) still switches: the frame makes what it needs, as it always could', () => {
+  const { renderer } = fakeRenderer(false);
+  (renderer as unknown as { compile: () => void }).compile = () => { throw new Error('context lost'); };
+  let asked = 0;
+  const sw = new SkySwitch({ renderer, scene: new Scene(), camera: new PerspectiveCamera(), sceneTarget: () => null,
+    requestFrame: () => { asked++; } });
+  sw.step(true);
+  expect(() => vi.runAllTimers()).toThrow(/context lost/);
+  // the materials are as they were, and the next frame switches
+  expect(isSkyCompiled()).toBe(false);
+  expect(asked).toBe(1);
+  sw.step(true);
+  expect(isSkyCompiled()).toBe(true);
+});
