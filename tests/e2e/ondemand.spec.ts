@@ -314,8 +314,8 @@ test('after a pan over the whole map, the terrain holds the preset\'s layers and
     window.__garmisch.setCamera({ tx: 1e7, tz: 1e7 });
     return window.__garmisch.getCamera();
   });
-  // Low over a grid across the whole map, at each point until the terrain has no tile load pending (at most
-  // POINT_WAIT_MS; the tiles stream in real time, whatever a frame takes): the finest tiles everywhere.
+  // Low over a grid across the whole map, at each point until the terrain has no tile load pending and nothing fading in
+  // (at most POINT_WAIT_MS; the tiles stream in real time, whatever a frame takes): the finest tiles everywhere.
   let most = 0;
   for (let i = 0; i < 8; i++) {
     for (let j = 0; j < 8; j++) {
@@ -323,8 +323,13 @@ test('after a pan over the whole map, the terrain holds the preset\'s layers and
       const tz = -edge.tz + (2 * edge.tz * (j + 0.5)) / 8;
       await page.evaluate((s) => window.__garmisch.setCamera(s), { tx, tz, distance: 800, tilt: 1.2 });
       await rendersOver(page, 1);
-      for (const until = Date.now() + POINT_WAIT_MS; Date.now() < until;) {
-        if ((await page.evaluate(() => window.__garmisch.terrainStats().pending)) === 0) break;
+      // Until no tile load is pending and no level is fading in, twice in a row: a node splits only once its parent
+      // has faded in, so between two rounds of loads nothing may be pending for a moment (frames of a fraction of a
+      // second, as with cheapRaster, see that moment; frames of seconds did not).
+      for (let quiet = 0, until = Date.now() + POINT_WAIT_MS; Date.now() < until;) {
+        const t = await page.evaluate(() => window.__garmisch.terrainStats());
+        quiet = t.pending === 0 && t.fading === 0 ? quiet + 1 : 0;
+        if (quiet === 2) break;
         await page.waitForTimeout(100);
       }
       most = Math.max(most, await page.evaluate(() => window.__garmisch.terrainStats().layersUsed));
