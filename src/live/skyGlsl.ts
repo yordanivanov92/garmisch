@@ -450,12 +450,12 @@ vec3 skyWorldPos() {
 // ---------------------------------------------------------------------------------------------------- on and off
 
 /**
- * The include is compiled into the materials only while the live sky or rain is drawn: its code is behind
+ * The include is compiled into the materials only where a live sky or rain is likely or has come: its code is behind
  * `#if LIVE_SKY`, a define each material that takes it carries (skyMaterial), 1 or 0. Without it the materials' programs
  * are those of the map without the live layers (with it and no sky or rain, the picture is the same: every function
- * returns its input). That saves its compile at every start (a third of the shader compile in software). The app turns
- * it on and off (setSkyCompiled) only once the programs for the new state are compiled (live/skySwitch.ts), so no frame
- * is drawn half switched and none compiles a program.
+ * returns its input). A page without live data saves its compile (a third of the shader compile in software). The app
+ * starts with it where a sky is likely (AppOptions.skyAtStart); otherwise it turns it on (setSkyCompiled), for good, only
+ * once the programs with it are compiled (live/skySwitch.ts), so no frame is drawn half switched and none compiles one.
  */
 export const SKY_DEFINE = 'LIVE_SKY';
 const skyMaterials = new Set<Material>();

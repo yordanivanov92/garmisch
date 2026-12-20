@@ -1,14 +1,15 @@
 /**
- * Puts the live sky's include into the map's materials when the sky or rain comes, and takes it out when they go
- * (skyGlsl.ts setSkyCompiled), so that a start without them compiles none of it, and never so that it shows:
+ * Puts the live sky's include into the map's materials when a sky or rain first comes (skyGlsl.ts setSkyCompiled), on a
+ * page that did not start with it (App's skyAtStart: live data off, no test sky asked for), and never so that it shows:
  *
- *   - The programs of the new state are compiled first, off the frame loop: the materials take the new state for one
+ *   - The programs with the include are compiled first, off the frame loop: the materials take it for one
  *     renderer.compile of the scene (and of the stand-ins of materials kept out of it, addSkyStandIns) into the target
  *     the scene is drawn into, and are put back at once. Then the new programs are waited for: with
  *     KHR_parallel_shader_compile until they are ready, without it by their first use (which waits for the link), all
  *     in one task before the next frame, as the frame that first drew them used to wait.
  *   - Only then does a frame switch, all materials at once: their programs are there, and none is compiled in a frame.
- *     The switch back keeps both: each material holds every program it has had.
+ *   - It never switches back within the page's life: with the include and no sky or rain the picture is the same, and
+ *     the programs without it would only be made again.
  *   - Meanwhile the sky or rain waits (App.render): a frame is drawn as without them, and does not count as complete,
  *     so a frame waited for (still mode, tests) is the first to show them, whole; and the loop asks for no frame for
  *     them (the compile does, once it is done).
@@ -39,65 +40,51 @@ export function addSkyStandIns(objects: Object3D): () => void {
 interface Program { isReady(): boolean; getUniforms(): unknown }
 
 export class SkySwitch {
-  /** The state whose programs are being compiled, or null. */
-  private compiling: boolean | null = null;
-  /** The state whose programs are compiled and in, ready to switch to (null: none). */
-  private ready: boolean | null = null;
-  /** Programs compiled in the background (for tests). */
-  compiled = 0;
+  /** Whether the programs with the include are being compiled. */
+  private compiling = false;
+  /** Whether they are compiled and in: the next frame that wants them switches. */
+  private ready = false;
 
   constructor(private readonly host: SkySwitchHost) {}
 
   /**
-   * Before a frame is drawn: whether it should draw the live sky or rain (the include's code in the materials).
-   * Switches once the programs of that state are in; until then starts (or awaits) their compile. Afterwards
-   * isSkyCompiled() says what this frame draws.
+   * Before a frame is drawn: whether it wants the live sky or rain. The first time it does on a page without the
+   * include, starts its compile, then switches once it is in. Afterwards isSkyCompiled() says what this frame draws.
    */
   step(wanted: boolean): void {
-    if (wanted === isSkyCompiled()) {
-      this.ready = null;
+    if (!wanted || isSkyCompiled()) return;
+    if (this.ready) {
+      setSkyCompiled(true);
       return;
     }
-    if (this.ready === wanted) {
-      this.ready = null;
-      setSkyCompiled(wanted);
-      return;
-    }
-    if (this.compiling === null) {
-      this.compiling = wanted;
-      setTimeout(() => this.compile(wanted), 0);
+    if (!this.compiling) {
+      this.compiling = true;
+      setTimeout(() => this.compile(), 0);
     }
   }
 
-  /** Whether a compile is under way. */
-  get busy(): boolean {
-    return this.compiling !== null;
-  }
-
-  /** Compiles the programs of state `on` for the scene as it is (outside any frame). */
-  private compile(on: boolean): void {
+  /** Compiles the programs with the include for the scene as it is (outside any frame). */
+  private compile(): void {
     const { renderer, scene, camera } = this.host;
     const before = new Set(renderer.info.programs ?? []);
-    const was = isSkyCompiled();
     const target = renderer.getRenderTarget();
     let fresh: Program[] = [];
     try {
       try {
-        setSkyCompiled(on);
+        setSkyCompiled(true);
         renderer.setRenderTarget(this.host.sceneTarget());
         renderer.compile(scene, camera);
         for (const s of standIns) renderer.compile(s, camera, scene);
       } finally {
         renderer.setRenderTarget(target);
-        setSkyCompiled(was);
+        setSkyCompiled(false);
       }
       fresh = (renderer.info.programs ?? []).filter((p) => !before.has(p)) as unknown as Program[];
     } catch (e) {
       // (a lost context, say): the switch goes ahead, and the frame makes what it needs, as it always could
-      this.done(on);
+      this.done();
       throw e;
     }
-    this.compiled += fresh.length;
     const parallel = renderer.extensions.has('KHR_parallel_shader_compile');
     const next = (): void => {
       if (parallel && !fresh.every((p) => p.isReady())) {
@@ -110,16 +97,16 @@ export class SkySwitch {
       try {
         for (const p of fresh) p.getUniforms();
       } finally {
-        this.done(on);
+        this.done();
       }
     };
     next();
   }
 
-  /** The programs of state `on` are in: the next frame switches. */
-  private done(on: boolean): void {
-    this.compiling = null;
-    this.ready = on;
+  /** The programs with the include are in: the next frame that wants them switches. */
+  private done(): void {
+    this.compiling = false;
+    this.ready = true;
     this.host.requestFrame();
   }
 }

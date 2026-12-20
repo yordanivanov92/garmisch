@@ -77,7 +77,7 @@ test('the include is wanted for a cloud layer, rain or snow, or the shadow test 
 });
 
 for (const parallel of [false, true]) {
-  test(`switches only once the new state's programs are compiled and in, ${parallel ? 'with' : 'without'} parallel compile`, () => {
+  test(`switches on only once the programs with the include are compiled and in, ${parallel ? 'with' : 'without'} parallel compile`, () => {
     const { renderer, programs, compiled } = fakeRenderer(parallel);
     const scene = new Scene();
     const m = skyMaterial(new MeshStandardMaterial());
@@ -121,27 +121,36 @@ for (const parallel of [false, true]) {
     expect(isSkyCompiled()).toBe(true);
     expect(m.defines?.[SKY_DEFINE]).toBe(1);
 
-    // and back, the same way
+    // never back: a frame without the sky keeps the include (the same picture), and nothing more is compiled
     sw.step(false);
-    expect(isSkyCompiled()).toBe(true);
-    if (parallel) vi.advanceTimersByTime(0);
-    for (const p of programs) p.ready = true;
     vi.runAllTimers();
-    expect(compiled.slice(2).map((c) => c.on)).toEqual([false, false]);
-    expect(frames).toEqual([1, 1]);
-    sw.step(false);
-    expect(isSkyCompiled()).toBe(false);
+    expect(isSkyCompiled()).toBe(true);
+    expect(compiled).toHaveLength(2);
+    expect(frames).toEqual([1]);
   });
 }
 
-test('a compile ready for a sky that has gone switches nothing', () => {
-  const { renderer } = fakeRenderer(false);
+test('a compile ready for a sky that has gone switches when the next sky comes, without compiling again', () => {
+  const { renderer, compiled } = fakeRenderer(false);
   const sw = new SkySwitch({ renderer, scene: new Scene(), camera: new PerspectiveCamera(), sceneTarget: () => null, requestFrame: () => {} });
   sw.step(true);
   vi.runAllTimers();
   sw.step(false);
-  sw.step(true);
   expect(isSkyCompiled()).toBe(false);
+  sw.step(true);
+  expect(isSkyCompiled()).toBe(true);
+  expect(compiled).toHaveLength(1);
+});
+
+test('a page that starts with the include (a sky likely) compiles nothing when the sky comes', () => {
+  const { renderer, compiled } = fakeRenderer(false);
+  setSkyCompiled(true);
+  const sw = new SkySwitch({ renderer, scene: new Scene(), camera: new PerspectiveCamera(), sceneTarget: () => null, requestFrame: () => {} });
+  sw.step(true);
+  sw.step(false);
+  vi.runAllTimers();
+  expect(compiled).toEqual([]);
+  expect(isSkyCompiled()).toBe(true);
 });
 
 test('a compile that throws (a lost context) still switches: the frame makes what it needs, as it always could', () => {

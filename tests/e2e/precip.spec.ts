@@ -14,6 +14,8 @@ test.describe.configure({ mode: 'parallel' });
 // quality (no post-processing): the veil is drawn magenta at its opacity and the particles not at all, so a pixel's
 // green is (1 − opacity) times the green without rain. The particles are measured in the test mode 'particles' (drawn
 // magenta at their own opacity, no veil) by their coverage: the sum over the picture of their opacity, in pixels.
+// The pages open with sky=1 (or live data on): the materials carry the live sky's include from the start, so the test
+// rain does not compile them again (src/live/skySwitch.ts).
 
 const NOON = '2026-12-21T11:15:00Z';
 const DEG = Math.PI / 180;
@@ -102,7 +104,7 @@ test('rain in the east: veil and particles only there, smooth edge, no cell squa
   test.skip(info.project.name !== 'portrait', 'run once, at the landscape viewport set below');
   test.setTimeout(900_000);
   await page.setViewportSize({ width: 915, height: 412 });
-  await open(page, { still: '1', quality: 'low', time: NOON, view: 'overview' });
+  await open(page, { still: '1', sky: '1', quality: 'low', time: NOON, view: 'overview' });
   // straight down on the front, the radar's cells upright on screen: 10 km across, 1 km about 90 px
   const az = gridAzimuth();
   await look(page, { tx: 0, tz: -1000, distance: 8000, azimuth: az, tilt: 88 * DEG });
@@ -165,7 +167,7 @@ test('rain in the east: veil and particles only there, smooth edge, no cell squa
 test('snow everywhere: flakes, white veil, budget holds', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   test.setTimeout(600_000);
-  await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
+  await open(page, { still: '1', sky: '1', quality: 'medium', time: NOON }, { fixture: true });
   await look(page, { tx: 300, tz: -200, distance: 2500, azimuth: 200 * DEG, tilt: 30 * DEG });
   await rain(page, 'none');
   const dry = await shot(page);
@@ -205,7 +207,7 @@ test('particles wrap without popping', async ({ page }, info) => {
   test.setTimeout(600_000);
   // high quality (the most particles: a count of a few hundred alone would vary by several per cent as they drift
   // behind the hill and through the box's soft sides) and a steep view (less of them hidden by the hill)
-  await open(page, { still: '1', quality: 'high', time: NOON }, { fixture: true });
+  await open(page, { still: '1', sky: '1', quality: 'high', time: NOON }, { fixture: true });
   await look(page, { tx: 300, tz: -200, distance: 2500, azimuth: 200 * DEG, tilt: 55 * DEG });
   // (the lifts' carriers would move between the frames too)
   await page.evaluate(() => window.__garmisch.showLifts(false));
@@ -253,7 +255,7 @@ test('no radar for the shown time: nothing drawn, and the time chip says so', as
 test('mixed by height keeps its particles: rain below and snow above, as many as in pure rain or snow', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   test.setTimeout(900_000);
-  await open(page, { still: '1', quality: 'medium', time: NOON, view: 'overview' });
+  await open(page, { still: '1', sky: '1', quality: 'medium', time: NOON, view: 'overview' });
   // east of the front, where every test rain is wet; the box (670 m to 1.9 km) spans the melting heights of
   // mixed-by-height (rain below about 1100 m, snow above about 1700 m)
   await look(page, { tx: 4000, tz: -1000, distance: 2000, azimuth: 0, tilt: 40 * DEG });
@@ -276,7 +278,7 @@ test('mixed by height keeps its particles: rain below and snow above, as many as
 test('at dusk, flakes against the sky are never darker than the sky behind them', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   test.setTimeout(900_000);
-  await open(page, { still: '1', quality: 'medium', time: '2026-12-21T15:30:00Z', view: 'classic' });
+  await open(page, { still: '1', sky: '1', quality: 'medium', time: '2026-12-21T15:30:00Z', view: 'classic' });
   // the flakes' pixels: where the test mode draws them (magenta at their opacity) over the picture without them
   await rain(page, 'none');
   const dry = await shot(page);
@@ -320,7 +322,7 @@ test('mixed weather: the valley rain\'s streaks under it are as strong as rain a
   // the Farchant preset: its box reaches from the valley floor (about 650 m) to about 2.15 km, so mixed-by-height
   // snows above and rains below; the rows under 950 m at the target hold the valley's rain. Summed over 12 frames
   // 1.1 s apart (13 s): what one frame shows can hold a moment's luck, and whatever cycles in the motion, the sum spans it
-  await open(page, { still: '1', quality: 'high', time: NOON, view: 'farchant' });
+  await open(page, { still: '1', sky: '1', quality: 'high', time: NOON, view: 'farchant' });
   const cam = await page.evaluate(() => window.__garmisch.getCamera());
   await page.evaluate(() => window.__garmisch.showLifts(false));
   // the streaks alone (flakes nearer the camera fall in these rows too, and would stand in for missing rain)
@@ -351,7 +353,7 @@ test('mixed weather: the valley rain\'s streaks under it are as strong as rain a
 test('mixed weather at Farchant, frame by frame: the valley rain never pulses and no particle vanishes in a frame', { tag: FULL }, async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   test.setTimeout(1_500_000);
-  await open(page, { still: '1', quality: 'medium', time: NOON, view: 'farchant' });
+  await open(page, { still: '1', sky: '1', quality: 'medium', time: NOON, view: 'farchant' });
   const cam = await page.evaluate(() => window.__garmisch.getCamera());
   await page.evaluate(() => window.__garmisch.showLifts(false));
   // the valley's streaks (the rain), with nothing hiding them: a streak passing behind a ridge or a tree is not one gone
@@ -410,7 +412,7 @@ test('mixed weather at Farchant, frame by frame: the valley rain never pulses an
 test('at dusk, flakes over the terrain are snow: near the snowfields\' colour and brightness, never embers', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   test.setTimeout(900_000);
-  await open(page, { still: '1', quality: 'medium', time: '2026-12-21T15:30:00Z', view: 'farchant' });
+  await open(page, { still: '1', sky: '1', quality: 'medium', time: '2026-12-21T15:30:00Z', view: 'farchant' });
   await page.evaluate(() => window.__garmisch.showLifts(false));
   await rain(page, 'none');
   const dry = await shot(page);

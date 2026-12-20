@@ -13,6 +13,8 @@ test.describe.configure({ mode: 'parallel' });
 // (2300-3600 m) on the real map, whose ridges reach into it.
 // Opacities are read in the sky's test mode 'opacity' at low quality (no post-processing): clouds and fog are drawn
 // magenta at their opacity, without their shadows or light, so a pixel's green is (1 - opacity) times the clear one's.
+// The pages that draw a test sky open with sky=1: the materials carry the sky's include from the start (as with live
+// data on), so a test sky does not compile them again (src/live/skySwitch.ts; the last tests here are about that).
 
 const NOON = '2026-12-21T11:15:00Z';
 const DEG = Math.PI / 180;
@@ -127,7 +129,7 @@ test('clear equals live=off', async ({ page }, info) => {
 test('overcast from above: piste and lift pixels at the target stay readable', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   // far above the deck (3300-3900 m), looking down at the Kandahar piste
-  await open(page, { still: '1', quality: 'low', time: NOON }, { fixture: true });
+  await open(page, { still: '1', sky: '1', quality: 'low', time: NOON }, { fixture: true });
   await look(page, { tx: KANDAHAR.x, tz: KANDAHAR.z, distance: 9000, azimuth: 200 * DEG, tilt: 50 * DEG });
   const at = await screenAt(page, KANDAHAR.x, KANDAHAR.z);
   // the chair lift's lower station, away from the target
@@ -160,7 +162,7 @@ test('no hard line where a ridge meets a cloud', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   // the classic preset's distance (3.8 km), looking down on the hill, which rises through the broken deck (1250-1650 m)
   // to 1800 m; steep enough that no ridge stands in front of a cloud behind it (that edge is the ridge's own)
-  await open(page, { still: '1', quality: 'low', time: NOON }, { fixture: true });
+  await open(page, { still: '1', sky: '1', quality: 'low', time: NOON }, { fixture: true });
   await look(page, { tx: HILL.x, tz: HILL.z, distance: 3800, azimuth: 200 * DEG, tilt: 45 * DEG });
   const plain = await shot(page);
   await page.evaluate(() => window.__garmisch.skyDebug('opacity'));
@@ -184,7 +186,7 @@ test('no hard line where a ridge meets a cloud', async ({ page }, info) => {
 test('sea of fog: valley floor fogged, summits clear, soft top', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   // under 3 km from the target: no clear window, the fog at its cap seen from above
-  await open(page, { still: '1', quality: 'low', time: NOON }, { fixture: true });
+  await open(page, { still: '1', sky: '1', quality: 'low', time: NOON }, { fixture: true });
   // looking along the line from the hill top down to the valley floor north-west of it
   const cam = { tx: 250, tz: -150, distance: 2800, azimuth: 218 * DEG, tilt: 45 * DEG };
   await look(page, cam);
@@ -218,7 +220,7 @@ test('summit in cloud: its base meets the ridges softly, never in a line', async
   // the real map's farchant view (both orientations): from low over the valley, the summit layer (2300-3600 m, the
   // summit's 80 m visibility) lies on the Wetterstein ridges behind; seen from below its base, at 15-20 km
   test.setTimeout(300_000);
-  await open(page, { still: '1', quality: 'low', time: NOON, view: 'farchant' });
+  await open(page, { still: '1', sky: '1', quality: 'low', time: NOON, view: 'farchant' });
   const plain = await shot(page);
   await page.evaluate(() => window.__garmisch.skyDebug('opacity'));
   await sky(page, 'summit-in-cloud');
@@ -253,7 +255,7 @@ test('summit in cloud: its base meets the ridges softly, never in a line', async
 
 test('cloud shadows move with the drift and never exceed 60 %', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
-  await open(page, { still: '1', quality: 'low', time: NOON }, { fixture: true });
+  await open(page, { still: '1', sky: '1', quality: 'low', time: NOON }, { fixture: true });
   await look(page, { tx: HILL.x, tz: HILL.z, distance: 3800, azimuth: 200 * DEG, tilt: 45 * DEG });
   await page.evaluate(() => window.__garmisch.skyDebug('shadow'));
   await sky(page, 'broken-low');
@@ -302,8 +304,28 @@ test('cloud shadows move with the drift and never exceed 60 %', async ({ page },
   expect(consoleErrors(page)).toEqual([]);
 });
 
-// The live sky's include is in the map's materials only while a sky or rain is drawn (src/live/skySwitch.ts): when one
-// comes, its programs are compiled off the frames first, and the switch is made in one frame once they are in.
+// The live sky's include is in the map's materials from the start where a sky is likely: live data on, or a page that
+// asks for it (sky=1, as the tests above do, so that none compiles the map's programs twice). Elsewhere it comes in when
+// a sky or rain first does (src/live/skySwitch.ts): its programs are compiled off the frames first, the switch is made
+// in one frame once they are in, and it stays for the page's life.
+
+test('with live data on, the first sky and rain make no second set of programs: those fbee24e made', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  // live=fixture: the live client on, from the recorded data; the test sky and rain stand in for the first weather
+  await open(page, { still: '1', quality: 'medium', live: 'fixture', time: NOON }, { fixture: true });
+  await look(page, { tx: 300, tz: -200, distance: 4500, azimuth: 200 * DEG, tilt: 35 * DEG });
+  const stats = () => page.evaluate(() => window.__garmisch.stats());
+  const s0 = await stats();
+  await sky(page, 'overcast-mid');
+  await page.evaluate(() => window.__garmisch.setTestRain('rain-east'));
+  const s1 = await stats();
+  console.log(`programs at open ${s0.programs}, with the sky and rain ${s1.programs}`);
+  // fbee24e made 25 and then 27 on this page (.cache/perf/livecount.mjs): one fewer here, the lifts' caster that was
+  // made twice (phase-1 report, fix 10); the sky and rain add only their own two, as there
+  expect(s0.programs).toBe(24);
+  expect(s1.programs).toBe(s0.programs + 2);
+  expect(consoleErrors(page)).toEqual([]);
+});
 
 test('a sky or rain that comes compiles no program in a frame, nor does one that goes and comes back', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
@@ -327,7 +349,8 @@ test('a sky or rain that comes compiles no program in a frame, nor does one that
   // the sky's programs were made when it came, none of them in a frame
   expect(s1.programs).toBeGreaterThan(s0.programs);
   for (const s of [s1, s2, s3, s4]) expect(s.frameLinks).toBe(s0.frameLinks);
-  // coming back makes none: both states' programs are kept (going may make those of materials never drawn without it)
+  // going and coming back make none: the include stays once it has come
+  expect(s3.programs).toBe(s2.programs);
   expect(s4.programs).toBe(s3.programs);
   expect(consoleErrors(page)).toEqual([]);
 });

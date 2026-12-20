@@ -59,6 +59,9 @@ const liveMode: LiveMode = liveParam === 'off' || liveParam === 'fixture' ? live
 const liveFeatures = (features: MapFeatures | null) => () =>
   features ? Promise.resolve(features) : Promise.reject(new Error('data/features.json could not be loaded'));
 // For tests: post=copy or post=target forces how post-processing gets the scene.
+// The live sky's include from the start where a sky is likely: with live data (real or fixture), or for tests that will
+// show a test sky (sky=1); otherwise it comes in when a sky first does (AppOptions.skyAtStart).
+const skyAtStart = liveMode !== 'off' || params.get('sky') === '1';
 const postParam = params.get('post');
 const postPath = postParam === 'copy' || postParam === 'target' ? postParam : 'auto';
 // For tests: still=1 is still mode (AppOptions.still); still=open opens in still mode, then runs the live loop from the
@@ -105,7 +108,7 @@ function startControls(app: App): void {
 
 async function boot(): Promise<App> {
   try {
-    const app = await App.create(document.getElementById('map')!, { quality, still: stillParam === '1' || stillParam === 'open', time, postPath, debug, shadows, snow,
+    const app = await App.create(document.getElementById('map')!, { quality, still: stillParam === '1' || stillParam === 'open', time, postPath, debug, shadows, snow, skyAtStart,
       live: (ctx, features) => lateLive(liveMode, ctx, { features: liveFeatures(features) }), labels: { layer: document.getElementById('labels')!, on: labelsOn } });
     app.setCamera(presetState(view, app.hf, app.aspect));
     app.onContextChange((lost) => { loading.hidden = !lost; });

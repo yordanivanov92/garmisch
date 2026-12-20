@@ -257,7 +257,7 @@ test.describe('the live sky over the busiest frames, on a phone (2.625)', { tag:
       test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
       test.setTimeout(600_000);
       await cheapRaster(page);
-      await open(page, { still: '1', quality: q, view: BUSIEST[q].view, time: WORST_TIME });
+      await open(page, { still: '1', sky: '1', quality: q, view: BUSIEST[q].view, time: WORST_TIME });
       const cam = BUSIEST[q].cam;
       if (cam) {
         await page.evaluate((c) => window.__garmisch.setCamera(c), cam);
@@ -287,6 +287,8 @@ test.describe('the live sky over the busiest frames, on a phone (2.625)', { tag:
 // global constraints' share for precipitation), the sky alone at most SKY_CALLS more than the clear sky, and the whole
 // frame, sky and precipitation both on, within its budget.
 const PRECIP_CALLS = 2;
+// (These pages, and the live sky's above, open with sky=1: the materials carry the live sky's include from the start, as
+// with live data on, so the test sky and rain do not compile them again.)
 test.describe('the live rain and snow over the busiest frames, on a phone (2.625)', () => {
   test.use({ deviceScaleFactor: 2.625 });
   for (const q of ['low', 'medium', 'high'] as const) {
@@ -294,7 +296,7 @@ test.describe('the live rain and snow over the busiest frames, on a phone (2.625
       test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
       test.setTimeout(600_000);
       await cheapRaster(page);
-      await open(page, { still: '1', quality: q, view: BUSIEST[q].view, time: WORST_TIME });
+      await open(page, { still: '1', sky: '1', quality: q, view: BUSIEST[q].view, time: WORST_TIME });
       const cam = BUSIEST[q].cam;
       if (cam) {
         await page.evaluate((c) => window.__garmisch.setCamera(c), cam);

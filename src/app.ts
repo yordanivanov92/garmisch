@@ -24,7 +24,7 @@ import { MotionClock } from './live/motionClock';
 import { PrecipLayer, type PrecipAt } from './live/precipLayer';
 import type { TestRain } from './live/precipCore';
 import { SkyLayer, type SkyFrame } from './live/skyLayer';
-import { isSkyCompiled, skyUniformsDraw } from './live/skyGlsl';
+import { isSkyCompiled, setSkyCompiled, skyUniformsDraw } from './live/skyGlsl';
 import { SkySwitch } from './live/skySwitch';
 import type { Overlays } from './overlays/hooks';
 import { createOverlays } from './overlays/overlays';
@@ -65,6 +65,12 @@ export interface AppOptions {
    * they could not be loaded); off when not given.
    */
   live?: (ctx: LiveContext, features: MapFeatures | null) => LiveClient;
+  /**
+   * Whether a live sky or rain is likely (live data on, or a page that will show a test sky): then the live sky's include
+   * is compiled into the materials from the start, as it always was. Otherwise it comes in only once a sky or rain is
+   * first wanted (live/skySwitch.ts), and a page that never shows one does not compile it. Default false.
+   */
+  skyAtStart?: boolean;
   /** The name labels: the layer they are drawn in, and whether they start shown; none when not given. */
   labels?: { layer: HTMLElement; on: boolean };
   /** The live layers' "Keep animating" setting (LiveSettings.keepAnimating): motion goes on without a touch; default off. */
@@ -317,6 +323,8 @@ export class App {
   private constructor(host: HTMLElement, canvas: HTMLCanvasElement, gl: WebGL2RenderingContext, core: CoreData,
     features: MapFeatures | null, paint: MapFeatures | null, landcover: Uint8Array | null, mapTextures: MapTextureData | null,
     opts: AppOptions) {
+    // Before any material is made: they take the live sky's include from the start if a sky is likely.
+    setSkyCompiled(opts.skyAtStart ?? false);
     const hf = new Heightfield(core.meta, core.logic);
     this.host = host;
     this.hf = hf;
@@ -937,9 +945,10 @@ export class App {
     if (this.debug !== 'cracks') this.skyLayer.update();
     // Rain and snow after the sky (its light), before the terrain and the rest draw with the veil.
     if (this.debug !== 'cracks') this.precipLayer.update();
-    // The live sky's include is in the materials only while the sky or rain is drawn; it comes in once its programs are
-    // compiled (live/skySwitch.ts). Until then they wait: this frame is the one without them (no clouds, rain, veil or
-    // overcast light), and is not complete.
+    // The live sky's include is in the materials from the start where a sky is likely (AppOptions.skyAtStart); else it
+    // comes in, for the rest of the page's life, once a sky or rain is first wanted and its programs are compiled
+    // (live/skySwitch.ts). Until then they wait: this frame is the one without them (no clouds, rain, veil or overcast
+    // light), and is not complete.
     const skyWanted = skyUniformsDraw() || this.skyLayer.object.visible || this.precipLayer.object.visible;
     this.skySwitch.step(skyWanted);
     const skyHeld = skyWanted && !isSkyCompiled();
