@@ -11,9 +11,9 @@
  *   - Near particles: one instanced draw of QualityPreset.precipParticles streaks (rain) or flakes (snow) in a box round
  *     the camera's target, shown by the rate where each one is, falling and drifting with the wind at the box's height.
  *     They sit on a world-anchored lattice that wraps inside the box, fading out before its sides, top and bottom, so
- *     none pops; their density changes smoothly with the rate (each shows above its own threshold of it). The box's
- *     share of snow (over its heights) are flakes and the rest streaks, and each is shown by the snow share at its own
- *     height: in a mixed case, flakes above the melting height and streaks below. They are drawn in perspective, sized
+ *     none pops; their density changes smoothly with the rate (each shows above its own threshold of it). Each is a
+ *     flake or a streak by the snow share at its own height against a threshold of its own (KIND_BAND): in a mixed
+ *     case, flakes above the melting height and streaks below, and every particle in use. They are drawn in perspective, sized
  *     for the target's distance. They stand on the terrain as drawn (a lowered grid of it under the box); what falls
  *     below the ground or into a building is hidden by it. They cast no shadow.
  *   - Rain or snow by height: precipCore.ts snowShareAt from the two stations (lapse, wetBulbAt, precipKind), as a table
@@ -81,6 +81,11 @@ const SPEED_PER_M = 50, SPEED_MAX = 200, RAIN_SLANT = 1, SNOW_SLANT = 2;
 const STREAK_PX = 18, STREAK_WIDTH_PX = 1.5, FLAKE_PX = 4.5, RAIN_ALPHA = 0.55, SNOW_ALPHA = 0.9, MIN_PX = 1.3;
 /** The most particles of any quality (the buffer's size). */
 const MAX_PARTICLES = 8000;
+/** A particle near the line between flake and streak (the snow share at its height against its own threshold) fades
+ *  over this much share, so it never changes kind visibly. */
+const KIND_BAND = 0.05;
+/** A flake is at least the sky's colours (horizon and top) times this, channel by channel. */
+const FLAKE_OVER_SKY = 1.1;
 
 // ---------------------------------------------------------------------------------------------------- the field
 
@@ -159,13 +164,12 @@ const f = (v: number): string => (Number.isInteger(v) ? v.toFixed(1) : String(v)
 const PARTICLE_VERTEX = /* glsl */ `
 ${precipFieldGlsl}
 attribute vec4 aSeed;    // place in the box (x, z, height) and the rate's share it shows from, 0..1
-attribute float aFam;    // 0..1: a snowflake where under the box's snow share (uShare), else a rain streak
+attribute float aFam;    // KIND_BAND..1 − KIND_BAND: a flake where the snow share at its height is above this, else a streak
 uniform vec4 uBox;       // the box's west and north sides (m), its width, its height
 uniform vec4 uDrift;     // how far the wind has carried the streaks (x, z) and the flakes, in box widths
 uniform vec2 uFall;      // how far the streaks and the flakes have fallen, in box heights
 uniform vec4 uCentre;    // the target's x and z, the particles' fade, unused
 uniform vec2 uWobble;    // the flakes' wobble phases (rad)
-uniform float uShare;    // the snow share over the box's heights: that share of the particles are flakes
 uniform vec4 uSize;      // metres per device px at the target, a streak's length and width and a flake's size there (device px)
 uniform vec2 uTop;       // the particles' top (m; none above it), the target's distance from the eye (m)
 uniform vec2 uViewport;  // device px
@@ -183,16 +187,24 @@ float groundBase(vec2 xz) {
 
 void main() {
   vCorner = position.xy;
-  // flakes for the box's share of snow, streaks for the rest; one near the line between them is faint, so it changes
-  // kind unseen when the share moves
-  bool rain = aFam >= uShare;
+  // a lattice anchored in the world, one box wide, wrapped into the box: where the particle is as a flake and as a
+  // streak (each kind falls and drifts at its own pace)
+  vec2 xzS = uBox.xy + fract(aSeed.xy + uDrift.zw - uBox.xy / uBox.z) * uBox.z;
+  vec2 xzR = uBox.xy + fract(aSeed.xy + uDrift.xy - uBox.xy / uBox.z) * uBox.z;
+  float hS = fract(aSeed.z - uFall.y), hR = fract(aSeed.z - uFall.x);
+  float yS = groundBase(xzS) + hS * uBox.w, yR = groundBase(xzR) + hR * uBox.w;
+  float sS = precipSnow(yS), sR = precipSnow(yR);
+  // rain or snow by the share at the particle's own height: a flake where its threshold lies under the snow share
+  // where it would be as a flake, else a streak where it lies over the share where it would be as a streak (no snow:
+  // all streaks; all snow: all flakes; between, flakes above the melting height and streaks below, every particle in
+  // use). Faint near either line, so it changes kind unseen as it falls through the melting heights.
+  float snowW = smoothstep(0.0, ${f(KIND_BAND)}, sS - aFam);
+  bool rain = snowW <= 0.0;
+  float kind = rain ? smoothstep(0.0, ${f(KIND_BAND)}, aFam - sS) * smoothstep(0.0, ${f(KIND_BAND)}, aFam - sR) : snowW;
   vFam = rain ? 0.0 : 1.0;
-  float kind = uShare <= 0.001 || uShare >= 0.999 ? 1.0 : smoothstep(0.0, 0.04, abs(aFam - uShare));
-  // a lattice anchored in the world, one box wide, wrapped into the box
-  vec2 f = fract(aSeed.xy + (rain ? uDrift.xy : uDrift.zw) - uBox.xy / uBox.z);
-  vec2 xz = uBox.xy + f * uBox.z;
-  float h = fract(aSeed.z - (rain ? uFall.x : uFall.y));
-  vec3 c = vec3(xz.x, groundBase(xz) + h * uBox.w, xz.y);
+  vec2 xz = rain ? xzR : xzS;
+  float h = rain ? hR : hS;
+  vec3 c = vec3(xz.x, rain ? yR : yS, xz.y);
   // faded out before the box's sides (round, so the box never shows), top and bottom: wrapping shows nothing
   float r = length(xz - uCentre.xy) / (0.5 * uBox.z);
   float a = (1.0 - smoothstep(0.55, 0.95, r)) * smoothstep(0.0, 0.06, h) * (1.0 - smoothstep(0.8, 1.0, h)) * uCentre.z * kind;
@@ -200,9 +212,6 @@ void main() {
   a *= 1.0 - smoothstep(uTop.x - 150.0, uTop.x + 50.0, c.y);
   // shown by the rate where it is (above its own share of it: the density follows the rate smoothly)
   a *= smoothstep(aSeed.w, aSeed.w + 0.1, precipDensity(precipRateOf(precipE(xz))));
-  // flakes where it snows at this height, streaks where it rains (in a mixed box: flakes above, streaks below)
-  float s = precipSnow(c.y);
-  a *= rain ? 1.0 - s : s;
   // in perspective: sized for the target's distance, nearer larger and farther smaller; never thinner than the least
   // width, drawn fainter instead
   float k = uTop.y / max(distance(c, cameraPosition), 1.0);
@@ -325,6 +334,7 @@ export class PrecipLayer {
   private readonly unsubscribe: () => void;
   private readonly rainColour = new Color();
   private readonly snowColour = new Color();
+  private readonly scratch = new Color();
   /** The particles' wind carriage (box widths: streaks x, z; flakes x, z), fall (box heights), and the motion time
    *  they were moved to. */
   private readonly drift = [0, 0, 0, 0];
@@ -345,14 +355,14 @@ export class PrecipLayer {
     const seed = new Float32Array(MAX_PARTICLES * 4), fam = new Float32Array(MAX_PARTICLES);
     for (let k = 0; k < MAX_PARTICLES; k++) {
       seed.set([rnd(), rnd(), rnd(), 0.9 * rnd()], 4 * k);
-      fam[k] = rnd();
+      fam[k] = KIND_BAND + (1 - 2 * KIND_BAND) * rnd();
     }
     g.setAttribute('aSeed', new InstancedBufferAttribute(seed, 4));
     g.setAttribute('aFam', new InstancedBufferAttribute(fam, 1));
     g.instanceCount = 0;
     const material = new ShaderMaterial({
       uniforms: UniformsUtils.merge([UniformsLib.fog, {
-        uBox: { value: [0, 0, 1, 1] }, uDrift: { value: [0, 0, 0, 0] }, uFall: { value: [0, 0] }, uCentre: { value: [0, 0, 0, 0] }, uWobble: { value: [0, 0] }, uShare: { value: 0 },
+        uBox: { value: [0, 0, 1, 1] }, uDrift: { value: [0, 0, 0, 0] }, uFall: { value: [0, 0] }, uCentre: { value: [0, 0, 0, 0] }, uWobble: { value: [0, 0] },
         uSize: { value: [0, 0, 0, 0] }, uTop: { value: [0, 1] }, uViewport: { value: [1, 1] }, uRainDir: { value: [0, -1, 0] },
         uGround: { value: null }, uGroundRect: { value: [0, 0, 1, 1] }, uRainColour: { value: this.rainColour },
         uSnowColour: { value: this.snowColour }, uDebug: { value: 0 },
@@ -628,10 +638,6 @@ export class PrecipLayer {
     const len = Math.hypot(rainK * wind.x, FALL_RAIN, rainK * wind.z);
     m.uRainDir.value = [(rainK * wind.x) / len, -FALL_RAIN / len, (rainK * wind.z) / len];
     m.uDebug.value = this.debug === 2 ? 1 : 0;
-    // the snow share over the box's heights, from the target's ground up
-    let share = 0;
-    for (let k = 0; k < 8; k++) share += shareFromTable(this.uniforms.uPrecipShare.value, target.y + ((k + 0.5) / 8) * H) / 8;
-    m.uShare.value = share;
     this.groundGrid(target.x, target.z, W);
     // seen from above the rain's cloud the clouds are drawn over the particles; from below, the particles over them
     this.object.renderOrder = frame.camera.position.y > topM ? 0.4 : 0.6;
@@ -704,6 +710,12 @@ export class PrecipLayer {
     neutral(this.rainColour, 0.6);
     this.snowColour.copy(lit);
     neutral(this.snowColour, 0.3);
+    // a flake is never darker than the sky it hangs against (at dusk the sky outshines the light on a flake, and a
+    // darker flake reads as a speck of dirt): at least the sky's colours a little lightened, channel by channel
+    for (const hex of [l.skyHorizon, l.skyTop]) {
+      const sky = this.scratch.setHex(hex).multiplyScalar(FLAKE_OVER_SKY);
+      this.snowColour.setRGB(Math.max(this.snowColour.r, sky.r), Math.max(this.snowColour.g, sky.g), Math.max(this.snowColour.b, sky.b));
+    }
   }
 
   dispose(): void {

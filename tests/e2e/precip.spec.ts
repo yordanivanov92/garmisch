@@ -238,3 +238,53 @@ test('no radar for the shown time: nothing drawn, and the time chip says so', as
   await expect(page.locator('#time-note')).toBeVisible();
   expect(consoleErrors(page)).toEqual([]);
 });
+
+test('mixed by height keeps its particles: rain below and snow above, as many as in pure rain or snow', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  test.setTimeout(900_000);
+  await open(page, { still: '1', quality: 'medium', time: NOON, view: 'overview' });
+  // east of the front, where every test rain is wet; the box (670 m to 1.9 km) spans the melting heights of
+  // mixed-by-height (rain below about 1100 m, snow above about 1700 m)
+  await look(page, { tx: 4000, tz: -1000, distance: 2000, azimuth: 0, tilt: 40 * DEG });
+  await page.evaluate(() => window.__garmisch.showLifts(false));
+  await page.evaluate(() => window.__garmisch.precipDebug('particles'));
+  await rain(page, 'none');
+  const dry = await shot(page);
+  const cover: Record<string, number> = {};
+  for (const kind of ['rain-east', 'snow-all', 'mixed-by-height'] as const) {
+    await rain(page, kind);
+    cover[kind] = coverage(dry, await shot(page));
+  }
+  const pure = (cover['rain-east'] + cover['snow-all']) / 2;
+  console.log(`particle coverage: rain ${cover['rain-east'].toFixed(0)}, snow ${cover['snow-all'].toFixed(0)}, `
+    + `mixed ${cover['mixed-by-height'].toFixed(0)} px (${(100 * cover['mixed-by-height'] / pure).toFixed(0)} % of the pure kinds' mean)`);
+  expect(cover['mixed-by-height']).toBeGreaterThan(0.65 * pure);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('at dusk, flakes against the sky are never darker than the sky behind them', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  test.setTimeout(900_000);
+  await open(page, { still: '1', quality: 'medium', time: '2026-12-21T15:30:00Z', view: 'classic' });
+  // the flakes' pixels: where the test mode draws them (magenta at their opacity) over the picture without them
+  await rain(page, 'none');
+  const dry = await shot(page);
+  await rain(page, 'snow-all');
+  await page.evaluate(() => window.__garmisch.precipDebug('particles'));
+  const mask = opacity(dry, await shot(page), 24);
+  await page.evaluate(() => window.__garmisch.precipDebug(null));
+  const snowy = await shot(page);
+  // in the sky above the ridges (the top rows of the classic view): flakes against the sky around them, as drawn
+  const w = snowy.width;
+  const lum = (k: number) => 0.2126 * snowy.data[4 * k] + 0.7152 * snowy.data[4 * k + 1] + 0.0722 * snowy.data[4 * k + 2];
+  let flake = 0, nf = 0, sky = 0, ns = 0;
+  for (let y = 0; y < 90; y++) for (let x = 0; x < w; x++) {
+    const k = y * w + x;
+    if (!Number.isFinite(mask[k])) continue;
+    if (mask[k] > 0.5) { flake += lum(k); nf++; } else if (mask[k] < 0.01) { sky += lum(k); ns++; }
+  }
+  console.log(`dusk sky: ${nf} flake pixels, mean luminance ${(flake / nf).toFixed(1)}; sky round them ${(sky / ns).toFixed(1)} (${ns} px)`);
+  expect(nf).toBeGreaterThan(20);
+  expect(flake / nf).toBeGreaterThanOrEqual(sky / ns);
+  expect(consoleErrors(page)).toEqual([]);
+});
