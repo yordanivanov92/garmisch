@@ -1,13 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import type { MapFeatures } from '../../src/data/formats';
-import { consoleErrors, open } from './helpers';
+import { cheapRaster, consoleErrors, open } from './helpers';
 
 // The busyness drawn as skiers and queues (src/live/figureView.ts), from the live client's fixture (live=fixture: the
 // recorded weather and a made-up resort status on Saturday 5 December 2026, its clock at 11:00 in Germany). The time
 // shown picks the estimate: the fixture's own minute is very busy in Garmisch-Classic, 08:31 (the lifts' first minute)
 // moderate with a quarter of the skiers, 21:00 closed
 // (tests/unit/live/figures.test.ts and client.test.ts cover the plan, the motion and the time).
+
+// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts). Not the shared
+// map page: most run the live client (live=fixture), whose state the shared page's reset does not restore, and the rest
+// set the busyness hook or the figures' snow (setBusyness, figureSnow), or measure the whole frame on a cold page.
+// The tests that read figures, labels and cards only draw with cheap raster (helpers.ts); the motion test reads pixels.
+test.describe.configure({ mode: 'parallel' });
 
 const features = JSON.parse(readFileSync(new URL('../../public/data/features.json', import.meta.url), 'utf8')) as MapFeatures;
 /** A time of 5 December 2026 in Germany (CET), as an ISO instant. */
@@ -37,6 +43,7 @@ async function showTime(page: Page, iso: string): Promise<Stats> {
 test('busy shows more figures than quiet; closed shows none', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   test.setTimeout(600_000);
+  await cheapRaster(page);
   await open(page, { still: '1', live: 'fixture', view: 'classic', time: EARLY, labels: 'on' });
   const quiet = await showTime(page, EARLY);
   const busy = await showTime(page, VERY_BUSY);
@@ -61,6 +68,7 @@ test('busy shows more figures than quiet; closed shows none', async ({ page }, i
 test('an area\'s card says its level is an estimate, and why it is uncertain', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   test.setTimeout(400_000);
+  await cheapRaster(page);
   await open(page, { still: '1', live: 'fixture', view: 'classic', time: local(12, 30), labels: 'on' });
   // (before the fixture's lift status has come: unknown)
   await page.waitForFunction(() => window.__garmisch.labels().some((l) => l.id.split('#')[0] === 'area:garmisch-classic' && l.text.includes('very busy')));
@@ -101,6 +109,7 @@ const overlapping = (ls: { text: string; x: number; y: number; w: number; h: num
 test('a lift\'s label and card say its estimated wait; none under 5 minutes', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   test.setTimeout(400_000);
+  await cheapRaster(page);
   await open(page, { still: '1', live: 'off', view: 'classic', time: VERY_BUSY, labels: 'on' });
   const id = (name: string) => features.lifts.find((l) => l.name === name)!.id;
   const L = id('Längenfelderbahn');
@@ -122,6 +131,7 @@ test('a lift\'s label and card say its estimated wait; none under 5 minutes', as
 
 test('no figures on a bare piste', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  await cheapRaster(page);
   await open(page, { still: '1', live: 'fixture', view: 'classic', time: VERY_BUSY });
   const before = await showTime(page, VERY_BUSY);
   // the piste with the most figures in view goes bare (no snow within 40 m of its centre lines), the rest keep theirs
@@ -156,10 +166,13 @@ test('no figures on a bare piste', async ({ page }, info) => {
 test('figures that stand still draw no frame: a fixed time, the loop rests', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   test.setTimeout(600_000);
-  await open(page, { live: 'fixture', view: 'classic', time: VERY_BUSY });
+  // The render count only: no pixel is read. still=open: the live loop from the first complete frame on (the figures'
+  // cold start in the live loop is the motion test's, below).
+  await cheapRaster(page);
+  await open(page, { still: 'open', live: 'fixture', view: 'classic', time: VERY_BUSY });
   await page.waitForFunction(() => window.__garmisch.figureStats().drawn.skiers > 0);
   await page.evaluate(() => window.__garmisch.settle());
-  // the counts' fades take 20 s; after them nothing moves (the time is fixed, as the lifts' carriers)
+  // any count's fade takes 20 s; after it nothing moves (the time is fixed, as the lifts' carriers)
   await page.waitForFunction(() => !window.__garmisch.figureStats().animating, undefined, { timeout: 120_000 });
   const before = await page.evaluate(() => window.__garmisch.stats().renders);
   await page.waitForTimeout(3000);
@@ -176,6 +189,7 @@ for (const q of ['low', 'medium', 'high'] as const) {
   test(`budgets hold at very busy: ${q}`, async ({ page }, info) => {
     test.skip(info.project.name !== 'portrait', 'one orientation is enough');
     test.setTimeout(400_000);
+    await cheapRaster(page);
     await open(page, { still: '1', quality: q, view: 'classic', time: VERY_BUSY, live: 'off' });
     await page.evaluate(() => window.__garmisch.frame());
     const without = await page.evaluate(() => window.__garmisch.stats());
@@ -304,7 +318,8 @@ const LOOP_RISE_M = 20;
 
 // The live motion in the running app: the time follows the clock (the page's clock set to the fixture's day and
 // running), not still mode. While in use the skiers move down their pistes; idle, everything holds and no frame is
-// drawn; a touch, and they go on from where they stood.
+// drawn; a touch, and they go on from where they stood. A true cold start in the live loop (no still=open): the live
+// layers' own start, from the first frame, stays covered here. It compares pictures: no cheap raster.
 test('the figures move while the map is in use, hold still when idle, and go on from there', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   test.setTimeout(900_000);
