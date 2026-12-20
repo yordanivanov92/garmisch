@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import { worldToCell } from '../../src/live/radar';
-import { cheapRaster, consoleErrors, open } from './helpers';
+import { cheapRaster, consoleErrors, FULL, open } from './helpers';
 
 // Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts). Not the shared
 // map page: each sets a test rain and a test mode (setTestRain, precipDebug), which the shared page's reset does not
@@ -312,7 +312,9 @@ function coverBelow(op: Float64Array, w: number, y0: number): number {
   return sum;
 }
 
-test('mixed weather: the valley rain\'s streaks under it are as strong as rain alone', async ({ page }, info) => {
+// Release only (FULL): a sign-off sweep of 24 frames at high quality. The gate keeps mixed-by-height's particles
+// ("mixed by height keeps its particles") and the particles' frame-to-frame check ("particles wrap without popping").
+test('mixed weather: the valley rain\'s streaks under it are as strong as rain alone', { tag: FULL }, async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   test.setTimeout(1_200_000);
   // the Farchant preset: its box reaches from the valley floor (about 650 m) to about 2.15 km, so mixed-by-height
@@ -344,7 +346,9 @@ test('mixed weather: the valley rain\'s streaks under it are as strong as rain a
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('mixed weather at Farchant, frame by frame: the valley rain never pulses and no particle vanishes in a frame', async ({ page }, info) => {
+// Release only (FULL): a sign-off sweep of 120 frames. The gate keeps the particles' frame-to-frame check ("particles
+// wrap without popping") and mixed-by-height's particles.
+test('mixed weather at Farchant, frame by frame: the valley rain never pulses and no particle vanishes in a frame', { tag: FULL }, async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   test.setTimeout(1_500_000);
   await open(page, { still: '1', quality: 'medium', time: NOON, view: 'farchant' });

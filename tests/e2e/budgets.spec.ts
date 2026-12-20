@@ -236,9 +236,11 @@ test.describe('a station picked, on a phone (2.625)', () => {
 // The live sky (src/live/skyLayer.ts): its cloud shells are one draw call however many there are (2 to 4 a layer, 2 or 3
 // layers), and the shadows and fog are drawn by the materials already there. With an overcast, a broken low deck and a
 // sea of fog over the busiest frame of each quality, on a phone: at most 6 calls more than the clear sky (the global
-// constraints' share for the sky), and the whole frame within its budget.
+// constraints' share for the sky), and the whole frame within its budget. Release only (FULL): a sweep of three skies
+// at each quality; the gate keeps the rain and snow test below, whose frames hold the broken low deck and the overcast,
+// sky and precipitation both on, and check the sky's calls there too.
 const SKY_CALLS = 6;
-test.describe('the live sky over the busiest frames, on a phone (2.625)', () => {
+test.describe('the live sky over the busiest frames, on a phone (2.625)', { tag: FULL }, () => {
   test.use({ deviceScaleFactor: 2.625 });
   for (const q of ['low', 'medium', 'high'] as const) {
     test(`budgets hold with an overcast and fog (${q}, ${BUSIEST[q].name})`, async ({ page }, info) => {
@@ -272,7 +274,8 @@ test.describe('the live sky over the busiest frames, on a phone (2.625)', () => 
 // Rain and snow (src/live/precipLayer.ts) under the live sky: the near particles are one instanced draw call, and the veil
 // is drawn by the materials already there. With snow everywhere and a broken low deck, and with rain and snow by height
 // under an overcast, over the busiest frame of each quality, on a phone: at most 2 calls more than the sky alone (the
-// global constraints' share for precipitation), and the whole frame, sky and precipitation both on, within its budget.
+// global constraints' share for precipitation), the sky alone at most SKY_CALLS more than the clear sky, and the whole
+// frame, sky and precipitation both on, within its budget.
 const PRECIP_CALLS = 2;
 test.describe('the live rain and snow over the busiest frames, on a phone (2.625)', () => {
   test.use({ deviceScaleFactor: 2.625 });
@@ -294,6 +297,7 @@ test.describe('the live rain and snow over the busiest frames, on a phone (2.625
         await page.evaluate((k) => window.__garmisch.setTestRain(k), null);
         await page.evaluate((k) => window.__garmisch.setTestSky(k), sky);
         const skyOnly = await page.evaluate(() => window.__garmisch.stats());
+        expect(skyOnly.calls - clear.calls).toBeLessThanOrEqual(SKY_CALLS);
         await page.evaluate((k) => window.__garmisch.setTestRain(k), rain);
         const s = await page.evaluate(() => window.__garmisch.stats());
         const st = await page.evaluate(() => window.__garmisch.precipStats());
