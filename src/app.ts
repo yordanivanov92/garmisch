@@ -8,7 +8,7 @@ import { BuildingView, windowLight } from './buildings/buildingView';
 import { isMoving } from './camera/flyTo';
 import { cameraPosition, clampState, FOV_DEG, LIMITS, presetState, targetPosition, turnedPreset, type CameraState } from './camera/mapCamera';
 import type { MapFeatures } from './data/formats';
-import { DataError, loadCore, loadFeatures, loadLandcover, type CoreData } from './data/load';
+import { DataError, loadCore, loadFeatures, loadLandcover, loadMapTextures, type CoreData } from './data/load';
 import { sharedTiles } from './data/sharedTiles';
 import { ForestView } from './forest/forestView';
 import { Heightfield } from './geo/heightfield';
@@ -34,6 +34,8 @@ import { SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
 import { createSnowClient, type SnowClient } from './snow/client';
 import { paintInfo, paintNightShare } from './terrain/paint';
+import { decodeMapTextures } from './terrain/mapTextures';
+import type { MapTextureData } from './terrain/terrainMaterial';
 import { BASE_DEPTH, TerrainRenderer } from './terrain/terrainRenderer';
 
 export { DataError };
@@ -134,6 +136,24 @@ async function loadLandcoverOrNull(core: CoreData): Promise<Uint8Array | null> {
     console.warn(`The map's land cover (landcover.zl) could not be loaded, so the forest's ground is not tinted: ${(e as Error).message}`);
     return null;
   }
+}
+
+/**
+ * The whole-map textures as baked (mapTextures.zl, see terrain/mapTextures.ts), for this logic grid and land cover; null
+ * where the file is missing or was baked from other data or by other code: then a warning says so, and the terrain
+ * computes them (buildMapTextures, seconds before the first frame).
+ */
+async function loadMapTexturesOrNull(bytes: Promise<Uint8Array>, core: CoreData, landcover: Uint8Array | null): Promise<MapTextureData | null> {
+  let why: string;
+  try {
+    const out = decodeMapTextures(await bytes, core.meta.W, core.meta.H, core.logic, landcover);
+    if (typeof out !== 'string') return out;
+    why = out;
+  } catch (e) {
+    why = (e as Error).message;
+  }
+  console.warn(`The map's baked textures (mapTextures.zl) cannot be used, so they are computed (npm run bake:map-textures bakes them): ${why}`);
+  return null;
 }
 
 /**
@@ -271,9 +291,15 @@ export class App {
     const canvas = document.createElement('canvas');
     const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance' });
     if (!gl) throw new NoWebGL2Error('WebGL 2 is not available');
-    const [[core, landcover], { features, paint }] = await Promise.all([
-      loadCoreData().then(async (c) => [c, await loadLandcoverOrNull(c)] as const), loadFeaturesOrNull()]);
-    const app = new App(host, canvas, gl, core, features, paint, landcover, opts);
+    // The baked map textures are fetched alongside the core data; they are checked against it once it is in.
+    const mapBytes = loadMapTextures();
+    mapBytes.catch(() => {});
+    const [[core, landcover, mapTextures], { features, paint }] = await Promise.all([
+      loadCoreData().then(async (c) => {
+        const lc = await loadLandcoverOrNull(c);
+        return [c, lc, await loadMapTexturesOrNull(mapBytes, c, lc)] as const;
+      }), loadFeaturesOrNull()]);
+    const app = new App(host, canvas, gl, core, features, paint, landcover, mapTextures, opts);
     // The level-0 terrain tiles are needed before anything can be drawn: no frame runs before they are in, so a frame
     // that fails always has its caller waiting (none asked for while loading, such as the first resize's).
     await app.terrain.ready();
@@ -283,7 +309,8 @@ export class App {
   }
 
   private constructor(host: HTMLElement, canvas: HTMLCanvasElement, gl: WebGL2RenderingContext, core: CoreData,
-    features: MapFeatures | null, paint: MapFeatures | null, landcover: Uint8Array | null, opts: AppOptions) {
+    features: MapFeatures | null, paint: MapFeatures | null, landcover: Uint8Array | null, mapTextures: MapTextureData | null,
+    opts: AppOptions) {
     const hf = new Heightfield(core.meta, core.logic);
     this.host = host;
     this.hf = hf;
@@ -331,7 +358,7 @@ export class App {
     // only after the map's first complete frame.
     const tiles = sharedTiles();
     this.terrain = new TerrainRenderer(core, this.level, this.still,
-      { forest: this.forest.tint, paint, landcover, load: (r) => tiles.load(r.level, r.tx, r.tz) });
+      { forest: this.forest.tint, paint, landcover, mapTextures, load: (r) => tiles.load(r.level, r.tx, r.tz) });
     // The buildings where the lifts' cables end are drawn as far as the cables.
     this.buildings = new BuildingView(core.meta, this.level, this.still,
       { multiDraw: this.renderer.extensions.has('WEBGL_multi_draw'), liftEnds: cableEnds(features) });

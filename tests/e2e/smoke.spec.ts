@@ -16,6 +16,8 @@ test('boots, shows terrain, no console errors', async ({ map: page }) => {
   expect(s.triangles).toBeGreaterThan(10_000);
   expect(s.gpu.length).toBeGreaterThan(0);
   expect(await distinctCanvasColours(page)).toBeGreaterThanOrEqual(4);
+  // The whole-map textures come from the bake (mapTextures.zl), not computed at start-up.
+  expect((await page.evaluate(() => window.__garmisch.terrainStats())).mapTextures).toBe('baked');
   expect(consoleErrors(page)).toEqual([]);
 });
 
@@ -36,6 +38,7 @@ test('boots on the fixture map: map.json and the logic grid come through the dat
   const s = await page.evaluate(() => window.__garmisch.stats());
   expect(s.triangles).toBeGreaterThan(1_000);
   expect(await distinctCanvasColours(page)).toBeGreaterThanOrEqual(4);
+  expect((await page.evaluate(() => window.__garmisch.terrainStats())).mapTextures).toBe('baked');
   expect(consoleErrors(page)).toEqual([]);
 });
 

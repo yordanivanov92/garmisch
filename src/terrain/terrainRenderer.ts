@@ -35,7 +35,8 @@ import {
 import { CDLOD_INSTANCE_ATTRIBUTES } from './cdlodShader';
 import { drawnSnowId, FREERIDE_MAX_SEGMENTS, PAINT_INSTANCE_ATTRIBUTES, freerideDashLines, paintInfo, streetReach } from './paint';
 import {
-  buildMapTextures, createTerrainDepthMaterial, createTerrainMaterial, type CdlodUniforms, type ForestTint, type PaintUniforms,
+  buildMapTextures, createTerrainDepthMaterial, createTerrainMaterial, makeMapTextures, type CdlodUniforms, type ForestTint,
+  type MapTextureData, type PaintUniforms,
 } from './terrainMaterial';
 import { TileCache } from './tileCache';
 import { addSky } from '../live/skyGlsl';
@@ -356,6 +357,8 @@ export interface TerrainStats {
   pending: number; failed: number;
   /** Paint masks: layers holding tiles and how many there are, loads pending, tiles failed (all 0 without paint). */
   masks: { used: number; cap: number; pending: number; failed: number };
+  /** The whole-map textures: read from the bake (mapTextures.zl), or computed at start-up (buildMapTextures). */
+  mapTextures: 'baked' | 'computed';
 }
 
 export interface TerrainRendererOptions {
@@ -363,6 +366,9 @@ export interface TerrainRendererOptions {
   forest?: ForestTint | null;
   /** Land cover (landcover.zl: W x H x [forest, builtUp]) for the forest stage; none if null. */
   landcover?: Uint8Array | null;
+  /** The whole-map textures' bytes as baked (mapTextures.zl), for this logic grid and land cover; computed here if
+   *  null (buildMapTextures: seconds). */
+  mapTextures?: MapTextureData | null;
   /** Loads a tile's heights; the default fetches it from data/. */
   load?: (ref: TileRef) => Promise<Uint16Array>;
   /** The map's features: with them the ground is painted (paint.ts); without, it is not. */
@@ -406,6 +412,8 @@ export class TerrainRenderer {
   private settled = false;
   private waiters: (() => void)[] = [];
   private readonly mapTextures: { normal: { dispose(): void }; cover: { dispose(): void } };
+  /** Whether the whole-map textures came from the bake (TerrainOptions.mapTextures). */
+  private readonly mapTexturesBaked: boolean;
   /** Paint: the mask tiles (null without features), the tiles that exist, and when each resident tile arrived (NaN:
    *  just now, stamped at the next update). */
   private maskCache: TileCache<MaskTile> | null = null;
@@ -466,8 +474,9 @@ export class TerrainRenderer {
       uFreerideCount: { value: freeride.count } };
 
     const hf = new Heightfield(core.meta, core.logic);
-    const map = buildMapTextures(hf, opts.landcover ?? null);
+    const map = opts.mapTextures ? makeMapTextures(opts.mapTextures, core.meta.W, core.meta.H) : buildMapTextures(hf, opts.landcover ?? null);
     this.mapTextures = map;
+    this.mapTexturesBaked = !!opts.mapTextures;
     this.material = createTerrainMaterial(hf, this.uniforms, map, opts.forest ?? null, this.paintUniforms);
     this.depthMaterial = createTerrainDepthMaterial(this.casterUniforms);
 
@@ -680,7 +689,8 @@ export class TerrainRenderer {
     const fading = (this.plan?.drawn ?? []).filter((n) => n.bornAt !== BORN_SETTLED && this.now - n.bornAt < FADE_SECONDS).length;
     const m = this.maskCache?.stats() ?? { resident: 0, capacity: 0, pending: 0, failed: 0 };
     return { nodes: this.plan?.drawn.length ?? 0, perLevel, instances: this.mainMesh.geometry.instanceCount, fading, layersUsed: s.resident, layersCap: s.capacity, inUsePerLevel, residentPerLevel,
-      pending: s.pending, failed: s.failed, masks: { used: m.resident, cap: m.capacity, pending: m.pending, failed: m.failed } };
+      pending: s.pending, failed: s.failed, masks: { used: m.resident, cap: m.capacity, pending: m.pending, failed: m.failed },
+      mapTextures: this.mapTexturesBaked ? 'baked' : 'computed' };
   }
 
   /**

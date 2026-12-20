@@ -157,6 +157,11 @@ export function loadLandcover(meta: MapMeta, base = DEFAULT_BASE, get: Fetcher =
   return fetchInflated(base, 'landcover.zl', meta.W * meta.H * 2, get);
 }
 
+/** mapTextures.zl, inflated (src/terrain/mapTextures.ts reads it). */
+export function loadMapTextures(base = DEFAULT_BASE, get: Fetcher = defaultFetch): Promise<Uint8Array> {
+  return fetchInflated(base, 'mapTextures.zl', null, get);
+}
+
 /** TILE_SAMPLES² heights in decimetres, apron included. */
 export async function fetchTerrainTile(level: number, tx: number, tz: number, base = DEFAULT_BASE,
   get: Fetcher = defaultFetch): Promise<Uint16Array> {

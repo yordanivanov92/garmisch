@@ -26,6 +26,7 @@ import {
   type Poi, type Station, type Support, type TerrainIndex, type TerrainTileEntry, type TreeIndex, type WaterLabel,
 } from '../../src/data/formats';
 import { PAINT_ORDER, idReachM } from '../../tools/bake/lib/sdf';
+import { mapTexturesFile } from '../../tools/bake/mapTextures';
 
 /** The repository root. */
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -779,6 +780,8 @@ export function makeFixtureMap(dir: string = resolve(ROOT, FIXTURE.dir)): void {
     }
   }
   write('landcover.zl', deflateSync(landcover, { level: 9 }));
+  // The terrain's whole-map textures, as the bake writes them (tools/bake/mapTextures.ts).
+  write('mapTextures.zl', mapTexturesFile(meta, logic, landcover));
 
   // Trees on a 15 m jittered grid, kept where the ground is suitable and the land cover holds forest.
   const rand = mulberry32(2026);
@@ -857,8 +860,10 @@ function sourceHash(): string {
   const frozen = readdirSync(resolve(ROOT, FIXTURE_SNOW_SOURCES)).sort().map((f) => `${FIXTURE_SNOW_SOURCES}/${f}`);
   // src/sky/sun.ts: solar.ts takes the sun's position from it. tools/bake/features/pistes.ts: the snow bake's isGroomed.
   // tools/bake/lib/sdf.ts: the masks' code rule (PAINT_ORDER, idReachM).
+  // tools/bake/mapTextures.ts and what it reads: the whole-map textures (src/terrain/terrainMaterial.ts buildMapTextures).
   const code = ['tests/fixtures/makeFixtures.ts', 'src/data/formats.ts', 'src/data/load.ts', 'src/sky/sun.ts', 'tools/bake/snow.ts',
-    'tools/bake/features/pistes.ts', 'tools/bake/lib/sdf.ts'];
+    'tools/bake/features/pistes.ts', 'tools/bake/lib/sdf.ts', 'tools/bake/mapTextures.ts', 'src/terrain/mapTextures.ts',
+    'src/terrain/terrainMaterial.ts', 'src/geo/heightfield.ts'];
   for (const f of [...code, ...snow, ...frozen]) {
     hash.update(f).update(readFileSync(resolve(ROOT, f)));
   }

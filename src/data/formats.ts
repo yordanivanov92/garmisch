@@ -79,6 +79,9 @@ export interface DetailArea { name: DetailAreaName; l2: [number, number, number,
 //   railways sharing a 20 m pixel are not told apart (one kind per pixel). Where pistes of different difficulty meet,
 //   blend the colours of the 4 nearest snow ids.
 // landcover.zl: zlib of W*H*2 bytes on the logic grid: [forest 0..255, builtUp 0..255] per cell.
+// mapTextures.zl: zlib of the whole-map textures the terrain draws with (terrainMaterial.ts buildMapTextures), baked from
+//   the logic grid and landcover.zl (npm run bake:map-textures): a 24-byte header ('GMTX') and five planes of W*H bytes.
+//   Layout, and when the app takes them: src/terrain/mapTextures.ts.
 export type Difficulty = 'novice' | 'easy' | 'intermediate' | 'advanced' | 'expert' | 'freeride' | 'unknown';
 export type LiftType = 'cable_car' | 'gondola' | 'mixed_lift' | 'chair_lift' | 'drag_lift' | 't-bar' | 'j-bar' | 'platter'
   | 'rope_tow' | 'magic_carpet' | 'funicular';

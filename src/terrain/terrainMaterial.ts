@@ -624,6 +624,15 @@ function fillTownHoles(outline: Uint8Array, fine: Uint8Array, area: Uint8Array, 
  * (the second channel) for the far town (townStandIn, townShares): blue its outline, alpha blurred over one cell.
  */
 export function buildMapTextures(hf: Heightfield, landcover: Uint8Array | null = null): { normal: DataTexture; cover: DataTexture } {
+  return makeMapTextures(mapTextureData(hf, landcover), hf.meta.W, hf.meta.H);
+}
+
+/** The whole-map textures' bytes (buildMapTextures): normal W*H*2 (RG), cover W*H*4 (RGBA). The bake stores them
+ *  (mapTextures.ts), so the app does not compute them at start-up. */
+export interface MapTextureData { normal: Uint8Array; cover: Uint8Array }
+
+/** The bytes of buildMapTextures' textures, computed from the heightfield and the land cover. */
+export function mapTextureData(hf: Heightfield, landcover: Uint8Array | null = null): MapTextureData {
   const { W, H } = hf.meta;
   const near = localMean(hf, 8);
   const wide = localMean(hf, 32);
@@ -647,6 +656,11 @@ export function buildMapTextures(hf: Heightfield, landcover: Uint8Array | null =
       cover[k * 4 + 3] = town ? town.fine[k] : 0;
     }
   }
+  return { normal, cover };
+}
+
+/** The whole-map textures (buildMapTextures) over their bytes, W x H texels. */
+export function makeMapTextures(data: MapTextureData, W: number, H: number): { normal: DataTexture; cover: DataTexture } {
   const make = (data: Uint8Array, format: typeof RGFormat | typeof RGBAFormat) => {
     const tex = new DataTexture(data, W, H, format, UnsignedByteType);
     tex.unpackAlignment = 1;
@@ -657,7 +671,7 @@ export function buildMapTextures(hf: Heightfield, landcover: Uint8Array | null =
     tex.needsUpdate = true;
     return tex;
   };
-  return { normal: make(normal, RGFormat), cover: make(cover, RGBAFormat) };
+  return { normal: make(data.normal, RGFormat), cover: make(data.cover, RGBAFormat) };
 }
 
 /** The uniforms the terrain's vertex program reads (see cdlodShader.ts), owned and updated by the terrain renderer. */
