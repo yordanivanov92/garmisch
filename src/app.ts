@@ -880,10 +880,11 @@ export class App {
     let settled = true;
     let busy = false;
     let animating = false;
+    let held = false;
     try {
       // A copy: a callback may stop its own calls.
       for (const cb of [...this.frameCallbacks]) cb(dt);
-      ({ settled, busy, animating } = this.render(dt));
+      ({ settled, busy, animating, held } = this.render(dt));
     } catch (e) {
       // The loop stops here: a frame that failed would most likely fail again, every frame.
       // Whoever waits for this frame learns how it went; with nobody waiting, the failure is
@@ -899,7 +900,8 @@ export class App {
     // Another frame follows while anything is still on its way: tile work, the forest fading, a
     // flight or glide; or always, while diagnostics are shown. Otherwise the loop rests until
     // something changes (invalidate) or a frame is asked for.
-    const wanted = wantsNextFrame({ continuous: this.continuous, settled, busy, moving: isMoving(this) });
+    // A frame held back only by the live sky's compile (held) needs no next frame for it: the compile asks for one.
+    const wanted = wantsNextFrame({ continuous: this.continuous, settled: settled || held, busy, moving: isMoving(this) });
     this.paced = !wanted && animating;
     if (wanted || animating) this.schedule();
     // At rest: the next frame, whenever something asks for it, starts a motion from where it stands.
@@ -916,8 +918,8 @@ export class App {
    * once it is complete, and shows its final state (no fade in progress). busy is true while the
    * trees or the terrain are still fading or loading, so the next frame must be drawn too.
    */
-  private render(dt: number): { settled: boolean; busy: boolean; animating: boolean } {
-    if (this.contextLost) return { settled: true, busy: false, animating: false };
+  private render(dt: number): { settled: boolean; busy: boolean; animating: boolean; held: boolean } {
+    if (this.contextLost) return { settled: true, busy: false, animating: false, held: false };
     const hf = this.hf;
     const { target, domeRadius } = placeCamera(this.view, this.state, hf);
     const date = this.time ?? (this.still ? (this.stillAt ??= new Date()) : new Date());
@@ -985,8 +987,11 @@ export class App {
     // while a chunk or cell they need is on its way, or a cell that arrived in view fades in; the lifts until they know
     // which stations and huts have buildings and are fitted. The lifts come in after the map: a frame waits for them
     // only in still mode (complete pictures only); otherwise they keep the loop going (busy) until they are in.
-    const complete = !trees.pending && this.terrain.isSettled && !houses.pending && (!lifts.pending || !this.still)
-      && (!figs.pending || !this.still) && !skyHeld;
+    const ready = !trees.pending && this.terrain.isSettled && !houses.pending && (!lifts.pending || !this.still)
+      && (!figs.pending || !this.still);
+    const complete = ready && !skyHeld;
+    // Complete but for the live sky, whose compile asks for a frame once it is in.
+    const held = ready && skyHeld;
     // The lifts keep the loop going only for what they add (they ask for a frame then) and while a lift's cables fade in:
     // not while they wait for their tiles or their fit.
     const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed || lifts.changing;
@@ -997,13 +1002,13 @@ export class App {
     }
     // Still mode draws only complete pictures, except right after a resize (a cleared canvas would show black) and while
     // the tree assets need a frame drawn to get ready.
-    if (this.still && !complete && !this.cleared && !trees.mustDraw) return { settled: false, busy: true, animating: false };
+    if (this.still && !complete && !this.cleared && !trees.mustDraw) return { settled: false, busy: !held, animating: false, held };
     // Start-up: the first frame to be drawn would compile every program of the scene, one after another, while
     // nothing else runs (seconds on a phone, 15 s in software). They compile in parallel instead, and the loop goes on
     // stepping meanwhile (the data keeps loading); the frame is drawn once they are in.
     if (this.startup !== 'done') {
       if (this.startup === 'idle') this.startCompile();
-      if (this.startup === 'compiling') return { settled: false, busy: true, animating: false };
+      if (this.startup === 'compiling') return { settled: false, busy: true, animating: false, held: false };
     }
     this.cleared = false;
     this.lastTrees = trees.trees;
@@ -1023,7 +1028,8 @@ export class App {
     // The labels follow the frame just drawn (placed again only if the camera or the view changed).
     const css = this.renderer.getSize(this.cssSize);
     this.labelView?.update(this.view, css.x, css.y);
-    return { settled: complete, busy, animating: lifts.animating || figs.animating || this.skyLayer.animating || this.precipLayer.animating };
+    return { settled: complete, busy, held,
+      animating: lifts.animating || figs.animating || (!skyHeld && (this.skyLayer.animating || this.precipLayer.animating)) };
   }
 }
 

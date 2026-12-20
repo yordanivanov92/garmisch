@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest';
 import { BoxGeometry, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene, type WebGLRenderer } from 'three';
 import { addSky, isSkyCompiled, setSkyCompiled, SKY_DEFINE, SKY_UNIFORMS, skyMaterial, skyUniformsDraw } from '../../../src/live/skyGlsl';
 import { addSkyStandIns, SkySwitch } from '../../../src/live/skySwitch';
@@ -85,6 +85,7 @@ for (const parallel of [false, true]) {
     const standIns = new Scene();
     standIns.name = 'stand-ins';
     const leave = addSkyStandIns(standIns);
+    onTestFinished(leave);
     const sceneTarget = { name: 'post target' };
     const frames: number[] = [];
     const sw = new SkySwitch({ renderer, scene, camera: new PerspectiveCamera(), sceneTarget: () => sceneTarget as never,
@@ -101,16 +102,18 @@ for (const parallel of [false, true]) {
     expect(isSkyCompiled()).toBe(false);
     expect(m.defines?.[SKY_DEFINE]).toBe(0);
     expect(renderer.getRenderTarget()).toBe(null);
-    // frames meanwhile do not switch
-    sw.step(true);
-    expect(isSkyCompiled()).toBe(false);
     if (parallel) {
+      // until the programs are ready, frames meanwhile do not switch, and none is used (it would wait for its link)
+      sw.step(true);
       vi.advanceTimersByTime(100);
+      expect(isSkyCompiled()).toBe(false);
       expect(frames).toEqual([]);
+      expect(programs.map((p) => p.used)).toEqual([0, 0]);
       for (const p of programs) p.ready = true;
     }
     vi.runAllTimers();
-    // each new program used once (its link waited for), then a frame asked for, which switches
+    // each new program used once (without parallel compile, in the compile's own task: its link waited for), then a
+    // frame asked for, which switches
     expect(programs.map((p) => p.used)).toEqual([1, 1]);
     expect(frames).toEqual([1]);
     expect(isSkyCompiled()).toBe(false);
@@ -128,7 +131,6 @@ for (const parallel of [false, true]) {
     expect(frames).toEqual([1, 1]);
     sw.step(false);
     expect(isSkyCompiled()).toBe(false);
-    leave();
   });
 }
 

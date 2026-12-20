@@ -4,13 +4,14 @@
  *
  *   - The programs of the new state are compiled first, off the frame loop: the materials take the new state for one
  *     renderer.compile of the scene (and of the stand-ins of materials kept out of it, addSkyStandIns) into the target
- *     the scene is drawn into, and are put back at once. Then each new program is waited for: with
- *     KHR_parallel_shader_compile until it is ready, without it by its first use (which waits for the link), one
- *     program a task.
+ *     the scene is drawn into, and are put back at once. Then the new programs are waited for: with
+ *     KHR_parallel_shader_compile until they are ready, without it by their first use (which waits for the link), all
+ *     in one task before the next frame, as the frame that first drew them used to wait.
  *   - Only then does a frame switch, all materials at once: their programs are there, and none is compiled in a frame.
  *     The switch back keeps both: each material holds every program it has had.
  *   - Meanwhile the sky or rain waits (App.render): a frame is drawn as without them, and does not count as complete,
- *     so a frame waited for (still mode, tests) is the first to show them, whole.
+ *     so a frame waited for (still mode, tests) is the first to show them, whole; and the loop asks for no frame for
+ *     them (the compile does, once it is done).
  */
 import type { Camera, Object3D, Scene, WebGLRenderer, WebGLRenderTarget } from 'three';
 import { isSkyCompiled, setSkyCompiled } from './skyGlsl';
@@ -98,24 +99,19 @@ export class SkySwitch {
     }
     this.compiled += fresh.length;
     const parallel = renderer.extensions.has('KHR_parallel_shader_compile');
-    let k = 0;
     const next = (): void => {
       if (parallel && !fresh.every((p) => p.isReady())) {
         setTimeout(next, 16);
         return;
       }
-      // Its first use waits for the link (at once where it is ready): one program a task, so frames go on between.
-      if (k < fresh.length) {
-        try {
-          fresh[k++].getUniforms();
-        } catch (e) {
-          this.done(on);
-          throw e;
-        }
-        setTimeout(next, 0);
-        return;
+      // Each program's first use: at once where it is ready; without parallel compile it waits for the link, all of
+      // them in this task, before any frame (a frame between would only wait behind them on the graphics side), as the
+      // frame that first drew them used to.
+      try {
+        for (const p of fresh) p.getUniforms();
+      } finally {
+        this.done(on);
       }
-      this.done(on);
     };
     next();
   }
