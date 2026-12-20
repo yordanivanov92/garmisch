@@ -219,16 +219,18 @@ test('summit in cloud: its base meets the ridges softly, never in a line', async
   await sky(page, 'summit-in-cloud');
   const a = opacity(plain, await shot(page));
   const w = plain.width, h = plain.height;
-  // Up each column from the bottom, through the cloud's base: from where it starts (opacity over 0.05) to where it is
-  // well there (0.2; above that the ridges' own outlines inside the cloud begin). Every step between neighbouring pixels
-  // is at most an eighth of the most the cloud can show from below (1): no line.
+  // Up each column from the bottom, through the cloud's base: from the last pixel clear of it (opacity 0.05 at most)
+  // to where it is well there (0.2; above that the ridges' own outlines inside the cloud begin). Every step between
+  // neighbouring pixels, the first one into the cloud included (a hard base jumps from clear to full in it), is at most
+  // an eighth of the most the cloud can show from below (1): no line.
   let columns = 0, most = 0;
   for (let x = 0; x < w; x += 4) {
     const at = (yy: number): number => a[yy * w + x];
     let y = h - 1;
     while (y > 0 && !(at(y) > 0.05)) y--;
     if (y <= 0) continue;
-    let step = 0;
+    // the step into the cloud, from the clear pixel below
+    let step = y + 1 < h && Number.isFinite(at(y + 1)) ? Math.abs(at(y) - at(y + 1)) : 0;
     while (y > 0 && Number.isFinite(at(y - 1)) && at(y) < 0.2) {
       step = Math.max(step, Math.abs(at(y - 1) - at(y)));
       y--;
