@@ -1,10 +1,13 @@
+import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
+import type { MapFeatures } from '../../src/data/formats';
 import { activeIntervals, ASPECT_FREE, consoleErrors, distinctCanvasColours, open, setHidden, watchTimers } from './helpers';
 
 // Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts).
 test.describe.configure({ mode: 'parallel' });
 
 const DATA_ERROR = 'Map data could not be loaded.';
+const features = JSON.parse(readFileSync(new URL('../../public/data/features.json', import.meta.url), 'utf8')) as MapFeatures;
 
 for (const file of ['map.json', 'terrain/logic.bin', 'terrain/0/*.bin']) {
   // Aspect-free: DataError is thrown in App.create while the core data or the level-0 tiles load; the message, the hidden
@@ -60,8 +63,12 @@ test('no WebGL 2 shows a message', { tag: ASPECT_FREE }, async ({ page }) => {
 
 // Not aspect-free: the parts it compares before and after the loss are what the view draws.
 test('recovers from a lost graphics context: every part of the scene comes back', async ({ page }) => {
-  // The classic preset, where terrain, trees, buildings and lifts are all drawn.
+  // The classic preset, where terrain, trees, buildings and lifts are all drawn; and the busyness figures, with every
+  // piste busy (the live client is off: the hook is set here).
   await open(page, { still: '1', view: 'classic' });
+  await page.evaluate((pistes) => window.__garmisch.setBusyness({
+    at: new Date(), estimate: true, pistes: Object.fromEntries(pistes.map((id) => [id, 1])), lifts: {}, queues: {},
+  }), features.pistes.map((p) => p.id));
   await page.evaluate(() => window.__garmisch.frame());
   const before = await page.evaluate(() => window.__garmisch.stats());
   // The extension is fetched while the context is alive; it cannot be fetched from a lost one.
