@@ -123,6 +123,7 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
         <input id="time-slider" type="range" min="0" max="1439" step="1" aria-label="Time of day">
         <output id="time-label" for="time-slider"></output>
       </div>
+      <p id="time-note" class="time-note" hidden></p>
     </div>
     <div class="group">
       ${toggle('labels-toggle', 'Labels')}
@@ -135,6 +136,7 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
   const now = $<HTMLInputElement>('#time-now');
   const slider = $<HTMLInputElement>('#time-slider');
   const label = $<HTMLOutputElement>('#time-label');
+  const note = $<HTMLParagraphElement>('#time-note');
   const diag = $<HTMLInputElement>('#diag-toggle');
   const labels = $<HTMLInputElement>('#labels-toggle');
 
@@ -158,9 +160,16 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
     slider.value = String(m);
     showSlider();
   };
+  // What the time shown lacks: "no radar for this time" (rain and snow are not drawn then; live/precipLayer.ts).
+  const showNote = () => {
+    const text = app.precipNote();
+    if (note.textContent !== text) note.textContent = text;
+    note.hidden = text === '';
+  };
   const showSlider = () => {
     const m = Number(slider.value);
     label.textContent = formatMinutes(m);
+    showNote();
     // The filled track ends under the middle of the 28 px thumb.
     slider.style.setProperty('--fill', `calc(14px + (100% - 28px) * ${m / (MINUTES_PER_DAY - 1)})`);
   };
@@ -204,6 +213,8 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
   now.checked = opts.time === null;
   showMinutes(berlinMinutes(opts.time ?? new Date()));
   syncClock();
+  // the radar arrives, ages and moves on with the live data's ticks
+  app.live.onTick(showNote);
 
   // Attribution: the lines of attribution.json, a built-in line for each required credit it does not give (all of
   // them until it is in, or if it cannot be loaded), and the weather credit.

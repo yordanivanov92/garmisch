@@ -30,6 +30,7 @@ import type { Heightfield } from '../geo/heightfield';
 import type { QualityPreset } from '../quality';
 import type { LightingParams } from '../sky/sun';
 import type { LiveClient } from './client';
+import { LiveTime } from './liveTime';
 import type { CloudSlot, CloudsNow } from './sampler';
 import { SKY_DRAW, SKY_LAYERS, SKY_UNIFORMS, skyGlsl, smoothstep, windowOpen, windowRadius, type SkyUniforms } from './skyGlsl';
 
@@ -70,7 +71,7 @@ export const TEST_SKIES: readonly TestSky[] = ['clear', 'broken-low', 'overcast-
 // ---------------------------------------------------------------------------------------------------- noise
 
 /** A deterministic random generator (mulberry32). */
-function random(seed: number): () => number {
+export function random(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;
@@ -113,6 +114,23 @@ export function makeNoise(size = 256, seed = 7): Uint8Array {
   const out = new Uint8Array(sum.length);
   order.forEach((k, r) => { out[k] = Math.round((r / (order.length - 1)) * 255); });
   return out;
+}
+
+let sharedNoise: DataTexture | null = null;
+/** The tiling noise as a texture (one, shared by the clouds and the rain and snow), set as the include's uSkyNoise. */
+export function skyNoiseTexture(): DataTexture {
+  if (!sharedNoise) {
+    const size = 256;
+    const t = new DataTexture(makeNoise(size), size, size, RedFormat, UnsignedByteType);
+    t.wrapS = t.wrapT = RepeatWrapping;
+    t.magFilter = LinearFilter;
+    t.minFilter = LinearMipmapLinearFilter;
+    t.generateMipmaps = true;
+    t.needsUpdate = true;
+    sharedNoise = t;
+    SKY_UNIFORMS.uSkyNoise.value = t;
+  }
+  return sharedNoise;
 }
 
 /**
@@ -386,8 +404,8 @@ export interface SkyFrame {
   aspect: number;
   fovDeg: number;
   maxDistance: number;
-  /** The picture's height in device pixels. */
-  heightPx: number;
+  /** The picture's height and width in device pixels, and device pixels per CSS pixel. */
+  heightPx: number; widthPx: number; pixelRatio: number;
   lighting: LightingParams;
   /** The live motion: wall time, motion time (ms), whether the clock runs and the motion moves; whether the time is fixed
    *  (picked, or still mode). */
@@ -416,15 +434,12 @@ export class SkyLayer {
   private readonly shellData = new Float32Array(MAX_SHELLS * 4);
   private readonly shellAttr: InstancedBufferAttribute;
   private readonly quantiles = noiseQuantiles();
-  private noise: DataTexture | null = null;
   private ground: DataTexture | null = null;
   private core: Core | null = null;
   private loading: Promise<void> | null = null;
   private testSky: TestSky | null = null;
   private debug = 0;
-  /** Engine time minus performance.now(), as last seen (ms), and the snapshot it was taken from. */
-  private offset: number | null = null;
-  private seenSnap: unknown = null;
+  private readonly liveTime = new LiveTime();
   /** The client's time (engine's) and the clouds' signature the last frame was drawn with; the drift's time. */
   private drawnT: number | null = null;
   private driftT = 0;
@@ -533,14 +548,7 @@ export class SkyLayer {
    * performance.now() (smoothed, so a new snapshot does not step it; `learn` false leaves the smoothing as it is).
    */
   private clientTime(snap: { nowMs: number }, frame: SkyFrame, learn = true): number {
-    if (frame.fixedTime) return this.client.time();
-    const now = performance.now();
-    if (learn && snap !== this.seenSnap) {
-      this.seenSnap = snap;
-      const seen = snap.nowMs - now;
-      this.offset = this.offset === null || Math.abs(seen - this.offset) > 2000 ? seen : this.offset + 0.1 * (seen - this.offset);
-    }
-    return now + (this.offset ?? snap.nowMs - now);
+    return this.liveTime.at(snap, frame.fixedTime, () => this.client.time(), learn);
   }
 
   /**
@@ -674,16 +682,7 @@ export class SkyLayer {
   }
 
   private noiseTexture(): void {
-    if (this.noise) return;
-    const size = 256;
-    const t = new DataTexture(makeNoise(size), size, size, RedFormat, UnsignedByteType);
-    t.wrapS = t.wrapT = RepeatWrapping;
-    t.magFilter = LinearFilter;
-    t.minFilter = LinearMipmapLinearFilter;
-    t.generateMipmaps = true;
-    t.needsUpdate = true;
-    this.noise = t;
-    this.uniforms.uSkyNoise.value = t;
+    skyNoiseTexture();
   }
 
   /** The ground grid: each cell the highest of its GROUND_BLOCK² logic cells and of the cells next to it. */
@@ -724,7 +723,6 @@ export class SkyLayer {
     if (this.timer !== null) clearTimeout(this.timer);
     this.object.geometry.dispose();
     this.object.material.dispose();
-    this.noise?.dispose();
     this.ground?.dispose();
     this.uniforms.uSkyCount.value = 0;
   }

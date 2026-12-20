@@ -21,6 +21,8 @@ import type { LiveClient } from './live/client';
 import { FigureView, snowCoverAt } from './live/figureView';
 import { lateLive, type LiveContext } from './live/late';
 import { MotionClock } from './live/motionClock';
+import { PrecipLayer, type PrecipAt } from './live/precipLayer';
+import type { TestRain } from './live/precipCore';
 import { SkyLayer, type SkyFrame } from './live/skyLayer';
 import type { Overlays } from './overlays/hooks';
 import { createOverlays } from './overlays/overlays';
@@ -177,6 +179,8 @@ export class App {
   private readonly skyLayer: SkyLayer;
   /** What the sky layer reads in this frame (set before it updates); null before the first frame. */
   skyFrame: SkyFrame | null = null;
+  /** Rain and snow from the radar: veils and near particles (live/precipLayer.ts); it reads skyFrame too. */
+  private readonly precipLayer: PrecipLayer;
   /** The height of the map block's floor (the table under it), m. */
   readonly floorY: number;
   private readonly labelView: LabelView | null;
@@ -340,6 +344,8 @@ export class App {
     this.floorY = hf.meta.minElev - BASE_DEPTH;
     this.skyLayer = new SkyLayer(this, this.live, () => QUALITY[this.level]);
     this.scene.add(this.skyLayer.object);
+    this.precipLayer = new PrecipLayer(this, this.live, () => QUALITY[this.level]);
+    this.scene.add(this.precipLayer.object);
     // The labels come from the features; the huts' and lifts' wait until those are placed (only drawn lifts are labelled).
     this.labelView = opts.labels && this.debug !== 'cracks' ? new LabelView(opts.labels.layer, features,
       { still: this.still, on: opts.labels.on, heightAt: (x, z) => hf.heightAt(x, z), models: this.lifts }) : null;
@@ -348,6 +354,7 @@ export class App {
       this.lifts.object.visible = false;
       this.scene.remove(this.figures.object);
       this.scene.remove(this.skyLayer.object);
+      this.scene.remove(this.precipLayer.object);
       // The trees and the pick ring would cover the gaps too (the ring shows and hides itself, so it leaves the scene).
       this.forest.object.visible = false;
       this.scene.remove(this.ring.object);
@@ -725,6 +732,31 @@ export class App {
     return this.skyLayer;
   }
 
+  /** Rain and snow as drawn: test rains, test modes and what the last frame drew (for tests and pictures). */
+  get livePrecip(): Pick<PrecipLayer, 'setTestRain' | 'setDebug' | 'loaded' | 'stats' | 'object'> {
+    return this.precipLayer;
+  }
+
+  /** The terrain's height as drawn at world (x, z) (the rain and snow's particles stand on it). */
+  groundAt(x: number, z: number): number {
+    return this.terrain.heightAt(x, z);
+  }
+
+  /** Precipitation at world (x, z) and the time shown, as a tap card says it: rate, kind, whether it is the nowcast. */
+  precipAt(x: number, z: number): PrecipAt {
+    return this.precipLayer.at(x, z);
+  }
+
+  /** The time chip's note for the time shown: 'no radar for this time' when there is none, else ''. */
+  precipNote(): string {
+    return this.precipLayer.note();
+  }
+
+  /** A fixed test rain instead of the radar's (null: the radar's again). */
+  setTestRain(kind: TestRain | null): void {
+    this.precipLayer.setTestRain(kind);
+  }
+
   /** Something changed: draw a frame. */
   private invalidate(): void {
     this.dirty = true;
@@ -804,9 +836,11 @@ export class App {
     const lighting = lightingFor(sun.azimuthRad, sun.elevationRad);
     // The live sky for this frame: its clouds drift on the live motion's clock (held while the map is idle).
     this.skyFrame = { camera: this.view, target, distance: this.state.distance, aspect: this.view.aspect, fovDeg: FOV_DEG,
-      maxDistance: LIMITS.maxDistance, heightPx: this.renderer.domElement.height, lighting, wallMs: date.getTime(), motionMs, moving,
-      fixedTime: !clockRuns };
+      maxDistance: LIMITS.maxDistance, heightPx: this.renderer.domElement.height, widthPx: this.renderer.domElement.width,
+      pixelRatio: this.renderer.getPixelRatio(), lighting, wallMs: date.getTime(), motionMs, moving, fixedTime: !clockRuns };
     if (this.debug !== 'cracks') this.skyLayer.update();
+    // Rain and snow after the sky (its light), before the terrain and the rest draw with the veil.
+    if (this.debug !== 'cracks') this.precipLayer.update();
     this.sky.update(lighting, direction(sun.azimuthRad, sun.elevationRad), {
       target, distance: this.state.distance, cameraPosition: this.view.position, domeRadius,
       minY: hf.meta.minElev, maxY: hf.meta.maxElev,
@@ -835,7 +869,8 @@ export class App {
     // whole frame after the terrain, the buildings, the lifts and the ring; at most their plan. Draw calls likewise, after
     // everything else the last frame drew (at least OTHER_CALLS).
     const { room, callRoom } = treeRoom(QUALITY[this.level].budget, ground.triangles,
-      houses.triangles + lifts.triangles + this.ring.triangles + figs.triangles, this.renderer.info.render.calls - this.lastTreeCalls);
+      houses.triangles + lifts.triangles + this.ring.triangles + figs.triangles + this.precipLayer.triangles,
+      this.renderer.info.render.calls - this.lastTreeCalls);
     const shadow = this.renderer.shadowMap.enabled ? { camera: this.sky.shadowCamera, mapSize: QUALITY[this.level].shadowMap } : null;
     const trees = this.forest.update({ camera: this.view, renderer: this.renderer, scene: this.scene,
       heightPx: this.renderer.domElement.height, dt: this.still ? Infinity : dt, pitchDeg: (this.state.tilt * 180) / Math.PI,
@@ -874,7 +909,7 @@ export class App {
     // The labels follow the frame just drawn (placed again only if the camera or the view changed).
     const css = this.renderer.getSize(this.cssSize);
     this.labelView?.update(this.view, css.x, css.y);
-    return { settled: complete, busy, animating: lifts.animating || figs.animating || this.skyLayer.animating };
+    return { settled: complete, busy, animating: lifts.animating || figs.animating || this.skyLayer.animating || this.precipLayer.animating };
   }
 }
 

@@ -1210,3 +1210,78 @@ test.describe('4b-3', () => {
     await page.screenshot({ path: `${dir}/drift-10s-${info.project.name}.png` });
   });
 });
+
+/**
+ * Stage 4B task 4, rain and snow: each test rain over each preset by day (medium, noon) and over the overview, classic
+ * and farchant presets at dusk; the veil alone (its test mode) at the classic preset; the fixture's own weather over
+ * each preset (live=fixture: its radar is too old to show, so nothing is drawn) and its settings sheet with the time
+ * chip's note; two frames 0.5 s apart of the particles at the classic preset; and a far, low view across the rain in the
+ * east for its shafts. Run with the name filter "4b-4".
+ */
+test.describe('4b-4', () => {
+  const RAINS = ['rain-east', 'snow-all', 'mixed-by-height'] as const;
+  const DUSK = '2026-12-21T15:30:00Z';
+  for (const v of PRESET_NAMES) {
+    test(`review screenshot 4b-4 test rains ${v}`, async ({ page }, info) => {
+      test.setTimeout(1_200_000);
+      await open(page, { still: '1', quality: 'medium', time: TIME, view: v });
+      for (const kind of RAINS) {
+        await page.evaluate((k) => window.__garmisch.setTestRain(k), kind);
+        console.log(`PRECIP ${kind} ${v}: ${JSON.stringify(await page.evaluate(() => window.__garmisch.precipStats()))}`);
+        await page.screenshot({ path: `${dir}/${kind}-${v}-day-${info.project.name}.png` });
+        if (v === 'classic' || v === 'farchant') {
+          await page.evaluate(() => window.__garmisch.precipDebug('veil'));
+          await page.screenshot({ path: `${dir}/veil-${kind}-${v}-${info.project.name}.png` });
+          await page.evaluate(() => window.__garmisch.precipDebug(null));
+        }
+      }
+      if (v === 'zugspitze') return;
+      await page.evaluate((t) => { window.__garmisch.setTime(t); return window.__garmisch.settle(); }, DUSK);
+      for (const kind of RAINS) {
+        await page.evaluate((k) => window.__garmisch.setTestRain(k), kind);
+        await page.screenshot({ path: `${dir}/${kind}-${v}-dusk-${info.project.name}.png` });
+      }
+    });
+    test(`review screenshot 4b-4 fixture weather ${v}`, async ({ page }, info) => {
+      test.setTimeout(900_000);
+      await open(page, { still: '1', quality: 'medium', view: v, live: 'fixture', time: '2026-12-05T10:00:00Z' });
+      await page.waitForFunction(() => window.__garmisch.live().snapshot() !== null);
+      await page.waitForFunction(() => window.__garmisch.precipNote() !== '', undefined, { timeout: 60_000 });
+      await page.evaluate(() => window.__garmisch.frame());
+      console.log(`PRECIP fixture ${v}: ${JSON.stringify(await page.evaluate(() => window.__garmisch.precipStats()))}, `
+        + `note "${await page.evaluate(() => window.__garmisch.precipNote())}"`);
+      await page.screenshot({ path: `${dir}/fixture-weather-${v}-${info.project.name}.png` });
+      if (v !== 'classic') return;
+      await page.locator('#open-settings').click();
+      await page.waitForFunction(() => document.getElementById('time-note')?.textContent !== '');
+      await page.waitForTimeout(500);
+      await page.screenshot({ path: `${dir}/fixture-weather-settings-${info.project.name}.png` });
+    });
+  }
+  test('review screenshot 4b-4 particles', async ({ page }, info) => {
+    test.setTimeout(900_000);
+    await open(page, { still: '1', quality: 'medium', time: TIME, view: 'classic' });
+    for (const kind of ['rain-east', 'snow-all'] as const) {
+      await page.evaluate((k) => window.__garmisch.setTestRain(k), kind);
+      // the classic view looks at the front's west: the rain on the far side of it
+      if (kind === 'rain-east') {
+        await page.evaluate(() => { window.__garmisch.setCamera({ tx: 1800, tz: -3200 }); return window.__garmisch.settle(); });
+      }
+      await page.evaluate((t) => { window.__garmisch.setTime(t); return window.__garmisch.frame(); }, TIME);
+      await page.screenshot({ path: `${dir}/particles-${kind}-0s-${info.project.name}.png` });
+      await page.evaluate((t) => { window.__garmisch.setTime(new Date(Date.parse(t) + 500).toISOString()); return window.__garmisch.frame(); }, TIME);
+      await page.screenshot({ path: `${dir}/particles-${kind}-0.5s-${info.project.name}.png` });
+    }
+  });
+  test('review screenshot 4b-4 shafts', async ({ page }, info) => {
+    test.setTimeout(900_000);
+    await open(page, { still: '1', quality: 'medium', time: TIME, view: 'classic' });
+    await page.evaluate(() => window.__garmisch.setTestRain('rain-east'));
+    // from the west, low, across the dry valley at the rain beyond the front
+    await page.evaluate(() => { window.__garmisch.setCamera({ tx: 1500, tz: -2500, distance: 8000, azimuth: Math.PI / 2, tilt: 12 * Math.PI / 180 }); return window.__garmisch.settle(); });
+    console.log(`PRECIP shafts: ${JSON.stringify(await page.evaluate(() => window.__garmisch.precipStats()))}`);
+    await page.screenshot({ path: `${dir}/shafts-rain-east-${info.project.name}.png` });
+    await page.evaluate(() => window.__garmisch.precipDebug('veil'));
+    await page.screenshot({ path: `${dir}/shafts-veil-rain-east-${info.project.name}.png` });
+  });
+});

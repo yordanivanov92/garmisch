@@ -236,3 +236,43 @@ test.describe('the live sky over the busiest frames, on a phone (2.625)', () => 
     });
   }
 });
+
+// Rain and snow (src/live/precipLayer.ts) under the live sky: the near particles are one instanced draw call, and the veil
+// is drawn by the materials already there. With snow everywhere and a broken low deck, and with rain and snow by height
+// under an overcast, over the busiest frame of each quality, on a phone: at most 2 calls more than the sky alone (the
+// global constraints' share for precipitation), and the whole frame, sky and precipitation both on, within its budget.
+const PRECIP_CALLS = 2;
+test.describe('the live rain and snow over the busiest frames, on a phone (2.625)', () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  for (const q of ['low', 'medium', 'high'] as const) {
+    test(`budgets hold with snow and rain under the sky (${q}, ${BUSIEST[q].name})`, async ({ page }, info) => {
+      test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
+      test.setTimeout(600_000);
+      await open(page, { still: '1', quality: q, view: BUSIEST[q].view, time: WORST_TIME });
+      const cam = BUSIEST[q].cam;
+      if (cam) {
+        await page.evaluate((c) => window.__garmisch.setCamera(c), cam);
+        await page.evaluate(() => window.__garmisch.settle());
+      }
+      await page.evaluate(() => window.__garmisch.frame());
+      const clear = await page.evaluate(() => window.__garmisch.stats());
+      const b = BUDGET[q];
+      for (const [sky, rain] of [['broken-low', 'snow-all'], ['overcast-mid', 'mixed-by-height']] as const) {
+        await page.evaluate((k) => window.__garmisch.setTestRain(k), null);
+        await page.evaluate((k) => window.__garmisch.setTestSky(k), sky);
+        const skyOnly = await page.evaluate(() => window.__garmisch.stats());
+        await page.evaluate((k) => window.__garmisch.setTestRain(k), rain);
+        const s = await page.evaluate(() => window.__garmisch.stats());
+        const st = await page.evaluate(() => window.__garmisch.precipStats());
+        console.log(`budget ${q} ${BUSIEST[q].name}, ${sky} + ${rain}: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls} `
+          + `(${skyOnly.calls} calls, ${skyOnly.triangles} triangles under the sky alone; ${clear.calls} clear, ${clear.triangles} triangles); `
+          + `particles ${st.particles}`);
+        expect(st.particles).toBeGreaterThan(0);
+        expect(s.calls - skyOnly.calls).toBeLessThanOrEqual(PRECIP_CALLS);
+        expect(s.triangles).toBeLessThanOrEqual(b.triangles);
+        expect(s.calls).toBeLessThanOrEqual(b.calls);
+        shares(q, s, `${q} ${BUSIEST[q].name} under ${sky} with ${rain}`);
+      }
+    });
+  }
+});

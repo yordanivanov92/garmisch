@@ -20,8 +20,19 @@
  *               its cover, and unused
  * Seen from above, a layer's opacity is capped (SKY_DRAW.aboveCap) and opens towards the point looked at (the clear
  * window, uSkyView.z): the map stays readable under an overcast (review focus 1).
+ *
+ * Rain and snow (src/live/precipLayer.ts fills their uniforms; uPrecipOn.x 0 = none, and the colour is unchanged):
+ *   vec3 precipVeil(vec3 colour, vec3 worldPos, vec3 eye)
+ *                                      the air between the eye and the surface, below the veil's top (the cloud base),
+ *                                      veiled where the radar field has precipitation: grey and streaked downwards for
+ *                                      rain, white and softer for snow, by the rate and the ray's length through the wet
+ *                                      air. Seen from far away this gives showers their shafts.
+ * Its field (precipFieldGlsl, shared with the near particles) is the radar's rates at the shown time, smoothed between
+ * cell centres (precipLayer.ts upsampleField) and encoded (encodeRate); the snow share by height is a table of the
+ * stations' wet-bulb split (precipCore.ts snowShareAt).
  */
 import { DataTexture, RedFormat, UnsignedByteType, Vector3, Vector4, Color, type IUniform, type Texture } from 'three';
+import { P, SUMMIT, VALLEY } from '../snow/params';
 
 /** Every number of the sky's drawing. "Brief" marks a value the task brief gives. */
 export const SKY_DRAW = Object.freeze({
@@ -86,6 +97,69 @@ export const SKY_DRAW = Object.freeze({
 
 export const SKY_LAYERS = SKY_DRAW.layers;
 
+/** Every number of the rain and snow's drawing. "Brief" marks a value the task brief gives. */
+export const PRECIP_DRAW = Object.freeze({
+  /** The field's encoding of a rate r (mm/h), 0..1: ln(1 + r / encR0) / ln(1 + encRMax / encR0), so light rates keep
+   *  their steps in a byte. */
+  encR0: 0.02, encRMax: 100,
+  /** The veil is just visible at visibleMmH and heavy at heavyMmH (brief); below noneMmH it fades to none. */
+  visibleMmH: 0.1, heavyMmH: 5, noneMmH: 0.03,
+  /** The veil's strength at visibleMmH, of its strength at heavyMmH (and above). */
+  visibleStrength: 0.06,
+  /** Extinction at full strength (1/m): heavy rain takes most of the cap through 5 km of it (a far mountain), less
+   *  nearer; snow hides more at the same rate. */
+  sigmaRain: 1 / 5000, sigmaSnow: 1.6 / 5000,
+  /** Most opacity a veil takes (softly reached, as the clouds' cap): the map stays readable in heavy snow. */
+  veilCap: 0.5,
+  /** The veil thins out over this much height below its top (m), and is gone this much above it. */
+  topSoftM: 300, topAboveM: 60,
+  /** Samples along each ray, evenly spaced (a fixed number: a count that changed with the ray's length would show
+   *  as bands). */
+  steps: 10,
+  /** The veil's streaks: their noise period (m) across the fall, and how deep they go for rain and for snow (seen from
+   *  the side; looking straight down they vanish). Fall speeds (m/s) slant them with the wind. */
+  streakM: 2400, streakRain: 0.6, streakSnow: 0.25, fallRain: 6, fallSnow: 1.2,
+  /** Particles: the share of them shown at visibleMmH (all at heavyMmH). */
+  particlesAtVisible: 0.15,
+  /** The snow share's table: this many heights evenly from the stations' lapse range's foot to its top (snow/weather.ts
+   *  lapse: P.lapseExtendM beyond either station, held beyond). */
+  shareRows: 8,
+  shareFromM: VALLEY.elev - P.lapseExtendM, shareToM: SUMMIT.elev + P.lapseExtendM,
+});
+
+const ENC_K = Math.log(1 + PRECIP_DRAW.encRMax / PRECIP_DRAW.encR0);
+/** A rate (mm/h) encoded 0..1 for the field (PRECIP_DRAW.encR0). */
+export function encodeRate(r: number): number {
+  return r > 0 ? Math.min(Math.log(1 + r / PRECIP_DRAW.encR0) / ENC_K, 1) : 0;
+}
+/** The rate (mm/h) of an encoded value. */
+export function decodeRate(e: number): number {
+  return PRECIP_DRAW.encR0 * (Math.exp(e * ENC_K) - 1);
+}
+/** The veil's strength for a rate (mm/h), 0..1: none below noneMmH, visibleStrength at visibleMmH, 1 from heavyMmH,
+ *  logarithmic between (as precipStrength). */
+export function veilStrength(r: number): number {
+  const D = PRECIP_DRAW;
+  const t = Math.min(Math.max(Math.log(r / D.visibleMmH) / Math.log(D.heavyMmH / D.visibleMmH), 0), 1);
+  return smoothstep(D.noneMmH, D.visibleMmH, r) * (D.visibleStrength + (1 - D.visibleStrength) * t);
+}
+/** The share of the particles shown for a rate (mm/h), 0..1 (as precipDensity). */
+export function particleDensity(r: number): number {
+  const D = PRECIP_DRAW;
+  const t = Math.min(Math.max(Math.log(r / D.visibleMmH) / Math.log(D.heavyMmH / D.visibleMmH), 0), 1);
+  return smoothstep(D.noneMmH, D.visibleMmH, r) * (D.particlesAtVisible + (1 - D.particlesAtVisible) * t);
+}
+/** The heights (m) of the snow share's table. */
+export const SHARE_HEIGHTS: readonly number[] = Array.from({ length: PRECIP_DRAW.shareRows },
+  (_, k) => PRECIP_DRAW.shareFromM + ((PRECIP_DRAW.shareToM - PRECIP_DRAW.shareFromM) * k) / (PRECIP_DRAW.shareRows - 1));
+/** The snow share at height y from the table (as precipSnow). */
+export function shareFromTable(table: ArrayLike<number>, y: number): number {
+  const D = PRECIP_DRAW;
+  const f = Math.min(Math.max(((y - D.shareFromM) / (D.shareToM - D.shareFromM)) * (D.shareRows - 1), 0), D.shareRows - 1);
+  const k = Math.min(Math.floor(f), D.shareRows - 2);
+  return table[k] + (table[k + 1] - table[k]) * (f - k);
+}
+
 const f = (v: number): string => (Number.isInteger(v) ? v.toFixed(1) : String(v));
 const TURN = (SKY_DRAW.turnDeg * Math.PI) / 180;
 
@@ -106,6 +180,17 @@ export interface SkyUniforms {
   uSkyTargetY: IUniform<number>;
   /** The fog's colour (as the haze's: linear). */
   uSkyFogColour: IUniform<Color>;
+  /** Rain and snow: the field (encoded rates, smoothed between cell centres; outside it none). */
+  uPrecipField: IUniform<Texture>;
+  /** The field's texture coordinates from world (x, z): u = U.x x + U.y z + U.z, v likewise. */
+  uPrecipU: IUniform<Vector3>; uPrecipV: IUniform<Vector3>;
+  /** The snow share at SHARE_HEIGHTS. */
+  uPrecipShare: IUniform<number[]>;
+  /** On (1) or not (0), the veil's top (m), a test mode (1: the veil drawn magenta at its opacity; 2: no veil, the
+   *  particles magenta), unused. */
+  uPrecipOn: IUniform<Vector4>;
+  /** The veil's colours (as the fog's: linear), for rain and for snow; the wind (m/s, x and z) that slants its streaks. */
+  uPrecipRain: IUniform<Color>; uPrecipSnow: IUniform<Color>; uPrecipWind: IUniform<Vector3>;
 }
 
 function placeholderNoise(): DataTexture {
@@ -115,6 +200,12 @@ function placeholderNoise(): DataTexture {
 }
 
 const rows = (): Vector4[] => Array.from({ length: SKY_LAYERS }, () => new Vector4());
+
+function placeholderField(): DataTexture {
+  const t = new DataTexture(new Uint8Array([0]), 1, 1, RedFormat, UnsignedByteType);
+  t.needsUpdate = true;
+  return t;
+}
 
 /** The one set of sky uniforms (the sky layer writes it; with no sky layer, or no layers, nothing changes). */
 export const SKY_UNIFORMS: SkyUniforms = {
@@ -127,7 +218,48 @@ export const SKY_UNIFORMS: SkyUniforms = {
   uSkyOpen: { value: 0 },
   uSkyTargetY: { value: 0 },
   uSkyFogColour: { value: new Color(1, 1, 1) },
+  uPrecipField: { value: placeholderField() },
+  uPrecipU: { value: new Vector3() }, uPrecipV: { value: new Vector3() },
+  uPrecipShare: { value: new Array<number>(PRECIP_DRAW.shareRows).fill(0) },
+  uPrecipOn: { value: new Vector4(0, 0, 0, 0) },
+  uPrecipRain: { value: new Color(0.5, 0.5, 0.5) }, uPrecipSnow: { value: new Color(1, 1, 1) }, uPrecipWind: { value: new Vector3() },
 };
+
+/**
+ * The radar field and its snow share as GLSL, for the veil (in skyGlsl) and the near particles (precipLayer.ts):
+ *   float precipE(vec2 xz)        the encoded rate at world (x, z) (0 outside the radar's box)
+ *   float precipRateOf(float e)   its rate (mm/h)
+ *   float precipStrength(float r) the veil's strength (veilStrength)
+ *   float precipDensity(float r)  the particles' share (particleDensity)
+ *   float precipSnow(float y)     the snow share at height y (shareFromTable)
+ */
+export const precipFieldGlsl = /* glsl */ `
+uniform sampler2D uPrecipField;
+uniform vec3 uPrecipU;
+uniform vec3 uPrecipV;
+uniform float uPrecipShare[${PRECIP_DRAW.shareRows}];
+uniform vec4 uPrecipOn;
+
+float precipE(vec2 xz) {
+  return texture2D(uPrecipField, vec2(dot(uPrecipU.xy, xz) + uPrecipU.z, dot(uPrecipV.xy, xz) + uPrecipV.z)).r;
+}
+float precipRateOf(float e) {
+  return ${f(PRECIP_DRAW.encR0)} * (exp(e * ${f(ENC_K)}) - 1.0);
+}
+float precipStrength(float r) {
+  float t = clamp(log(max(r, 1e-6) / ${f(PRECIP_DRAW.visibleMmH)}) * ${f(1 / Math.log(PRECIP_DRAW.heavyMmH / PRECIP_DRAW.visibleMmH))}, 0.0, 1.0);
+  return smoothstep(${f(PRECIP_DRAW.noneMmH)}, ${f(PRECIP_DRAW.visibleMmH)}, r) * mix(${f(PRECIP_DRAW.visibleStrength)}, 1.0, t);
+}
+float precipDensity(float r) {
+  float t = clamp(log(max(r, 1e-6) / ${f(PRECIP_DRAW.visibleMmH)}) * ${f(1 / Math.log(PRECIP_DRAW.heavyMmH / PRECIP_DRAW.visibleMmH))}, 0.0, 1.0);
+  return smoothstep(${f(PRECIP_DRAW.noneMmH)}, ${f(PRECIP_DRAW.visibleMmH)}, r) * mix(${f(PRECIP_DRAW.particlesAtVisible)}, 1.0, t);
+}
+float precipSnow(float y) {
+  float f = clamp((y - ${f(PRECIP_DRAW.shareFromM)}) * ${f((PRECIP_DRAW.shareRows - 1) / (PRECIP_DRAW.shareToM - PRECIP_DRAW.shareFromM))}, 0.0, ${f(PRECIP_DRAW.shareRows - 1)});
+  int k = int(min(floor(f), ${f(PRECIP_DRAW.shareRows - 2)}));
+  return mix(uPrecipShare[k], uPrecipShare[k + 1], f - float(k));
+}
+`;
 
 /** The include: uniforms, the noise field, the cap and window, cloudShadow and slabFog. */
 export const skyGlsl = /* glsl */ `
@@ -144,6 +276,10 @@ uniform vec4 uSkyView;
 uniform float uSkyOpen;
 uniform float uSkyTargetY;
 uniform vec3 uSkyFogColour;
+uniform vec3 uPrecipRain;
+uniform vec3 uPrecipSnow;
+uniform vec3 uPrecipWind;
+${precipFieldGlsl}
 
 // The noise field of layer i at world (x, z): two lookups of the tiling texture and two large waves, all moved by the
 // layer's drift.
@@ -256,6 +392,48 @@ vec3 slabFog(vec3 colour, vec3 p, vec3 eye) {
   }
   return colour;
 }
+
+// Rain and snow: p fades into the veil's colour by the precipitation the ray eye -> p passes through below the veil's
+// top, sampled at evenly spaced points (a fixed number, so nothing bands): grey and streaked downwards for rain, white
+// and softer for snow, by the rate and the length through the wet air; softly capped.
+vec3 precipVeil(vec3 colour, vec3 p, vec3 eye) {
+  if (uPrecipOn.x < 0.5 || uPrecipOn.z > 1.5) return colour;
+  float top = uPrecipOn.y;
+  float hi = top + ${f(PRECIP_DRAW.topAboveM)};
+  vec3 a = eye, b = p;
+  if (a.y >= hi && b.y >= hi) return colour;
+  if (a.y > hi) a = mix(a, b, (a.y - hi) / (a.y - b.y));
+  if (b.y > hi) b = mix(b, a, (b.y - hi) / (b.y - a.y));
+  vec3 d = b - a;
+  float len = length(d);
+  if (len < 1.0) return colour;
+  float ds = len / ${f(PRECIP_DRAW.steps)};
+  // streaks show from the side only
+  float side = 1.0 - abs(d.y) / len;
+  float tau = 0.0;
+  vec3 col = vec3(0.0);
+  for (int k = 0; k < ${PRECIP_DRAW.steps}; k++) {
+    vec3 q = a + d * ((float(k) + 0.5) / ${f(PRECIP_DRAW.steps)});
+    float e = precipE(q.xz);
+    if (e <= 0.0) continue;
+    float st = precipStrength(precipRateOf(e)) * (1.0 - smoothstep(top - ${f(PRECIP_DRAW.topSoftM)}, hi, q.y));
+    if (st <= 0.0) continue;
+    float s = precipSnow(q.y);
+    float depth = side * mix(${f(PRECIP_DRAW.streakRain)}, ${f(PRECIP_DRAW.streakSnow)}, s);
+    if (depth > 0.02) {
+      // falling streaks: the noise across the fall, slanted by the wind over the height fallen
+      vec2 at = q.xz - uPrecipWind.xy * ((hi - q.y) * mix(${f(1 / PRECIP_DRAW.fallRain)}, ${f(1 / PRECIP_DRAW.fallSnow)}, s));
+      st *= mix(1.0, 0.3 + 1.4 * texture2D(uSkyNoise, at * ${f(1 / PRECIP_DRAW.streakM)}).r, depth);
+    }
+    float sigma = st * mix(${f(PRECIP_DRAW.sigmaRain)}, ${f(PRECIP_DRAW.sigmaSnow)}, s) * ds;
+    tau += sigma;
+    col += sigma * mix(uPrecipRain, uPrecipSnow, s);
+  }
+  if (tau <= 0.0) return colour;
+  float op = 1.0 - exp(-tau);
+  float seen = ${f(PRECIP_DRAW.veilCap)} * (1.0 - pow(max(1.0 - op, 0.0), ${f(1 / PRECIP_DRAW.veilCap)}));
+  return mix(colour, uPrecipOn.z > 0.5 ? vec3(1.0, 0.0, 1.0) : col / tau, seen);
+}
 `;
 
 /**
@@ -271,7 +449,7 @@ vec3 skyWorldPos() {
 
 /**
  * Adds the include to a lit material's shaders (in its onBeforeCompile, after its own replacements): the uniforms, the
- * code, the cloud shadow on the direct light, and the slab fog after the haze. A test mode shows the cloud shadow alone.
+ * code, the cloud shadow on the direct light, and the slab fog and the rain and snow's veil after the haze. A test mode shows the cloud shadow alone.
  */
 export function addSky(shader: { uniforms: Record<string, IUniform>; vertexShader: string; fragmentShader: string }): void {
   Object.assign(shader.uniforms, SKY_UNIFORMS);
@@ -288,6 +466,7 @@ reflectedLight.directDiffuse *= skyShade;
 reflectedLight.directSpecular *= skyShade;`)
     .replace('#include <fog_fragment>', `#include <fog_fragment>
 gl_FragColor.rgb = slabFog(gl_FragColor.rgb, skyWorldPos(), cameraPosition);
+gl_FragColor.rgb = precipVeil(gl_FragColor.rgb, skyWorldPos(), cameraPosition);
 if (uSkyView.w > 1.5) gl_FragColor.rgb = vec3(cloudShadow(skyWorldPos()));`);
 }
 

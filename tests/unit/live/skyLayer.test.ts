@@ -223,7 +223,7 @@ test('cloud drift follows the live motion clock: held while the map is idle, on 
   const at = (ms: number, moving: boolean): number => {
     perf = 1_000_000 + ms;
     const motionMs = motion.at(wall0 + ms, moving);
-    frame = { camera, target: { x: 0, y: 1000, z: 0 }, distance: dist, aspect: 0.45, fovDeg: 32, maxDistance: 32_000, heightPx: 2400, lighting,
+    frame = { camera, target: { x: 0, y: 1000, z: 0 }, distance: dist, aspect: 0.45, fovDeg: 32, maxDistance: 32_000, heightPx: 2400, widthPx: 1080, pixelRatio: 2.625, lighting,
       wallMs: wall0 + ms, motionMs, moving, fixedTime: false };
     asked = [];
     layer.update();

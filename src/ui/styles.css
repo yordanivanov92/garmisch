@@ -357,6 +357,7 @@ body.settings-open #card { opacity: 0; pointer-events: none; }
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+.time-note { margin: 0 0 4px; font-size: 13px; line-height: 18px; color: var(--ink-soft); text-align: right; }
 
 .attribution { margin: 24px 0 0; font-size: 12px; line-height: 16px; color: var(--ink-soft); overflow-wrap: anywhere; }
 .attribution .group-title { margin-bottom: 4px; }

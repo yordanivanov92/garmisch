@@ -9,6 +9,7 @@ import {
   BackSide, BufferAttribute, BufferGeometry, Color, DirectionalLight, FogExp2, HemisphereLight, Mesh, ShaderMaterial,
   SphereGeometry, Vector2, Vector3, type OrthographicCamera, type Scene,
 } from 'three';
+import { SKY_UNIFORMS, skyGlsl } from '../live/skyGlsl';
 import type { LightingParams } from './sun';
 
 /** Haze density per metre for FogExp2: about a third of the way to the haze colour 25 km out. */
@@ -38,8 +39,10 @@ const TABLE_DROP_M = 2;
 
 const DOME_VERTEX = /* glsl */ `
 varying vec3 vDir;
+varying vec3 vWorld;
 void main() {
   vDir = position;
+  vWorld = (modelMatrix * vec4(position, 1.0)).xyz;
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }`;
 
@@ -72,12 +75,21 @@ const SKY_OUTPUT = /* glsl */ `
   // Dither by a fraction of an 8-bit step of the output, so the gradient does not band.
   gl_FragColor.rgb += (domeHash(gl_FragCoord.xy) - 0.5) / 255.0;`;
 
+/** Rain and snow (src/live/skyGlsl.ts precipVeil) veil the sky and the table as they do the map, so a shower's veil does
+ *  not end at the skyline or the block's edge. Nothing changes without them. */
+const SKY_VEIL = /* glsl */ `
+#include <common>
+${skyGlsl}`;
+
 const DOME_FRAGMENT = /* glsl */ `
 ${SKY_COLOUR}
+${SKY_VEIL}
 varying vec3 vDir;
+varying vec3 vWorld;
 
 void main() {
   gl_FragColor = vec4(skyColour(normalize(vDir)), 1.0);
+  gl_FragColor.rgb = precipVeil(gl_FragColor.rgb, vWorld, cameraPosition);
   ${SKY_OUTPUT}
 }`;
 
@@ -96,6 +108,7 @@ void main() {
  */
 const TABLE_FRAGMENT = /* glsl */ `
 ${SKY_COLOUR}
+${SKY_VEIL}
 uniform vec2 uMapHalf;     // half-size of the map block in x and z
 uniform float uFadeEnd;    // distance from the camera by which the table is all sky
 varying vec3 vWorld;
@@ -107,6 +120,7 @@ void main() {
   float fade = max(smoothstep(0.0, ${TABLE_FADE_M.toFixed(1)}, length(outside)),
     smoothstep(0.55 * uFadeEnd, uFadeEnd, length(toTable.xz)));
   gl_FragColor = vec4(mix(uBelow * ${TABLE_SHADE.toFixed(3)}, sky, fade), 1.0);
+  gl_FragColor.rgb = precipVeil(gl_FragColor.rgb, vWorld, cameraPosition);
   ${SKY_OUTPUT}
 }`;
 
@@ -168,6 +182,8 @@ export class SkyRig {
       depthWrite: false,
       fog: false,
     });
+    // the rain and snow's veil (shared uniforms by reference; the table takes them with the dome's)
+    Object.assign(material.uniforms, SKY_UNIFORMS);
     this.dome = new Mesh(new SphereGeometry(1, 48, 24), material);
     // Drawn after the opaque terrain so it only fills pixels the terrain left empty.
     this.dome.renderOrder = 1;

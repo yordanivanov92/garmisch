@@ -6,6 +6,8 @@ import type { Busyness, Overlays } from './overlays/hooks';
 import type { PickHit } from './pick/pick';
 import type { Quality } from './quality';
 import type { TestSky } from './live/skyLayer';
+import type { TestRain } from './live/precipCore';
+import type { PrecipAt, PrecipLayer } from './live/precipLayer';
 import { setForestProbe } from './terrain/terrainMaterial';
 import { shownCard } from './ui/card';
 
@@ -100,6 +102,20 @@ export interface TestApi {
   skyDebug(mode: 'opacity' | 'shadow' | null): Promise<void>;
   /** The light under the live sky this frame: the sun's scale, the sky's grey, the haze's scale. */
   skyLight(): { sunScale: number; grey: number; haze: number };
+  /** Draws a fixed test rain instead of the radar's (null: the radar's again); resolves once a frame shows it. */
+  setTestRain(kind: TestRain | null): Promise<void>;
+  /**
+   * The rain and snow's test modes: 'veil' draws the veil in magenta (255, 0, 255) at its opacity and no particles,
+   * 'particles' draws the particles in magenta at theirs and no veil, null draws them normally; resolves after a frame.
+   */
+  precipDebug(mode: 'veil' | 'particles' | null): Promise<void>;
+  /** What the last frame drew of the rain and snow: veil on, its top, the particles' box, wet, particles, snow share at the
+   *  target, the particles' ground (lowest, highest), their carriage and fall, and the motion time they were moved to. */
+  precipStats(): ReturnType<PrecipLayer['stats']>;
+  /** Precipitation at world (x, z) and the time shown, as a tap card says it. */
+  precipAt(x: number, z: number): PrecipAt;
+  /** The time chip's note for the time shown ('no radar for this time', or ''). */
+  precipNote(): string;
 }
 
 declare global {
@@ -208,6 +224,20 @@ export function createTestApi(appReady: Promise<App>): TestApi {
       await a.frame();
     },
     skyLight: () => ({ ...need().liveSky.light }),
+    setTestRain: async (kind) => {
+      const a = need();
+      a.setTestRain(kind);
+      await a.livePrecip.loaded();
+      await a.frame();
+    },
+    precipDebug: async (mode) => {
+      const a = need();
+      a.livePrecip.setDebug(mode === 'veil' ? 1 : mode === 'particles' ? 2 : 0);
+      await a.frame();
+    },
+    precipStats: () => need().livePrecip.stats(),
+    precipAt: (x, z) => need().precipAt(x, z),
+    precipNote: () => need().precipNote(),
     figureSnow: async (cover) => {
       const a = need();
       a.figureView.setSnowOverride(cover);
