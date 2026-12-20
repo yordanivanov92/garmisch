@@ -1,7 +1,12 @@
 import { expect, test, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import { worldToCell } from '../../src/live/radar';
-import { consoleErrors, open } from './helpers';
+import { cheapRaster, consoleErrors, open } from './helpers';
+
+// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts). Not the shared
+// map page: each sets a test rain and a test mode (setTestRain, precipDebug), which the shared page's reset does not
+// undo. All but "no radar for the shown time" read pixels: only that one draws with cheap raster.
+test.describe.configure({ mode: 'parallel' });
 
 // Rain and snow drawn from the radar (src/live/precipLayer.ts, the veil in skyGlsl.ts), still mode, winter noon, with the
 // layer's test rains (src/live/precipCore.ts testRain): rain-east (3 mm/h in every radar cell east of a front near x = 0,
@@ -90,9 +95,13 @@ function gridAzimuth(): number {
   return Math.atan2(vx, -vz);
 }
 
+// A wide view across the front: the landscape project's viewport, set here so that the test runs in the portrait
+// project (in the gate as well, which runs portrait only) and once in the full run; the same page as the landscape
+// project's (915 × 412, scale 1).
 test('rain in the east: veil and particles only there, smooth edge, no cell squares', async ({ page }, info) => {
-  test.skip(info.project.name !== 'landscape', 'a wide view across the front: landscape');
+  test.skip(info.project.name !== 'portrait', 'run once, at the landscape viewport set below');
   test.setTimeout(900_000);
+  await page.setViewportSize({ width: 915, height: 412 });
   await open(page, { still: '1', quality: 'low', time: NOON, view: 'overview' });
   // straight down on the front, the radar's cells upright on screen: 10 km across, 1 km about 90 px
   const az = gridAzimuth();
@@ -221,7 +230,9 @@ test('particles wrap without popping', async ({ page }, info) => {
 test('no radar for the shown time: nothing drawn, and the time chip says so', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   test.setTimeout(600_000);
-  // live=fixture: the recorded radar is hours old at the fixture's clock, gone; the clouds still follow the forecast
+  // live=fixture: the recorded radar is hours old at the fixture's clock, gone; the clouds still follow the forecast.
+  // The layer's state and the time chip only: no pixel is read.
+  await cheapRaster(page);
   await open(page, { still: '1', quality: 'low', live: 'fixture', time: '2026-12-05T10:00:00Z' }, { fixture: true });
   await page.waitForFunction(() => window.__garmisch.live().snapshot() !== null);
   await page.evaluate(() => window.__garmisch.frame());
