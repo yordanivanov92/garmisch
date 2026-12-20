@@ -300,7 +300,7 @@ describe('the layer', () => {
     expect(layer.object.visible).toBe(true);
     expect(layer.object.castShadow).toBe(false);
     expect(layer.object.geometry.instanceCount).toBe(QUALITY.medium.precipParticles);
-    expect(layer.triangles).toBe(2 * QUALITY.medium.precipParticles);
+    expect(layer.triangles).toBe(4 * QUALITY.medium.precipParticles);
     // none west of it
     host.skyFrame.target.x = -6000;
     layer.update();

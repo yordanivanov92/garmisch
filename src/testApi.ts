@@ -106,9 +106,11 @@ export interface TestApi {
   setTestRain(kind: TestRain | null): Promise<void>;
   /**
    * The rain and snow's test modes: 'veil' draws the veil in magenta (255, 0, 255) at its opacity and no particles,
-   * 'particles' draws the particles in magenta at theirs and no veil, null draws them normally; resolves after a frame.
+   * 'particles' draws the particles in magenta at theirs and no veil, 'particles-unoccluded' the same with nothing
+   * hiding them (no depth test), 'streaks' and 'streaks-unoccluded' the same with the rain's streaks alone; null draws
+   * them normally; resolves after a frame.
    */
-  precipDebug(mode: 'veil' | 'particles' | null): Promise<void>;
+  precipDebug(mode: 'veil' | 'particles' | 'particles-unoccluded' | 'streaks' | 'streaks-unoccluded' | null): Promise<void>;
   /** What the last frame drew of the rain and snow: veil on, its top, the particles' box, wet, particles, snow share at the
    *  target, the particles' ground (lowest, highest), their carriage and fall, and the motion time they were moved to. */
   precipStats(): ReturnType<PrecipLayer['stats']>;
@@ -232,7 +234,8 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     },
     precipDebug: async (mode) => {
       const a = need();
-      a.livePrecip.setDebug(mode === 'veil' ? 1 : mode === 'particles' ? 2 : 0);
+      const modes = { veil: 1, particles: 2, 'particles-unoccluded': 3, streaks: 4, 'streaks-unoccluded': 5 } as const;
+      a.livePrecip.setDebug(mode === null ? 0 : modes[mode]);
       await a.frame();
     },
     precipStats: () => need().livePrecip.stats(),

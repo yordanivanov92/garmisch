@@ -288,3 +288,143 @@ test('at dusk, flakes against the sky are never darker than the sky behind them'
   expect(flake / nf).toBeGreaterThanOrEqual(sky / ns);
   expect(consoleErrors(page)).toEqual([]);
 });
+
+/** Rows at and below where world (x, y, z) appears: a band of the picture under that height near the target. */
+async function rowOf(page: Page, x: number, y: number, z: number): Promise<number> {
+  return page.evaluate(([px, py, pz]) => window.__garmisch.project(px, py, pz).y, [x, y, z]);
+}
+
+/** Coverage of `op` in rows from `y0` down (finite pixels only). */
+function coverBelow(op: Float64Array, w: number, y0: number): number {
+  let sum = 0;
+  for (let k = Math.max(0, Math.ceil(y0)) * w; k < op.length; k++) if (Number.isFinite(op[k])) sum += op[k];
+  return sum;
+}
+
+test('mixed weather: the valley rain\'s streaks under it are as strong as rain alone', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  test.setTimeout(1_200_000);
+  // the Farchant preset: its box reaches from the valley floor (about 650 m) to about 2.15 km, so mixed-by-height
+  // snows above and rains below; the rows under 950 m at the target hold the valley's rain. Summed over 12 frames
+  // 1.1 s apart (13 s): what one frame shows can hold a moment's luck, and whatever cycles in the motion, the sum spans it
+  await open(page, { still: '1', quality: 'high', time: NOON, view: 'farchant' });
+  const cam = await page.evaluate(() => window.__garmisch.getCamera());
+  await page.evaluate(() => window.__garmisch.showLifts(false));
+  // the streaks alone (flakes nearer the camera fall in these rows too, and would stand in for missing rain)
+  await page.evaluate(() => window.__garmisch.precipDebug('streaks'));
+  const y0 = await rowOf(page, cam.tx, 950, cam.tz);
+  await rain(page, 'none');
+  const dry = await shot(page);
+  const below: Record<string, number> = {}, at: Record<string, unknown> = {};
+  for (const kind of ['rain-east', 'mixed-by-height'] as const) {
+    await rain(page, kind);
+    at[kind] = await page.evaluate((c) => window.__garmisch.precipAt(c.tx, c.tz), cam);
+    below[kind] = 0;
+    for (let k = 0; k < 12; k++) {
+      await page.evaluate((t) => { window.__garmisch.setTime(new Date(t).toISOString()); return window.__garmisch.frame(); }, Date.parse(NOON) + 1100 * k);
+      below[kind] += coverBelow(opacity(dry, await shot(page)), dry.width, y0);
+    }
+  }
+  const ratio = below['mixed-by-height'] / below['rain-east'];
+  console.log(`Farchant valley rows from ${y0.toFixed(0)}, streaks: rain alone ${below['rain-east'].toFixed(0)} px covered, under mixed `
+    + `${below['mixed-by-height'].toFixed(0)} px (${(100 * ratio).toFixed(0)} %; the rates' own densities give about 90 %); at the target ${JSON.stringify(at)}`);
+  expect(below['rain-east']).toBeGreaterThan(1000);
+  expect(ratio).toBeGreaterThan(0.7);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('mixed weather at Farchant, frame by frame: the valley rain never pulses and no particle vanishes in a frame', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  test.setTimeout(1_500_000);
+  await open(page, { still: '1', quality: 'medium', time: NOON, view: 'farchant' });
+  const cam = await page.evaluate(() => window.__garmisch.getCamera());
+  await page.evaluate(() => window.__garmisch.showLifts(false));
+  // the valley's streaks (the rain), with nothing hiding them: a streak passing behind a ridge or a tree is not one gone
+  await page.evaluate(() => window.__garmisch.precipDebug('streaks-unoccluded'));
+  const y0 = await rowOf(page, cam.tx, 950, cam.tz);
+  await rain(page, 'none');
+  const dry = await shot(page);
+  await rain(page, 'mixed-by-height');
+  const w = dry.width, h = dry.height;
+  // 4 s at 30 frames a second
+  const t0 = Date.parse(NOON), frames = 120, R = 10, EDGE = 24;
+  const series: number[] = [];
+  let prev: Float64Array | null = null, orphans = 0, tracked = 0;
+  for (let k = 0; k < frames; k++) {
+    await page.evaluate((t) => { window.__garmisch.setTime(new Date(t).toISOString()); return window.__garmisch.frame(); }, t0 + Math.round((1000 * k) / 30));
+    const op = opacity(dry, await shot(page));
+    series.push(coverBelow(op, w, y0));
+    if (prev) {
+      // every clearly drawn particle of the last frame (a blob of at least 4 px over 0.5) must still be drawn clearly
+      // near where it was (the fastest move a frame is under R px); blobs at the picture's edges may leave it
+      const seen = new Uint8Array(w * h);
+      for (let s = 0; s < w * h; s++) {
+        if (seen[s] || !(prev[s] > 0.5)) continue;
+        const stack = [s]; seen[s] = 1;
+        let sx = 0, sy = 0, n = 0;
+        while (stack.length) {
+          const q = stack.pop() as number, qx = q % w, qy = (q - qx) / w;
+          sx += qx; sy += qy; n++;
+          for (const nb of [q - 1, q + 1, q - w, q + w]) {
+            if (nb < 0 || nb >= w * h || seen[nb] || !(prev[nb] > 0.3) || Math.abs((nb % w) - qx) > 1) continue;
+            seen[nb] = 1; stack.push(nb);
+          }
+        }
+        const cx = Math.round(sx / n), cy = Math.round(sy / n);
+        if (n < 4) continue;
+        if (cx < EDGE || cy < EDGE || cx >= w - EDGE || cy >= h - EDGE) continue;
+        tracked++;
+        let found = false;
+        for (let dy = -R; dy <= R && !found; dy++) for (let dx = -R; dx <= R; dx++) if (op[(cy + dy) * w + cx + dx] > 0.3) { found = true; break; }
+        if (!found) orphans++;
+      }
+    }
+    prev = op;
+  }
+  const lo = Math.min(...series), hi = Math.max(...series);
+  console.log(`Farchant mixed, 4 s at 30 fps: valley streaks' coverage from row ${y0.toFixed(0)} between ${lo.toFixed(0)} and ${hi.toFixed(0)} px `
+    + `(${(100 * lo / hi).toFixed(0)} %); ${orphans} of ${tracked} drawn streaks gone a frame later (${(orphans / 4).toFixed(1)} a second)`);
+  console.log(`series: ${series.map((v) => v.toFixed(0)).join(' ')}`);
+  expect(hi).toBeGreaterThan(200);
+  // a few hundred particles in the band come and go by a quarter or so over seconds; a pulse empties it
+  expect(lo / hi).toBeGreaterThan(0.4);
+  expect(orphans / 4).toBeLessThan(2);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
+test('at dusk, flakes over the terrain are snow: near the snowfields\' colour and brightness, never embers', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  test.setTimeout(900_000);
+  await open(page, { still: '1', quality: 'medium', time: '2026-12-21T15:30:00Z', view: 'farchant' });
+  await page.evaluate(() => window.__garmisch.showLifts(false));
+  await rain(page, 'none');
+  const dry = await shot(page);
+  await rain(page, 'snow-all');
+  await page.evaluate(() => window.__garmisch.precipDebug('particles'));
+  const mask = opacity(dry, await shot(page), 16);
+  await page.evaluate(() => window.__garmisch.precipDebug(null));
+  const snowy = await shot(page);
+  const w = snowy.width, h = snowy.height;
+  // the terrain: rows from 40 % of the picture down (the Farchant view's sky and far summits lie above)
+  const lum = (k: number) => 0.2126 * snowy.data[4 * k] + 0.7152 * snowy.data[4 * k + 1] + 0.0722 * snowy.data[4 * k + 2];
+  const flake = [0, 0, 0];
+  let nf = 0;
+  const ground: number[] = [];
+  for (let y = Math.round(0.4 * h); y < h; y++) for (let x = 0; x < w; x++) {
+    const k = y * w + x;
+    if (!Number.isFinite(mask[k])) continue;
+    if (mask[k] > 0.6) { for (let c = 0; c < 3; c++) flake[c] += snowy.data[4 * k + c]; nf++; } else if (mask[k] < 0.01) ground.push(lum(k));
+  }
+  for (let c = 0; c < 3; c++) flake[c] /= nf;
+  ground.sort((p, q) => p - q);
+  // the snowfields: the brightest of the ground (most of the Farchant view is forest and shaded slope)
+  const snowfield = ground[Math.floor(0.98 * ground.length)];
+  const flakeLum = 0.2126 * flake[0] + 0.7152 * flake[1] + 0.0722 * flake[2];
+  console.log(`Farchant dusk: ${nf} flake pixels over the terrain, mean (${flake.map((v) => v.toFixed(0)).join(', ')}), luminance ${flakeLum.toFixed(1)}; `
+    + `the snowfields (the ground's 98th percentile) ${snowfield.toFixed(1)}`);
+  expect(nf).toBeGreaterThan(50);
+  // not warm (the dusk light on snow is cool; a coral dot reads as an ember), and not much brighter than the snowfields
+  expect(flake[0] - flake[2]).toBeLessThan(8);
+  expect(flakeLum).toBeLessThan(1.35 * snowfield);
+  expect(consoleErrors(page)).toEqual([]);
+});

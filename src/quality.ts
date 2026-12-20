@@ -73,7 +73,8 @@ export interface QualityPreset {
   cloudShells: 2 | 3 | 4;
   /** Cloud layers drawn as shells at most, the thickest covers first; the others only cast their shadows. */
   cloudLayers: 2 | 3;
-  /** Rain streaks and snowflakes near the camera's target (src/live/precipLayer.ts): one instanced draw, 2 triangles each. */
+  /** Rain streaks and snowflakes near the camera's target (src/live/precipLayer.ts): one instanced draw, each instance a streak
+   *  and a flake slot of 2 triangles each. */
   precipParticles: number;
   /** Whole-frame budget, shadow pass included. */
   budget: { triangles: number; calls: number };
