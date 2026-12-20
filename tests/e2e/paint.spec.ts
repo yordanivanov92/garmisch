@@ -195,7 +195,9 @@ test('paint adds no draw calls', async ({ page }) => {
     await page.unrouteAll({ behavior: 'wait' });
     await serveFixture(page);
     if (!features) await page.route('**/data/features.json', (r) => r.fulfill({ status: 404, body: 'not found' }));
-    await page.goto(`/?still=1&quality=medium&snow=baked&time=${NOON}`);
+    // live=off: with the live client on (the default), the busyness it estimates draws figures (a draw call) on the
+    // pistes of features.json, and its weather draws clouds: neither is paint.
+    await page.goto(`/?still=1&quality=medium&snow=baked&live=off&time=${NOON}`);
     await page.evaluate(() => window.__garmisch.ready);
     await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, FIXTURE_VIEWS.kandaharTop);
     // The lifts come from features.json too (they are not paint): hidden, and a frame drawn without them.
@@ -218,7 +220,7 @@ test('a paint table that cannot be read leaves the ground bare and the overlays 
   const json = JSON.parse(readFileSync(`${FIXTURE_BASE}features.json`, 'utf8')) as { paint: { kind: string; ref: string | null }[] };
   json.paint.push({ kind: 'piste', ref: 'seg:99999' });
   await page.route('**/data/features.json', (route) => route.fulfill({ json }));
-  await page.goto(`/?still=1&quality=medium&snow=baked&time=${NOON}`);
+  await page.goto(`/?still=1&quality=medium&snow=baked&live=off&time=${NOON}`);
   await page.evaluate(() => window.__garmisch.ready);
   expect(warnings.some((w) => w.includes('paint table') && w.includes('seg:99999')), warnings.join('\n')).toBe(true);
   // The overlays still check ids against the features: a car park the map does not have is dropped.
