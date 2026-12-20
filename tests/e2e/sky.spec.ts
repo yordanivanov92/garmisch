@@ -2,6 +2,11 @@ import { expect, test, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import { consoleErrors, open } from './helpers';
 
+// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts). Not the shared
+// map page: each sets a test sky and a test mode (setTestSky, skyDebug), which the shared page's reset does not undo.
+// Every test reads pixels: no cheap raster.
+test.describe.configure({ mode: 'parallel' });
+
 // The live sky (src/live/skyLayer.ts, skyGlsl.ts) on the fixture map (tests/fixtures/makeFixtures.ts: a hill to 1800 m
 // over a valley at about 1100 m), still mode, winter noon, with the sky layer's test skies (heights fit the fixture map
 // and the real one alike): broken-low 1250-1650 m, overcast-mid 3300-3900 m, sea-of-fog to 1350 m; and summit-in-cloud
