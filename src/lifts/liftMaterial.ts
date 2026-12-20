@@ -239,7 +239,9 @@ export function createLiftMaterial(kind: 'static' | 'carriers', u: LiftUniforms)
 totalEmissiveRadiance += uWindowColour * (${f(WINDOW_INTENSITY)} * lGlow);`);
     addSky(shader);
   };
-  material.customProgramCacheKey = () => `garmisch-lift-${kind}`;
+  // One key for both: their programs differ only by what three keys anyway (sides, instance colours), so the carriers'
+  // front faces share the models' program.
+  material.customProgramCacheKey = () => 'garmisch-lift';
   return skyMaterial(material);
 }
 

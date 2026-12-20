@@ -21,9 +21,17 @@ const BUDGET = {
 // presets look. The terrain's share of the budget at every hour of both solstices is checked in
 // tests/unit/terrainBudget.test.ts.
 const WORST_TIME = '2026-12-21T12:00:00Z';
+/**
+ * Shader programs made by a cold page once open (its first complete frame, settled, and one frame more), without the
+ * live layers, by project: each is a compile at every start, seconds on a phone. A change here must be meant (phase-1
+ * performance report: three were duplicates; the live sky's are made only once it comes, live/skySwitch.ts). Landscape
+ * makes two more: a building mesh is drawn once before it has instance colours, so the buildings' colour and caster
+ * programs are each made again with them.
+ */
+const PROGRAMS: Record<string, Partial<Record<string, number>>> = { portrait: { 'medium classic': 21 }, landscape: { 'medium classic': 23 } };
 for (const q of ['low', 'medium', 'high'] as const) {
   for (const v of ['overview', 'classic', 'zugspitze', 'farchant']) {
-    test(`budget ${q} ${v}`, async ({ page }) => {
+    test(`budget ${q} ${v}`, async ({ page }, info) => {
       await cheapRaster(page);
       await open(page, { still: '1', quality: q, view: v, time: WORST_TIME });
       await page.evaluate(() => window.__garmisch.frame());
@@ -31,7 +39,9 @@ for (const q of ['low', 'medium', 'high'] as const) {
       const f = await page.evaluate(() => window.__garmisch.forestStats());
       const b = BUDGET[q];
       console.log(`budget ${q} ${v}: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls}; parts ${JSON.stringify(s.parts)}, `
-        + `lifts ${((100 * s.parts.lifts) / s.triangles).toFixed(1)} %`);
+        + `lifts ${((100 * s.parts.lifts) / s.triangles).toFixed(1)} %; ${s.programs} programs`);
+      const programs = PROGRAMS[info.project.name]?.[`${q} ${v}`];
+      if (programs !== undefined) expect(s.programs, 'shader programs made').toBe(programs);
       expect(s.triangles).toBeLessThanOrEqual(b.triangles);
       expect(s.calls).toBeLessThanOrEqual(b.calls);
       expect(s.pixels).toBeLessThanOrEqual(b.maxPixels);

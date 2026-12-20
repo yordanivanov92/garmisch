@@ -483,7 +483,10 @@ export class LiftView {
   private readonly uniforms: LiftUniforms = createLiftUniforms();
   private readonly staticMaterial = createLiftMaterial('static', this.uniforms);
   private readonly carrierMaterial = createLiftMaterial('carriers', this.uniforms);
-  private readonly casterMaterial = createLiftCasterMaterial();
+  // One caster each for the models and the carriers: three culls them differently and the carriers have no instance
+  // colours at first; one material between them would make each program again, keyed by the lights then (a duplicate).
+  private readonly staticCasterMaterial = createLiftCasterMaterial();
+  private readonly carrierCasterMaterial = createLiftCasterMaterial();
   private readonly cableMaterial = createCableMaterial();
   private cables: Mesh | null = null;
   private cableTriangles = 0;
@@ -554,7 +557,7 @@ export class LiftView {
     this.carriers.frustumCulled = false;
     this.carriers.receiveShadow = true;
     this.carriers.castShadow = quality !== 'low';
-    this.carriers.customDepthMaterial = this.casterMaterial;
+    this.carriers.customDepthMaterial = this.carrierCasterMaterial;
     for (const { v, m } of models) {
       const g = geometryOf(m);
       this.variants.set(v, { id: this.carriers.addGeometry(g), triangles: m.triangles, size: 2 * m.width, box: modelBounds(m) });
@@ -1255,7 +1258,7 @@ export class LiftView {
       mesh.frustumCulled = false;
       mesh.receiveShadow = true;
       mesh.castShadow = true;
-      mesh.customDepthMaterial = this.casterMaterial;
+      mesh.customDepthMaterial = this.staticCasterMaterial;
       this.statics = mesh;
       this.staticVertices = { used: 0, max: 65536 };
       this.object.add(mesh);

@@ -145,6 +145,8 @@ float buildingSeedOf(float id) {
   return float(h & 4095u);
 }
 uniform vec3 uBuildingEye;
+// The level drawn: 1 far, 0 near (a uniform, so that both levels share one program).
+uniform float uBuildingFar;
 // How far below its place a vertex is drawn: a building's lowest vertices (aInfo.x 0) go down by its skirt
 // (BUILDING_SKIRT); not a bridge's (kind ${KIND_BRIDGE}).
 // world: the vertex's world position (SKIRT_WORLD).
@@ -186,13 +188,13 @@ float buildingRoofSnow(float ny, float part, float kind, float raised) {
   return part > 0.5 && ny > (raised > 0.5 ? ${f(RAISED_SNOW_MIN_NY)} : uRoofSnowMinNy) ? 1.0 : 0.0;
 }`;
 
-const VERTEX = (far: boolean) => /* glsl */ `
+const VERTEX = /* glsl */ `
 #if defined( USE_COLOR_ALPHA ) || defined( USE_COLOR )
 vColor = vec4(1.0);
 #endif
 vec4 bCell = buildingCellState();
 float bId = buildingId(bCell);
-vDraw = buildingDraw(${far}, bCell, bId);
+vDraw = buildingDraw(uBuildingFar > 0.5, bCell, bId);
 float bPart = mod(floor(aInfo.y / 4096.0), 2.0);
 float bKind = floor(aInfo.y / 8192.0);
 vBuilding = vec4(buildingSeedOf(bId), bPart, bKind, buildingRoofSnow(normal.y, bPart, bKind, bPart > 0.5 ? aInfo.z : 0.0));
@@ -274,11 +276,12 @@ float bGlow = bWallPart > 0.5 && bRock < 0.5 ? buildingWindows(vWall.x, vWall.y,
 
 const linear = (hex: string) => new Color(hex);
 
-/** The material of one level: 'near' or 'far' (which also draws its share of the hand-over and fades out at its range). */
+/** The material of one level: 'near' or 'far' (which also draws its share of the hand-over and fades out at its range).
+ *  Both levels share one program: the level is a uniform of each material (uBuildingFar). */
 export function createBuildingMaterial(level: 'near' | 'far', u: BuildingUniforms): MeshStandardMaterial {
-  const far = level === 'far';
   const material = new MeshStandardMaterial({ roughness: 0.92, metalness: 0 });
   const colours = {
+    uBuildingFar: { value: level === 'far' ? 1 : 0 },
     uRoofSnowColour: { value: linear(ROOF_SNOW_COLOUR) }, uTileColour: { value: linear(TILE_COLOUR) },
     uWallColours: { value: WALL_COLOURS.map(linear) }, uWoodColour: { value: linear(WOOD_COLOUR) },
     uBridgeColour: { value: linear(BRIDGE_COLOUR) }, uWindowColour: { value: linear(WINDOW_COLOUR) },
@@ -289,7 +292,7 @@ export function createBuildingMaterial(level: 'near' | 'far', u: BuildingUniform
     shader.vertexShader = shader.vertexShader
       // After the batching functions, which the fade reads.
       .replace('#include <batching_pars_vertex>', `#include <batching_pars_vertex>\n${VERTEX_PARS}`)
-      .replace('#include <color_vertex>', VERTEX(far))
+      .replace('#include <color_vertex>', VERTEX)
       // The skirt (BUILDING_SKIRT): the foot goes down, and its height above the building's lowest vertex goes below 0.
       .replace('#include <begin_vertex>', `#include <begin_vertex>
 ${SKIRT_WORLD}
@@ -304,7 +307,7 @@ vWall.z -= bSkirt;`);
 totalEmissiveRadiance += uWindowColour * (${f(WINDOW_INTENSITY)} * bGlow);`);
     addSky(shader);
   };
-  material.customProgramCacheKey = () => `garmisch-building-${level}`;
+  material.customProgramCacheKey = () => 'garmisch-building';
   return skyMaterial(material);
 }
 
@@ -316,21 +319,23 @@ totalEmissiveRadiance += uWindowColour * (${f(WINDOW_INTENSITY)} * bGlow);`);
  */
 export function createBuildingCasterMaterial(level: 'near' | 'far', u: BuildingUniforms): MeshDepthMaterial {
   const material = new MeshDepthMaterial();
+  // the level as a uniform: both levels' casters share one program
+  const own = { uBuildingFar: { value: level === 'far' ? 1 : 0 } };
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, u);
+    Object.assign(shader.uniforms, u, own);
     shader.vertexShader = shader.vertexShader
       .replace('#include <batching_pars_vertex>', `#include <batching_pars_vertex>\n${FADE_PARS}\nvarying vec2 vDraw;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
 vec4 bCell = buildingCellState();
 float bId = buildingId(bCell);
-vDraw = buildingDraw(${level === 'far'}, bCell, bId);
-${level === 'far' ? `if (fract(buildingSeedOf(bId) * ${SEED_CAST.toFixed(7)}) >= bCell.w) vDraw.y = vDraw.x;` : ''}
+vDraw = buildingDraw(uBuildingFar > 0.5, bCell, bId);
+if (uBuildingFar > 0.5 && fract(buildingSeedOf(bId) * ${SEED_CAST.toFixed(7)}) >= bCell.w) vDraw.y = vDraw.x;
 ${SKIRT_WORLD}
 transformed.y -= buildingSkirtAt(bWorld);`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${BAYER}\nvarying vec2 vDraw;`)
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${DISCARD}`);
   };
-  material.customProgramCacheKey = () => `garmisch-building-caster-${level}`;
+  material.customProgramCacheKey = () => 'garmisch-building-caster';
   return material;
 }
