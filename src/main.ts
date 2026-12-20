@@ -61,6 +61,9 @@ const liveFeatures = (features: MapFeatures | null) => () =>
 // For tests: post=copy or post=target forces how post-processing gets the scene.
 const postParam = params.get('post');
 const postPath = postParam === 'copy' || postParam === 'target' ? postParam : 'auto';
+// For tests: still=1 is still mode (AppOptions.still); still=open opens in still mode, then runs the live loop from the
+// first complete frame on (App.goLive): for tests about the live loop that are not about how it opens.
+const stillParam = params.get('still');
 // For tests: debug=cracks shows gaps in the terrain as magenta (see AppOptions.debug).
 const debug = params.get('debug') === 'cracks' ? 'cracks' : null;
 // For tests: shadows=off draws no shadows.
@@ -102,11 +105,13 @@ function startControls(app: App): void {
 
 async function boot(): Promise<App> {
   try {
-    const app = await App.create(document.getElementById('map')!, { quality, still: params.get('still') === '1', time, postPath, debug, shadows, snow,
+    const app = await App.create(document.getElementById('map')!, { quality, still: stillParam === '1' || stillParam === 'open', time, postPath, debug, shadows, snow,
       live: (ctx, features) => lateLive(liveMode, ctx, { features: liveFeatures(features) }), labels: { layer: document.getElementById('labels')!, on: labelsOn } });
     app.setCamera(presetState(view, app.hf, app.aspect));
     app.onContextChange((lost) => { loading.hidden = !lost; });
     await app.frame();
+    // still=open: the first complete frame in still mode, then the live loop (see App.goLive).
+    if (stillParam === 'open') app.goLive();
     loading.hidden = true;
     // The live data after the first frame (its runtime is loaded then): the map never waits for it, and it never fails
     // the start.

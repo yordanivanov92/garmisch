@@ -7,6 +7,9 @@ import { FIXTURE_VIEWS } from '../fixtures/makeFixtures';
 import { FIXTURE_BASE, serveFixture } from '../fixtures/serve';
 import { open } from './helpers';
 
+// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts).
+test.describe.configure({ mode: 'parallel' });
+
 // Ground paint on the fixture map (tests/fixtures/makeFixtures.ts), still mode, medium quality, winter noon at Garmisch.
 
 const NOON = '2026-12-21T11:15:00Z';

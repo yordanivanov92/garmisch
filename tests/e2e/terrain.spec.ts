@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type { MapMeta, TerrainIndex } from '../../src/data/formats';
 import { Projection } from '../../src/geo/projection';
 import { FIXTURE_DIR } from '../fixtures/serve';
-import { consoleErrors, open } from './helpers';
+import { cheapRaster, consoleErrors, expect, FULL, open, test } from './helpers';
 
 // The quadtree terrain, end to end: no cracks between levels, no pops while zooming, tiles kept within their layers,
 // and the finest data where the camera looks. Still mode throughout: every picture is drawn settled.
@@ -78,7 +78,7 @@ for (const data of ['fixture', 'real'] as const) {
   const meta = data === 'real' ? realMeta : fixtureMeta;
   const index = data === 'real' ? realIndex : fixtureIndex;
   for (const [where, p] of Object.entries(detailPoints(meta, index))) {
-    test(`no cracks: ${data} data, detail-area ${where}`, async ({ page }) => {
+    test(`no cracks: ${data} data, detail-area ${where}`, async ({ map: page }) => {
       test.setTimeout(600_000);
       await open(page, { still: '1', debug: 'cracks', time: '2026-12-21T12:00:00Z' }, { fixture: data === 'fixture' });
       for (const tilt of [60, 88]) {
@@ -126,7 +126,7 @@ function blockDiff(a: PNG, b: PNG): number {
   return worst / 255;
 }
 
-test('no pops on a zoom path', async ({ page }) => {
+test('no pops on a zoom path', async ({ map: page }) => {
   test.setTimeout(900_000);
   await open(page, { still: '1', view: 'classic', time: '2026-12-21T12:00:00Z', shadows: 'off' });
   const start = await page.evaluate(() => window.__garmisch.getCamera());
@@ -149,7 +149,7 @@ test('no pops on a zoom path', async ({ page }) => {
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('no pops as the levels change', async ({ page }) => {
+test('no pops as the levels change', { tag: FULL }, async ({ map: page }) => {
   test.setTimeout(900_000);
   // The camera stays put and only the level-of-detail ranges grow, 1% a step, so every change to the picture is the
   // levels' doing: with the morph, a node splits where its children already look like it and the picture changes a
@@ -223,9 +223,13 @@ test('detail where it matters', async ({ page }) => {
 });
 
 test('changing quality while live keeps the terrain drawn', async ({ page }) => {
-  test.setTimeout(300_000);
+  // (Opening in the live loop waits for the trees, the buildings and the lifts, and each switch loads a quality's
+  // tiles: in software rendering, minutes. The live-loop tests' allowance, as in ondemand.spec and forest.spec.)
+  test.setTimeout(1_200_000);
+  // Figures only (the selection, the drawn instances, the level-0 tiles): no pixel is read.
+  await cheapRaster(page);
   // The live loop (no still mode): every frame drawn in between counts.
-  await open(page, { view: 'classic', time: '2026-12-21T12:00:00Z' });
+  await open(page, { still: 'open', view: 'classic', time: '2026-12-21T12:00:00Z' });
   const pinned = realIndex.tiles.filter((t) => t[0] === 0).length;
   for (const q of ['low', 'high', 'medium'] as const) {
     // Every frame after the switch until the new quality's tiles have loaded (at least 5, at most 60 s): what the
@@ -256,7 +260,7 @@ test('changing quality while live keeps the terrain drawn', async ({ page }) => 
 // drops to 0 m. The camera moves with the first switch so that tiles must load (with a fixed view, as in visual.spec's
 // round trip, every tile wanted is carried over and the upload is whole); each picture is compared with the same
 // quality and camera on a page that never switched.
-test('after a quality round trip in still mode the ground is drawn as on a fresh page', async ({ page }) => {
+test('after a quality round trip in still mode the ground is drawn as on a fresh page', { tag: FULL }, async ({ page }) => {
   test.setTimeout(240_000);
   const params = { still: '1', view: 'classic', time: '2026-12-21T12:30:00Z' };
   await open(page, { ...params, quality: 'medium' });

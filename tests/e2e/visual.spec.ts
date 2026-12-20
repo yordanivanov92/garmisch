@@ -1,6 +1,6 @@
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { PNG } from 'pngjs';
-import { consoleErrors, distinctCanvasColours, open } from './helpers';
+import { consoleErrors, distinctCanvasColours, expect, FULL, open, test } from './helpers';
 import { openView } from './views';
 
 // Visual baselines: a fixed winter noon, medium quality, still mode, the projects' fixed viewports.
@@ -35,13 +35,13 @@ function brightness(png: PNG): Float64Array {
 // --- From the brief ---
 
 for (const v of ['overview', 'classic', 'zugspitze', 'farchant'])
-  test(`look ${v}`, async ({ page }) => { await open(page, { still: '1', quality: 'medium', view: v, time: '2026-12-21T12:30:00Z', ...forced });
+  test(`look ${v}`, async ({ map: page }) => { await open(page, { still: '1', quality: 'medium', view: v, time: '2026-12-21T12:30:00Z', ...forced });
     await page.evaluate(() => window.__garmisch.frame()); await expect(page).toHaveScreenshot(`${v}.png`, LOOK); });
 
 // The review views of the real map (views.ts) at medium, noon: the Kandahar close up, the town, the Eibsee and the tracks
 // at Farchant (the classic preset at night is below); and the overview at low quality, without post.
 for (const v of ['classic-close', 'town', 'eibsee', 'farchant-tracks'])
-  test(`look ${v}`, async ({ page }) => { await openView(page, open, v, { quality: 'medium', time: '2026-12-21T12:30:00Z', ...forced });
+  test(`look ${v}`, async ({ map: page }) => { await openView(page, open, v, { quality: 'medium', time: '2026-12-21T12:30:00Z', ...forced });
     await page.evaluate(() => window.__garmisch.frame()); await expect(page).toHaveScreenshot(`${v}.png`, LOOK); });
 
 test('look overview at low quality', async ({ page }) => {
@@ -64,7 +64,7 @@ test.describe('at a phone\'s pixel density', () => {
   });
 });
 
-test('night is readable', async ({ page }) => {
+test('night is readable', async ({ map: page }) => {
   await open(page, { still: '1', quality: 'medium', view: 'classic', time: '2026-12-21T22:00:00Z', ...forced });
   const png = PNG.sync.read(await page.locator('canvas').screenshot());
   const b = brightness(png);
@@ -130,7 +130,7 @@ function differing(a: PNG, b: PNG): number {
   return n / x.length;
 }
 
-test('turning the phone: the post chain follows the canvas, sharp and filling it, never black in between', async ({ page, browser }, info) => {
+test('turning the phone: the post chain follows the canvas, sharp and filling it, never black in between', { tag: FULL }, async ({ page, browser }, info) => {
   const gl = watchGl(page);
   const params = { still: '1', quality: 'medium', view: 'classic', time: '2026-12-21T12:30:00Z' };
   await open(page, params);

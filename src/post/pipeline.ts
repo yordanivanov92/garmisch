@@ -239,6 +239,24 @@ export class PostPipeline {
     this.quad.frustumCulled = false;
   }
 
+  /**
+   * Compiles the chain's programs in parallel where the browser can (see App.startCompile), each for the target it
+   * draws into, so that the first frame finds them ready. Resolves once they are.
+   */
+  compileAsync(): Promise<void> {
+    const r = this.renderer;
+    const was = r.getRenderTarget();
+    const ready: Promise<unknown>[] = [];
+    for (const [material, target] of [[this.blurX, this.blurA], [this.combine, null]] as const) {
+      this.quad.material = material;
+      r.setRenderTarget(target);
+      ready.push(r.compileAsync(this.quad, this.quadCamera));
+    }
+    this.quad.material = this.combine;
+    r.setRenderTarget(was);
+    return Promise.all(ready).then(() => {});
+  }
+
   /** Pixel sizes of the textures, for checks. */
   get size(): PostSizes {
     return { ...this.sizes };

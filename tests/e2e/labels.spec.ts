@@ -1,6 +1,6 @@
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { FIXTURE_VIEWS } from '../fixtures/makeFixtures';
-import { consoleErrors, open } from './helpers';
+import { expect, open, test, testConsoleErrors } from './helpers';
 
 // The name labels (src/labels) on the fixture map: DOM text over the map that never overlaps itself or the controls,
 // never leaves the screen, follows the Labels setting, and keeps the frame loop at rest.
@@ -29,9 +29,9 @@ async function overview(page: Page, params: Record<string, string> = {}): Promis
 const overlap = (a: Omit<Rect, 'text'>, b: Omit<Rect, 'text'>, pad: number) =>
   a.x - pad < b.x + b.w && b.x < a.x + a.w + pad && a.y - pad < b.y + b.h && b.y < a.y + a.h + pad;
 
-test.afterEach(async ({ page }) => { expect(consoleErrors(page)).toEqual([]); });
+test.afterEach(() => { expect(testConsoleErrors()).toEqual([]); });
 
-test('labels never overlap or clip on screen', async ({ page }) => {
+test('labels never overlap or clip on screen', async ({ map: page }) => {
   await overview(page);
   const rects = await shown(page);
   console.log(`labels shown: ${rects.map((r) => r.text).join(' | ')}`);
@@ -60,7 +60,7 @@ test('labels never overlap or clip on screen', async ({ page }) => {
   expect(rects.length).toBeLessThanOrEqual(v.height >= v.width ? 18 : 26);
 });
 
-test('peak label shows', async ({ page }) => {
+test('peak label shows', async ({ map: page }) => {
   await overview(page);
   expect((await shown(page)).map((r) => r.text)).toContain('Fixture Peak 1800 m');
   await expect(page.locator('#labels .label', { hasText: 'Fixture Peak 1800 m' })).toBeVisible();
@@ -128,7 +128,7 @@ test('in the live loop the labels keep nothing drawing, and are placed again onl
   expect((await page.evaluate(() => window.__garmisch.labelStats()))!.placements).toBe(after.placements);
 });
 
-test('a slow turn keeps the labels steady: none goes and comes back', async ({ page }) => {
+test('a slow turn keeps the labels steady: none goes and comes back', async ({ map: page }) => {
   test.setTimeout(300_000);
   await overview(page);
   const home = await page.evaluate(() => window.__garmisch.getCamera());

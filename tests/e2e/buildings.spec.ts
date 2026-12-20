@@ -1,8 +1,8 @@
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type { CameraState } from '../../src/camera/mapCamera';
 import { FIXTURE_VIEWS } from '../fixtures/makeFixtures';
-import { open } from './helpers';
+import { cheapRaster, expect, FULL, open, test } from './helpers';
 
 // The buildings (src/buildings): drawn, lit at night, and within their share of the frame budget.
 
@@ -22,7 +22,7 @@ async function added(page: Page): Promise<{ triangles: number; calls: number }> 
   return { triangles: shown.triangles - hidden.triangles, calls: shown.calls - hidden.calls };
 }
 
-test('village is drawn', async ({ page }) => {
+test('village is drawn', async ({ map: page }) => {
   await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
   await look(page, FIXTURE_VIEWS.village);
   const s = await page.evaluate(() => window.__garmisch.stats());
@@ -67,7 +67,7 @@ async function windowPixels(page: Page): Promise<number> {
   return n;
 }
 
-test('windows light up at night', async ({ page }) => {
+test('windows light up at night', async ({ map: page }) => {
   await open(page, { still: '1', quality: 'medium', time: NIGHT }, { fixture: true });
   await look(page, VILLAGE_CLOSE);
   expect(await windowPixels(page), 'at 22:00').toBeGreaterThanOrEqual(30);
@@ -88,7 +88,7 @@ const VIEWS: Record<string, { camera: Partial<CameraState>; time?: string } | nu
   'hand-over b': { camera: { tx: 800, tz: -2140, distance: 1100, azimuth: 20 * DEG, tilt: 22 * DEG } },
 };
 for (const [name, view] of Object.entries(VIEWS)) {
-  test(`buildings within 20% of the budget: ${name}`, async ({ page }) => {
+  test(`buildings within 20% of the budget: ${name}`, { tag: FULL }, async ({ map: page }) => {
     test.setTimeout(180_000);
     await open(page, { still: '1', quality: 'low', time: view?.time ?? '2026-12-21T12:00:00Z', ...(view ? {} : { view: name }) });
     if (view) await page.evaluate((v) => window.__garmisch.setCamera(v), view.camera);
@@ -119,7 +119,9 @@ test('in the app, turning, the ranges follow the fit over about 0.75 s, and the 
   // (Opening and settling the live loop with the trees, buildings and lifts in one frame: minutes in software rendering.)
   test.setTimeout(1_200_000);
   await page.clock.install();
-  await open(page, { quality: 'medium', time: NOON });
+  // Figures only (the buildings' ranges and cells): no pixel is read.
+  await cheapRaster(page);
+  await open(page, { still: 'open', quality: 'medium', time: NOON });
   // The trees held to a 1 m reach (none drawn): this is the buildings' timing, and a frame of software rendering with
   // the forest takes seconds, 180 of them here.
   await page.evaluate(() => window.__garmisch.forestReach(1));

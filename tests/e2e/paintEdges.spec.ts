@@ -2,7 +2,11 @@ import { expect, test } from '@playwright/test';
 import { Color } from 'three';
 import { INFRA_KINDS } from '../../src/data/formats';
 import { PAINT_COLOURS } from '../../src/terrain/paint';
+import { ASPECT_FREE } from './helpers';
 import { probePaint, type ProbeImage, type ProbeMask } from './paintProbe';
+
+// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts).
+test.describe.configure({ mode: 'parallel' });
 
 // Edges the paint draws between mask pixels, drawn by the terrain material's own paint stage (paintProbe.ts: the shader
 // in the browser's WebGL2, square from above, on masks of our making) and measured against the true shapes.
@@ -35,6 +39,8 @@ function crossing(img: ProbeImage, view: { x0: number; z0: number; px: number },
   return NaN;
 }
 
+// Aspect-free (ASPECT_FREE: the landscape project leaves them out): paintProbe.ts draws into a canvas of its own, of a
+// fixed size (view.w x view.h), never into the page; the page's viewport plays no part.
 test.describe('a straight narrow street at any angle has straight edges', () => {
   // A street 4 m wide (half 2 m) at 45°, 30° and 15° to the 5 m pixel grid, its centreline off the pixels' centres: the
   // mask as the bake writes it (each pixel its exact distance from the street's edge in 0.25 m steps, coded street up to
@@ -45,7 +51,7 @@ test.describe('a straight narrow street at any angle has straight edges', () => 
   // whose pixels mix street and none were drawn from the bilinear distances: they strayed by 0.41, 0.44 and 0.49 m at
   // 45°, 30° and 15°, rippling at the pixels' period.
   for (const deg of [45, 30, 15]) {
-    test(`at ${deg}°`, async ({ page }) => {
+    test(`at ${deg}°`, { tag: ASPECT_FREE }, async ({ page }) => {
       const h = 2;
       const [ux, uz] = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
       const [nx, nz] = [-uz, ux];
@@ -113,7 +119,7 @@ function unionSdf(rects: Rect[]): (x: number, z: number) => number {
   };
 }
 
-test('a railway beside a street hands over to the railway alone smoothly where the street ends', async ({ page }) => {
+test('a railway beside a street hands over to the railway alone smoothly where the street ends', { tag: ASPECT_FREE }, async ({ page }) => {
   // A railway 4 m wide at 62° to the grid with a street 5 m wide beside it, edge to edge, that ends 0 m along: the mask
   // as the bake writes it (formats.ts: a pixel takes the kind its centre lies in, else the nearest drawn edge's within
   // its reach; a railway keeps every pixel its centre line crosses; the union's exact distances). Walking along the

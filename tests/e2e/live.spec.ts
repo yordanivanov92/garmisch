@@ -4,7 +4,10 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 import { ROOT } from '../fixtures/makeFixtures';
 import { HOUR, radarBody, rainCell, stationBody } from '../unit/live/answers';
 import { makeResortHtml, type GroupSpec } from '../unit/live/makeResortHtml';
-import { consoleErrors, open, setHidden } from './helpers';
+import { ASPECT_FREE, cheapRaster, consoleErrors, open, setHidden } from './helpers';
+
+// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts).
+test.describe.configure({ mode: 'parallel' });
 
 // The live client in the app (src/live/start.ts). No request leaves the machine: fixture mode answers from
 // tests/fixtures/live inside the page; on mode is served by the routes below.
@@ -92,7 +95,13 @@ function liveChunkRequests(page: Page): string[] {
   return seen;
 }
 
-test('the live runtime is a chunk of its own: never fetched with live=off, fetched after the first frame otherwise', async ({ page }) => {
+// Aspect-free (ASPECT_FREE: the landscape project leaves them out) are all but "filling the hooks every second draws no
+// frame": the live client (src/live: client, worker, sources, sampler) takes no viewport input; only the layers that draw
+// it (skyLayer, precipLayer, figureView) read the view, and nothing they read flows back into the client, the hooks or
+// the requests. These tests check chunk fetches against the first frame, the hooks' contents, requests and their
+// freshness, the snapshot's clock while hidden, and the worker's warning. Whether a frame is drawn at rest depends on
+// what is in view (a carrier on screen draws), so that one runs in both projects.
+test('the live runtime is a chunk of its own: never fetched with live=off, fetched after the first frame otherwise', { tag: ASPECT_FREE }, async ({ page }) => {
   const off = liveChunkRequests(page);
   await open(page, { still: '1', live: 'off' });
   await page.waitForTimeout(1500);
@@ -105,7 +114,7 @@ test('the live runtime is a chunk of its own: never fetched with live=off, fetch
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('fixture mode fills the three hooks without any request leaving the page', async ({ page, baseURL }) => {
+test('fixture mode fills the three hooks without any request leaving the page', { tag: ASPECT_FREE }, async ({ page, baseURL }) => {
   const outside = outsideRequests(page, new URL(baseURL!).origin);
   await open(page, { still: '1', live: 'fixture' });
   await page.waitForFunction(() => {
@@ -123,7 +132,7 @@ test('fixture mode fills the three hooks without any request leaving the page', 
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('on mode with routed hosts: all sources fresh within one minute of app time', async ({ page, baseURL }) => {
+test('on mode with routed hosts: all sources fresh within one minute of app time', { tag: ASPECT_FREE }, async ({ page, baseURL }) => {
   const outside = outsideRequests(page, new URL(baseURL!).origin);
   const seen = await serveSources(page);
   await open(page, { still: '1', live: 'on' });
@@ -142,7 +151,7 @@ test('on mode with routed hosts: all sources fresh within one minute of app time
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('hidden, the live client stands still; shown again, it ticks and asks at once', async ({ page }) => {
+test('hidden, the live client stands still; shown again, it ticks and asks at once', { tag: ASPECT_FREE }, async ({ page }) => {
   await serveSources(page);
   await open(page, { still: '1', live: 'on' });
   await page.waitForFunction(() => window.__garmisch.live().snapshot() !== null);
@@ -165,7 +174,9 @@ test('hidden, the live client stands still; shown again, it ticks and asks at on
 test('filling the hooks every second draws no frame within a minute; a new minute draws one (the sun)', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-12-05T10:00:00Z') });
   await page.clock.resume();
-  await open(page, { live: 'fixture' });
+  // The render count only: no pixel is read.
+  await cheapRaster(page);
+  await open(page, { still: 'open', live: 'fixture' });
   await page.waitForFunction(() => window.__garmisch.overlays.weather.get() !== null);
   await page.evaluate(() => window.__garmisch.settle());
   // the live motion held still (as after two minutes untouched): the fixture's clouds drift while the map is in use, and
@@ -186,7 +197,7 @@ test('filling the hooks every second draws no frame within a minute; a new minut
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('a live worker that cannot be made leaves the map without live data, not broken', async ({ page }) => {
+test('a live worker that cannot be made leaves the map without live data, not broken', { tag: ASPECT_FREE }, async ({ page }) => {
   await page.addInitScript(() => {
     (window as unknown as { Worker: unknown }).Worker = class { constructor() { throw new Error('no workers here'); } };
   });

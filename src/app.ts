@@ -42,6 +42,10 @@ export class NoWebGL2Error extends Error {}
 
 export interface AppOptions {
   quality: Quality;
+  /**
+   * Still mode (for tests and pictures): a frame is drawn only once the scene is complete, and nothing moves or fades.
+   * goLive() leaves it for the live loop (still=open: a test that is about the live loop, not about how it opens).
+   */
   still: boolean;
   time: Date | null;
   /** How post-processing gets the scene (see choosePostPath); 'auto' unless a test forces one. */
@@ -215,11 +219,13 @@ export class App {
    * state at once (for tests and pictures). Either way frames are drawn only on demand: when
    * something changed, while something moves or fades, or when one is asked for.
    */
-  readonly still: boolean;
+  private stillMode: boolean;
   /** In still mode without a time, the time of its first frame: every later frame keeps it (the sun, the carriers). */
   private stillAt: Date | null = null;
   /** Draw every animation frame regardless (while diagnostics measure the frame rate). */
   private continuous = false;
+  /** What setContinuous last asked for (still mode ignores it until goLive). */
+  private continuousWanted = false;
   /** Frames drawn so far. */
   private renders = 0;
   /** Resolves the lifts' wait for the map's first complete frame (then null). */
@@ -251,6 +257,11 @@ export class App {
   private started = false;
   /** What is picked (select): highlighted on the map. */
   private picked: PickHit | null = null;
+  /**
+   * Start-up compile (startCompile): 'idle' before the first frame that would be drawn; 'compiling' while the scene's
+   * programs compile off the frame; 'done' once they have, or where the browser cannot compile in parallel.
+   */
+  private startup: 'idle' | 'compiling' | 'done' = 'idle';
 
   /**
    * Creates the app inside host: checks for WebGL 2, loads the map data and builds the scene.
@@ -298,7 +309,7 @@ export class App {
     this.debug = opts.debug ?? null;
     this.snow = opts.snow ?? createSnowClient('off', null);
     this.level = opts.quality;
-    this.still = opts.still;
+    this.stillMode = opts.still;
     this.time = opts.time;
     this.postPath = opts.postPath ?? 'auto';
     this.state = clampState(presetState('overview', hf), hf);
@@ -412,6 +423,28 @@ export class App {
     return { ...this.state };
   }
 
+  /** Still mode: see AppOptions.still. */
+  get still(): boolean {
+    return this.stillMode;
+  }
+
+  /**
+   * For tests (still=open): leaves still mode for the live loop. The page has opened in still mode, so the picture it
+   * rests on is complete; from the next frame on it is the live loop's: frames are drawn as they come, fades, arrivals
+   * and flights run on the clock, the time follows the clock where no time was given, and diagnostics draw every frame.
+   */
+  goLive(): void {
+    if (!this.stillMode) return;
+    this.stillMode = false;
+    this.stillAt = null;
+    this.forest.goLive();
+    this.terrain.goLive();
+    this.buildings.goLive();
+    this.labelView?.goLive();
+    this.continuous = this.continuousWanted;
+    this.invalidate();
+  }
+
   get quality(): Quality {
     return this.level;
   }
@@ -518,6 +551,7 @@ export class App {
    * only when something changed. Still mode ignores it.
    */
   setContinuous(on: boolean): void {
+    this.continuousWanted = on;
     this.continuous = on && !this.still;
     this.invalidate();
   }
@@ -632,7 +666,7 @@ export class App {
         return { origin: [eye.x, eye.y, eye.z], dir: [d.x, d.y, d.z] };
       },
       hf: this.hf, paintIdAt: (x, z) => this.terrain.paintIdAt(x, z), features,
-      cables: this.lifts.object.visible ? this.lifts.cableLines : new Map(),
+      cables: this.lifts.object.visible ? this.lifts.pickLines() : new Map(),
       labels: this.labelsOn ? this.labels() : [],
     });
   }
@@ -763,6 +797,25 @@ export class App {
     this.schedule();
   }
 
+  /**
+   * Compiles the programs of the scene and of the post chain in parallel (KHR_parallel_shader_compile, through
+   * three's compileAsync), as the frame would draw them. Where the browser lacks the extension (some Android GPUs) it
+   * does nothing: the first frame drawn compiles them, as it always did.
+   */
+  private startCompile(): void {
+    if (!this.renderer.extensions.has('KHR_parallel_shader_compile')) {
+      this.startup = 'done';
+      return;
+    }
+    this.startup = 'compiling';
+    const done = () => {
+      this.startup = 'done';
+      this.invalidate();
+    };
+    // A program that fails to compile throws when the frame draws with it, as before: here, only wait for the rest.
+    Promise.all([this.renderer.compileAsync(this.scene, this.view), this.post?.compileAsync() ?? Promise.resolve()]).then(done, done);
+  }
+
   private schedule(): void {
     if (this.rafId === 0 && this.started && !this.failure) this.rafId = requestAnimationFrame((t) => this.tick(t));
   }
@@ -854,7 +907,7 @@ export class App {
     const lifts = this.lifts.update(this.view, this.sky.shadowCamera, {
       timeMs: motionMs, wallMs: date.getTime(), clockRuns: moving, windows: windowLight(sun.elevationRad),
       pxPerRad: size.y / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), width: size.x, height: size.y,
-      heightAt: (x, z) => this.terrain.heightAt(x, z),
+      heightAt: (x, z) => this.terrain.heightAt(x, z), dt: this.still ? Infinity : dt, jumped: this.buildings.jumped,
     });
     // The busyness figures, on the terrain as drawn this frame; moving while the clock runs and the map is in use.
     const figs = this.figures.update(this.view, {
@@ -883,23 +936,31 @@ export class App {
     // only in still mode (complete pictures only); otherwise they keep the loop going (busy) until they are in.
     const complete = !trees.pending && this.terrain.isSettled && !houses.pending && (!lifts.pending || !this.still)
       && (!figs.pending || !this.still);
-    if (complete && !this.drawnComplete) {
-      this.drawnComplete = true;
-      this.touchedAt = performance.now();
-    }
-    // The lifts keep the loop going only for what they add (they ask for a frame then): not while they wait for their
-    // tiles or their fit.
-    const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed;
+    // The lifts keep the loop going only for what they add (they ask for a frame then) and while a lift's cables fade in:
+    // not while they wait for their tiles or their fit.
+    const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed || lifts.changing;
     // The map is in but for the lifts: they may now ask for their terrain tiles.
-    if (this.mapDrawn && !trees.pending && this.terrain.isSettled && !houses.pending) {
+    if (this.mapDrawn && !trees.pending && this.terrain.isSettled && !houses.pending && this.startup !== 'compiling') {
       this.mapDrawn();
       this.mapDrawn = null;
     }
     // Still mode draws only complete pictures, except right after a resize (a cleared canvas would show black) and while
     // the tree assets need a frame drawn to get ready.
     if (this.still && !complete && !this.cleared && !trees.mustDraw) return { settled: false, busy: true, animating: false };
+    // Start-up: the first frame to be drawn would compile every program of the scene, one after another, while
+    // nothing else runs (seconds on a phone, 15 s in software). They compile in parallel instead, and the loop goes on
+    // stepping meanwhile (the data keeps loading); the frame is drawn once they are in.
+    if (this.startup !== 'done') {
+      if (this.startup === 'idle') this.startCompile();
+      if (this.startup === 'compiling') return { settled: false, busy: true, animating: false };
+    }
     this.cleared = false;
     this.lastTrees = trees.trees;
+    // The first complete frame is drawn now (after the start-up compile): from here on, touches count (IDLE_MS).
+    if (complete && !this.drawnComplete) {
+      this.drawnComplete = true;
+      this.touchedAt = performance.now();
+    }
 
     this.renderer.info.reset();
     if (this.post) this.post.render(this.state.distance, lighting.isNight, this.state.tilt);

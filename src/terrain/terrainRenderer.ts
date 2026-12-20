@@ -375,7 +375,7 @@ export class TerrainRenderer {
   readonly object = new Group();
   private readonly index: TerrainIndex;
   private readonly meta: MapMeta;
-  private readonly still: boolean;
+  private still: boolean;
   private quality: Quality;
   private cache: TileCache<Uint16Array>;
   private readonly load: (ref: TileRef) => Promise<Uint16Array>;
@@ -422,6 +422,11 @@ export class TerrainRenderer {
   private readonly paintUniforms: PaintUniforms;
   /** The main pass's nodes' masks this frame. */
   private maskSlots = new Map<NodeSel, MaskSlots>();
+
+  /** Leaves still mode (App.goLive, for tests): from the next update on, levels and masks fade in over time. */
+  goLive(): void {
+    this.still = false;
+  }
 
   constructor(core: CoreData, quality: Quality, still: boolean, opts: TerrainRendererOptions = {}) {
     this.index = core.terrain;

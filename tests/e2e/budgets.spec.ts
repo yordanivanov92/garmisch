@@ -1,8 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import type { MapFeatures } from '../../src/data/formats';
-import { open, touchscreen } from './helpers';
+import { cheapRaster, FULL, open, touchscreen } from './helpers';
 import { openView, REVIEW_VIEWS } from './views';
+
+// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts).
+test.describe.configure({ mode: 'parallel' });
+
+// Every test here reads figures only, never pixels: each page draws with cheapRaster (helpers.ts).
 
 // Literal copy of the whole-frame budgets in the global constraints; shadow pass included.
 const BUDGET = {
@@ -19,9 +24,11 @@ const WORST_TIME = '2026-12-21T12:00:00Z';
 for (const q of ['low', 'medium', 'high'] as const) {
   for (const v of ['overview', 'classic', 'zugspitze', 'farchant']) {
     test(`budget ${q} ${v}`, async ({ page }) => {
+      await cheapRaster(page);
       await open(page, { still: '1', quality: q, view: v, time: WORST_TIME });
       await page.evaluate(() => window.__garmisch.frame());
       const s = await page.evaluate(() => window.__garmisch.stats());
+      const f = await page.evaluate(() => window.__garmisch.forestStats());
       const b = BUDGET[q];
       console.log(`budget ${q} ${v}: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls}; parts ${JSON.stringify(s.parts)}, `
         + `lifts ${((100 * s.parts.lifts) / s.triangles).toFixed(1)} %`);
@@ -29,8 +36,27 @@ for (const q of ['low', 'medium', 'high'] as const) {
       expect(s.calls).toBeLessThanOrEqual(b.calls);
       expect(s.pixels).toBeLessThanOrEqual(b.maxPixels);
       shares(q, s, `${q} ${v}`);
+      treesWithin(q, v, s, f);
     });
   }
+}
+
+/**
+ * forest.spec's "terrain and trees within 75 % of the budget" for these four presets, on the same cold page (it opened
+ * exactly this page: still, quality q, view v, WORST_TIME, then a frame): everything the renderer drew, both passes,
+ * within TERRAIN_AND_TREES of the budget's triangles and calls; the trees' calls within their bound; nothing of the
+ * forest pending; and trees drawn in the nearer forests of every view but the overview (the tint's alone, 26 km off) and
+ * the Zugspitze (at device scale 1 its nearest forest is farther than a tree stays TREE_MIN_PX high). The same log line.
+ */
+function treesWithin(q: keyof typeof BUDGET, v: string, s: Stats & { trees: number }, f: { pending: boolean }): void {
+  const b = BUDGET[q];
+  const label = `${q} ${v}: ${s.triangles} triangles (terrain ${s.parts.terrain}, trees ${s.parts.trees}), ${s.calls} calls (trees ${s.treeCalls}), ${s.trees} trees`;
+  console.log(label);
+  expect(s.triangles, label).toBeLessThanOrEqual(SHARE.terrainAndTrees * b.triangles);
+  expect(s.calls, label).toBeLessThanOrEqual(SHARE.terrainAndTrees * b.calls);
+  expect(s.treeCalls, label).toBeLessThanOrEqual(TREE_CALLS[q]);
+  expect(f.pending, label).toBe(false);
+  if (v !== 'overview' && v !== 'zugspitze') expect(s.trees, label).toBeGreaterThan(1000);
 }
 
 /** Literal copies of each part's share of the budget (global constraints and the tasks' briefs), and the trees' calls. */
@@ -54,12 +80,13 @@ const BUSY = {
   'Garmisch 1.5 km': { tx: 1636, tz: -2225, distance: 1500, azimuth: 3.4, tilt: 0.45 },
   'Hausberg valley station 450 m': { tx: 1568.7, tz: -1032, distance: 450, azimuth: 3.4, tilt: 0.55 },
 } as const;
-test.describe('everything in one frame, on a phone (2.625)', () => {
+test.describe('everything in one frame, on a phone (2.625)', { tag: FULL }, () => {
   test.use({ deviceScaleFactor: 2.625 });
   for (const q of ['low', 'medium', 'high'] as const) {
     for (const [name, cam] of Object.entries(BUSY)) {
       test(`budget ${q} ${name}: whole frame, and each part within its share`, async ({ page }, info) => {
         test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
+        await cheapRaster(page);
         await open(page, { still: '1', quality: q, view: 'classic', time: WORST_TIME });
         await page.evaluate((c) => window.__garmisch.setCamera(c), cam);
         await page.evaluate(() => window.__garmisch.settle());
@@ -81,12 +108,13 @@ test.describe('everything in one frame, on a phone (2.625)', () => {
 
 // A phone draws at about 2.6 device pixels per CSS pixel (pixel ratio capped by maxPixels). What
 // the app chooses to draw (trees, detail) must follow CSS pixels, so the budgets hold here too.
-test.describe('at a phone\'s pixel density (2.625)', () => {
+test.describe('at a phone\'s pixel density (2.625)', { tag: FULL }, () => {
   test.use({ deviceScaleFactor: 2.625 });
   for (const q of ['low', 'medium', 'high'] as const) {
     for (const v of ['overview', 'classic', 'zugspitze', 'farchant']) {
       test(`budget ${q} ${v} at device scale 2.625`, async ({ page }, info) => {
         test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
+        await cheapRaster(page);
         await open(page, { still: '1', quality: q, view: v, time: WORST_TIME });
         await page.evaluate(() => window.__garmisch.frame());
         const s = await page.evaluate(() => window.__garmisch.stats());
@@ -107,7 +135,8 @@ test.describe('at a phone\'s pixel density (2.625)', () => {
 const VIEWS = Object.keys(REVIEW_VIEWS);
 for (const q of ['low', 'medium', 'high'] as const) {
   for (const v of VIEWS) {
-    test(`budget ${q} ${v}`, async ({ page }) => {
+    test(`budget ${q} ${v}`, { tag: FULL }, async ({ page }) => {
+      await cheapRaster(page);
       await openView(page, open, v, { quality: q, time: WORST_TIME });
       await page.evaluate(() => window.__garmisch.frame());
       const s = await page.evaluate(() => window.__garmisch.stats());
@@ -120,12 +149,13 @@ for (const q of ['low', 'medium', 'high'] as const) {
     });
   }
 }
-test.describe('the review views at a phone\'s pixel density (2.625)', () => {
+test.describe('the review views at a phone\'s pixel density (2.625)', { tag: FULL }, () => {
   test.use({ deviceScaleFactor: 2.625 });
   for (const q of ['low', 'medium', 'high'] as const) {
     for (const v of VIEWS) {
       test(`budget ${q} ${v} at device scale 2.625`, async ({ page }, info) => {
         test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
+        await cheapRaster(page);
         await openView(page, open, v, { quality: q, time: WORST_TIME });
         await page.evaluate(() => window.__garmisch.frame());
         const s = await page.evaluate(() => window.__garmisch.stats());
@@ -178,6 +208,7 @@ test.describe('a station picked, on a phone (2.625)', () => {
       test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
       // Opening, the tap and the settle after it take up to about 3 min at high on this machine.
       test.setTimeout(600_000);
+      await cheapRaster(page);
       await open(page, { still: '1', quality: q, view: BUSIEST[q].view, time: WORST_TIME });
       const cam = BUSIEST[q].cam;
       if (cam) {
@@ -213,6 +244,7 @@ test.describe('the live sky over the busiest frames, on a phone (2.625)', () => 
     test(`budgets hold with an overcast and fog (${q}, ${BUSIEST[q].name})`, async ({ page }, info) => {
       test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
       test.setTimeout(600_000);
+      await cheapRaster(page);
       await open(page, { still: '1', quality: q, view: BUSIEST[q].view, time: WORST_TIME });
       const cam = BUSIEST[q].cam;
       if (cam) {
@@ -248,6 +280,7 @@ test.describe('the live rain and snow over the busiest frames, on a phone (2.625
     test(`budgets hold with snow and rain under the sky (${q}, ${BUSIEST[q].name})`, async ({ page }, info) => {
       test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
       test.setTimeout(600_000);
+      await cheapRaster(page);
       await open(page, { still: '1', quality: q, view: BUSIEST[q].view, time: WORST_TIME });
       const cam = BUSIEST[q].cam;
       if (cam) {
