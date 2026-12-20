@@ -55,7 +55,9 @@ export async function open(page: Page, params: Record<string, string> = {}, opts
     const why = shared.key === null ? 'the first map on this page'
       : shared.key !== key ? `other parameters: ${changed(JSON.parse(shared.key) as Record<string, unknown>, keyed)}`
         : unseen.length > 0 ? `console errors on the page since the last test's open(): ${unseen.join(' | ')}`
-          : await resetMap(page, shared, all);
+          // The live client's own state (its snapshot, its time, its poll timers) is not compared: never reset.
+          : all.live !== 'off' ? `live=${all.live}: the live client's state is not restored`
+            : await resetMap(page, shared, all);
     if (why === null) return;
     console.log(`shared map: loading afresh (${base.info().titlePath.slice(1).join(' › ')}): ${why}`);
     if (shared.key !== null) await wipe(page);
@@ -96,11 +98,13 @@ function changed(was: Record<string, unknown>, is: Record<string, unknown>): str
 //
 // What the reset cannot restore forces a load, by construction: after each load the test handle (window.__garmisch) is
 // replaced by a proxy that records every member a test touches (watchTestHandle). Only the members listed there as
-// read-only or as restored by the reset are free; any other member (one added to the handle later included, such as
-// setTestSky, skyDebug, figureSnow, setBusyness or holdStill on the live branch) marks the page as changed, and the next
-// open() loads the map afresh. To let a new switch share, add it to RESTORED in watchTestHandle and undo it in resetMap;
+// read-only or as restored by the reset are free; any other member (one added to the handle later included) marks the
+// page as changed, and the next open() loads the map afresh. The live layers' members are listed in RELOADS there, so
+// the choice is explicit. To let a new switch share, add it to RESTORED in watchTestHandle and undo it in resetMap;
 // to let a new read-only member share, add it to READ. The overlays are compared by value against the load's, before
-// the reset: any change (by a test, or by the live client when live is not off) loads afresh.
+// the reset: any change (by a test, or by the live client when live is not off) loads afresh. A map opened with the
+// live client on (live other than off) is never reset: the client's own state (its snapshot, its time, its poll
+// timers) is not compared, so every open() of it loads afresh.
 // The same holds for the address (history or goto), the handle being replaced, the time controls being used (the
 // sheet keeps the day the slider is on), console errors between tests, and a failed map.
 //
@@ -177,6 +181,12 @@ function watchTestHandle(): void {
     'forestStats', 'liftStats', 'heightAt', 'project', 'overlays', 'labels', 'labelStats', 'pick', 'card']);
   const RESTORED = new Set(['setCamera', 'flyTo', 'setQuality', 'setTime', 'forestReach', 'forestProbe', 'setLabels',
     'showBuildings', 'showLifts', 'setTerrainLodScale', 'setStreetReachScale']);
+  // The live layers' members (stage 4B): the reset restores none of them. Their switches (the test skies and rains and
+  // their test modes, the figures' snow and busyness, the idle hold) leave state in the layers that the reset cannot
+  // check; their reads are not needed by any shared test. Touching any of them loads the map afresh, as any member
+  // outside READ and RESTORED does: listed so that the choice is explicit.
+  const RELOADS = new Set(['setTestSky', 'skyDebug', 'skyLight', 'setTestRain', 'precipDebug', 'precipStats', 'precipAt',
+    'precipNote', 'figureStats', 'figureSnow', 'setBusyness', 'holdStill']);
   const raw = window.__garmisch;
   const rec: HandleRecord = { raw, proxy: raw, touched: new Set(), unrestored: new Set(), resetting: false };
   rec.proxy = new Proxy(raw, {
@@ -184,6 +194,7 @@ function watchTestHandle(): void {
       const v = Reflect.get(t, k, t) as unknown;
       if (typeof k !== 'string' || READ.has(k)) return v;
       if (RESTORED.has(k)) rec.touched.add(k);
+      else if (RELOADS.has(k)) rec.unrestored.add(k);
       else if (k === 'buildingStats') {
         return (reset?: boolean) => {
           if (reset) rec.unrestored.add('buildingStats(true)');
