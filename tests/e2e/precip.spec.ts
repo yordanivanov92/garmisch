@@ -312,9 +312,9 @@ function coverBelow(op: Float64Array, w: number, y0: number): number {
   return sum;
 }
 
-// Release only (FULL): a sign-off sweep of 24 frames at high quality. The gate keeps mixed-by-height's particles
-// ("mixed by height keeps its particles") and the particles' frame-to-frame check ("particles wrap without popping").
-test('mixed weather: the valley rain\'s streaks under it are as strong as rain alone', { tag: FULL }, async ({ page }, info) => {
+// In the gate: the only guard of the mixed-weather fix (the valley's rain under a mixed sky). A sweep of 24 frames at high
+// quality.
+test('mixed weather: the valley rain\'s streaks under it are as strong as rain alone', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   test.setTimeout(1_200_000);
   // the Farchant preset: its box reaches from the valley floor (about 650 m) to about 2.15 km, so mixed-by-height
