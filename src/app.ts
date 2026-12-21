@@ -303,8 +303,11 @@ export class App {
    */
   private readonly warm = { due: true, running: false, gen: 0, waiters: [] as (() => void)[] };
   private readonly liveData: boolean;
-  /** A quality switched to whose first programs are being made (setQuality); its post chain, if it turns one on. */
-  private pendingQuality: { q: Quality; post: PostPipeline | null } | null = null;
+  /**
+   * A quality switched to whose first programs are being made (setQuality); its post chain, if it turns one on; ready
+   * once they are made: the next frame drawn applies it, first thing.
+   */
+  private pendingQuality: { q: Quality; post: PostPipeline | null; ready: boolean } | null = null;
   /** The terrain's height as drawn (one function for every frame's parts, not one made per frame). */
   private readonly drawnHeightAt = (x: number, z: number): number => this.terrain.heightAt(x, z);
   private readonly drawnToken = (x: number, z: number): number => this.terrain.surfaceToken(x, z);
@@ -559,18 +562,20 @@ export class App {
     }
     const post = QUALITY[q].post && !this.post && this.debug !== 'cracks'
       ? new PostPipeline(this.renderer, this.scene, this.view, this.postPath) : null;
-    const pending = { q, post };
+    const pending = { q, post, ready: false };
     this.pendingQuality = pending;
     this.invalidate();
     setTimeout(() => {
       if (this.pendingQuality !== pending) return;
       const r = this.renderer;
       const shadowTarget = new WebGLRenderTarget(1, 1);
+      // Applied by the next frame drawn, before it draws anything (render): no state of half a switch is seen between
+      // frames (the terrain's selection, say, is made again by that frame).
       const apply = () => {
         shadowTarget.dispose();
         if (this.pendingQuality !== pending) return;
-        this.pendingQuality = null;
-        this.applyQuality(q, post);
+        pending.ready = true;
+        this.invalidate();
       };
       try {
         compileOffFrame(r, () => {
@@ -1074,6 +1079,12 @@ export class App {
    */
   private render(dt: number): { settled: boolean; busy: boolean; animating: boolean; held: boolean } {
     if (this.contextLost) return { settled: true, busy: false, animating: false, held: false };
+    // A quality switched to whose programs are made: this frame is its first (setQuality).
+    const switched = this.pendingQuality;
+    if (switched?.ready) {
+      this.pendingQuality = null;
+      this.applyQuality(switched.q, switched.post);
+    }
     const hf = this.hf;
     const { target, domeRadius } = placeCamera(this.view, this.state, hf);
     const date = this.time ?? (this.still ? (this.stillAt ??= new Date()) : new Date());

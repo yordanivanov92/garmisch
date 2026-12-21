@@ -239,8 +239,18 @@ test.describe(() => {
     for (const q of ['low', 'high', 'medium'] as const) {
       // Every frame after the switch until the new quality's tiles have loaded (at least 5, at most 60 s): what the
       // selection picked, what was drawn, and the level-0 tiles at hand.
-      const frames = await page.evaluate(async (quality) => {
+      const { frames, between } = await page.evaluate(async (quality) => {
         const out: { nodes: number; instances: number; level0: number; pending: number }[] = [];
+        // And between the frames, every task (the switch itself is applied off the frame's own task): nothing seen there
+        // is half a switch either, a selection made again but not yet drawn.
+        let between = 0;
+        let polling = true;
+        const poll = () => {
+          if (!polling) return;
+          if (window.__garmisch.terrainStats().nodes === 0) between++;
+          setTimeout(poll, 0);
+        };
+        poll();
         window.__garmisch.setQuality(quality);
         const end = performance.now() + 60_000;
         while (performance.now() < end && (out.length < 5 || out[out.length - 1].pending > 0)) {
@@ -248,9 +258,11 @@ test.describe(() => {
           const s = window.__garmisch.terrainStats();
           out.push({ nodes: s.nodes, instances: s.instances, level0: s.residentPerLevel[0], pending: s.pending });
         }
-        return out;
+        polling = false;
+        return { frames: out, between };
       }, q);
       expect(frames.length, q).toBeGreaterThanOrEqual(5);
+      expect(between, `${q}: looks between the frames at a terrain without nodes`).toBe(0);
       // The floor: every node the selection picks is drawn (it only picks nodes whose tiles, or their parents', are at
       // hand), there are nodes, and the level-0 tiles that cover the whole map never leave.
       const bad = frames.filter((f) => f.nodes === 0 || f.instances !== f.nodes || f.level0 !== pinned);
