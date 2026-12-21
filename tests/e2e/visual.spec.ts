@@ -44,12 +44,6 @@ for (const v of ['classic-close', 'town', 'eibsee', 'farchant-tracks'])
   test(`look ${v}`, async ({ map: page }) => { await openView(page, open, v, { quality: 'medium', time: '2026-12-21T12:30:00Z', ...forced });
     await page.evaluate(() => window.__garmisch.frame()); await expect(page).toHaveScreenshot(`${v}.png`, LOOK); });
 
-test('look overview at low quality', async ({ page }) => {
-  await open(page, { still: '1', quality: 'low', view: 'overview', time: '2026-12-21T12:30:00Z' });
-  await page.evaluate(() => window.__garmisch.frame());
-  await expect(page).toHaveScreenshot('overview-low.png', LOOK);
-});
-
 test.describe('at a phone\'s pixel density', () => {
   test.use({ deviceScaleFactor: 2.625 });
   test('the overview at device scale 2.625 looks as at scale 1: no trees, only the tint', async ({ page }, info) => {
@@ -78,9 +72,17 @@ test('night is readable', async ({ map: page }) => {
   await expect(page).toHaveScreenshot('classic-night.png', NIGHT_LOOK);
 });
 
-test('low quality renders without post', async ({ page }) => {
+// "look overview at low quality" opens the same page but for the view (low, still, 12:30): its look first, from the page
+// as it opened at the overview; then the jump to the classic preset (as the shared map page's looks do) and this test.
+test('look overview at low quality; low quality renders without post', async ({ page }) => {
   const gl = watchGl(page);
-  await open(page, { still: '1', quality: 'low', view: 'classic', time: '2026-12-21T12:30:00Z' });
+  await open(page, { still: '1', quality: 'low', view: 'overview', time: '2026-12-21T12:30:00Z' });
+  await test.step('look overview at low quality', async () => {
+    await page.evaluate(() => window.__garmisch.frame());
+    await expect(page).toHaveScreenshot('overview-low.png', LOOK);
+  });
+  await page.evaluate(() => window.__garmisch.flyTo('classic', false));
+  await page.evaluate(() => window.__garmisch.settle());
   const s = await page.evaluate(() => window.__garmisch.stats());
   expect(s.post).toBe(null);
   expect(await distinctCanvasColours(page)).toBeGreaterThanOrEqual(8);
