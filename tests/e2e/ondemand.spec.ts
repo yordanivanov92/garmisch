@@ -462,21 +462,27 @@ const DEG = Math.PI / 180;
 const CHAIRLIFT = { tx: 246, tz: 1455, distance: 400, azimuth: 73 * DEG, tilt: 20 * DEG };
 
 test.describe('lifts', () => {
-  test('by day the overview, with no carrier on screen, draws nothing at rest', async ({ page }) => {
+  // The two tests by day in the live loop open the same page (the overview at low, still=open): one page, the overview
+  // first, then the chairlift.
+  test('by day the overview, with no carrier on screen, draws nothing at rest; by day, 400 m from a running chairlift, frames keep coming at up to 30 a second', async ({ page }) => {
     await page.clock.install({ time: DAY });
     await cheapRaster(page);
     await open(page, { still: 'open', quality: 'low', view: 'overview' });
+    await test.step('by day the overview, with no carrier on screen, draws nothing at rest', () => overviewAtRest(page));
+    await test.step('by day, 400 m from a running chairlift, frames keep coming at up to 30 a second', () => chairliftByDay(page));
+  });
+
+  /** By day the overview, with no carrier on screen, draws nothing at rest. */
+  async function overviewAtRest(page: Page): Promise<void> {
     await settle(page);
     expect(await rendersOver(page, 60)).toBe(0);
     const s = await page.evaluate(() => window.__garmisch.liftStats());
     expect(s.carriers).toBe(0);
     expect(s.animating).toBe(false);
-  });
+  }
 
-  test('by day, 400 m from a running chairlift, frames keep coming at up to 30 a second', async ({ page }) => {
-    await page.clock.install({ time: DAY });
-    await cheapRaster(page);
-    await open(page, { still: 'open', quality: 'low' });
+  /** By day, 400 m from a running chairlift, frames keep coming at up to 30 a second. */
+  async function chairliftByDay(page: Page): Promise<void> {
     await page.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.settle(); }, CHAIRLIFT);
     const s = await page.evaluate(() => window.__garmisch.liftStats());
     expect(s.carriersInView).toBeGreaterThan(0);
@@ -493,7 +499,7 @@ test.describe('lifts', () => {
     expect(renders).toBeGreaterThanOrEqual(5);
     expect(renders).toBeLessThanOrEqual(Math.ceil((ms / 1000) * 30) + 2);
     expect(consoleErrors(page)).toEqual([]);
-  });
+  }
 
   test('at night, 400 m from the same chairlift, the lifts stand still and nothing is drawn at rest', async ({ page }) => {
     await page.clock.install({ time: NIGHT });
@@ -511,11 +517,19 @@ test.describe('lifts', () => {
     expect(s.animating).toBe(false);
   });
 
-  test('in still mode, by day by the chairlift, one final frame is drawn and then nothing', async ({ page }) => {
+  // The two tests in still mode open the same page and look at the chairlift alike: one page, the final frame first,
+  // then the carriers' time a minute later.
+  test('in still mode, by day by the chairlift, one final frame is drawn and then nothing; in still mode the carriers keep the time they were first drawn at: a frame a minute later shows them where they were', async ({ page }) => {
     await page.clock.install({ time: DAY });
     await cheapRaster(page);
     await open(page, { quality: 'low', still: '1' });
     await page.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.settle(); }, CHAIRLIFT);
+    await test.step('in still mode, by day by the chairlift, one final frame is drawn and then nothing', () => oneFinalFrame(page));
+    await test.step('in still mode the carriers keep the time they were first drawn at: a frame a minute later shows them where they were', () => carriersKeepTheirTime(page));
+  });
+
+  /** In still mode, by day by the chairlift, one final frame is drawn and then nothing. */
+  async function oneFinalFrame(page: Page): Promise<void> {
     const before = await page.evaluate(() => window.__garmisch.stats().renders);
     await settle(page);
     expect(await rendersOver(page, 60)).toBe(0);
@@ -524,13 +538,10 @@ test.describe('lifts', () => {
     expect(s.animating).toBe(false);
     // settle() above resolved on the final, complete frame; nothing came after it.
     expect(await page.evaluate(() => window.__garmisch.stats().renders)).toBe(before);
-  });
+  }
 
-  test('in still mode the carriers keep the time they were first drawn at: a frame a minute later shows them where they were', async ({ page }) => {
-    await page.clock.install({ time: DAY });
-    await cheapRaster(page);
-    await open(page, { quality: 'low', still: '1' });
-    await page.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.settle(); }, CHAIRLIFT);
+  /** In still mode the carriers keep the time they were first drawn at: a frame a minute later shows them where they were. */
+  async function carriersKeepTheirTime(page: Page): Promise<void> {
     const first = await page.evaluate(() => window.__garmisch.liftStats());
     expect(first.carriersInView).toBeGreaterThan(0);
     // A minute on, the camera moves and comes back: two more frames, drawn at the page's later time.
@@ -542,5 +553,5 @@ test.describe('lifts', () => {
     expect(later.clock).toBe(first.clock);
     expect(later.carriersInView).toBe(first.carriersInView);
     expect(later.triangles).toBe(first.triangles);
-  });
+  }
 });
