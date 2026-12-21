@@ -17,8 +17,8 @@ import {
   type LabelKind, type LabelModels, type PlacedLabel, type ScreenBox,
 } from './labelModel';
 
-/** The controls labels keep clear of: the preset buttons, the round buttons (settings, compass), diagnostics, a card. */
-const OBSTACLES = '#hud .presets, #hud .round, #diag, #card';
+/** The controls labels keep clear of: the chips, the preset and round buttons, the time bar, diagnostics, a card. */
+const OBSTACLES = '#hud-chips > *, #hud .presets, #hud .round, #time-bar, #diag, #card';
 /** How long a label fades, ms (styles.css .label). */
 const FADE_MS = 200;
 /** Labels made and measured ahead per idle moment. */

@@ -1,6 +1,6 @@
 /**
- * The settings sheet: quality, time of day, labels, diagnostics, attribution. Also the map's local time:
- * Europe/Berlin, whatever zone the phone is set to.
+ * The settings sheet: quality, labels, diagnostics, attribution. Also the map's local time: Europe/Berlin, whatever zone
+ * the phone is set to (the time shown is set in the time bar, ui/timeBar.ts).
  */
 
 import type { App } from '../app';
@@ -76,8 +76,6 @@ const CREDITS = `
   <p>Software: three.js (MIT licence, © three.js authors) and Capacitor (MIT licence, © Drifty Co.).
     Licence texts: LICENSES.txt in the app.</p>
   <div id="attribution"></div>`;
-/** With "Now" on, the clock is read this often (ms); the sun moves on each new minute. */
-const CLOCK_MS = 10_000;
 
 const CLOSE = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
   <path d="M6 6 L18 18 M18 6 L6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
@@ -90,10 +88,9 @@ const toggle = (id: string, label: string) => `
   </label>`;
 
 /**
- * Builds the settings sheet. time is the fixed time of day the app started with (null follows the
- * clock: "Now" on); diag whether diagnostics start shown; onDiag is told when they are switched.
+ * Builds the settings sheet. diag: whether diagnostics start shown; onDiag is told when they are switched.
  */
-export function createSettings(app: App, opts: { time: Date | null; diag: boolean; onDiag: (on: boolean) => void }):
+export function createSettings(app: App, opts: { diag: boolean; onDiag: (on: boolean) => void }):
   { open(): void; close(): void; isOpen(): boolean } {
   const scrim = document.createElement('div');
   scrim.id = 'settings-scrim';
@@ -117,15 +114,6 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
       </div>
     </div>
     <div class="group">
-      <h3 class="group-title">Time of day</h3>
-      ${toggle('time-now', 'Now')}
-      <div class="row slider-row">
-        <input id="time-slider" type="range" min="0" max="1439" step="1" aria-label="Time of day">
-        <output id="time-label" for="time-slider"></output>
-      </div>
-      <p id="time-note" class="time-note" hidden></p>
-    </div>
-    <div class="group">
       ${toggle('labels-toggle', 'Labels')}
       ${toggle('diag-toggle', 'Diagnostics')}
     </div>
@@ -133,10 +121,6 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
   document.body.append(scrim, sheet);
 
   const $ = <T extends HTMLElement>(sel: string) => sheet.querySelector<T>(sel)!;
-  const now = $<HTMLInputElement>('#time-now');
-  const slider = $<HTMLInputElement>('#time-slider');
-  const label = $<HTMLOutputElement>('#time-label');
-  const note = $<HTMLParagraphElement>('#time-note');
   const diag = $<HTMLInputElement>('#diag-toggle');
   const labels = $<HTMLInputElement>('#labels-toggle');
 
@@ -152,69 +136,6 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
     });
   }
   showQuality();
-
-  // Time of day: "Now" follows the clock; the slider fixes a time of day on the day shown.
-  let day = opts.time ?? new Date();
-  let clock = 0;
-  const showMinutes = (m: number) => {
-    slider.value = String(m);
-    showSlider();
-  };
-  // What the time shown lacks: "no radar for this time" (rain and snow are not drawn then; live/precipLayer.ts).
-  const showNote = () => {
-    const text = app.precipNote();
-    if (note.textContent !== text) note.textContent = text;
-    note.hidden = text === '';
-  };
-  const showSlider = () => {
-    const m = Number(slider.value);
-    label.textContent = formatMinutes(m);
-    showNote();
-    // The filled track ends under the middle of the 28 px thumb.
-    slider.style.setProperty('--fill', `calc(14px + (100% - 28px) * ${m / (MINUTES_PER_DAY - 1)})`);
-  };
-  const followClock = () => {
-    const m = berlinMinutes(new Date());
-    if (Number(slider.value) === m) return;
-    showMinutes(m);
-    app.setTime(null, false); // a new minute: the sun moves on (no jump: the live motion stays where it stands)
-  };
-  // The clock runs only while "Now" is on, the app is in view and the map has not stopped (after
-  // a failure, moving the sun would only re-run a failing frame). Back in view it catches up at once.
-  let stopped = false;
-  const syncClock = () => {
-    window.clearInterval(clock);
-    clock = 0;
-    if (!now.checked || stopped || document.hidden) return;
-    followClock();
-    clock = window.setInterval(followClock, CLOCK_MS);
-  };
-  document.addEventListener('visibilitychange', syncClock);
-  app.onFailure(() => { stopped = true; syncClock(); });
-  const fixTime = () => {
-    syncClock();
-    app.setTime(berlinTimeAt(Number(slider.value), day));
-  };
-  slider.addEventListener('input', () => {
-    if (now.checked) { now.checked = false; day = new Date(); }
-    showSlider();
-    fixTime();
-  });
-  now.addEventListener('change', () => {
-    if (now.checked) {
-      app.setTime(null);
-      showMinutes(berlinMinutes(new Date()));
-      syncClock();
-    } else {
-      day = new Date();
-      fixTime();
-    }
-  });
-  now.checked = opts.time === null;
-  showMinutes(berlinMinutes(opts.time ?? new Date()));
-  syncClock();
-  // the radar arrives, ages and moves on with the live data's ticks
-  app.live.onTick(showNote);
 
   // Attribution: the lines of attribution.json, a built-in line for each required credit it does not give (all of
   // them until it is in, or if it cannot be loaded), and the weather credit.

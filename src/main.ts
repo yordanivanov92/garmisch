@@ -12,7 +12,9 @@ import { createCard } from './ui/card';
 import { createDiagnostics } from './ui/diagnostics';
 import { createHud } from './ui/hud';
 import { createSettings, storedLabels } from './ui/settings';
+import { createTimeBar } from './ui/timeBar';
 import './ui/styles.css';
+import './ui/timeBar.css';
 
 const MESSAGES = {
   data: 'Map data could not be loaded.',
@@ -87,12 +89,20 @@ function showError(message: string): void {
 function startControls(app: App): void {
   const diag = params.get('diag') === '1';
   const card = createCard(app);
-  attachGestures(app.canvas, app, { onTap: (x, y) => card.tapAt(x, y) });
   const diagnostics = createDiagnostics(app, diag);
-  const settings = createSettings(app, { time, diag, onDiag: (on) => diagnostics.show(on) });
+  const settings = createSettings(app, { diag, onDiag: (on) => diagnostics.show(on) });
   createHud(app, { openSettings: () => settings.open() });
-  // Android Back: close the settings sheet if it is open, else the card; otherwise leave Back to the system.
+  const timeBar = createTimeBar(app);
+  // A tap that stopped a play of the time does nothing else.
+  attachGestures(app.canvas, app, { onTap: (x, y) => { if (!timeBar.tookTouch()) card.tapAt(x, y); } });
+  // Android Back: close the settings sheet if it is open, else the card, else the time bar; otherwise leave Back to the
+  // system.
   const back = createBackStack();
+  back.add(() => {
+    if (!timeBar.isOpen()) return false;
+    timeBar.close();
+    return true;
+  });
   back.add(() => {
     if (!card.isOpen()) return false;
     card.hide();

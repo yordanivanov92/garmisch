@@ -31,7 +31,7 @@ import type { QualityPreset } from '../quality';
 import type { LightingParams } from '../sky/sun';
 import type { LiveClient } from './client';
 import { LiveTime } from './liveTime';
-import type { CloudSlot, CloudsNow } from './sampler';
+import type { CloudSlot, CloudsNow, LiveSampler } from './sampler';
 import { SKY_DRAW, SKY_LAYERS, SKY_UNIFORMS, skyGlsl, smoothstep, windowOpen, windowRadius, type SkyUniforms } from './skyGlsl';
 
 /** The summit station's height (m; snow/params SUMMIT.elev): the layer it stands in is drawn as a slab when in cloud. */
@@ -436,6 +436,8 @@ export class SkyLayer {
   private readonly quantiles = noiseQuantiles();
   private ground: DataTexture | null = null;
   private core: Core | null = null;
+  /** For the drift where its time is not the client's (the sampler keeps the plan of one hour; a play passes many). */
+  private driftSampler: LiveSampler | null = null;
   private loading: Promise<void> | null = null;
   private testSky: TestSky | null = null;
   private debug = 0;
@@ -531,10 +533,10 @@ export class SkyLayer {
     const sampler = this.client.sampler();
     const t = this.clientTime(snap, frame);
     this.drawnT = t;
-    this.driftT = frame.fixedTime ? t : t - (frame.wallMs - frame.motionMs);
-    // (the sampler's object is overwritten by its next call: the drift is copied out first)
+    // (with a fixed time the motion's time is the time shown, but in and after a play: App.playTo)
+    this.driftT = t - (frame.wallMs - frame.motionMs);
     if (this.driftT !== t) {
-      const m = sampler.cloudsAt(snap, this.driftT);
+      const m = (this.driftSampler ??= this.core.createSampler()).cloudsAt(snap, this.driftT);
       if (m.available) copyDrift(m, this.driftSrc);
     }
     const c = sampler.cloudsAt(snap, t);

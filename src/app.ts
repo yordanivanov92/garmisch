@@ -18,7 +18,7 @@ import { cableEnds, LiftView } from './lifts/liftView';
 import { AREA_BOXES } from './live/areas';
 import { areaCardText, areaLabelText, figureScaleText, liftLabelText, liftWaitMin, queueWaitText } from './live/busyText';
 import type { LiveClient } from './live/client';
-import { FigureView, snowCoverAt } from './live/figureView';
+import { COUNT_RAMP_S, FigureView, snowCoverAt } from './live/figureView';
 import { lateLive, type LiveContext } from './live/late';
 import { MotionClock } from './live/motionClock';
 import { PrecipLayer, type PrecipAt } from './live/precipLayer';
@@ -256,6 +256,15 @@ export class App {
   private stillMode: boolean;
   /** In still mode without a time, the time of its first frame: every later frame keeps it (the sun, the carriers). */
   private stillAt: Date | null = null;
+  /**
+   * A play of the time (playTo), or the last one while its last time stays: the live motion's time (ms) meanwhile. It
+   * runs on by the clock during the play and holds after it, until the time is set again: at the shown time's own
+   * motion, hours apart from frame to frame, the lifts' carriers and the clouds' drift would jump every frame. running:
+   * the play is on. figureS: how far the figures' fades have been hurried on (s).
+   */
+  private play: { motionMs: number; running: boolean } | null = null;
+  private readonly playDate = new Date(0);
+  private figureS = 0;
   /** Draw every animation frame regardless (while diagnostics measure the frame rate). */
   private continuous = false;
   /** What setContinuous last asked for (still mode ignores it until goLive). */
@@ -634,11 +643,44 @@ export class App {
    * stays where it stands, held or running.
    */
   setTime(d: Date | null, jump = true): void {
+    const played = this.play?.running ?? false;
+    this.play = null;
     this.time = d;
     // the motion follows the clock again from the time set (a jump the user asked for)
     if (jump) this.motion.reset();
     this.live.setTime(d === null ? null : d.getTime());
     this.snowLayer.setTime(d === null ? Date.now() : d.getTime());
+    if (played) this.hooksChanged();
+    this.invalidate();
+  }
+
+  /**
+   * The time shown: null follows the clock. A play's is one object, moved on every frame.
+   */
+  get shownTime(): Date | null {
+    return this.time;
+  }
+
+  /**
+   * Shows a play's time tMs in the next frame (ui/timeBar.ts calls it every frame); `last`: the play ends there, and the
+   * time stays fixed. The live motion runs on by the clock through the play and holds after it. The sky follows every
+   * frame; the busyness is an estimate for a time picked, so during the play its figures (faded out in a second) and
+   * its words on the labels are off, and come back for the last time.
+   */
+  playTo(tMs: number, last: boolean): void {
+    const starts = !this.play?.running;
+    this.play ??= { motionMs: this.skyFrame?.motionMs ?? Date.now(), running: true };
+    this.play.running = !last;
+    if (last) this.time = new Date(tMs);
+    else {
+      this.playDate.setTime(tMs);
+      this.time = this.playDate;
+    }
+    this.live.setTime(tMs, last);
+    if (starts || last) {
+      this.touch();
+      this.hooksChanged();
+    }
     this.invalidate();
   }
 
@@ -749,9 +791,10 @@ export class App {
    */
   private showBusyness(): void {
     if (!this.labelView) return;
-    const est = this.live.busyness();
+    const playing = this.play?.running ?? false;
+    const est = playing ? null : this.live.busyness();
     for (const a of AREA_LABELS) this.labelView.setText(a.id, areaLabelText(a.name, est ? est[a.area] : null));
-    const hook = this.overlays.busyness.get();
+    const hook = playing ? null : this.overlays.busyness.get();
     for (const l of this.features?.lifts ?? []) this.labelView.setText(l.id, liftLabelText(l.name, this.liftWait(l.id, hook)));
   }
 
@@ -881,7 +924,7 @@ export class App {
    */
   hooksChanged(): void {
     this.showBusyness();
-    if (this.figures.setBusyness(this.overlays.busyness.get())) this.invalidate();
+    if (this.figures.setBusyness(this.play?.running ? null : this.overlays.busyness.get())) this.invalidate();
   }
 
   /** Asks for a frame (something drawn has changed). */
@@ -1100,6 +1143,15 @@ export class App {
     const moving = clockRuns && !this.idle();
     const motionMs = clockRuns ? this.motion.at(date.getTime(), moving) : date.getTime();
     const snowFading = this.snowLayer.update(this.still ? Infinity : dt, date.getTime());
+    // During a play it runs on from where it stood, and holds there after it (playTo).
+    const play = this.play;
+    const playing = play !== null && play.running;
+    if (playing) {
+      play.motionMs += dt * 1000;
+      this.figureS += dt * (COUNT_RAMP_S - 1);
+    }
+    const moving = (clockRuns && !this.idle()) || playing;
+    const motionMs = clockRuns ? this.motion.at(date.getTime(), moving) : play ? play.motionMs : date.getTime();
     const sun = sunPosition(date, GARMISCH.lat, GARMISCH.lon);
     const lighting = lightingFor(sun.azimuthRad, sun.elevationRad);
     // The live sky for this frame: its clouds drift on the live motion's clock (held while the map is idle).
@@ -1137,7 +1189,7 @@ export class App {
     });
     // The busyness figures, on the terrain as drawn this frame; moving while the clock runs and the map is in use.
     const figs = this.figures.update(this.view, {
-      timeMs: date.getTime(), motionMs, clockRuns: moving, paused: clockRuns && !moving, nowS: performance.now() / 1000,
+      timeMs: date.getTime(), motionMs, clockRuns: moving, paused: clockRuns && !moving, nowS: performance.now() / 1000 + this.figureS,
       pxPerRad: size.y / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), pixelRatio: this.renderer.getPixelRatio(),
       heightAt: this.drawnHeightAt,
     });

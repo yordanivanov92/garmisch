@@ -71,9 +71,9 @@ export function lateLive(mode: LiveMode, ctx: LiveContext, opts: LateLiveOptions
     sampler: () => inner?.sampler() ?? (idle ??= emptySampler()),
     busyness: () => inner?.busyness() ?? null,
     matches: () => inner?.matches() ?? NO_MATCHES,
-    setTime(tMs) {
+    setTime(tMs, update) {
       shownTime = tMs === null || !Number.isFinite(tMs) ? null : tMs;
-      inner?.setTime(shownTime);
+      inner?.setTime(shownTime, update);
     },
     time: () => inner?.time() ?? shownTime ?? Date.now(),
     onTick(cb) {

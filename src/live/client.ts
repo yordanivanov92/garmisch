@@ -109,8 +109,10 @@ export interface LiveClient {
    *  first tick. */
   busyness(): Record<Area, BusyEstimate> | null;
   matches(): LiveMatches;
-  /** The time the layers are shown for, in the engine's clock: null follows the clock. */
-  setTime(tMs: number | null): void;
+  /** The time the layers are shown for, in the engine's clock: null follows the clock. `update` false (a play, every
+   *  frame): only the time the renderers read (time()); the estimates and the hooks follow with the next tick, or the
+   *  next setTime without it. */
+  setTime(tMs: number | null, update?: boolean): void;
   time(): number;
   onTick(cb: () => void): () => void;
   /** Calls cb after a tick that set a hook to a value a layer could tell from the one before (sameWeather,
@@ -565,9 +567,9 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
     sampler: () => renderSampler,
     busyness: () => estimates,
     matches: () => matched,
-    setTime(tMs) {
+    setTime(tMs, update = true) {
       shownTime = tMs === null || !isValidTime(tMs) ? null : tMs;
-      if (running && shown) guard('the tick', refresh);
+      if (update && running && shown) guard('the tick', refresh);
     },
     time,
     onTick(cb) {
