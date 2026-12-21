@@ -465,13 +465,14 @@ test('tile loads and level fades keep the loop drawing until they are done; the 
 // Buildings (buildingView.ts): chunks arrive from the worker, cells upload a few per frame and fade in, the ranges grow
 // towards the fit. Each keeps the loop drawing while it lasts, and the loop rests only on the finished picture.
 /**
- * The most a frame of the fly-in from the overview into Garmisch may send to the graphics chip, bytes: the cell levels
- * a frame uploads into the buildings' meshes (UPLOAD_VERTICES_PER_FRAME's 120 000 vertices, 29 bytes each and 1.9
- * indices of 4 bytes: 4.4 MB) and what else a frame of it sends (terrain tiles, trees, the row updates: at most about
- * 1 MB in the measured flights). Before the warm-up sent the buildings' meshes' buffers ahead, their first frame sent
- * 21 MB (27 MB at high).
+ * The most a frame of the fly-in from the overview into Garmisch may send to the graphics chip, bytes, from the limits:
+ * the cell levels a frame uploads into the buildings' meshes (UPLOAD_VERTICES_PER_FRAME's 120 000 vertices, 29 bytes
+ * each and 1.9 indices of 4 bytes, and the level that crosses it: 4.4 + 0.75 MB), the terrain tiles that may arrive
+ * between two frames (4 in flight, heights and normals: 1.1 MB; 2 mask tiles: 0.5 MB) and the trees' and the row
+ * updates' (under 1 MB measured): about 7.5 MB. Measured: 3.4 to 4.2 MB, 6.9 MB in a loaded gate run (the tiles
+ * bunched). Before the warm-up sent the buildings' meshes' buffers ahead, their first frame sent 20 to 35 MB.
  */
-const FLY_IN_UPLOAD_BYTES = 6_000_000;
+const FLY_IN_UPLOAD_BYTES = 8_000_000;
 
 test('building loads, uploads and fades keep the loop drawing until they are done; the last frame is the settled picture', async ({ page }) => {
   // Over Garmisch, settled facing one way, then the other, then back: the terrain and the trees hold both views. Then
