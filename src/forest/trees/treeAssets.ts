@@ -418,18 +418,18 @@ export async function loadTreeAssets(plan: TreePlan, opts: TreeAssetOptions = {}
           setTimeout(() => {
             if (stage !== 'compiling') return;
             const shadowTarget = new WebGLRenderTarget(1, 1);
-            try {
-              compileOffFrame(renderer, () => {
-                compileInto(renderer, dummies, camera, scene, target);
-                compileMesh(renderer, shadowCaster, camera, scene, target, shadowTarget, 'caster');
-              }, () => {
-                shadowTarget.dispose();
-                if (stage === 'compiling') stage = 'shadow';
-              });
-            } catch (e) {
+            compileOffFrame(renderer, () => {
+              compileInto(renderer, dummies, camera, scene, target);
+              compileMesh(renderer, shadowCaster, camera, scene, target, shadowTarget, 'caster');
+            }, () => {
+              shadowTarget.dispose();
+              if (stage === 'compiling') stage = 'shadow';
+            }, (e) => {
+              // Dropped meanwhile; or the context is lost: the frames after its restore make them.
+              if (stage !== 'shadow' || renderer.getContext().isContextLost()) return;
               failure = new TreeAssetError(COMPILE_ASSET, e instanceof Error ? e.message : String(e));
               stage = 'failed';
-            }
+            });
           }, 0);
           return false;
         }

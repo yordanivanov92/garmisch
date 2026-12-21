@@ -31,7 +31,7 @@ import { createOverlays } from './overlays/overlays';
 import { cardFor, paintIdsOf, pickAt, type PickHit } from './pick/pick';
 import { RingView } from './pick/ringView';
 import { PostPipeline, type PostPath } from './post/pipeline';
-import { compileInto, compileMesh, compileOffFrame, primeBuffers } from './programs';
+import { compileFailed, compileInto, compileMesh, compileOffFrame, primeBuffers } from './programs';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { CLEAR_WEATHER, SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
@@ -577,15 +577,11 @@ export class App {
         pending.ready = true;
         this.invalidate();
       };
-      try {
-        compileOffFrame(r, () => {
-          post?.compileAll();
-          for (const m of this.lifts.castersAt(q)) compileMesh(r, m, this.view, this.scene, null, shadowTarget, 'caster');
-        }, apply);
-      } catch (e) {
-        // The switch has been made all the same (compileOffFrame calls done first).
-        this.compileFailed('the quality change', e);
-      }
+      // (Where it fails the switch is made all the same: apply is called first.)
+      compileOffFrame(r, () => {
+        post?.compileAll();
+        for (const m of this.lifts.castersAt(q)) compileMesh(r, m, this.view, this.scene, null, shadowTarget, 'caster');
+      }, apply, (e) => compileFailed(r, 'the quality change', e));
     }, 0);
   }
 
@@ -962,23 +958,11 @@ export class App {
           finish();
           return;
         }
-        try {
-          compileOffFrame(r, steps[k], () => run(k + 1));
-        } catch (e) {
-          // The warm-up goes on with the next step all the same (compileOffFrame calls done first).
-          this.compileFailed('the warm-up', e);
-        }
+        // (Where a step fails the warm-up goes on with the next all the same.)
+        compileOffFrame(r, steps[k], () => run(k + 1), (e) => compileFailed(r, 'the warm-up', e));
       }, 0);
     };
     run(0);
-  }
-
-  /**
-   * A compile off the frame (compileOffFrame) that threw: logged, unless the context is lost, when it is expected (the
-   * restore relinks everything anyway). Either way the frames make what they need, as they always could.
-   */
-  private compileFailed(what: string, e: unknown): void {
-    if (!this.renderer.getContext().isContextLost()) console.warn(`Programs for ${what} could not be made ahead of the frames:`, e);
   }
 
   /** The warm-up is due again (and one running stops): a quality change, a restored context. */

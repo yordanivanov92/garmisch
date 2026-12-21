@@ -20,7 +20,7 @@ const plan: TreePlan = { impostors: [0, 3], atlasLevel: 1, meshes: [0], meshTria
 function mockRenderer() {
   const log = { init: 0, sub: 0, compiled: [] as InstancedMesh[][], casters: [] as { mesh: InstancedMesh; material: Material }[] };
   let failure: Error | null = null;
-  const gl = { TEXTURE_2D: 1, RGBA: 2, RG: 3, RED: 4, UNSIGNED_BYTE: 5, texSubImage2D: () => { log.sub++; } };
+  const gl = { TEXTURE_2D: 1, RGBA: 2, RG: 3, RED: 4, UNSIGNED_BYTE: 5, texSubImage2D: () => { log.sub++; }, isContextLost: () => false };
   const renderer = {
     initTexture: () => { log.init++; },
     getContext: () => gl,

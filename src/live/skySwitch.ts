@@ -17,7 +17,7 @@
  *     them (the compile does, once it is done).
  */
 import type { Camera, Material, Object3D, Scene, WebGLRenderer, WebGLRenderTarget } from 'three';
-import { compileOffFrame } from '../programs';
+import { compileFailed, compileOffFrame } from '../programs';
 import { isSkyCompiled, setSkyCompiled, SKY_DEFINE, skyMaterialsNow } from './skyGlsl';
 
 export interface SkySwitchHost {
@@ -79,7 +79,7 @@ export class SkySwitch {
   /** Compiles the programs with the include for the scene as it is (outside any frame). */
   private compile(): void {
     const { renderer, scene, camera } = this.host;
-    // A compile that throws (a lost context, say) still lets the switch go ahead: the frame makes what it needs, as it
+    // A compile that fails (a lost context, say) still lets the switch go ahead: the frame makes what it needs, as it
     // always could.
     compileOffFrame(renderer, () => {
       const target = renderer.getRenderTarget();
@@ -92,7 +92,7 @@ export class SkySwitch {
         renderer.setRenderTarget(target);
         setSkyCompiled(false);
       }
-    }, () => this.done());
+    }, () => this.done(), (e) => compileFailed(renderer, 'the live sky', e));
   }
 
   /**

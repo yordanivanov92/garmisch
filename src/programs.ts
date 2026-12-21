@@ -19,10 +19,11 @@ export const MAX_WAIT_MS = 10_000;
 interface Program { isReady(): boolean; getUniforms(): unknown }
 
 /**
- * Makes the programs `compile` makes (its three compile calls), and calls done once they are ready to draw with. A
- * compile that throws (a lost context, say) calls done and rethrows; so does a first use that throws.
+ * Makes the programs `compile` makes (its three compile calls), and calls done once they are ready to draw with. Throws
+ * nothing: where the compile or a program's first use throws (a lost context, say; the first use may come in a timer,
+ * where no caller is left to catch it), it calls done and then failed with the error.
  */
-export function compileOffFrame(renderer: WebGLRenderer, compile: () => void, done: () => void): void {
+export function compileOffFrame(renderer: WebGLRenderer, compile: () => void, done: () => void, failed: (e: unknown) => void): void {
   const before = new Set(renderer.info.programs ?? []);
   let fresh: Program[];
   try {
@@ -30,7 +31,8 @@ export function compileOffFrame(renderer: WebGLRenderer, compile: () => void, do
     fresh = (renderer.info.programs ?? []).filter((p) => !before.has(p)) as unknown as Program[];
   } catch (e) {
     done();
-    throw e;
+    failed(e);
+    return;
   }
   const parallel = renderer.extensions.has('KHR_parallel_shader_compile');
   const start = performance.now();
@@ -45,13 +47,24 @@ export function compileOffFrame(renderer: WebGLRenderer, compile: () => void, do
     // Each program's first use: at once where it is ready; without parallel compile it waits for the link, all of them
     // in this task, before any frame (a frame between would only wait behind them on the graphics side), as the frame
     // that first drew them used to.
+    let error: { e: unknown } | null = null;
     try {
       for (const p of live) p.getUniforms();
-    } finally {
-      done();
+    } catch (e) {
+      error = { e };
     }
+    done();
+    if (error) failed(error.e);
   };
   next();
+}
+
+/**
+ * A compile off the frame that failed: logged, unless the context is lost, when it is expected (the restore relinks
+ * everything anyway). Either way the frames make what they need, as they always could.
+ */
+export function compileFailed(renderer: WebGLRenderer, what: string, e: unknown): void {
+  if (!renderer.getContext().isContextLost()) console.warn(`Programs for ${what} could not be made ahead of the frames:`, e);
 }
 
 /** three's sides of a caster in the shadow pass, from its object's material (WebGLShadowMap, not VSM). */

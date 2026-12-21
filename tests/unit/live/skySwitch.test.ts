@@ -25,6 +25,7 @@ function fakeRenderer(parallel: boolean) {
     info: { programs },
     properties: { get: (m: unknown) => properties.get(m) ?? {} },
     extensions: { has: (name: string) => parallel && name === 'KHR_parallel_shader_compile' },
+    getContext: () => ({ isContextLost: () => false }),
     getRenderTarget: () => target,
     setRenderTarget: (t: unknown) => { target = t; },
     compile: (scene: Scene) => {
@@ -164,14 +165,17 @@ test('a page that starts with the include (a sky likely) compiles nothing when t
   expect(isSkyCompiled()).toBe(true);
 });
 
-test('a compile that throws (a lost context) still switches: the frame makes what it needs, as it always could', () => {
+test('a compile that throws still switches, and is logged: the frame makes what it needs, as it always could', () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  onTestFinished(() => warn.mockRestore());
   const { renderer } = fakeRenderer(false);
-  (renderer as unknown as { compile: () => void }).compile = () => { throw new Error('context lost'); };
+  (renderer as unknown as { compile: () => void }).compile = () => { throw new Error('no program'); };
   let asked = 0;
   const sw = new SkySwitch({ renderer, scene: new Scene(), camera: new PerspectiveCamera(), sceneTarget: () => null,
     requestFrame: () => { asked++; } });
   sw.step(true);
-  expect(() => vi.runAllTimers()).toThrow(/context lost/);
+  vi.runAllTimers();
+  expect(warn.mock.calls).toEqual([['Programs for the live sky could not be made ahead of the frames:', new Error('no program')]]);
   // the materials are as they were, and the next frame switches
   expect(isSkyCompiled()).toBe(false);
   expect(asked).toBe(1);
