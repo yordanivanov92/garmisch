@@ -4,6 +4,8 @@ import { consoleErrors, open } from './helpers';
 
 // Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts). Not the shared
 // map page: each sets a test sky and a test mode (setTestSky, skyDebug), which the shared page's reset does not undo.
+// Tests that open the same page share it as steps of one test, each step starting from the clear sky and the test mode
+// off (clearSky): the four cloud tests at low quality with sky=1, and "clear equals live=off" with the compile test.
 // Every test reads pixels: no cheap raster.
 test.describe.configure({ mode: 'parallel' });
 
@@ -103,10 +105,8 @@ function contrast(png: PNG, cx: number, cy: number, r: number): number {
   return (hi - lo) / (hi + lo);
 }
 
-test('clear equals live=off', async ({ page }, info) => {
-  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
-  await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
-  await look(page, { tx: 300, tz: -200, distance: 4500, azimuth: 200 * DEG, tilt: 35 * DEG });
+/** Clear equals live=off (on a page that opened without sky=1, at medium, its camera set: the compile test's below). */
+async function clearEqualsOff(page: Page): Promise<void> {
   const off = await shot(page);
   const stats0 = await page.evaluate(() => window.__garmisch.stats());
   await sky(page, 'clear');
@@ -124,12 +124,11 @@ test('clear equals live=off', async ({ page }, info) => {
   expect(stats1.calls).toBe(stats0.calls);
   expect(await page.evaluate(() => window.__garmisch.skyLight())).toEqual({ sunScale: 1, grey: 0, haze: 1 });
   expect(consoleErrors(page)).toEqual([]);
-});
+}
 
-test('overcast from above: piste and lift pixels at the target stay readable', async ({ page }, info) => {
-  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+/** Overcast from above: piste and lift pixels at the target stay readable. */
+async function overcastFromAbove(page: Page): Promise<void> {
   // far above the deck (3300-3900 m), looking down at the Kandahar piste
-  await open(page, { still: '1', sky: '1', quality: 'low', time: NOON }, { fixture: true });
   await look(page, { tx: KANDAHAR.x, tz: KANDAHAR.z, distance: 9000, azimuth: 200 * DEG, tilt: 50 * DEG });
   const at = await screenAt(page, KANDAHAR.x, KANDAHAR.z);
   // the chair lift's lower station, away from the target
@@ -156,13 +155,12 @@ test('overcast from above: piste and lift pixels at the target stay readable', a
   expect(atTarget).toBeLessThan(0.05);
   expect(quantile(finite, 0.9)).toBeGreaterThan(0.3);
   expect(consoleErrors(page)).toEqual([]);
-});
+}
 
-test('no hard line where a ridge meets a cloud', async ({ page }, info) => {
-  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+/** No hard line where a ridge meets a cloud. */
+async function noHardLine(page: Page): Promise<void> {
   // the classic preset's distance (3.8 km), looking down on the hill, which rises through the broken deck (1250-1650 m)
   // to 1800 m; steep enough that no ridge stands in front of a cloud behind it (that edge is the ridge's own)
-  await open(page, { still: '1', sky: '1', quality: 'low', time: NOON }, { fixture: true });
   await look(page, { tx: HILL.x, tz: HILL.z, distance: 3800, azimuth: 200 * DEG, tilt: 45 * DEG });
   const plain = await shot(page);
   await page.evaluate(() => window.__garmisch.skyDebug('opacity'));
@@ -181,12 +179,11 @@ test('no hard line where a ridge meets a cloud', async ({ page }, info) => {
   // any two neighbouring pixels is more than an eighth of the most a deck seen from above can show
   expect(j[j.length - 1]).toBeLessThanOrEqual(0.55 / 8);
   expect(consoleErrors(page)).toEqual([]);
-});
+}
 
-test('sea of fog: valley floor fogged, summits clear, soft top', async ({ page }, info) => {
-  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+/** Sea of fog: valley floor fogged, summits clear, soft top. */
+async function seaOfFog(page: Page): Promise<void> {
   // under 3 km from the target: no clear window, the fog at its cap seen from above
-  await open(page, { still: '1', sky: '1', quality: 'low', time: NOON }, { fixture: true });
   // looking along the line from the hill top down to the valley floor north-west of it
   const cam = { tx: 250, tz: -150, distance: 2800, azimuth: 218 * DEG, tilt: 45 * DEG };
   await look(page, cam);
@@ -214,7 +211,7 @@ test('sea of fog: valley floor fogged, summits clear, soft top', async ({ page }
   expect(between).toBeGreaterThanOrEqual(8);
   expect(step).toBeLessThanOrEqual(0.55 / 8);
   expect(consoleErrors(page)).toEqual([]);
-});
+}
 
 test('summit in cloud: its base meets the ridges softly, never in a line', async ({ page }) => {
   // the real map's farchant view (both orientations): from low over the valley, the summit layer (2300-3600 m, the
@@ -253,9 +250,8 @@ test('summit in cloud: its base meets the ridges softly, never in a line', async
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('cloud shadows move with the drift and never exceed 60 %', async ({ page }, info) => {
-  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
-  await open(page, { still: '1', sky: '1', quality: 'low', time: NOON }, { fixture: true });
+/** Cloud shadows move with the drift and never exceed 60 %. */
+async function cloudShadows(page: Page): Promise<void> {
   await look(page, { tx: HILL.x, tz: HILL.z, distance: 3800, azimuth: 200 * DEG, tilt: 45 * DEG });
   await page.evaluate(() => window.__garmisch.skyDebug('shadow'));
   await sky(page, 'broken-low');
@@ -302,6 +298,32 @@ test('cloud shadows move with the drift and never exceed 60 %', async ({ page },
   // one shift for the whole picture: nearer ground moves more pixels than farther, so the match is not exact
   expect(best.d).toBeLessThan(0.6 * still);
   expect(consoleErrors(page)).toEqual([]);
+}
+
+/** The clear sky and the test modes off, as the page opened: where each of the cloud tests below starts. */
+async function clearSky(page: Page): Promise<void> {
+  await sky(page, null);
+  await page.evaluate(() => window.__garmisch.skyDebug(null));
+  expect(await page.evaluate(() => window.__garmisch.skyLight())).toEqual({ sunScale: 1, grey: 0, haze: 1 });
+}
+
+// The four cloud tests on the fixture map at low quality open the same page: one page for all four, a step each. The
+// cloud shadows' step moves the time on, so it comes last; each step sets its own camera.
+test('the clouds on the fixture map: overcast from above, a ridge in a cloud, the sea of fog, the cloud shadows', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  test.setTimeout(400_000);
+  await open(page, { still: '1', sky: '1', quality: 'low', time: NOON }, { fixture: true });
+  for (const [title, step] of [
+    ['overcast from above: piste and lift pixels at the target stay readable', overcastFromAbove],
+    ['no hard line where a ridge meets a cloud', noHardLine],
+    ['sea of fog: valley floor fogged, summits clear, soft top', seaOfFog],
+    ['cloud shadows move with the drift and never exceed 60 %', cloudShadows],
+  ] as const) {
+    await test.step(title, async () => {
+      await clearSky(page);
+      await step(page);
+    });
+  }
 });
 
 // The live sky's include is in the map's materials from the start where a sky is likely: live data on, or a page that
@@ -327,11 +349,15 @@ test('with live data on, the first sky and rain make no second set of programs: 
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('a sky or rain that comes compiles no program in a frame, nor does one that goes and comes back', async ({ page }, info) => {
+// "Clear equals live=off" opens the same page as the compile test and comes first on it: the clear sky is no sky to
+// draw, so the include has not come yet when the compile test's first sky does (its first expect says so).
+test('clear equals live=off; a sky or rain that comes compiles no program in a frame, nor does one that goes and comes back', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   // medium: the post chain draws the scene into a target of its own, which the programs are compiled for
   await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
   await look(page, { tx: 300, tz: -200, distance: 4500, azimuth: 200 * DEG, tilt: 35 * DEG });
+  await test.step('clear equals live=off', () => clearEqualsOff(page));
+  await sky(page, null);
   const stats = () => page.evaluate(() => window.__garmisch.stats());
   const s0 = await stats();
   await sky(page, 'overcast-mid');
