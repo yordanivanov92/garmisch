@@ -170,14 +170,6 @@ test('diagnostics shows speed and chip', async ({ map: page }) => {
   await expect(page.locator('#diag')).toBeHidden();
 });
 
-test('diag=1 shows diagnostics from the start', async ({ page }) => {
-  await open(page, { still: '1', diag: '1' });
-  await expect(page.locator('#diag')).toBeVisible();
-  await expect(page.locator('#diag')).toHaveText(/fps/i);
-  await openSettings(page);
-  await expect(page.locator('#diag-toggle')).toBeChecked();
-});
-
 test('time of day starts on Now, or on the time asked for', async ({ page }) => {
   await open(page, { still: '1' });
   await openSettings(page);
@@ -239,9 +231,18 @@ test('settings sheet opens and closes, and the scrim closes it too', async ({ ma
   await expect(page.locator('#settings')).toBeHidden();
 });
 
-test('the clock and the diagnostics pause while the app is hidden, and catch up at once when it is back', async ({ page }) => {
+// "diag=1 shows diagnostics from the start" opens the same page (still, diag=1): it runs first on this one, and the
+// settings sheet it opens is closed again before the clock and diagnostics are watched.
+test('diag=1 shows diagnostics from the start; the clock and the diagnostics pause while the app is hidden, and catch up at once when it is back', async ({ page }) => {
   await watchTimers(page);
   await open(page, { still: '1', diag: '1' });
+  await test.step('diag=1 shows diagnostics from the start', async () => {
+    await expect(page.locator('#diag')).toBeVisible();
+    await expect(page.locator('#diag')).toHaveText(/fps/i);
+    await openSettings(page);
+    await expect(page.locator('#diag-toggle')).toBeChecked();
+  });
+  await closeSettings(page);
   // "Now" is on (10 s clock) and diagnostics are shown (refreshed every 500 ms).
   expect(await activeIntervals(page)).toEqual([500, 10_000]);
   await setHidden(page, true);
