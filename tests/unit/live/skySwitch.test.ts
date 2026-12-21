@@ -66,7 +66,9 @@ test('a material carries the include\'s define, 0 or 1, and addSky puts all of i
   expect(m.defines?.[SKY_DEFINE]).toBe(1);
   expect(m.version).toBe(v + 1);
   // a material made while it is on carries it on
-  expect(skyMaterial(new MeshStandardMaterial()).defines?.[SKY_DEFINE]).toBe(1);
+  const late = skyMaterial(new MeshStandardMaterial());
+  expect(late.defines?.[SKY_DEFINE]).toBe(1);
+  late.dispose();
   m.dispose();
   setSkyCompiled(false);
   expect(m.defines?.[SKY_DEFINE]).toBe(1);
