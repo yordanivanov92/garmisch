@@ -135,7 +135,10 @@ export function attachGestures(el: HTMLElement, app: App, opts: { onTap?: (clien
     const at = (f: Finger) => (hold && unapplied(f) ? { x: f.px, y: f.py } : { x: f.x, y: f.y });
     if (hold) {
       groupHeldIn = frame;
-      // The next frame applies them, whether or not the app draws one.
+      // The next frame applies them, and draws them: the app is asked for that frame now. A map at rest draws only when
+      // asked, and a frame that applied nothing (all held) would ask for none, so the held moves would be applied
+      // outside its tick and drawn a frame later still, every other frame.
+      app.requestFrame();
       raf = requestAnimationFrame((t) => { raf = 0; apply(t); });
       if ([...fingers.values()].every((f) => at(f).x === f.ax && at(f).y === f.ay)) return;
     }

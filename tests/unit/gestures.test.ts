@@ -26,6 +26,7 @@ class FakeApp {
   constructor(readonly still: boolean, start: CameraState) { this.state = clampState(start, hf); }
   get camera(): CameraState { return { ...this.state }; }
   setCamera(s: CameraState): void { this.state = clampState(s, hf); }
+  requestFrame(): void { /* every step is a frame here */ }
   onFrame(cb: (dt: number) => void): () => void {
     this.callbacks.push(cb);
     return () => { this.callbacks = this.callbacks.filter((c) => c !== cb); };
@@ -266,3 +267,81 @@ test('two fingers, one held still: the other\'s moves are applied one frame late
   // one frame after move k, the camera is where it is with move k − 1 applied, or move k
   for (let k = 1; k < 8; k++) expect([settled.seen[k - 1], settled.seen[k]]).toContainEqual(live.seen[k]);
 });
+
+/**
+ * An app that draws only when asked, as App does: setCamera and requestFrame ask for a frame (an animation frame for
+ * its tick, unless one is asked for already); the tick forgets its request first, calls the frame callbacks, draws, and
+ * asks for the next frame only while a motion runs (App.tick's wantsNextFrame; nothing else animates here). Animation
+ * frames run in the order they were asked for, the tick's among the gesture's own, as in the browser.
+ */
+class OnDemandApp {
+  readonly hf = hf;
+  readonly still = true;
+  state: CameraState;
+  drawn: { frame: number; camera: CameraState }[] = [];
+  private callbacks: ((dt: number) => void)[] = [];
+  private tickAsked = false;
+  constructor(start: CameraState) { this.state = clampState(start, hf); }
+  get camera(): CameraState { return { ...this.state }; }
+  setCamera(s: CameraState): void { this.state = clampState(s, hf); this.requestFrame(); }
+  requestFrame(): void {
+    if (this.tickAsked) return;
+    this.tickAsked = true;
+    requestAnimationFrame(() => this.tick());
+  }
+  onFrame(cb: (dt: number) => void): () => void {
+    this.callbacks.push(cb);
+    this.requestFrame();
+    return () => { this.callbacks = this.callbacks.filter((c) => c !== cb); };
+  }
+  private tick(): void {
+    this.tickAsked = false;
+    for (const cb of [...this.callbacks]) cb(0.016);
+    this.drawn.push({ frame: frameTime, camera: this.camera });
+    if (isMoving(asApp(this as unknown as FakeApp))) this.requestFrame();
+  }
+}
+
+/** The browser's frames for OnDemandApp: the animation frames asked for before this frame, in order; cancellable. */
+function onDemandFrames() {
+  let queue: { id: number; cb: FrameRequestCallback }[] = [];
+  let next = 1;
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { queue.push({ id: next, cb }); return next++; });
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => { queue = queue.filter((r) => r.id !== id); });
+  return () => {
+    frameTime += 16;
+    const due = queue;
+    queue = [];
+    for (const r of due) r.cb(frameTime);
+  };
+}
+
+// A map at rest draws only when asked. A two-finger gesture over it, a touch event every frame, must be drawn every
+// frame, one frame late at most: a held move asks the app for the frame that applies it.
+for (const still of [false, true] as const) {
+  test(`a two-finger gesture over a map at rest is drawn every frame, one frame late at most${still ? ', one finger held still' : ''}`, () => {
+    const frame = onDemandFrames();
+    const app = new OnDemandApp(start);
+    const el = new FakeElement();
+    attachGestures(el as unknown as HTMLElement, app as unknown as App);
+    frame();
+    frame();
+    el.dispatchEvent(touch('pointerdown', 1, 150, 400, 0));
+    el.dispatchEvent(touch('pointerdown', 2, 250, 400, 0));
+    app.drawn = [];
+    for (let k = 1; k <= 20; k++) {
+      if (!still) el.dispatchEvent(touch('pointermove', 1, 150 - 3 * k, 400 - 2 * k, 16 * k));
+      el.dispatchEvent(touch('pointermove', 2, 250 + 3 * k, 400 - 2 * k, 16 * k));
+      frame();
+    }
+    frame();
+    frame();
+    const during = app.drawn.slice(0, 20);
+    // a frame drawn in every frame of the gesture, each a new picture
+    expect(during.map((d) => d.frame)).toEqual(Array.from({ length: 20 }, (_, i) => during[0].frame + 16 * i));
+    for (let i = 1; i < 20; i++) expect(during[i].camera, `frame ${i}`).not.toEqual(during[i - 1].camera);
+    // and nothing left behind: the last move is drawn, the frame after the gesture's last
+    expect(app.drawn.at(-1)!.camera).toEqual(app.camera);
+    expect(app.camera.distance).toBeLessThan(start.distance * 0.8);
+  });
+}
