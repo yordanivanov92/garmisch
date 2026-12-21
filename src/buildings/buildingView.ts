@@ -348,6 +348,8 @@ interface ChunkState {
   cells: CellState[] | null;
   /** Its first building's id on the map (buildings counted in index order). */
   base: number;
+  /** Before it is decoded: its cells' squares as boxes (between the chunk's heights) and their spheres; made once. */
+  guess?: { box: Box; sphere: Sphere }[];
   /** Once decoded: each building's reference point and lowest vertex (x, y, z), and its cell (into cellAt). */
   refs: Float32Array | null; cellOf: Uint8Array | null; cellAt: (CellState | null)[];
   /** The frame its buildings were last stepped in (a chunk not stepped in the last frame starts where its buildings should be). */
@@ -435,7 +437,11 @@ const _colour = new Vector4();
 const _eye = { x: 0, y: 0, z: 0 };
 const LEVELS = ['near', 'far'] as const;
 const NO_WANTS: Want[] = [];
-const byDMin = (a: CellState, b: CellState): number => a.dMin - b.dMin;
+/** Nearest first (a sign, not the difference: the sort would box a fractional result at every comparison). */
+const byDMin = (a: CellState, b: CellState): number => (a.dMin < b.dMin ? -1 : a.dMin > b.dMin ? 1 : 0);
+/** Within reach first, then nearest first. */
+const byWant = (a: Want, b: Want): number => Number(b.now) - Number(a.now) || (a.d < b.d ? -1 : a.d > b.d ? 1 : 0);
+const _reach = { dMin: 0.5, dMax: 0.5 };
 
 /** Sets the k-th item of a list kept from frame to frame (made the first time). */
 function lodItem(list: LodItem[], k: number, dMin: number, dMax: number, triangles: number): void {
@@ -635,7 +641,7 @@ export class BuildingView {
   private fading = 0;
   private cast = { candidates: 0, cells: 0, fading: 0 };
   private lastEye: Vector3 | null = null;
-  private lastLens = '';
+  private lastLens = { aspect: NaN, fov: NaN };
   private eyeJumped = true;
   private loading = 0;
   private fetches = 0;
@@ -700,9 +706,11 @@ export class BuildingView {
     if (!c.cells) return Math.max(0, c.dMin - Math.max(F, c.keep) - FAR_AHEAD_M);
     let d = Infinity;
     for (const cell of c.cells) {
-      for (const [l, reach] of [[cell.near, N + NEAR_AHEAD_M], [cell.far, Math.max(F, cell.keep) + FAR_AHEAD_M]] as const) {
-        if (l.triangles > 0 && l.weight > 0 && !l.slot && !l.data) d = Math.min(d, Math.max(0, cell.dMin - reach));
-      }
+      // (No list per cell: the loader's cache ranks every chunk it keeps by this, at every fetch.)
+      const n = cell.near;
+      if (n.triangles > 0 && n.weight > 0 && !n.slot && !n.data) d = Math.min(d, Math.max(0, cell.dMin - (N + NEAR_AHEAD_M)));
+      const f = cell.far;
+      if (f.triangles > 0 && f.weight > 0 && !f.slot && !f.data) d = Math.min(d, Math.max(0, cell.dMin - (Math.max(F, cell.keep) + FAR_AHEAD_M)));
     }
     return d;
   }
@@ -840,7 +848,10 @@ export class BuildingView {
     const farItems = this.farItems;
     let items = 0;
     for (const c of this.chunks) {
-      boxReachInto(c.box, eye, c);
+      // (Through one scratch object, then stored here: a store shared by chunks and cells would box the numbers.)
+      boxReachInto(c.box, eye, _reach);
+      c.dMin = _reach.dMin;
+      c.dMax = _reach.dMax;
       if (!c.cells) {
         if (c.failed) continue;
         const v = inside(view, c.sphere);
@@ -851,7 +862,9 @@ export class BuildingView {
         continue;
       }
       for (const cell of c.cells) {
-        boxReachInto(cell.box, eye, cell);
+        boxReachInto(cell.box, eye, _reach);
+        cell.dMin = _reach.dMin;
+        cell.dMax = _reach.dMax;
         // A slot is drawn where it or its shadow may reach the view (reaches); the shadow pass draws it inside the shadow
         // box. The fit counts the near level in both passes, the far level in the view only: far shadows never shorten
         // the ranges (they take what the share leaves, see FAR_CASTS).
@@ -873,12 +886,13 @@ export class BuildingView {
     const fit = fitBuildingRanges(nearItems, farItems, preset.buildingNear, preset.buildingFar, share);
     // The ranges drawn follow the fit: in still mode, and after a jump, at once; in live frames linearly over EASE_S,
     // and a new fit retargets the move from where the ranges stand (no move waits for another to end).
-    const lens = `${camera.aspect} ${camera.fov}`;
+    const lensChanged = camera.aspect !== this.lastLens.aspect || camera.fov !== this.lastLens.fov;
     const jumpM = JUMP_PER_DISTANCE * Math.max(1, distance ?? eye.y - this.minElev);
     this.eyeJumped = this.lastEye === null || this.lastEye.distanceTo(_v) > jumpM;
-    const jumped = this.eyeJumped || lens !== this.lastLens;
+    const jumped = this.eyeJumped || lensChanged;
     this.lastEye = (this.lastEye ?? new Vector3()).copy(_v);
-    this.lastLens = lens;
+    this.lastLens.aspect = camera.aspect;
+    this.lastLens.fov = camera.fov;
     const fresh = this.still || jumped;
     if (fresh) {
       this.from = { near: fit.near, far: fit.far };
@@ -932,7 +946,7 @@ export class BuildingView {
       if (!c.loading && (!c.cells || want.length > 0)) (aside ? later : asks).push({ c, want });
     }
     if (!pending) asks.push(...later);
-    asks.sort((a, b) => Number(b.want.some((w) => w.now)) - Number(a.want.some((w) => w.now)) || a.c.dMin - b.c.dMin);
+    asks.sort((a, b) => Number(b.want.some((w) => w.now)) - Number(a.want.some((w) => w.now)) || (a.c.dMin < b.c.dMin ? -1 : a.c.dMin > b.c.dMin ? 1 : 0));
     if (asks.length > 0 && this.loading < CONCURRENCY) {
       const room = { left: DATA_CAP[this.quality] - this.heldTotal() };
       for (const c of this.chunks) room.left -= c.asked;
@@ -958,7 +972,7 @@ export class BuildingView {
         else if (!f.slot && f.data && cell.dMin > Fc + 2 * FAR_AHEAD_M + PREFETCH_M) f.data = null;
       }
     }
-    uploads.sort((a, b) => a.cell.dMin - b.cell.dMin);
+    uploads.sort((a, b) => byDMin(a.cell, b.cell));
     let budget = this.still ? Infinity : UPLOAD_VERTICES_PER_FRAME;
     for (const u of uploads) {
       if (budget <= 0) break;
@@ -1252,19 +1266,23 @@ export class BuildingView {
       if (out === NO_WANTS) return out;
     } else {
       out = [];
-      for (let k = 0; k < CELLS * CELLS; k++) {
+      // (The guessed cells' boxes and spheres, made once per chunk: they are asked every frame until it is in.)
+      c.guess ??= Array.from({ length: CELLS * CELLS }, (_, k) => {
         const x0 = c.place.x0 + (k % CELLS) * CELL_SIZE;
         const z0 = c.place.z0 + Math.floor(k / CELLS) * CELL_SIZE;
         const box: Box = { minX: x0, maxX: x0 + CELL_SIZE, minY: c.box.minY, maxY: c.box.maxY, minZ: z0, maxZ: z0 + CELL_SIZE };
-        const sphere = sphereOf(box);
-        const { dMin } = boxReach(box, eye);
+        return { box, sphere: sphereOf(box) };
+      });
+      for (let k = 0; k < CELLS * CELLS; k++) {
+        const { box, sphere } = c.guess[k];
+        const dMin = boxReachInto(box, eye, _reach).dMin;
         if (inside(view, sphere) + inside(shadow, sphere) * inside(view, sphere, CASTER_REACH_M) <= 0) continue;
         for (const which of LEVELS) {
           if (dMin < reachOf[which] + ahead[which]) out.push({ cell: k, level: which, d: dMin, now: dMin < reachOf[which], bytes: 0 });
         }
       }
     }
-    return out.sort((a, b) => Number(b.now) - Number(a.now) || a.d - b.d);
+    return out.sort(byWant);
   }
 
   /**
@@ -1367,8 +1385,11 @@ export class BuildingView {
       const level = (size: LodSize | null): LevelState => ({ data: null, triangles: size?.triangles ?? 0, vertices: size?.vertices ?? 0,
         slot: null, sphere: size ? sphereOf(size.box) : null, reaches: false, weight: 0, fade: 0, waitFor: -1, roomed: false, shown: false,
         colour: new Vector4(NaN, NaN, NaN, NaN), casts: false, cast: 0 });
-      c.cells = packed.cells.map((p) => ({ cell: p.cell, box: p.box, ...boxReach(p.box, eye), near: level(p.nearSize), far: level(p.farSize),
-        flags: 0, fading: 0, keep: 0, base: c.base, showNear: false, showFar: false, candidate: -1 }));
+      c.cells = packed.cells.map((p) => {
+        const r = boxReachInto(p.box, eye, _reach);
+        return { cell: p.cell, box: p.box, dMin: r.dMin, dMax: r.dMax, near: level(p.nearSize), far: level(p.farSize),
+          flags: 0, fading: 0, keep: 0, base: c.base, showNear: false, showFar: false, candidate: -1 };
+      });
       c.refs = packed.refs;
       c.cellOf = packed.cellOf;
       c.cellAt = Array.from({ length: CELLS * CELLS }, (_, k) => c.cells!.find((cell) => cell.cell === k) ?? null);

@@ -58,20 +58,27 @@ export interface Box { minX: number; maxX: number; minY: number; maxY: number; m
 
 /** Nearest and farthest distance from the eye to a box. */
 export function boxReach(b: Box, eye: Eye): { dMin: number; dMax: number } {
-  return boxReachInto(b, eye, { dMin: 0, dMax: 0 });
+  return boxReachInto(b, eye, { dMin: 0.5, dMax: 0.5 });
 }
 
-const nearOf = (v: number, lo: number, hi: number) => (v < lo ? lo - v : v > hi ? v - hi : 0);
-const farOf = (v: number, lo: number, hi: number) => (v - lo > hi - v ? v - lo : hi - v);
-
-/** boxReach, written into `out` (no allocation: the view takes every chunk's and cell's every frame); returns out. */
+/**
+ * boxReach, written into `out` (no allocation: the view takes every chunk's and cell's every frame); returns out. (The
+ * nearest and farthest of each axis written out: a helper's fractional result would be boxed at every call.)
+ */
 export function boxReachInto<T extends { dMin: number; dMax: number }>(b: Box, eye: Eye, out: T): T {
-  const dy = eye.y === undefined ? 0 : nearOf(eye.y, b.minY, b.maxY);
-  const fy = eye.y === undefined ? 0 : farOf(eye.y, b.minY, b.maxY);
-  const nx = nearOf(eye.x, b.minX, b.maxX);
-  const nz = nearOf(eye.z, b.minZ, b.maxZ);
-  const fx = farOf(eye.x, b.minX, b.maxX);
-  const fz = farOf(eye.z, b.minZ, b.maxZ);
+  const x = eye.x;
+  const z = eye.z;
+  const nx = x < b.minX ? b.minX - x : x > b.maxX ? x - b.maxX : 0;
+  const nz = z < b.minZ ? b.minZ - z : z > b.maxZ ? z - b.maxZ : 0;
+  const fx = x - b.minX > b.maxX - x ? x - b.minX : b.maxX - x;
+  const fz = z - b.minZ > b.maxZ - z ? z - b.minZ : b.maxZ - z;
+  let dy = 0;
+  let fy = 0;
+  if (eye.y !== undefined) {
+    const y = eye.y;
+    dy = y < b.minY ? b.minY - y : y > b.maxY ? y - b.maxY : 0;
+    fy = y - b.minY > b.maxY - y ? y - b.minY : b.maxY - y;
+  }
   out.dMin = Math.sqrt(nx * nx + dy * dy + nz * nz);
   out.dMax = Math.sqrt(fx * fx + fy * fy + fz * fz);
   return out;
@@ -160,8 +167,11 @@ function growEvents(): void {
   evF = grow(evF, (n) => new Float64Array(n));
   evOrder = new Uint32Array(2 * evOrder.length);
 }
-/** By k, then in the order added (as a stable sort of the events would take them). */
-const byEventK = (a: number, b: number): number => evK[a] - evK[b] || a - b;
+/**
+ * By k, then in the order added (as a stable sort of the events would take them). (A sign, not the difference: the sort
+ * would box a fractional result at every comparison.)
+ */
+const byEventK = (a: number, b: number): number => (evK[a] < evK[b] ? -1 : evK[a] > evK[b] ? 1 : a - b);
 
 /**
  * In the fit, an item's cost comes in over the last RAMP_M before a range reaches it: the cost of the ranges then

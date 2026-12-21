@@ -342,7 +342,9 @@ export function placeLabels(c: readonly LabelCandidate[], o: PlaceOptions): Plac
     const d = o.distance(cand.x, cand.y, cand.z);
     if (d <= cand.maxDistance) order.push({ c: cand, d, shown: o.kept?.has(cand.id) ? 1 : 0 });
   }
-  order.sort((a, b) => b.c.priority - a.c.priority || b.shown - a.shown || a.d - b.d || (a.c.id < b.c.id ? -1 : a.c.id > b.c.id ? 1 : 0));
+  // (The distances compared by sign: a fractional difference would be boxed at every comparison.)
+  order.sort((a, b) => b.c.priority - a.c.priority || b.shown - a.shown || (a.d < b.d ? -1 : a.d > b.d ? 1 : 0)
+    || (a.c.id < b.c.id ? -1 : a.c.id > b.c.id ? 1 : 0));
   const left = o.safe.left + LABEL_MARGIN;
   const top = o.safe.top + LABEL_MARGIN;
   const right = o.width - o.safe.right - LABEL_MARGIN;

@@ -245,12 +245,13 @@ function boxHeights(ws: Workspace, a: number, b: number, x0: number, z0: number,
 
 /**
  * Lowest and highest terrain under a node as drawn: the range of its data and parent-data tiles (the morph mixes the
- * two). For frustum culling of drawn nodes.
+ * two), written into `out` (no list made: the plan takes every node's, every frame). For frustum culling of drawn nodes.
  */
-export function nodeHeightRange(index: TerrainIndex, node: NodeSel): [number, number] {
+export function nodeHeightRangeInto(index: TerrainIndex, node: NodeSel, out: number[]): void {
   const ws = workspaceFor(index);
   boxHeights(ws, node.data.level, node.parentData.level, node.x0, node.z0, node.x0 + node.size, node.z0 + node.size);
-  return [ws.boxMin[1], ws.boxMax[1]];
+  out[0] = ws.boxMin[1];
+  out[1] = ws.boxMax[1];
 }
 
 /** LOD distance from the eye to a square box: max-norm across the ground, combined with the eye lift. */
@@ -405,7 +406,9 @@ function makeNode(ws: Workspace, n: number, cell: number, stamp: number): NodeSe
   const pl = dataLevelFor(pn);
   const pix = n > 0 ? ix >> 1 : ix;
   const piz = n > 0 ? iz >> 1 : iz;
-  const around = [0, 0, 0, 0, 0, 0, 0, 0];
+  // Sides N, E, S, W into edgeMorph, corners NE, SE, SW, NW into cornerMorph (written straight in: no list between).
+  const edgeMorph: [number, number, number, number] = [0, 0, 0, 0];
+  const cornerMorph: [number, number, number, number] = [0, 0, 0, 0];
   let mapEdge = 0;
   for (let k = 0; k < 8; k++) {
     const nx = ix + DIRS[k][0];
@@ -415,8 +418,10 @@ function makeNode(ws: Workspace, n: number, cell: number, stamp: number): NodeSe
       continue;
     }
     const nb = nz * L.cols + nx;
-    if (L.mark[nb] !== stamp) around[k] = 1;                       // coarser
-    else if (!L.split[nb]) around[k] = fadeOf(ws, L.born[nb]);      // same level: its fade
+    const m = L.mark[nb] !== stamp ? 1                              // coarser
+      : !L.split[nb] ? fadeOf(ws, L.born[nb]) : 0;                  // same level: its fade
+    if (k < 4) edgeMorph[k] = m;
+    else cornerMorph[k - 4] = m;
   }
   return {
     n, ix, iz, x0: ws.ox + ix * L.size, z0: ws.oz + iz * L.size, size: L.size,
@@ -424,8 +429,8 @@ function makeNode(ws: Workspace, n: number, cell: number, stamp: number): NodeSe
     parentData: refOf(ws, pl, dataCell(ws, pl, pn, pix, piz)),
     mask: maskRef(ws, n, ix, iz),
     parentMask: maskRef(ws, pn, pix, piz),
-    edgeMorph: [around[0], around[1], around[2], around[3]],
-    cornerMorph: [around[4], around[5], around[6], around[7]],
+    edgeMorph,
+    cornerMorph,
     mapEdge,
     bornAt: L.born[cell],
   };
@@ -767,12 +772,13 @@ export class SurfaceStamps {
   /**
    * The token of the drawn surface at (x, z): equal to one taken at an earlier update only if the surface there is the
    * same now. Positive while it is fixed by its node (the node's stamp, and whether the morph round it is 0 or 1);
-   * negative where it moves with the eye (new whenever the eye moves or the node changes), or (new every update) where
-   * the node fades, misses a tile or is not found.
+   * negative where it moves with the eye (new whenever the eye moves or the node changes), or where the node fades or
+   * is not found (new whenever anything changed).
    */
   token(x: number, z: number): number {
-    // New whenever anything changed (every change hands out a stamp), and never a stamp.
-    const fresh = -(this.next + 0.5);
+    // New whenever anything changed (every change hands out a stamp), and never a stamp's. (Every token is a whole
+    // number: a fractional one would be boxed in a heap number at every call.)
+    const fresh = -(4 * this.next + 2);
     if (!this.any) return fresh;
     let s: Stamped | undefined;
     for (let n = 0; n < RENDER_LEVELS && !s; n++) {
@@ -789,9 +795,9 @@ export class SurfaceStamps {
     const dMin = Math.sqrt(hMin * hMin + lift2);
     const dMax = Math.sqrt(hMax * hMax + lift2);
     // Morph 0 all round (nearer than its start), or 1 all round (beyond the range): the eye does not enter.
-    if (dMax <= morphStart(node.n, this.ranges)) return 2 * s.stamp;
-    if (dMin >= this.ranges[node.n]) return 2 * s.stamp + 1;
-    return -s.moving;
+    if (dMax <= morphStart(node.n, this.ranges)) return 4 * s.stamp;
+    if (dMin >= this.ranges[node.n]) return 4 * s.stamp + 1;
+    return -4 * s.moving;
   }
 }
 

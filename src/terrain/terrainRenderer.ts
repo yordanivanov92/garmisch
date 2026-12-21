@@ -29,7 +29,7 @@ import { DataError, fetchMaskTile, fetchTerrainTile, type CoreData } from '../da
 import { Heightfield } from '../geo/heightfield';
 import { QUALITY, type Quality } from '../quality';
 import {
-  BORN_SETTLED, edgeRamp, FADE_SECONDS, lodRanges, morphStart, NODE0, nodeHeightRange, RENDER_LEVELS, renderedHeightAt,
+  BORN_SETTLED, edgeRamp, FADE_SECONDS, lodRanges, morphStart, NODE0, nodeHeightRangeInto, RENDER_LEVELS, renderedHeightAt,
   selectNodes, SurfaceStamps, type NodeSel, type Selection, type TileRef,
 } from './cdlod';
 import { CDLOD_INSTANCE_ATTRIBUTES } from './cdlodShader';
@@ -106,10 +106,11 @@ function boxIn(f: Frustum, min: ArrayLike<number>, max: ArrayLike<number>): bool
 
 /** A node's box: its terrain's height range, down to the floor where it carries the block's wall. */
 function nodeBox(index: TerrainIndex, floorY: number, n: NodeSel, min: number[], max: number[]): void {
-  const [lo, hi] = nodeHeightRange(index, n);
-  min[0] = n.x0; min[1] = n.mapEdge ? floorY : lo; min[2] = n.z0;
-  max[0] = n.x0 + n.size; max[1] = hi; max[2] = n.z0 + n.size;
+  nodeHeightRangeInto(index, n, _range);
+  min[0] = n.x0; min[1] = n.mapEdge ? floorY : _range[0]; min[2] = n.z0;
+  max[0] = n.x0 + n.size; max[1] = _range[1]; max[2] = n.z0 + n.size;
 }
+const _range = [0, 0];
 
 /**
  * The terrain's plan for a frame: both selections, the nodes each pass draws and what they cost. Pure apart from three's
@@ -308,6 +309,8 @@ export interface MaskLookup {
 }
 
 const NO_PAINT: MaskSlot = { ref: null, layer: -1, born: BORN_SETTLED };
+/** A node's masks where it has none. */
+const NO_SLOTS: MaskSlots = { fine: NO_PAINT, coarse: NO_PAINT, morph: false };
 
 /**
  * The masks a node samples (see paint.ts maskBlend for how the shader combines them). Where its mask level and its
@@ -820,18 +823,21 @@ export class TerrainRenderer {
     for (const node of drawn) {
       const slots = maskSlotsFor(node, lookup, now);
       this.maskSlots.set(node, slots);
-      const dist = Math.hypot(node.x0 + node.size / 2 - eye.x, node.z0 + node.size / 2 - eye.z);
-      for (const m of [slots.fine, slots.coarse]) {
+      const cx = node.x0 + node.size / 2 - eye.x;
+      const cz = node.z0 + node.size / 2 - eye.z;
+      const dist = Math.sqrt(cx * cx + cz * cz);
+      // (Each of the two by itself: no list per node, every frame.)
+      for (let k = 0; k < 2; k++) {
+        const m = k === 0 ? slots.fine : slots.coarse;
         if (m.ref && m.layer >= 0) {
           inUse.push(m.ref);
           if (now - m.born < FADE_SECONDS) fading = true;
         }
-      }
-      for (const ref of [node.mask, node.parentMask]) {
+        const ref = k === 0 ? node.mask : node.parentMask;
         if (!ref || cache.resident(ref)) continue;
-        const k = tileKeyOf(ref);
-        const w = wanted.get(k);
-        if (!w || dist < w.dist) wanted.set(k, { ref, dist });
+        const key = tileKeyOf(ref);
+        const w = wanted.get(key);
+        if (!w || dist < w.dist) wanted.set(key, { ref, dist });
       }
     }
     const order = [...wanted.values()].sort((a, b) => a.ref.level - b.ref.level || a.dist - b.dist).map((w) => w.ref);
@@ -889,23 +895,13 @@ export class TerrainRenderer {
       A.morph[o] = ranges[node.n]; A.morph[o + 1] = morphStart(node.n, ranges); A.morph[o + 2] = edgeRamp(node.n, ranges);
       A.morph[o + 3] = node.bornAt;
       for (let s = 0; s < 4; s++) { A.edge[o + s] = node.edgeMorph[s]; A.corner[o + s] = node.cornerMorph[s]; }
-      for (const [arr, ref, slot] of [[A.data, node.data, dataSlot], [A.parent, node.parentData, parentSlot]] as const) {
-        const s = levelSpacing(ref.level);
-        const ts = tileSize(ref.level);
-        arr[o] = slot;
-        arr[o + 1] = (node.x0 - (ox + ref.tx * ts)) / s;
-        arr[o + 2] = (node.z0 - (oz + ref.tz * ts)) / s;
-        arr[o + 3] = node.size / grid / s;
-      }
+      // (Each by itself, no list per node: this runs over every node, every frame.)
+      tileAttribute(A.data, o, node, node.data, dataSlot, ox, oz, grid);
+      tileAttribute(A.parent, o, node, node.parentData, parentSlot, ox, oz, grid);
       if (paint) {
-        const m = this.maskSlots.get(node) ?? { fine: NO_PAINT, coarse: NO_PAINT, morph: false };
-        for (const [arr, slot] of [[paint.fine, m.fine], [paint.coarse, m.coarse]] as const) {
-          const ref = slot.ref;
-          arr[o] = slot.layer;
-          arr[o + 1] = ref ? ox + ref.tx * tileSize(ref.level) : 0;
-          arr[o + 2] = ref ? oz + ref.tz * tileSize(ref.level) : 0;
-          arr[o + 3] = ref ? levelSpacing(ref.level) : levelSpacing(3);
-        }
+        const m = this.maskSlots.get(node) ?? NO_SLOTS;
+        maskAttribute(paint.fine, o, m.fine, ox, oz);
+        maskAttribute(paint.coarse, o, m.coarse, ox, oz);
         paint.born[o] = m.fine.born; paint.born[o + 1] = m.coarse.born; paint.born[o + 2] = m.morph ? 1 : 0; paint.born[o + 3] = 0;
       }
       k++;
@@ -918,6 +914,25 @@ export class TerrainRenderer {
     g.instanceCount = k;
     return attrs;
   }
+}
+
+/** A node's tile in its instance attribute (aData, aParent): its layer, the node's corner in it, its cell, in samples. */
+function tileAttribute(arr: Float32Array, o: number, node: NodeSel, ref: TileRef, slot: number, ox: number, oz: number, grid: number): void {
+  const s = levelSpacing(ref.level);
+  const ts = tileSize(ref.level);
+  arr[o] = slot;
+  arr[o + 1] = (node.x0 - (ox + ref.tx * ts)) / s;
+  arr[o + 2] = (node.z0 - (oz + ref.tz * ts)) / s;
+  arr[o + 3] = node.size / grid / s;
+}
+
+/** A node's mask tile in its instance attribute (aMask, aParentMask): its layer, its corner, its spacing. */
+function maskAttribute(arr: Float32Array, o: number, slot: MaskSlot, ox: number, oz: number): void {
+  const ref = slot.ref;
+  arr[o] = slot.layer;
+  arr[o + 1] = ref ? ox + ref.tx * tileSize(ref.level) : 0;
+  arr[o + 2] = ref ? oz + ref.tz * tileSize(ref.level) : 0;
+  arr[o + 3] = ref ? levelSpacing(ref.level) : levelSpacing(3);
 }
 
 function makeHeightArray(layers: number): DataArrayTexture {
