@@ -648,6 +648,92 @@ export async function cheapRaster(page: Page): Promise<void> {
   });
 }
 
+/**
+ * Counts the bytes the page sends to the graphics chip in each animation frame callback (the app's frame is one):
+ * buffers (bufferData, bufferSubData) and textures (texImage*, texSubImage*), the size a call sends (an allocation
+ * without data is not counted). Recording starts with uploadsFrom; uploadsSince gives the frames' counts since.
+ */
+export async function countUploads(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    type Uploads = { recording: boolean; cur: number; frames: number[]; calls: Record<string, number>; worst: { bytes: number; calls: Record<string, number> } };
+    const w = window as unknown as { __uploads: Uploads };
+    if (w.__uploads) return;
+    const u: Uploads = { recording: false, cur: 0, frames: [], calls: {}, worst: { bytes: 0, calls: {} } };
+    w.__uploads = u;
+    const P = WebGL2RenderingContext.prototype as unknown as Record<string, (...a: unknown[]) => unknown>;
+    const bytesOf = (d: unknown, off = 0, len = 0): number => {
+      if (!d || typeof d !== 'object') return 0;
+      if (ArrayBuffer.isView(d)) {
+        const per = (d as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 1;
+        return len ? len * per : d.byteLength - off * per;
+      }
+      if (d instanceof ArrayBuffer) return d.byteLength;
+      const img = d as { width?: number; height?: number };
+      return (img.width ?? 0) * (img.height ?? 0) * 4;
+    };
+    // texels a texture call sends times the texel's size (RGBA, RG, R; 1, 2 or 4 bytes a channel)
+    const CH: Record<number, number> = { 0x1908: 4, 0x1907: 3, 0x8227: 2, 0x1903: 1, 0x8D99: 4, 0x8D98: 3, 0x8228: 2, 0x8D94: 1, 0x1909: 1, 0x190A: 2 };
+    const TY: Record<number, number> = { 0x1401: 1, 0x1400: 1, 0x1403: 2, 0x1402: 2, 0x1405: 4, 0x1404: 4, 0x1406: 4, 0x140B: 2 };
+    const texels = (n: number, format: unknown, type: unknown, data: unknown) => (data ? n * (CH[format as number] ?? 4) * (TY[type as number] ?? 1) : 0);
+    const count: Record<string, (a: unknown[]) => number> = {
+      bufferData: (a) => (typeof a[1] === 'number' ? 0 : bytesOf(a[1], (a[3] as number) || 0, (a[4] as number) || 0)),
+      bufferSubData: (a) => bytesOf(a[2], (a[3] as number) || 0, (a[4] as number) || 0),
+      texImage2D: (a) => (a.length === 6 ? bytesOf(a[5]) : texels((a[3] as number) * (a[4] as number), a[6], a[7], a[8])),
+      texSubImage2D: (a) => (a.length === 7 ? bytesOf(a[6]) : texels((a[4] as number) * (a[5] as number), a[6], a[7], a[8])),
+      texImage3D: (a) => texels((a[3] as number) * (a[4] as number) * (a[5] as number), a[7], a[8], a[9]),
+      texSubImage3D: (a) => texels((a[5] as number) * (a[6] as number) * (a[7] as number), a[8], a[9], a[10]),
+    };
+    for (const [name, bytes] of Object.entries(count)) {
+      const f = P[name];
+      P[name] = function (this: unknown, ...a: unknown[]) {
+        const b = bytes(a);
+        u.cur += b;
+        // by call and size, for the frame that sends the most
+        if (b > 0) {
+          const k = `${name} ${b >= 1e6 ? `${Math.round(b / 1e5) / 10} MB` : `${Math.round(b / 1e3)} KB`}`;
+          u.calls[k] = (u.calls[k] ?? 0) + 1;
+        }
+        return f.apply(this, a);
+      };
+    }
+    const raf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (cb) => raf((t) => {
+      u.cur = 0;
+      u.calls = {};
+      try {
+        cb(t);
+      } finally {
+        if (u.recording && u.cur > 0) {
+          u.frames.push(u.cur);
+          if (u.cur > u.worst.bytes) u.worst = { bytes: u.cur, calls: u.calls };
+        }
+        u.cur = 0;
+      }
+    });
+  });
+}
+
+/** Starts recording the bytes sent in each frame (countUploads). */
+export async function uploadsFrom(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const u = (window as unknown as { __uploads: { recording: boolean; frames: number[]; worst: unknown } }).__uploads;
+    u.frames = [];
+    u.worst = { bytes: 0, calls: {} };
+    u.recording = true;
+  });
+}
+
+/**
+ * The bytes sent in each frame since uploadsFrom (frames that sent nothing left out), and what the frame that sent the
+ * most sent: its calls, by name and size.
+ */
+export function uploadsSince(page: Page): Promise<{ frames: number[]; worst: { bytes: number; calls: Record<string, number> } }> {
+  return page.evaluate(() => {
+    const u = (window as unknown as { __uploads: { frames: number[]; worst: { bytes: number; calls: Record<string, number> } } }).__uploads;
+    return { frames: u.frames, worst: u.worst };
+  });
+}
+
 /** Gives the scissor back to the app: frames drawn from now on are whole pictures. Draws nothing itself. */
 export async function rasterOn(page: Page): Promise<void> {
   await page.evaluate(() => (window as unknown as { __rasterOn: () => void }).__rasterOn());

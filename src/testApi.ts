@@ -22,6 +22,13 @@ export interface TestApi {
    * there (unless animate is false); in still mode it jumps, so pictures stay the same run to run.
    */
   flyTo(name: PresetName, animate?: boolean): Promise<void>;
+  /** As flyTo, to any camera state (clamped). */
+  flyToState(s: CameraState, animate?: boolean): Promise<void>;
+  /**
+   * Resolves once the warm-up after the first complete frame of the live loop has run (App.warmed): the programs and
+   * buffers drawn only near the towns are ready. At once in still mode.
+   */
+  warmed(): Promise<void>;
   /** True while a flight or the glide after a gesture is moving the camera. */
   moving(): boolean;
   /** Width over height of the camera's view. */
@@ -144,6 +151,12 @@ export function createTestApi(appReady: Promise<App>): TestApi {
       await flyTo(a, presetState(name, a.hf, a.aspect), animate ? undefined : 0);
       await a.frame();
     },
+    flyToState: async (s, animate = true) => {
+      const a = need();
+      await flyTo(a, clampState(s, a.hf), animate ? undefined : 0);
+      await a.frame();
+    },
+    warmed: () => need().warmed(),
     moving: () => isMoving(need()),
     aspect: () => need().aspect,
     setQuality: (q) => need().setQuality(q),

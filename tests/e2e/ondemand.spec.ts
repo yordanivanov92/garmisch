@@ -1,7 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import { QUALITY } from '../../src/quality';
-import { advanceClock, centre, cheapRaster, consoleErrors, FULL, handClockBack, open, rasterOn, setHidden, takeClock, touchscreen, virtualClock } from './helpers';
+import {
+  advanceClock, centre, cheapRaster, consoleErrors, countUploads, FULL, handClockBack, open, rasterOn, setHidden, takeClock, touchscreen,
+  uploadsFrom, uploadsSince, virtualClock,
+} from './helpers';
 
 // The live loop draws only when something changed: an idle map on the table must not keep the
 // phone's graphics chip busy. These tests run the live loop (not still mode).
@@ -461,12 +464,40 @@ test('tile loads and level fades keep the loop drawing until they are done; the 
 
 // Buildings (buildingView.ts): chunks arrive from the worker, cells upload a few per frame and fade in, the ranges grow
 // towards the fit. Each keeps the loop drawing while it lasts, and the loop rests only on the finished picture.
+/**
+ * The most a frame of the fly-in from the overview into Garmisch may send to the graphics chip, bytes: the cell levels
+ * a frame uploads into the buildings' meshes (UPLOAD_VERTICES_PER_FRAME's 120 000 vertices, 29 bytes each and 1.9
+ * indices of 4 bytes: 4.4 MB) and what else a frame of it sends (terrain tiles, trees, the row updates: at most about
+ * 1 MB in the measured flights). Before the warm-up sent the buildings' meshes' buffers ahead, their first frame sent
+ * 21 MB (27 MB at high).
+ */
+const FLY_IN_UPLOAD_BYTES = 6_000_000;
+
 test('building loads, uploads and fades keep the loop drawing until they are done; the last frame is the settled picture', async ({ page }) => {
   // Over Garmisch, settled facing one way, then the other, then back: the terrain and the trees hold both views. Then
   // turned round again: what the buildings do (cells arriving, fading in; the ranges growing back towards their fit
   // for the new view) is about all that keeps the loop going.
+  // First the fly-in from the overview into Garmisch (the first approach to the town in this page's life).
   await cheapRaster(page);
+  await countUploads(page);
   await open(page, { still: 'open', quality: 'medium', view: 'overview', time: TIME });
+  await test.step('after the warm-up, the fly-in from the overview into Garmisch links no program in a frame, and no frame of it sends more than FLY_IN_UPLOAD_BYTES', async () => {
+    // The programs and buffers drawn only near the towns are made ready off the frame loop after the first complete
+    // frame (App's warm-up): the fly-in's frames wait for none of them.
+    await page.evaluate(() => window.__garmisch.warmed());
+    const before = await page.evaluate(() => window.__garmisch.stats());
+    await uploadsFrom(page);
+    await page.evaluate(() => window.__garmisch.flyToState({ tx: 800, tz: -2100, distance: 700, azimuth: 200 * Math.PI / 180, tilt: 30 * Math.PI / 180 }));
+    await settle(page);
+    const after = await page.evaluate(() => window.__garmisch.stats());
+    const { frames, worst } = await uploadsSince(page);
+    const b = await page.evaluate(() => window.__garmisch.buildingStats());
+    console.log(`fly-in into Garmisch: programs ${before.programs} -> ${after.programs}, linked in frames ${after.frameLinks - before.frameLinks}; `
+      + `${frames.length} frames sent data, the most ${(Math.max(...frames) / 1e6).toFixed(2)} MB (${JSON.stringify(worst.calls)}); buildings drawn ${b.nearDrawn + b.farDrawn}`);
+    expect(b.nearDrawn + b.farDrawn, 'buildings drawn at the end of the fly-in').toBeGreaterThan(0);
+    expect(after.frameLinks - before.frameLinks, 'programs linked in the fly-in\'s frames').toBe(0);
+    expect(Math.max(...frames), 'bytes sent in one frame of the fly-in').toBeLessThanOrEqual(FLY_IN_UPLOAD_BYTES);
+  });
   for (const deg of [200, 20, 200]) {
     await page.evaluate((a) => window.__garmisch.setCamera({ tx: 800, tz: -2100, distance: 700, azimuth: a * Math.PI / 180, tilt: 30 * Math.PI / 180 }), deg);
     await settle(page);

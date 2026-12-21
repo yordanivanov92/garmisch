@@ -7,13 +7,23 @@ import { addSkyStandIns, SkySwitch } from '../../../src/live/skySwitch';
 // src/live/skySwitch.ts): the switch waits for the new state's programs, compiled off the frame. The pictures, and that
 // no frame compiles a program, are in sky.spec.ts.
 
-/** A renderer as the switch uses it: compile() makes one program per call and notes the state it compiled. */
+/**
+ * A renderer as the switch uses it: compile() makes one program per call, notes the state it compiled, and keys it
+ * in each material's programs (three's renderer.properties) by the define, as three's program keys hold it.
+ */
 function fakeRenderer(parallel: boolean) {
   const programs: { ready: boolean; used: number; isReady(): boolean; getUniforms(): void }[] = [];
   const compiled: { on: boolean; defines: unknown; target: unknown; standIn: boolean }[] = [];
+  const properties = new Map<unknown, { programs?: Map<string, unknown> }>();
   let target: unknown = null;
+  const compileMaterial = (m: MeshStandardMaterial, p: unknown) => {
+    const props = properties.get(m) ?? {};
+    properties.set(m, props);
+    (props.programs ??= new Map()).set(`material,${SKY_DEFINE},${m.defines?.[SKY_DEFINE]}`, p);
+  };
   const renderer = {
     info: { programs },
+    properties: { get: (m: unknown) => properties.get(m) ?? {} },
     extensions: { has: (name: string) => parallel && name === 'KHR_parallel_shader_compile' },
     getRenderTarget: () => target,
     setRenderTarget: (t: unknown) => { target = t; },
@@ -22,9 +32,10 @@ function fakeRenderer(parallel: boolean) {
       compiled.push({ on: isSkyCompiled(), defines: { ...m?.material.defines }, target, standIn: scene.name === 'stand-ins' });
       const p = { ready: !parallel, used: 0, isReady() { return this.ready; }, getUniforms() { this.used++; } };
       programs.push(p);
+      scene.traverse((o) => { if ((o as Mesh).isMesh) compileMaterial((o as Mesh).material as MeshStandardMaterial, p); });
     },
   };
-  return { renderer: renderer as unknown as WebGLRenderer, programs, compiled };
+  return { renderer: renderer as unknown as WebGLRenderer, programs, compiled, compileMaterial };
 }
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -163,6 +174,46 @@ test('a compile that throws (a lost context) still switches: the frame makes wha
   expect(() => vi.runAllTimers()).toThrow(/context lost/);
   // the materials are as they were, and the next frame switches
   expect(isSkyCompiled()).toBe(false);
+  expect(asked).toBe(1);
+  sw.step(true);
+  expect(isSkyCompiled()).toBe(true);
+});
+
+test('a material compiled without the include after the compile (new tree assets, say) waits for one more compile: no frame links it', () => {
+  const { renderer, compiled, compileMaterial } = fakeRenderer(false);
+  const scene = new Scene();
+  scene.add(new Mesh(new BoxGeometry(), skyMaterial(new MeshStandardMaterial())));
+  const sw = new SkySwitch({ renderer, scene, camera: new PerspectiveCamera(), sceneTarget: () => null, requestFrame: () => {} });
+  sw.step(true);
+  vi.runAllTimers();
+  expect(compiled).toHaveLength(1);
+  // Meanwhile a new material is made and compiled (its own compile, as the tree assets do), without the include.
+  const late = skyMaterial(new MeshStandardMaterial());
+  onTestFinished(() => late.dispose());
+  compileMaterial(late, {});
+  const standIn = new Scene();
+  standIn.add(new Mesh(new BoxGeometry(), late));
+  onTestFinished(addSkyStandIns(standIn));
+  // The next frame does not switch: the compile runs again, with the late material, and then the frame switches.
+  sw.step(true);
+  expect(isSkyCompiled()).toBe(false);
+  vi.runAllTimers();
+  expect(compiled.map((c) => c.on)).toEqual([true, true, true]);
+  sw.step(true);
+  expect(isSkyCompiled()).toBe(true);
+});
+
+test('with parallel compile, a program released while it compiles (a quality change) is not waited for: the switch comes', () => {
+  const { renderer, programs } = fakeRenderer(true);
+  let asked = 0;
+  const sw = new SkySwitch({ renderer, scene: new Scene(), camera: new PerspectiveCamera(), sceneTarget: () => null,
+    requestFrame: () => { asked++; } });
+  sw.step(true);
+  vi.advanceTimersByTime(0);
+  expect(programs).toHaveLength(1);
+  // three releases it (its material disposed): it is never ready, and no longer listed
+  programs.splice(0);
+  vi.advanceTimersByTime(100);
   expect(asked).toBe(1);
   sw.step(true);
   expect(isSkyCompiled()).toBe(true);

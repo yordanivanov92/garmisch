@@ -109,6 +109,7 @@ function startControls(app: App): void {
 async function boot(): Promise<App> {
   try {
     const app = await App.create(document.getElementById('map')!, { quality, still: stillParam === '1' || stillParam === 'open', time, postPath, debug, shadows, snow, skyAtStart,
+      liveData: liveMode !== 'off',
       live: (ctx, features) => lateLive(liveMode, ctx, { features: liveFeatures(features) }), labels: { layer: document.getElementById('labels')!, on: labelsOn } });
     app.setCamera(presetState(view, app.hf, app.aspect));
     app.onContextChange((lost) => { loading.hidden = !lost; });

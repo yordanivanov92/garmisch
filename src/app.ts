@@ -2,7 +2,7 @@
  * The app: owns the renderer, scene, camera, frame loop, resizing and graphics-context loss.
  */
 import {
-  Color, NeutralToneMapping, PCFShadowMap, PerspectiveCamera, Scene, Vector2, Vector3, WebGLRenderer,
+  Color, NeutralToneMapping, PCFShadowMap, PerspectiveCamera, Scene, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { BuildingView, windowLight } from './buildings/buildingView';
 import { isMoving } from './camera/flyTo';
@@ -31,6 +31,7 @@ import { createOverlays } from './overlays/overlays';
 import { cardFor, paintIdsOf, pickAt, type PickHit } from './pick/pick';
 import { RingView } from './pick/ringView';
 import { PostPipeline, type PostPath } from './post/pipeline';
+import { compileInto, compileMesh, compileOffFrame, primeBuffers } from './programs';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { CLEAR_WEATHER, SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
@@ -73,6 +74,8 @@ export interface AppOptions {
   skyAtStart?: boolean;
   /** The name labels: the layer they are drawn in, and whether they start shown; none when not given. */
   labels?: { layer: HTMLElement; on: boolean };
+  /** Whether live data is on (real or fixture): the busyness figures may be drawn, and are made ready (warm-up). */
+  liveData?: boolean;
   /** The live layers' "Keep animating" setting (LiveSettings.keepAnimating): motion goes on without a touch; default off. */
   keepAnimating?: () => boolean;
 }
@@ -294,6 +297,12 @@ export class App {
   private readonly skySwitch: SkySwitch;
   /** Programs linked while frames were drawn (for tests: a frame that links one waits for it). */
   private frameLinks = 0;
+  /**
+   * The warm-up (warmUp): due until it has run after the first complete frame of the live loop (and again after a
+   * quality change or a restored context); its run (gen, a newer one stops an older one), and those waiting for it.
+   */
+  private readonly warm = { due: true, running: false, gen: 0, waiters: [] as (() => void)[] };
+  private readonly liveData: boolean;
   /** The terrain's height as drawn (one function for every frame's parts, not one made per frame). */
   private readonly drawnHeightAt = (x: number, z: number): number => this.terrain.heightAt(x, z);
   private readonly drawnToken = (x: number, z: number): number => this.terrain.surfaceToken(x, z);
@@ -350,6 +359,7 @@ export class App {
     // The live layers show the time shown (the busyness then).
     if (opts.time) this.live.setTime(opts.time.getTime());
     this.keepAnimating = opts.keepAnimating ?? (() => false);
+    this.liveData = opts.liveData ?? false;
     this.debug = opts.debug ?? null;
     this.snow = opts.snow ?? createSnowClient('off', null);
     this.level = opts.quality;
@@ -460,6 +470,8 @@ export class App {
       this.forest.restoreAfterContextLoss();
       this.resize(true);
       this.contextLost = false;
+      // Every program and buffer is made again by three: the warm-up runs again once a frame is drawn.
+      this.warmAgain();
       // A frame that throws is reported by the failure callbacks; its rejection here is not reported twice.
       this.frame().then(() => { for (const cb of this.contextCallbacks) cb(false); }, () => {});
     });
@@ -532,6 +544,8 @@ export class App {
   setQuality(q: Quality): void {
     if (q === this.level) return;
     this.level = q;
+    // The new quality's meshes and programs are made ready again, after its first complete frame.
+    this.warmAgain();
     this.terrain.setQuality(q);
     this.forest.setQuality(q);
     this.buildings.setQuality(q);
@@ -850,6 +864,75 @@ export class App {
   }
 
   /**
+   * The warm-up, after the first complete frame of the live loop (and again after a quality change): what the map
+   * draws only near the towns is made ready off the frame loop, a piece a task (programs.ts compileOffFrame), so the
+   * first approach to a town does not wait for it in its frames, and the first frame does not wait for it either:
+   *   - the buildings' meshes: their colour and caster programs, then their buffers (made empty at their full size when
+   *     the index came, sent to the graphics chip here: three sends a buffer whole the first time it is drawn);
+   *   - the tilt-shift blur (drawn only close to the ground);
+   *   - the busyness figures, where live data is on.
+   * Programs already made (a first view over a town) are not made again. Still mode (tests and pictures) makes them in
+   * the frame that first draws them, as always.
+   */
+  private warmUp(): void {
+    const w = this.warm;
+    w.due = false;
+    w.running = true;
+    const gen = ++w.gen;
+    const r = this.renderer;
+    const shadowTarget = new WebGLRenderTarget(1, 1);
+    const sceneTarget = () => this.post?.sceneDrawTarget ?? null;
+    const steps: (() => void)[] = [];
+    const meshes = this.buildings.meshesMade;
+    for (const m of meshes) steps.push(() => compileMesh(r, m, this.view, this.scene, sceneTarget(), shadowTarget, 'colour'));
+    for (const m of meshes) steps.push(() => compileMesh(r, m, this.view, this.scene, sceneTarget(), shadowTarget, 'caster'));
+    for (const m of meshes) steps.push(() => primeBuffers(r, m.geometry, this.view, shadowTarget, m.instanceTextures()));
+    steps.push(() => this.post?.compileBlur());
+    if (this.liveData) steps.push(() => compileInto(r, this.figures.object, this.view, this.scene, sceneTarget()));
+    const finish = () => {
+      shadowTarget.dispose();
+      if (gen !== w.gen) return;
+      w.running = false;
+      for (const cb of w.waiters.splice(0)) cb();
+    };
+    const run = (k: number) => {
+      // A newer warm-up (a quality change, a restored context) takes over; a lost context waits for it.
+      if (gen !== w.gen || this.contextLost || k === steps.length) {
+        finish();
+        return;
+      }
+      setTimeout(() => {
+        if (gen !== w.gen || this.contextLost) {
+          finish();
+          return;
+        }
+        try {
+          compileOffFrame(r, steps[k], () => run(k + 1));
+        } catch {
+          // (a lost context): the frames make what they need, as they always could
+        }
+      }, 0);
+    };
+    run(0);
+  }
+
+  /** The warm-up is due again (and one running stops): a quality change, a restored context. */
+  private warmAgain(): void {
+    this.warm.gen++;
+    this.warm.running = false;
+    this.warm.due = true;
+  }
+
+  /**
+   * For tests: resolves once the warm-up has run (at once where it has, or does not run: still mode). Waits for one due
+   * in the live loop.
+   */
+  warmed(): Promise<void> {
+    if (this.still || (!this.warm.due && !this.warm.running)) return Promise.resolve();
+    return new Promise((resolve) => this.warm.waiters.push(resolve));
+  }
+
+  /**
    * Compiles the programs of the scene and of the post chain in parallel (KHR_parallel_shader_compile, through
    * three's compileAsync), as the frame would draw them. Where the browser lacks the extension (some Android GPUs) it
    * does nothing: the first frame drawn compiles them, as it always did.
@@ -1037,6 +1120,7 @@ export class App {
     this.frameLinks += (this.renderer.info.programs?.length ?? 0) - programs;
     this.lastTreeCalls = this.forest.measured.calls;
     this.renders++;
+    if (complete && !this.still && this.warm.due) this.warmUp();
     // The labels follow the frame just drawn (placed again only if the camera or the view changed).
     const css = this.renderer.getSize(this.cssSize);
     this.labelView?.update(this.view, css.x, css.y);

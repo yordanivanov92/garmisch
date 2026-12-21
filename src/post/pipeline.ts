@@ -257,6 +257,23 @@ export class PostPipeline {
     return Promise.all(ready).then(() => {});
   }
 
+  /**
+   * Compiles the blur's program (both directions share it) for the target it draws into, as compileAsync does: the
+   * blur is drawn only close to the ground, so a frame there would otherwise make it (App's warm-up waits for it).
+   */
+  compileBlur(): void {
+    const r = this.renderer;
+    const was = r.getRenderTarget();
+    try {
+      this.quad.material = this.blurX;
+      r.setRenderTarget(this.blurA);
+      r.compile(this.quad, this.quadCamera);
+    } finally {
+      this.quad.material = this.combine;
+      r.setRenderTarget(was);
+    }
+  }
+
   /** Pixel sizes of the textures, for checks. */
   get size(): PostSizes {
     return { ...this.sizes };

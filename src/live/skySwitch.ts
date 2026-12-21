@@ -4,18 +4,21 @@
  *
  *   - The programs with the include are compiled first, off the frame loop: the materials take it for one
  *     renderer.compile of the scene (and of the stand-ins of materials kept out of it, addSkyStandIns) into the target
- *     the scene is drawn into, and are put back at once. Then the new programs are waited for: with
- *     KHR_parallel_shader_compile until they are ready, without it by their first use (which waits for the link), all
- *     in one task before the next frame, as the frame that first drew them used to wait.
+ *     the scene is drawn into, and are put back at once. Then the new programs are waited for (programs.ts
+ *     compileOffFrame): with KHR_parallel_shader_compile until they are ready, without it by their first use (which
+ *     waits for the link), all in one task before the next frame, as the frame that first drew them used to wait.
  *   - Only then does a frame switch, all materials at once: their programs are there, and none is compiled in a frame.
+ *     A material made meanwhile (new tree assets after a quality change), or compiled meanwhile without the include,
+ *     has no program with it: the switch waits for one more compile.
  *   - It never switches back within the page's life: with the include and no sky or rain the picture is the same, and
  *     the programs without it would only be made again.
  *   - Meanwhile the sky or rain waits (App.render): a frame is drawn as without them, and does not count as complete,
  *     so a frame waited for (still mode, tests) is the first to show them, whole; and the loop asks for no frame for
  *     them (the compile does, once it is done).
  */
-import type { Camera, Object3D, Scene, WebGLRenderer, WebGLRenderTarget } from 'three';
-import { isSkyCompiled, setSkyCompiled } from './skyGlsl';
+import type { Camera, Material, Object3D, Scene, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { compileOffFrame } from '../programs';
+import { isSkyCompiled, setSkyCompiled, SKY_DEFINE, skyMaterialsNow } from './skyGlsl';
 
 export interface SkySwitchHost {
   readonly renderer: WebGLRenderer;
@@ -36,9 +39,6 @@ export function addSkyStandIns(objects: Object3D): () => void {
   return () => { standIns.delete(objects); };
 }
 
-/** A program as three keeps it: ready (KHR_parallel_shader_compile), and its uniforms (its first use, after the link). */
-interface Program { isReady(): boolean; getUniforms(): unknown }
-
 export class SkySwitch {
   /** Whether the programs with the include are being compiled. */
   private compiling = false;
@@ -53,6 +53,7 @@ export class SkySwitch {
    */
   step(wanted: boolean): void {
     if (!wanted || isSkyCompiled()) return;
+    if (this.ready && this.missing()) this.ready = false;
     if (this.ready) {
       setSkyCompiled(true);
       return;
@@ -66,10 +67,10 @@ export class SkySwitch {
   /** Compiles the programs with the include for the scene as it is (outside any frame). */
   private compile(): void {
     const { renderer, scene, camera } = this.host;
-    const before = new Set(renderer.info.programs ?? []);
-    const target = renderer.getRenderTarget();
-    let fresh: Program[] = [];
-    try {
+    // A compile that throws (a lost context, say) still lets the switch go ahead: the frame makes what it needs, as it
+    // always could.
+    compileOffFrame(renderer, () => {
+      const target = renderer.getRenderTarget();
       try {
         setSkyCompiled(true);
         renderer.setRenderTarget(this.host.sceneTarget());
@@ -79,28 +80,23 @@ export class SkySwitch {
         renderer.setRenderTarget(target);
         setSkyCompiled(false);
       }
-      fresh = (renderer.info.programs ?? []).filter((p) => !before.has(p)) as unknown as Program[];
-    } catch (e) {
-      // (a lost context, say): the switch goes ahead, and the frame makes what it needs, as it always could
-      this.done();
-      throw e;
+    }, () => this.done());
+  }
+
+  /**
+   * Whether a material with the include has been compiled without it only (made, or compiled, since the compile: new
+   * tree assets after a quality change, say): switching now would link its program in the frame.
+   */
+  private missing(): boolean {
+    const { renderer } = this.host;
+    for (const m of skyMaterialsNow()) {
+      const programs = (renderer.properties.get(m as Material) as { programs?: Map<string, unknown> }).programs;
+      if (!programs || programs.size === 0) continue;
+      let has = false;
+      for (const key of programs.keys()) has ||= key.includes(`${SKY_DEFINE},1`);
+      if (!has) return true;
     }
-    const parallel = renderer.extensions.has('KHR_parallel_shader_compile');
-    const next = (): void => {
-      if (parallel && !fresh.every((p) => p.isReady())) {
-        setTimeout(next, 16);
-        return;
-      }
-      // Each program's first use: at once where it is ready; without parallel compile it waits for the link, all of
-      // them in this task, before any frame (a frame between would only wait behind them on the graphics side), as the
-      // frame that first drew them used to.
-      try {
-        for (const p of fresh) p.getUniforms();
-      } finally {
-        this.done();
-      }
-    };
-    next();
+    return false;
   }
 
   /** The programs with the include are in: the next frame that wants them switches. */
