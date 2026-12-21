@@ -227,6 +227,73 @@ class CastingMesh extends RowBatchedMesh {
     for (const id of this.hidden) this.setVisibleAt(id, true);
     this.hidden.length = 0;
   }
+
+  /** The compaction under way (SlotPool): where the next slot moves to, vertices and indices; null when none. */
+  compaction: { vertex: number; index: number } | null = null;
+
+  /**
+   * Closes the gaps of a compaction under way, as BatchedMesh.optimize does, a part at a time: moves slots down to the
+   * compaction's point, lowest first, at most `vertices` vertices of them (and at least one slot). A slot that has not
+   * moved yet keeps its place and is drawn from there; one that has is drawn from its new place: its data and its
+   * start change together, and the ranges it moved over go up with the next draw. Once no slot is left above the
+   * point, the space above it is free again and the compaction ends. Returns the vertices moved.
+   */
+  compact(vertices: number): number {
+    const c = this.compaction;
+    if (!c) return 0;
+    const self = this as unknown as BatchedInternals;
+    const infos = self._geometryInfo;
+    const above: number[] = [];
+    for (let i = 0; i < infos.length; i++) if (infos[i].active && infos[i].vertexStart >= c.vertex) above.push(i);
+    above.sort((a, b) => infos[a].vertexStart - infos[b].vertexStart);
+    const geometry = this.geometry;
+    let moved = 0;
+    for (const id of above) {
+      const g = infos[id];
+      const moves = g.vertexStart !== c.vertex || (geometry.index !== null && g.indexStart !== c.index);
+      if (moves && moved > 0 && moved + g.reservedVertexCount > vertices) {
+        self._visibilityChanged = true;
+        return moved;
+      }
+      // The indices first: they point at the vertices where they are now.
+      if (geometry.index !== null && g.indexStart !== c.index) {
+        const index = geometry.index;
+        const array = index.array;
+        const delta = c.vertex - g.vertexStart;
+        for (let j = g.indexStart; j < g.indexStart + g.reservedIndexCount; j++) array[j] += delta;
+        array.copyWithin(c.index, g.indexStart, g.indexStart + g.reservedIndexCount);
+        index.addUpdateRange(c.index, g.reservedIndexCount);
+        index.needsUpdate = true;
+        g.indexStart = c.index;
+      }
+      if (g.vertexStart !== c.vertex) {
+        for (const name in geometry.attributes) {
+          const a = geometry.attributes[name] as BufferAttribute;
+          const n = a.itemSize;
+          a.array.copyWithin(c.vertex * n, g.vertexStart * n, (g.vertexStart + g.reservedVertexCount) * n);
+          a.addUpdateRange(c.vertex * n, g.reservedVertexCount * n);
+          a.needsUpdate = true;
+        }
+        g.vertexStart = c.vertex;
+      }
+      if (moves) moved += g.reservedVertexCount;
+      g.start = geometry.index !== null ? g.indexStart : g.vertexStart;
+      c.vertex += g.reservedVertexCount;
+      if (geometry.index !== null) c.index += g.reservedIndexCount;
+    }
+    self._nextVertexStart = c.vertex;
+    self._nextIndexStart = c.index;
+    self._visibilityChanged = true;
+    this.compaction = null;
+    return moved;
+  }
+}
+
+/** three's own bookkeeping of a batched mesh's slots (not in its types): what the compaction moves. */
+interface BatchedInternals {
+  _geometryInfo: { vertexStart: number; reservedVertexCount: number; indexStart: number; reservedIndexCount: number;
+    start: number; active: boolean }[];
+  _nextVertexStart: number; _nextIndexStart: number; _visibilityChanged: boolean;
 }
 
 /** Slots in a BatchedMesh: one geometry and one instance per drawn cell level. */
@@ -266,13 +333,29 @@ class SlotPool {
     const rv = sizeClass(v);
     const ri = sizeClass(i);
     const room = () => this.mesh.unusedVertexCount >= rv && this.mesh.unusedIndexCount >= ri;
-    if (!room() && this.free.length > 0) {
+    if (!room() && this.free.length > 0 && !this.mesh.compaction) {
+      // Full but for the free slots' gaps: they are closed over the next frames (compact), within the frames' upload
+      // limit, not all in one (a compaction moves most of the mesh: up to 14 MB sent in one frame).
       for (const s of this.free.splice(0)) this.mesh.deleteGeometry(s.geometryId);
-      this.mesh.optimize();
+      this.mesh.compaction = { vertex: 0, index: 0 };
       this.compactions++;
     }
     if (!room()) return null;
     return this.use(this.mesh.addGeometry(g, rv, ri), rv, ri, sphere);
+  }
+
+  /** Whether a compaction is under way: room comes when it ends (freed counts it). */
+  get compacting(): boolean {
+    return this.mesh.compaction !== null;
+  }
+
+  /** Moves a compaction under way on by at most `vertices` vertices (CastingMesh.compact); returns the vertices moved. */
+  compact(vertices: number): number {
+    if (!this.mesh.compaction) return 0;
+    const moved = this.mesh.compact(vertices);
+    // Done: the levels that waited for room try again.
+    if (!this.mesh.compaction) this.freed++;
+    return moved;
   }
 
   private use(geometryId: number, vertices: number, indices: number, sphere: Sphere): Slot {
@@ -974,6 +1057,10 @@ export class BuildingView {
     }
     uploads.sort((a, b) => byDMin(a.cell, b.cell));
     let budget = this.still ? Infinity : UPLOAD_VERTICES_PER_FRAME;
+    // A compaction under way moves its slots first, within half the frame's upload limit (the cells keep the rest).
+    if (this.pools) {
+      for (const p of [this.pools.near, this.pools.far]) budget -= p.compact(Math.min(budget, UPLOAD_VERTICES_PER_FRAME / 2));
+    }
     for (const u of uploads) {
       if (budget <= 0) break;
       const level = u.cell[u.level];
@@ -1445,10 +1532,16 @@ export class BuildingView {
     const g = geometryOf(data);
     let slot = pool.add(g, sphere);
     const { N, F } = this.lastRanges;
-    if (!slot && this.makeRoom(which, cell.dMin, which === 'near' ? N + NEAR_AHEAD_M : Math.max(F, cell.keep) + FAR_AHEAD_M)) slot = pool.add(g, sphere);
+    if (!slot && !pool.compacting && this.makeRoom(which, cell.dMin, which === 'near' ? N + NEAR_AHEAD_M : Math.max(F, cell.keep) + FAR_AHEAD_M)) slot = pool.add(g, sphere);
+    // In still mode a compaction ends at once: the picture waits for every cell it needs.
+    if (!slot && pool.compacting && this.still) {
+      pool.compact(Infinity);
+      slot = pool.add(g, sphere);
+    }
     if (!slot) {
-      // The mesh is full of cells that are drawn: this one waits (the far level stands in) until a slot is freed.
-      this.dropped++;
+      // The mesh is being compacted (room comes when it ends, in a few frames), or full of cells that are drawn: this
+      // one waits (the far level stands in) until then, or until a slot is freed.
+      if (!pool.compacting) this.dropped++;
       level.waitFor = pool.freed;
       return;
     }

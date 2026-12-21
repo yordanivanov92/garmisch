@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { Box3, Frustum, Matrix4, OrthographicCamera, PerspectiveCamera, Sphere, Vector3 } from 'three';
+import { Box3, Frustum, Matrix4, OrthographicCamera, PerspectiveCamera, Sphere, Vector3, type BatchedMesh, type BufferAttribute } from 'three';
 import { expect, test, vi } from 'vitest';
 import {
   ARRIVAL_S, BuildingView, buildingCapacity, chunkLoader, DATA_CAP, EASE_S, FADE_S, MAX_LEVEL_BYTES, RAW_CACHE,
@@ -817,3 +817,115 @@ test('buildings stepped only where one could change draw as if every one were st
   if (process.env.STEP_REPORT) console.log(`chunks stepped one by one: ${stepped} of ${decoded}`);
   expect(stepped / decoded, `chunks stepped one by one: ${stepped} of ${decoded}`).toBeLessThan(0.5);
 }, 600_000);
+
+/**
+ * The most the buildings' meshes may send to the graphics chip in one frame, bytes: the cell levels a frame uploads
+ * (UPLOAD_VERTICES_PER_FRAME, 120 000 vertices of 29 bytes and 1.9 indices of 4 bytes: 4.4 MB) and the level that
+ * crosses it (at most MAX_LEVEL_BYTES): 5.15 MB. A mesh's compaction moves its slots within the same budget.
+ */
+const TOWN_UPLOAD_BYTES = 120_000 * (29 + 1.9 * 4) + MAX_LEVEL_BYTES;
+
+/**
+ * Slots whose data is not their own (a compaction that moved them wrong): every drawn slot's vertices lie in its
+ * cell level's bounds, its indices point into its own vertices, and no two slots overlap.
+ */
+function slotsIntact(view: BuildingView): string[] {
+  type Info = { vertexStart: number; vertexCount: number; reservedVertexCount: number; indexStart: number; indexCount: number;
+    reservedIndexCount: number; active: boolean };
+  const out: string[] = [];
+  const pools = (view as unknown as { pools: { near: { mesh: BatchedMesh }; far: { mesh: BatchedMesh } } | null }).pools;
+  if (!pools) return out;
+  for (const [name, pool] of Object.entries(pools)) {
+    const mesh = pool.mesh;
+    const infos = (mesh as unknown as { _geometryInfo: Info[] })._geometryInfo.filter((g) => g.active);
+    const idx = mesh.geometry.getIndex()!.array;
+    const byV = [...infos].sort((a, b) => a.vertexStart - b.vertexStart);
+    for (let k = 1; k < byV.length; k++) {
+      if (byV[k].vertexStart < byV[k - 1].vertexStart + byV[k - 1].reservedVertexCount) out.push(`${name}: slots overlap at ${byV[k].vertexStart}`);
+    }
+    for (const g of infos) {
+      for (let j = g.indexStart; j < g.indexStart + g.indexCount; j++) {
+        if (idx[j] < g.vertexStart || idx[j] >= g.vertexStart + g.vertexCount) { out.push(`${name}: index ${j} points at ${idx[j]}, outside its slot`); break; }
+      }
+    }
+  }
+  const chunks = (view as unknown as { chunks: { cells: { near: { slot: { geometryId: number } | null; sphere: Sphere | null }; far: { slot: { geometryId: number } | null; sphere: Sphere | null } }[] | null }[] }).chunks;
+  for (const c of chunks) {
+    for (const cell of c.cells ?? []) {
+      for (const [name, l] of [['near', cell.near], ['far', cell.far]] as const) {
+        if (!l.slot || !l.sphere) continue;
+        const mesh = pools[name].mesh;
+        const g = (mesh as unknown as { _geometryInfo: Info[] })._geometryInfo[l.slot.geometryId];
+        const pos = mesh.geometry.getAttribute('position');
+        const v = new Vector3();
+        for (let j = g.vertexStart; j < g.vertexStart + g.vertexCount; j++) {
+          if (l.sphere.distanceToPoint(v.fromBufferAttribute(pos, j)) > 1) { out.push(`${name}: a vertex of a slot lies outside its cell level`); break; }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** Bytes the meshes' buffers would send at the next draw (their update ranges), cleared as three's upload clears them. */
+function meshUploads(view: BuildingView): number {
+  let bytes = 0;
+  for (const m of view.meshesMade) {
+    const g = m.geometry;
+    for (const a of [...Object.values(g.attributes), ...(g.index ? [g.index] : [])] as BufferAttribute[]) {
+      const per = (a.array as ArrayLike<number> & { BYTES_PER_ELEMENT: number }).BYTES_PER_ELEMENT;
+      for (const r of a.updateRanges) bytes += r.count * per;
+      a.clearUpdateRanges();
+    }
+  }
+  return bytes;
+}
+
+test('over the towns no frame sends more of the buildings than a frame\'s upload limit: a full mesh is compacted over frames, at low and medium', async () => {
+  // The harness's flights over Garmisch and Farchant (.cache/perf/run.mjs): a pan at 1500 m, a zoom in to 600 m, a zoom
+  // out to 3000 m turning, in live frames. The meshes fill and are compacted on the way (stats().compactions).
+  const panZoom = (p0: [number, number], p1: [number, number], az: number, az2: number): CameraState[] => {
+    const at = (p: [number, number], distance: number, a: number, tilt: number) => {
+      const w = hf.proj.toWorld(p[0], p[1]);
+      return { tx: w.x, tz: w.z, distance, azimuth: a * DEG, tilt: tilt * DEG };
+    };
+    const a0 = at(p0, 1500, az, 25);
+    const a1 = at(p1, 1500, az, 25);
+    const a2 = { ...a1, distance: 600 };
+    const a3 = { ...a1, distance: 3000, azimuth: az2 * DEG, tilt: 30 * DEG };
+    const out: CameraState[] = [];
+    const seg = (s0: CameraState, s1: CameraState, n: number) => {
+      for (let k = 1; k <= n; k++) {
+        const t = k / n;
+        const e = t * t * (3 - 2 * t);
+        out.push({ tx: s0.tx + (s1.tx - s0.tx) * e, tz: s0.tz + (s1.tz - s0.tz) * e, distance: s0.distance * (s1.distance / s0.distance) ** e,
+          azimuth: s0.azimuth + (s1.azimuth - s0.azimuth) * e, tilt: s0.tilt + (s1.tilt - s0.tilt) * e });
+      }
+    };
+    seg(a0, a1, 180);
+    seg(a1, a2, 60);
+    seg(a2, a3, 120);
+    return [a0, ...out];
+  };
+  const flights = [panZoom([47.4890, 11.0800], [47.4960, 11.1080], 180, 120), panZoom([47.5420, 11.1190], [47.5220, 11.1060], 200, 260)];
+  for (const q of ['low', 'medium'] as const) {
+    const view = await makeView(q);
+    let most = 0;
+    const bad: string[] = [];
+    for (const states of flights) {
+      for (let k = 0; k < states.length + 60; k++) {
+        const { view: cam, shadow } = cameras(states[Math.min(k, states.length - 1)]);
+        view.update(cam, shadow, 0, 1 / 60);
+        most = Math.max(most, meshUploads(view));
+        if (k % 10 === 0) bad.push(...slotsIntact(view).slice(0, 3));
+        await settleTicks();
+      }
+    }
+    const st = view.stats();
+    if (process.env.STEP_REPORT) console.log(`${q}: most sent in a frame ${(most / 1e6).toFixed(2)} MB, compactions ${st.compactions}, dropped ${st.dropped}`);
+    expect(st.compactions, `${q}: the flight fills a mesh`).toBeGreaterThan(0);
+    expect(bad.slice(0, 5), `${q}: slots whose vertices or indices are not their own`).toEqual([]);
+    expect(most, `${q}: bytes sent in one frame`).toBeLessThanOrEqual(TOWN_UPLOAD_BYTES);
+    view.dispose();
+  }
+}, 900_000);
