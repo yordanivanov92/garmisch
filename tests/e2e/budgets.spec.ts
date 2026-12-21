@@ -47,13 +47,32 @@ for (const q of ['low', 'medium', 'high'] as const) {
       expect(s.pixels).toBeLessThanOrEqual(b.maxPixels);
       shares(q, s, `${q} ${v}`);
       treesWithin(q, v, s, f);
+      if (v === 'classic') await test.step(`terrain and trees within ${SHARE.terrainAndTrees * 100} % of the budget: ${q} kreuzeck 400 m`, () => kreuzeck(page, q));
     });
   }
 }
 
+/** Over the Kreuzeck slopes, looking up them at the forest from 400 m (forest.spec's KREUZECK). */
+const KREUZECK = { tx: -210.9, tz: 1994.4, distance: 400, azimuth: 3.4907, tilt: 0.6109 };
+
 /**
- * forest.spec's "terrain and trees within 75 % of the budget" for these four presets, on the same cold page (it opened
- * exactly this page: still, quality q, view v, WORST_TIME, then a frame): everything the renderer drew, both passes,
+ * forest.spec's "terrain and trees within 75 % of the budget" at Kreuzeck 400 m, on the classic preset's cold page: that
+ * test opened exactly this page (still, quality q, the classic view, WORST_TIME) and went from there to Kreuzeck, as this
+ * does after the classic preset's figures are read (a frame at the camera it opened with, which loads nothing). The same
+ * checks and log line as treesWithin's.
+ */
+async function kreuzeck(page: Page, q: keyof typeof BUDGET): Promise<void> {
+  await page.evaluate((c) => window.__garmisch.setCamera(c), KREUZECK);
+  await page.evaluate(() => window.__garmisch.settle());
+  await page.evaluate(() => window.__garmisch.frame());
+  const s = await page.evaluate(() => window.__garmisch.stats());
+  const f = await page.evaluate(() => window.__garmisch.forestStats());
+  treesWithin(q, 'kreuzeck 400 m', s, f);
+}
+
+/**
+ * forest.spec's "terrain and trees within 75 % of the budget" for these four presets and Kreuzeck 400 m, on the same cold
+ * page (it opened exactly this page: still, quality q, view v, WORST_TIME, then a frame): everything the renderer drew, both passes,
  * within TERRAIN_AND_TREES of the budget's triangles and calls; the trees' calls within their bound; nothing of the
  * forest pending; and trees drawn in the nearer forests of every view but the overview (the tint's alone, 26 km off) and
  * the Zugspitze (at device scale 1 its nearest forest is farther than a tree stays TREE_MIN_PX high). The same log line.

@@ -47,34 +47,11 @@ async function figures(page: Page) {
   return page.evaluate(() => ({ s: window.__garmisch.stats(), f: window.__garmisch.forestStats() }));
 }
 
-// For the four presets this check runs in budgets.spec ("budget q v", treesWithin): that test opens exactly the same
-// cold page, so one load serves both. Kreuzeck 400 m is only here.
-for (const q of ['low', 'medium', 'high'] as const) {
-  for (const v of ['kreuzeck 400 m']) {
-    test(`terrain and trees within ${TERRAIN_AND_TREES * 100} % of the budget: ${q} ${v}`, async ({ page }) => {
-      await cheapRaster(page);
-      await open(page, { still: '1', quality: q, view: v === 'kreuzeck 400 m' ? 'classic' : v, time: WORST_TIME });
-      if (v === 'kreuzeck 400 m') {
-        await page.evaluate((c) => window.__garmisch.setCamera(c), KREUZECK);
-        await page.evaluate(() => window.__garmisch.settle());
-      }
-      await page.evaluate(() => window.__garmisch.frame());
-      const { s, f } = await figures(page);
-      const b = BUDGET[q];
-      // Everything the renderer drew (terrain, trees, sky and table: nothing else is drawn yet), both passes.
-      const label = `${q} ${v}: ${s.triangles} triangles (terrain ${s.parts.terrain}, trees ${s.parts.trees}), ${s.calls} calls (trees ${s.treeCalls}), ${s.trees} trees`;
-      console.log(label);
-      expect(s.triangles, label).toBeLessThanOrEqual(TERRAIN_AND_TREES * b.triangles);
-      expect(s.calls, label).toBeLessThanOrEqual(TERRAIN_AND_TREES * b.calls);
-      expect(s.treeCalls, label).toBeLessThanOrEqual(TREE_CALLS[q]);
-      expect(f.pending, label).toBe(false);
-      // Trees are drawn in the nearer forests of every view but the overview (the tint's alone, 26 km off) and the
-      // Zugspitze: at this density (device scale 1) its nearest forest is farther than a tree stays TREE_MIN_PX high
-      // (at a phone's scale 2 the reach doubles and it draws a few thousand).
-      if (v !== 'overview' && v !== 'zugspitze') expect(s.trees, label).toBeGreaterThan(1000);
-    });
-  }
-}
+// The forest's share of the budget ("terrain and trees within 75 % of the budget": everything the renderer drew, both
+// passes, within TERRAIN_AND_TREES of the budget; the trees' calls within TREE_CALLS; nothing pending; trees drawn) runs
+// in budgets.spec (treesWithin) on its cold pages, which are this check's pages: the four presets at every quality
+// ("budget q v"), and Kreuzeck 400 m from the classic preset's page ("budget q classic", as this file's test did: open
+// classic, then the camera at KREUZECK).
 
 const canvasShot = async (page: Page) => PNG.sync.read(await page.locator('canvas').screenshot());
 /** Means of square blocks of `side` pixels: what the eye reads of a forest at a glance (its tone, not its trees). */
