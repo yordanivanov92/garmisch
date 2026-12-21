@@ -40,11 +40,8 @@ async function showTime(page: Page, iso: string): Promise<Stats> {
   return figureStats(page);
 }
 
-test('busy shows more figures than quiet; closed shows none', async ({ page }, info) => {
-  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
-  test.setTimeout(600_000);
-  await cheapRaster(page);
-  await open(page, { still: '1', live: 'fixture', view: 'classic', time: EARLY, labels: 'on' });
+/** Busy shows more figures than quiet; closed shows none (the page open at EARLY, labels on). */
+async function busyQuietClosed(page: Page): Promise<void> {
   const quiet = await showTime(page, EARLY);
   const busy = await showTime(page, VERY_BUSY);
   const closed = await showTime(page, NIGHT);
@@ -63,13 +60,10 @@ test('busy shows more figures than quiet; closed shows none', async ({ page }, i
   await showTime(page, NIGHT);
   await expect.poll(label).toBe('Garmisch-Classic · closed');
   expect(consoleErrors(page)).toEqual([]);
-});
+}
 
-test('an area\'s card says its level is an estimate, and why it is uncertain', async ({ page }, info) => {
-  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
-  test.setTimeout(400_000);
-  await cheapRaster(page);
-  await open(page, { still: '1', live: 'fixture', view: 'classic', time: local(12, 30), labels: 'on' });
+/** An area's card says its level is an estimate, and why it is uncertain (the time 12:30 shown, labels on). */
+async function areaCard(page: Page): Promise<void> {
   // (before the fixture's lift status has come: unknown)
   await page.waitForFunction(() => window.__garmisch.labels().some((l) => l.id.split('#')[0] === 'area:garmisch-classic' && l.text.includes('very busy')));
   // the area's label, at whichever of its points is in view
@@ -88,7 +82,7 @@ test('an area\'s card says its level is an estimate, and why it is uncertain', a
   expect(scale).toBe(Math.max(1, Math.round((await figureStats(page)).peoplePerFigure)));
   expect(scale).toBeGreaterThanOrEqual(2);
   expect(consoleErrors(page)).toEqual([]);
-});
+}
 
 /** Shows the busyness hook `b` with these lifts' shares of the longest wait shown (30 min), and waits for a frame. */
 async function withWaits(page: Page, lifts: Record<string, number>): Promise<void> {
@@ -129,10 +123,8 @@ test('a lift\'s label and card say its estimated wait; none under 5 minutes', as
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('no figures on a bare piste', async ({ page }, info) => {
-  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
-  await cheapRaster(page);
-  await open(page, { still: '1', live: 'fixture', view: 'classic', time: VERY_BUSY });
+/** No figures on a bare piste (labels off). */
+async function barePiste(page: Page): Promise<void> {
   const before = await showTime(page, VERY_BUSY);
   // the piste with the most figures in view goes bare (no snow within 40 m of its centre lines), the rest keep theirs
   const [id] = Object.entries(before.byPiste).sort((a, b) => b[1] - a[1])[0];
@@ -161,6 +153,23 @@ test('no figures on a bare piste', async ({ page }, info) => {
   await page.evaluate(() => window.__garmisch.figureSnow(null));
   expect((await figureStats(page)).byPiste).toEqual(before.byPiste);
   expect(consoleErrors(page)).toEqual([]);
+}
+
+// The three tests above open the same page (still, the live client's fixture, the classic view) but for the time shown
+// and the labels: one page for the three, a step each. The time is set as the tests set it (showTime: the busyness hook
+// of that minute, from the live client), the card closed and the labels turned off between them, as each page opened.
+test('busy shows more figures than quiet; closed shows none; an area\'s card says its level is an estimate, and why it is uncertain; no figures on a bare piste', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  test.setTimeout(900_000);
+  await cheapRaster(page);
+  await open(page, { still: '1', live: 'fixture', view: 'classic', time: EARLY, labels: 'on' });
+  await test.step('busy shows more figures than quiet; closed shows none', () => busyQuietClosed(page));
+  await showTime(page, local(12, 30));
+  await test.step('an area\'s card says its level is an estimate, and why it is uncertain', () => areaCard(page));
+  await page.evaluate(() => window.garmischBack?.());
+  await expect.poll(() => page.evaluate(() => window.__garmisch.card())).toBeNull();
+  await page.evaluate(() => window.__garmisch.setLabels(false));
+  await test.step('no figures on a bare piste', () => barePiste(page));
 });
 
 test('figures that stand still draw no frame: a fixed time, the loop rests', async ({ page }, info) => {
