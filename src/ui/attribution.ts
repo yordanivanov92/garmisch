@@ -22,8 +22,8 @@ export const BUILT_IN_CREDITS: Readonly<Record<CreditId, string>> = {
 /** The tree models' credit (src/forest/trees/): not part of attribution.json, shown after the map-data lines. */
 export const TREE_MODEL_CREDIT = 'Tree models: Quaternius (CC0)';
 
-/** The weather service's credit: not part of attribution.json, always shown after the map-data lines. */
-export const WEATHER_CREDIT = 'Weather and snow data: Deutscher Wetterdienst (DWD), CC BY 4.0, via Bright Sky';
+/** The weather service's credit: the app's own line, always shown after the map-data lines (a line for it in attribution.json is not shown too). */
+export const WEATHER_CREDIT = 'Weather and snow measurements: Deutscher Wetterdienst (CC BY 4.0), via Bright Sky';
 
 /**
  * The lines to show for file, the parsed attribution.json (null or anything malformed when it could not be loaded).

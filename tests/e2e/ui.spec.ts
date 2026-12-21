@@ -314,7 +314,7 @@ test('hooks draw nothing yet', async ({ map: page }) => {
 });
 
 const TREE_MODEL_CREDIT = 'Tree models: Quaternius (CC0)';
-const WEATHER_CREDIT = 'Weather and snow data: Deutscher Wetterdienst (DWD), CC BY 4.0, via Bright Sky';
+const WEATHER_CREDIT = 'Weather and snow measurements: Deutscher Wetterdienst (CC BY 4.0), via Bright Sky';
 const BUILT_IN_CREDITS = {
   bvv: 'Terrain and buildings: Bayerische Vermessungsverwaltung – www.geodaten.bayern.de (CC BY 4.0)',
   osm: 'Map data: © OpenStreetMap contributors (ODbL)',

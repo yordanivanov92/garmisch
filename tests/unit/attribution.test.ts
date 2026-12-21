@@ -12,7 +12,7 @@ test('the built-in Copernicus credit is the licence wording, the same as the fix
   expect(BUILT_IN_CREDITS.copernicus).toBe(text('copernicus'));
   expect(BUILT_IN_CREDITS.copernicus).toContain('produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence '
     + 'and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved');
-  expect(WEATHER_CREDIT).toBe('Weather and snow data: Deutscher Wetterdienst (DWD), CC BY 4.0, via Bright Sky');
+  expect(WEATHER_CREDIT).toBe('Weather and snow measurements: Deutscher Wetterdienst (CC BY 4.0), via Bright Sky');
   expect(TREE_MODEL_CREDIT).toBe('Tree models: Quaternius (CC0)');
 });
 
@@ -21,6 +21,13 @@ test('a complete file: its lines, then the weather credit', () => {
   // In the fixed order bvv, osm, copernicus whatever the file's order.
   const reversed = { ...fixture, lines: [...fixture.lines].reverse() };
   expect(creditLines(reversed).lines).toEqual([text('bvv'), text('osm'), text('copernicus'), TREE_MODEL_CREDIT, WEATHER_CREDIT]);
+});
+
+test('the weather credit is shown once, whether or not the file has a line for the weather service too', () => {
+  const file = { ...fixture, lines: [...fixture.lines, { id: 'dwd', text: WEATHER_CREDIT, url: 'https://www.dwd.de' },
+    { id: 'dwd', text: 'Deutscher Wetterdienst, another wording', url: 'https://www.dwd.de' }] };
+  expect(creditLines(file)).toEqual(creditLines(fixture));
+  expect(creditLines(file).lines.filter((l) => l.includes('Deutscher Wetterdienst'))).toEqual([WEATHER_CREDIT]);
 });
 
 test('no file, or a malformed one: the built-in lines, then the weather credit', () => {
