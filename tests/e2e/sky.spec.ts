@@ -333,7 +333,13 @@ test('the clouds on the fixture map: overcast from above, a ridge in a cloud, th
 
 test('with live data on, the first sky and rain make no second set of programs: those fbee24e made', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
-  // live=fixture: the live client on, from the recorded data; the test sky and rain stand in for the first weather
+  // live=fixture: the live client on, from the recorded data; the test sky and rain stand in for the first weather. The
+  // recorded data (the live runtime's fixture chunk) is held until they are counted, so that nothing it draws is made
+  // first: it came in during the opening, and what it drew by the first count varied from run to run (the figures'
+  // program in most runs, 24 at open; the live weather's too in about one run in three, at c331f33 as well: 25).
+  let release = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  await page.route(/\/assets\/fixture-[\w-]+\.js$/, async (route) => { await held; await route.fallback(); });
   await open(page, { still: '1', quality: 'medium', live: 'fixture', time: NOON }, { fixture: true });
   await look(page, { tx: 300, tz: -200, distance: 4500, azimuth: 200 * DEG, tilt: 35 * DEG });
   const stats = () => page.evaluate(() => window.__garmisch.stats());
@@ -341,10 +347,12 @@ test('with live data on, the first sky and rain make no second set of programs: 
   await sky(page, 'overcast-mid');
   await page.evaluate(() => window.__garmisch.setTestRain('rain-east'));
   const s1 = await stats();
+  release();
   console.log(`programs at open ${s0.programs}, with the sky and rain ${s1.programs}`);
-  // fbee24e made 25 and then 27 on this page (.cache/perf/livecount.mjs): one fewer here, the lifts' caster that was
-  // made twice (phase-1 report, fix 10); the sky and rain add only their own two, as there
-  expect(s0.programs).toBe(24);
+  // fbee24e made 25 and then 27 on this page (.cache/perf/livecount.mjs), the live figures' program among them: one
+  // fewer here, the lifts' caster that was made twice (phase-1 report, fix 10), and one fewer for the figures, whose data
+  // is held; the sky and rain add only their own two, as there
+  expect(s0.programs).toBe(23);
   expect(s1.programs).toBe(s0.programs + 2);
   expect(consoleErrors(page)).toEqual([]);
 });
