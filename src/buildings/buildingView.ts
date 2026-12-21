@@ -338,6 +338,12 @@ interface ChunkState {
   refs: Float32Array | null; cellOf: Uint8Array | null; cellAt: (CellState | null)[];
   /** The frame its buildings were last stepped in (a chunk not stepped in the last frame starts where its buildings should be). */
   stepped: number;
+  /**
+   * As its buildings were last stepped one by one: the eye and the ranges drawn, how far either could move before any
+   * of its buildings would change where it is headed (the least distance from a building to the threshold it would
+   * cross: see stepBuildings), and whether every one of them stood where it was headed (no fade running).
+   */
+  steppedAt: { x: number; y: number; z: number; N: number; F: number; margin: number; settled: boolean };
   loading: boolean; failed: boolean; attempts: number;
 }
 
@@ -383,6 +389,8 @@ export interface BuildingStats {
   dropped: number; compactions: number;
   /** Milliseconds update() took in the last frame, and at most since the last reset. */
   updateMs: number; worstUpdateMs: number;
+  /** Decoded chunks in the last frame, and those of them whose buildings were stepped one by one. */
+  chunksDecoded: number; chunksStepped: number;
   pending: boolean; changing: boolean;
 }
 
@@ -398,6 +406,8 @@ export interface BuildingViewOptions {
   multiDraw?: boolean;
   /** Where the lifts' cables end, and how far they are drawn: the buildings there are drawn as far; default none. */
   liftEnds?: readonly LiftEnd[];
+  /** For tests: every decoded chunk's buildings are stepped one by one every frame (see stepBuildings); default false. */
+  stepAll?: boolean;
 }
 
 /** A lift's cable end: its station's id (BuildingIndex.matches), where it is, and how far its cables are drawn, m. */
@@ -569,6 +579,9 @@ export class BuildingView {
   private readonly loadChunk: (key: string, place: ChunkPlace, want?: PackWant | null) => Promise<PackedChunk>;
   private readonly multiDraw: boolean;
   private readonly liftEnds: readonly LiftEnd[];
+  private readonly stepAll: boolean;
+  /** Chunks decoded, and stepped building by building, in the last frame. */
+  private stepCount = { decoded: 0, stepped: 0 };
   private index: BuildingIndex | null = null;
   private indexState: 'loading' | 'ready' | 'failed' = 'loading';
   private chunks: ChunkState[] = [];
@@ -640,6 +653,7 @@ export class BuildingView {
     this.loadChunk = opts.loadChunk ?? chunkLoader(undefined, undefined, () => RAW_CACHE[this.quality], (key) => this.neededIn(key));
     this.multiDraw = opts.multiDraw ?? true;
     this.liftEnds = opts.liftEnds ?? [];
+    this.stepAll = opts.stepAll ?? false;
     this.object.name = 'buildings';
     this.object.matrixAutoUpdate = false;
     (opts.loadIndex ?? (() => loadBuildingIndex()))().then((index) => {
@@ -680,6 +694,7 @@ export class BuildingView {
       entry, asked: 0, box: chunkBox(entry, this.corner), sphere: sphereOf(chunkBox(entry, this.corner)), dMin: Infinity, dMax: Infinity, cells: null, loading: false, failed: false,
       attempts: 0, place: { tx: entry.tx, tz: entry.tz, x0: this.corner.x + entry.tx * CHUNK_SIZE, z0: this.corner.z + entry.tz * CHUNK_SIZE },
       base: 0, refs: null, cellOf: null, cellAt: [], stepped: -1, ends: [], keep: 0,
+      steppedAt: { x: 0, y: 0, z: 0, N: 0, F: 0, margin: 0, settled: false },
     }));
     this.byKey = new Map(this.chunks.map((c) => [c.entry.key, c]));
     let count = 0;
@@ -1035,6 +1050,12 @@ export class BuildingView {
    * HYSTERESIS about them unless the picture starts afresh), where it is headed, and its fades by dt over FADE_S (at
    * once where the picture starts afresh, or its chunk was not stepped in the last frame: nothing of it was drawn);
    * and each cell's flags. Writes the state texture where it changed.
+   *
+   * A chunk whose buildings all stood where they were headed when last stepped one by one, and where neither the eye nor
+   * the ranges have moved since by as much as the nearest any of them stood to the threshold it would cross, is not
+   * stepped building by building: none of them can be headed elsewhere (a building's distance moves no more than the
+   * eye, and its thresholds no more than the ranges), so nothing of it would change. Most chunks, those well inside or
+   * beyond the ranges, are so in most frames.
    */
   private stepBuildings(eye: { x: number; y: number; z: number }, fresh: boolean, dt: number): void {
     const { near: N, far: F } = this.now;
@@ -1049,8 +1070,20 @@ export class BuildingView {
     const bytes = tex.image.data as Uint8Array;
     let dirty = false;
     this.frame++;
+    this.stepCount.decoded = 0;
+    this.stepCount.stepped = 0;
     for (const c of this.chunks) {
       if (!c.cells || !c.refs || !c.cellOf) continue;
+      this.stepCount.decoded++;
+      const at = c.steppedAt;
+      if (!fresh && !this.stepAll && c.stepped === this.frame - 1 && at.settled) {
+        const ex = eye.x - at.x, ey = eye.y - at.y, ez = eye.z - at.z;
+        if (Math.sqrt(ex * ex + ey * ey + ez * ez) + Math.abs(N - at.N) + Math.abs(F - at.F) < at.margin) {
+          c.stepped = this.frame;
+          continue;
+        }
+      }
+      this.stepCount.stepped++;
       for (const cell of c.cells) {
         cell.flags = 0;
         cell.fading = 0;
@@ -1061,6 +1094,10 @@ export class BuildingView {
       const late = !fresh && c.stepped === -1;
       c.stepped = this.frame;
       const refs = c.refs;
+      // How near any building stands to the threshold it would cross next (with the hysteresis where it applies next
+      // frame), and whether every one stands where it is headed.
+      let margin = Infinity;
+      let settled = true;
       for (let i = 0; i < c.cellOf.length; i++) {
         const id = c.base + i;
         const dx = refs[3 * i] - eye.x;
@@ -1091,6 +1128,9 @@ export class BuildingView {
         }
         this.nearAt[id] = a;
         this.farAt[id] = b;
+        if (a !== (toNear ? 1 : 0) || b !== (toFar ? 1 : 0)) settled = false;
+        margin = Math.min(margin, Math.abs(d - (toNear ? tn + hN : tn - hN)), Math.abs(d - (toFar ? tf + hF : tf - hF)));
+        if (keep > 0) margin = Math.min(margin, Math.abs(d - (toFar ? keep + hK : keep - hK)));
         const r = Math.round(a * 255);
         const g = Math.round(b * 255);
         const o = 4 * id;
@@ -1108,6 +1148,13 @@ export class BuildingView {
         cell.flags |= flags;
         if (a !== (toNear ? 1 : 0) || b !== (toFar ? 1 : 0)) cell.fading++;
       }
+      at.x = eye.x;
+      at.y = eye.y;
+      at.z = eye.z;
+      at.N = N;
+      at.F = F;
+      at.margin = margin;
+      at.settled = settled;
     }
     if (dirty) tex.needsUpdate = true;
   }
@@ -1463,6 +1510,7 @@ export class BuildingView {
       dataBytes: this.held, worstDataBytes: this.worstHeld, dataCap: DATA_CAP[this.quality], capBytes: cap.bytes,
       dropped: this.dropped, compactions: (p?.near.compactions ?? 0) + (p?.far.compactions ?? 0),
       updateMs: this.updateMs, worstUpdateMs: this.worstUpdateMs, pending: this.last.pending, changing: this.last.changing,
+      chunksDecoded: this.stepCount.decoded, chunksStepped: this.stepCount.stepped,
     };
   }
 

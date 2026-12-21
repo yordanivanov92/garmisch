@@ -760,3 +760,60 @@ test('the first picture does not wait for chunks fetched only for a lift\'s end 
     'ready: wholly faded in').toBe(1);
   v.dispose();
 }, 600_000);
+
+test('buildings stepped only where one could change draw as if every one were stepped every frame; most chunks are not stepped one by one', async () => {
+  // Two views, the same frames: one steps every decoded chunk's buildings every frame, the other skips the chunks none of
+  // whose buildings could be headed elsewhere (stepBuildings). Over a pan, a turn, a zoom in and out (the ranges
+  // easing all the while) and rests, both must hold the same state for every building and draw the same.
+  const all = new BuildingView(meta, 'medium', false, { loadIndex: async () => index, loadChunk, liftEnds: cableEnds(features), stepAll: true });
+  const some = new BuildingView(meta, 'medium', false, { loadIndex: async () => index, loadChunk, liftEnds: cableEnds(features) });
+  await settleTicks();
+  let s = garmisch(1500, 200, 30);
+  let frames = 0;
+  let stepped = 0;
+  let decoded = 0;
+  const differences: string[] = [];
+  const frame = async (dt: number) => {
+    const { view: cam, shadow } = cameras(s);
+    const fa = all.update(cam, shadow, 0, dt, s.distance);
+    const fs = some.update(cam, shadow, 0, dt, s.distance);
+    await settleTicks();
+    frames++;
+    const a = all.buildingStates();
+    const b = some.buildingStates();
+    for (const k of ['near', 'far', 'toNear', 'toFar'] as const) {
+      for (let id = 0; id < a[k].length; id++) {
+        if (a[k][id] !== b[k][id] && differences.length < 5) differences.push(`frame ${frames}: building ${id} ${k} ${a[k][id]} / ${b[k][id]}`);
+      }
+    }
+    if (JSON.stringify(fa) !== JSON.stringify(fs) && differences.length < 5) differences.push(`frame ${frames}: ${JSON.stringify(fa)} / ${JSON.stringify(fs)}`);
+    const st = some.stats();
+    stepped += st.chunksStepped;
+    decoded += st.chunksDecoded;
+    return fa;
+  };
+  // Loading, until both are in (they load alike: the same fetches as they ask for the same).
+  for (let k = 0; k < 600; k++) {
+    const f = await frame(DT);
+    if (!f.pending && !f.changing && k > 30) break;
+  }
+  stepped = 0;
+  decoded = 0;
+  const move = async (n: number, next: (c: CameraState) => CameraState) => {
+    for (let k = 0; k < n; k++) {
+      s = clampState(next(s), hf);
+      await frame(DT);
+    }
+  };
+  await move(120, (c) => ({ ...c, tx: c.tx + 4, tz: c.tz - 2 }));
+  await move(60, (c) => c);
+  await move(90, (c) => ({ ...c, azimuth: c.azimuth + 0.01 }));
+  await move(60, (c) => ({ ...c, distance: c.distance * 0.985 }));
+  await move(60, (c) => c);
+  await move(90, (c) => ({ ...c, distance: c.distance * 1.015, tx: c.tx - 3 }));
+  await move(60, (c) => c);
+  expect(differences).toEqual([]);
+  // What the skip saves: most chunks' buildings are not stepped one by one in most frames.
+  if (process.env.STEP_REPORT) console.log(`chunks stepped one by one: ${stepped} of ${decoded}`);
+  expect(stepped / decoded, `chunks stepped one by one: ${stepped} of ${decoded}`).toBeLessThan(0.5);
+}, 600_000);
