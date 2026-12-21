@@ -351,8 +351,10 @@ test('with live data on, the first sky and rain make no second set of programs: 
   console.log(`programs at open ${s0.programs}, with the sky and rain ${s1.programs}`);
   // fbee24e made 25 and then 27 on this page (.cache/perf/livecount.mjs), the live figures' program among them: one
   // fewer here, the lifts' caster that was made twice (phase-1 report, fix 10), and one fewer for the figures, whose data
-  // is held; the sky and rain add only their own two, as there
-  expect(s0.programs).toBe(23);
+  // is held; three fewer since the batched meshes have their instance colours from the start (livecount.mjs, 24 -> 21
+  // with the figures: the buildings' colour and caster programs were each made once without them, and the carriers'
+  // colour program now shares the static models'); the sky and rain add only their own two, as there
+  expect(s0.programs).toBe(20);
   expect(s1.programs).toBe(s0.programs + 2);
   expect(consoleErrors(page)).toEqual([]);
 });

@@ -50,12 +50,13 @@
  * Per lift, station and hut the view keeps which instances are theirs (lifts, huts, carrierOwner), by id.
  */
 import {
-  BatchedMesh, BufferAttribute, BufferGeometry, Frustum, Group, Matrix4, Mesh, Sphere, Vector2, Vector3, Vector4,
+  BufferAttribute, BufferGeometry, Frustum, Group, Matrix4, Mesh, Sphere, Vector2, Vector3, Vector4,
   type Camera, type OrthographicCamera, type PerspectiveCamera,
 } from 'three';
 import { CHUNK_SIZE, type BuildingIndex, type Lift, type LiftType, type MapFeatures, type MapMeta, type Poi, type TerrainIndex } from '../data/formats';
 import { fetchBuildingChunk, fetchTerrainTile, loadBuildingIndex, type BuildingChunk } from '../data/load';
 import { FADE_S, MAX_DT_S, type LiftEnd } from '../buildings/buildingView';
+import { RowBatchedMesh } from '../rowUpdates';
 import type { Quality } from '../quality';
 import { RAIL_M, supportAxis } from './cable';
 import { forEachCarrier, funicularPath, HANGER, liftClock, liftsRunning, type CarrierKind } from './carriers';
@@ -394,15 +395,25 @@ const smooth = (a: number, b: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 
-function geometryOf(m: ModelData): BufferGeometry {
+/** A model's geometry, its attributes only. */
+function attributesOf(m: ModelData): BufferGeometry {
   const g = new BufferGeometry();
   g.setAttribute('position', new BufferAttribute(m.position, 3));
   g.setAttribute('normal', new BufferAttribute(m.normal, 3));
   g.setAttribute('aInfo', new BufferAttribute(m.info, 4));
   g.setAttribute('aUv', new BufferAttribute(m.uv, 4));
+  return g;
+}
+
+function geometryOf(m: ModelData): BufferGeometry {
+  const g = attributesOf(m);
   g.computeBoundingSphere();
   return g;
 }
+
+/** The layout of the models' geometry, empty (the meshes' buffers are made from it: RowBatchedMesh). */
+const emptyModel = (): BufferGeometry => attributesOf({ position: new Float32Array(0), normal: new Float32Array(0), info: new Float32Array(0),
+  uv: new Float32Array(0), triangles: 0, width: 0 });
 
 const _view = new Frustum();
 const _shadow = new Frustum();
@@ -502,9 +513,9 @@ export class LiftView {
   private readonly cableMaterial = createCableMaterial();
   private cables: Mesh | null = null;
   private cableTriangles = 0;
-  private statics: BatchedMesh | null = null;
+  private statics: RowBatchedMesh | null = null;
   private items: StaticItem[] = [];
-  private readonly carriers: BatchedMesh;
+  private readonly carriers: RowBatchedMesh;
   /** Carrier variant name → its geometry id and triangles, its model's size across (m) and its bounds (modelBounds). */
   private readonly variants = new Map<string, { id: number; triangles: number; size: number; box: Float32Array }>();
   /** Per pool instance: which lift's carrier it shows this frame (index into the lift's carriers), or null. */
@@ -565,7 +576,7 @@ export class LiftView {
     // Carriers: every variant's geometry, a pool of instances.
     const models = CARRIER_VARIANTS.map((v) => ({ v, m: carrierModel(v, HANGER[variantKind(v)]) }));
     const vertices = models.reduce((n, { m }) => n + m.position.length / 3, 0);
-    this.carriers = new BatchedMesh(POOL_START, vertices, 0, this.carrierMaterial);
+    this.carriers = new RowBatchedMesh(POOL_START, vertices, 0, this.carrierMaterial, emptyModel());
     this.carriers.name = 'lift-carriers';
     this.carriers.matrixAutoUpdate = false;
     this.carriers.frustumCulled = false;
@@ -1266,7 +1277,7 @@ export class LiftView {
     if (items.length === 0) return;
     let mesh = this.statics;
     if (!mesh) {
-      mesh = new BatchedMesh(Math.max(256, items.length), 65536, 0, this.staticMaterial);
+      mesh = new RowBatchedMesh(Math.max(256, items.length), 65536, 0, this.staticMaterial, emptyModel());
       mesh.name = 'lift-models';
       mesh.matrixAutoUpdate = false;
       mesh.frustumCulled = false;

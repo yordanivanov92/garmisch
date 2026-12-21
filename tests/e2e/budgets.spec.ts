@@ -24,11 +24,12 @@ const WORST_TIME = '2026-12-21T12:00:00Z';
 /**
  * Shader programs made by a cold page once open (its first complete frame, settled, and one frame more), without the
  * live layers, by project: each is a compile at every start, seconds on a phone. A change here must be meant (phase-1
- * performance report: three were duplicates; the live sky's are made only once it comes, live/skySwitch.ts). Landscape
- * makes two more: a building mesh is drawn once before it has instance colours, so the buildings' colour and caster
- * programs are each made again with them.
+ * performance report: three were duplicates; the live sky's are made only once it comes, live/skySwitch.ts). The
+ * batched meshes have their instance colours from the start (rowUpdates.ts RowBatchedMesh), so none is drawn once
+ * without them and its programs made again with them (landscape made the buildings' colour and caster programs twice,
+ * 23), and the lifts' carriers share the static models' colour program (portrait made 21).
  */
-const PROGRAMS: Record<string, Partial<Record<string, number>>> = { portrait: { 'medium classic': 21 }, landscape: { 'medium classic': 23 } };
+const PROGRAMS: Record<string, Partial<Record<string, number>>> = { portrait: { 'medium classic': 20 }, landscape: { 'medium classic': 20 } };
 for (const q of ['low', 'medium', 'high'] as const) {
   for (const v of ['overview', 'classic', 'zugspitze', 'farchant']) {
     test(`budget ${q} ${v}`, async ({ page }, info) => {

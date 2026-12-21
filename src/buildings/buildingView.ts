@@ -43,6 +43,7 @@ import {
 import { CHUNK_SIZE, type BuildingIndex, type MapMeta } from '../data/formats';
 import { fetchBuildingBytes, loadBuildingIndex, parseBuildingChunk } from '../data/load';
 import { QUALITY, type Quality } from '../quality';
+import { RowBatchedMesh, RowUpdates } from '../rowUpdates';
 import {
   createBuildingCasterMaterial, createBuildingMaterial, createBuildingStateTexture, createBuildingUniforms, SEED_FAR, SEED_NEAR,
   type BuildingUniforms,
@@ -207,7 +208,7 @@ interface Want { cell: number; level: 'near' | 'far'; d: number; now: boolean; b
  * (noShadow: the far cells beyond the far casters' reach). three culls each pass's slots to that pass's camera; this
  * hides the listed ones for the shadow pass only, and shows them again right after it.
  */
-class CastingMesh extends BatchedMesh {
+class CastingMesh extends RowBatchedMesh {
   noShadow: number[] = [];
   private readonly hidden: number[] = [];
 
@@ -459,6 +460,11 @@ function dataBytes(p: PackedLod): number {
   return p.position.byteLength + p.normal.byteLength + p.info.byteLength + p.ref.byteLength + p.eave.byteLength + p.index.byteLength;
 }
 
+/** A level's geometry, empty: the layout the meshes' buffers are made in (RowBatchedMesh). */
+const emptyLevel = (): BufferGeometry => geometryOf({ position: new Float32Array(0), normal: new Int8Array(0), info: new Uint16Array(0),
+  ref: new Int16Array(0), eave: new Uint8Array(0), index: new Uint32Array(0),
+  box: { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 } });
+
 /** A level's geometry for its mesh: position, normal, the building's height, seed and wall data, its reference point. */
 function geometryOf(p: PackedLod): BufferGeometry {
   const g = new BufferGeometry();
@@ -572,6 +578,8 @@ export function chunkLoader(
 export class BuildingView {
   readonly object = new Group();
   private readonly uniforms: BuildingUniforms = createBuildingUniforms();
+  /** The rows of the state texture that changed (rowUpdates.ts). */
+  private readonly stateRows = new RowUpdates();
   private readonly corner: MapCorner;
   private readonly minElev: number;
   private still: boolean;
@@ -749,7 +757,9 @@ export class BuildingView {
     const instances = this.index!.chunks.length * CELLS * CELLS;
     const make = (name: string, v: number, i: number, material: ReturnType<typeof createBuildingMaterial>,
       depth: ReturnType<typeof createBuildingCasterMaterial>, casts: boolean) => {
-      const m = new CastingMesh(instances, v, i, material);
+      const m = new CastingMesh(instances, v, i, material, emptyLevel());
+      // The buildings' state goes up by the rows that changed, before either mesh's draw.
+      m.alsoFlush.push({ rows: this.stateRows, texture: () => this.uniforms.uState.value });
       m.name = name;
       m.frustumCulled = false;
       m.matrixAutoUpdate = false;
@@ -1068,7 +1078,6 @@ export class BuildingView {
     const step = dt / FADE_S;
     const tex = this.uniforms.uState.value;
     const bytes = tex.image.data as Uint8Array;
-    let dirty = false;
     this.frame++;
     this.stepCount.decoded = 0;
     this.stepCount.stepped = 0;
@@ -1137,7 +1146,7 @@ export class BuildingView {
         if (bytes[o] !== r || bytes[o + 1] !== g) {
           bytes[o] = r;
           bytes[o + 1] = g;
-          dirty = true;
+          this.stateRows.mark(tex, id);
         }
         const cell = c.cellAt[c.cellOf[i]];
         if (!cell) continue;
@@ -1156,7 +1165,6 @@ export class BuildingView {
       at.margin = margin;
       at.settled = settled;
     }
-    if (dirty) tex.needsUpdate = true;
   }
 
   /**
