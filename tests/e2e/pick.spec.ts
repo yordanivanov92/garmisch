@@ -8,8 +8,8 @@ import { FIXTURE_VIEWS } from '../fixtures/makeFixtures';
 import { FIXTURE_DIR } from '../fixtures/serve';
 import { cheapRaster, expect, open, test, testConsoleErrors, touchscreen, type Point } from './helpers';
 
-// Tapping the map: a tap on a piste, a lift, a hut, a station or a cross-country track opens its card; a tap on empty
-// ground or the card's close button closes it; a pan is not a tap. Taps go through the DevTools protocol's touch input.
+// Tapping the map: a tap on a piste, a lift, a hut, a station or a cross-country track opens its card; a tap on open
+// ground opens the snow card (snowCard.spec.ts), one on a lake or the card's close button closes the card; a pan is not a tap. Taps go through the DevTools protocol's touch input.
 
 const NOON = '2026-12-21T12:30:00Z';
 const DEG = Math.PI / 180;
@@ -137,8 +137,9 @@ test.describe('fixture', () => {
     await expect(page.locator('#card-title')).toHaveText('Fixture Hut');
     // The cross-country track.
     expect(await tapGround(page, -1200, -2000)).toMatchObject({ title: 'Fixture Loipe', sub: 'Cross-country track · classic' });
-    // Empty snow: the card goes.
-    expect(await tapGround(page, -600, -1200)).toBeNull();
+    // Open ground: the snow there (snowCard.spec.ts). The lake has none to tell of: the card goes.
+    expect((await tapGround(page, -600, -1200))?.title).toMatch(/^Snow here: /);
+    expect(await tapGround(page, -1500, 1500)).toBeNull();
     await expect(page.locator('#card')).toBeHidden();
   });
 
@@ -303,7 +304,7 @@ test.describe('fixture, live loop', () => {
   test('a tap never glides: a tap that moved a few pixels pans by those pixels only', async ({ page }) => {
     await cheapRaster(page);
     await open(page, { still: '0', quality: 'low', time: NOON }, { fixture: true });
-    // Open snow: the tap opens nothing.
+    // Open snow: the tap opens the snow card, and moves nothing.
     const s: CameraState = { tx: -600, tz: -1200, distance: 1200, azimuth: 0, tilt: 60 * DEG };
     await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, s);
     const before = await page.evaluate(() => window.__garmisch.getCamera());
@@ -322,7 +323,7 @@ test.describe('fixture, live loop', () => {
     const after = await page.evaluate(() => window.__garmisch.getCamera());
     const expected = pan(before, 6, 0, v.height, fixtureHf);
     expect(Math.hypot(after.tx - expected.tx, after.tz - expected.tz), JSON.stringify({ before, after, expected })).toBeLessThan(0.5);
-    expect(await card(page)).toBeNull();
+    expect((await card(page))?.title).toMatch(/^Snow here: /);
   });
 });
 

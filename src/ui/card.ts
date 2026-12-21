@@ -1,23 +1,26 @@
 /**
  * The tap card: what a tap on the map picked (pick/pick.ts), its name, what it is and its facts, in a card over the map
- * (bottom-centre upright, bottom-right on its side, above the preset views, inside the safe area). A tap on empty ground
- * or the close button closes it, and so does Back. The picked item is highlighted on the map while the card is open
- * (App.select). The name labels keep clear of the card (labels/labelView.ts): each change draws one frame, which places
- * them again.
+ * (bottom-centre upright, bottom-right on its side, above the preset views, inside the safe area). A tap on open ground
+ * opens the snow card of that place (snowCard.ts), and the next one moves it there; the close button and Back close a card,
+ * and so does a tap where there is neither anything to pick nor snow to tell of. The picked item is highlighted on the
+ * map while the card is open, the place tapped ringed (App.select). The name labels keep clear of the card
+ * (labels/labelView.ts): each change draws one frame, which places them again.
  */
 import type { App } from '../app';
+import type { GroundPoint } from '../pick/ground';
 import type { PickHit } from '../pick/pick';
 import { PAINT_COLOURS, PICK_COLOURS, TRACK_COLOUR } from '../terrain/paint';
+import { followSnow, groundCard, withSnowLine, type CardTexts } from './snowCard';
 
 const CLOSE = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
   <path d="M6 6 L18 18 M18 6 L6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
 </svg>`;
 
 export interface TapCard {
-  /** A tap at client point (x, y): opens the card of what it picks, or closes the card if it picks nothing. */
+  /** A tap at client point (x, y): opens the card of what it picks, else of the snow there; closes the card if neither. */
   tapAt(clientX: number, clientY: number): void;
-  /** Opens the card of a hit, highlighted on the map. */
-  show(hit: PickHit): void;
+  /** Opens the card of a hit, highlighted on the map; with a snow line, given the place it is for. */
+  show(hit: PickHit, place?: (GroundPoint & { onPiste: boolean }) | null): void;
   /** Closes the card and takes the highlight off. */
   hide(): void;
   isOpen(): boolean;
@@ -43,11 +46,13 @@ export function createCard(app: App): TapCard {
       <h2 id="card-title"></h2>
       <p class="card-kind"><span class="card-dot" aria-hidden="true"></span><span id="card-sub"></span></p>
       <ul id="card-facts"></ul>
+      <p id="card-snow"></p>
+      <p id="card-note"></p>
     </div>
     <button id="card-close" class="icon-button" type="button" aria-label="Close">${CLOSE}</button>`;
   document.body.appendChild(card);
   const $ = (sel: string) => card.querySelector<HTMLElement>(sel)!;
-  let open: PickHit | null = null;
+  let open = false;
 
   /** The dot's colour: a piste's difficulty, a track's violet, else the pick colour the map highlights in. */
   const tone = (hit: PickHit): string => {
@@ -65,11 +70,11 @@ export function createCard(app: App): TapCard {
   // (a click with no press: detail 0). The touch that opened the card went down on the map, outside it.
   let pressed = false;
 
-  /** Stops the open area card's updates (null: none). */
-  let stopUpdates: (() => void) | null = null;
+  /** Stops the open card's updates. */
+  let stopUpdates = () => {};
 
   /** Writes a card's texts. */
-  const write = (t: { title: string; sub: string; facts: string[] }) => {
+  const write = (t: CardTexts) => {
     $('#card-title').textContent = t.title;
     $('#card-sub').textContent = t.sub;
     $('#card-facts').replaceChildren(...t.facts.map((fact) => {
@@ -77,38 +82,67 @@ export function createCard(app: App): TapCard {
       li.textContent = fact;
       return li;
     }));
+    for (const [id, line] of [['#card-snow', t.snow], ['#card-note', t.note]] as const) {
+      $(id).textContent = line ?? '';
+      $(id).hidden = !line;
+    }
   };
 
-  const show = (hit: PickHit) => {
-    if (!app.features) return;
+  /**
+   * Opens a card whose texts `texts` gives, and follows what they come from (each of `follow` calls back on a change and
+   * returns its stop): written again when they change, closed when there are none any more.
+   */
+  const openCard = (texts: () => CardTexts | null, dot: string, follow: ((cb: () => void) => () => void)[]): boolean => {
+    const first = texts();
+    if (!first) return false;
     pressed = false;
-    stopUpdates?.();
-    stopUpdates = null;
-    // a ski area's card says its busyness, a lift's its estimated wait, from the live data; they follow it while open
-    // (the next minute, the time moved): written again when its texts change
-    const first = app.cardOf(hit);
-    if (!first) return;
-    if (hit.kind === 'area' || hit.kind === 'lift') {
-      let last = JSON.stringify(first);
-      stopUpdates = app.live.onTick(() => {
-        const now = app.cardOf(hit);
-        const key = JSON.stringify(now);
-        if (now && key !== last) { last = key; write(now); }
-      });
-    }
+    stopUpdates();
+    let last = JSON.stringify(first);
+    const again = () => {
+      const now = texts();
+      const key = JSON.stringify(now);
+      if (key === last) return;
+      last = key;
+      if (!now) {
+        hide();
+        return;
+      }
+      const height = card.offsetHeight;
+      write(now);
+      if (card.offsetHeight !== height) app.requestFrame();
+    };
+    const stops = follow.map((f) => f(again));
+    stopUpdates = () => { for (const stop of stops) stop(); stopUpdates = () => {}; };
     write(first);
-    $('.card-dot').style.background = tone(hit);
+    $('.card-dot').style.background = dot;
     card.hidden = false;
-    open = hit;
-    app.select(hit);
+    open = true;
+    return true;
+  };
+
+  const show: TapCard['show'] = (hit, place = null) => {
+    const texts = () => {
+      const card = app.features && app.cardOf(hit);
+      return card && place ? withSnowLine(app, card, place) : card;
+    };
+    // a ski area's card says its busyness, a lift's its estimated wait, from the live data; they follow it while open
+    // (the next minute, the time moved); the snow line follows the snow
+    const live = hit.kind === 'area' || hit.kind === 'lift' ? [(cb: () => void) => app.live.onTick(cb)] : [];
+    if (openCard(texts, tone(hit), place ? [...live, (cb) => followSnow(app, cb)] : live)) app.select(hit);
+  };
+
+  /** Opens the snow card of a place on open ground, ringed on the map; false where there is no snow to tell of. */
+  const showGround = (p: GroundPoint): boolean => {
+    if (!openCard(() => groundCard(app, p), PICK_COLOURS.ring, [(cb) => followSnow(app, cb)])) return false;
+    app.select(null, p);
+    return true;
   };
 
   const hide = () => {
-    stopUpdates?.();
-    stopUpdates = null;
-    if (!open && card.hidden) return;
+    stopUpdates();
+    if (!open) return;
     card.hidden = true;
-    open = null;
+    open = false;
     app.select(null);
   };
 
@@ -119,11 +153,15 @@ export function createCard(app: App): TapCard {
   return {
     tapAt: (x, y) => {
       const hit = app.pick(x, y);
-      if (hit) show(hit);
-      else hide();
+      if (hit) {
+        show(hit, app.snowPlace(hit, x, y));
+        return;
+      }
+      const ground = app.openGround(x, y);
+      if (!ground || !showGround(ground)) hide();
     },
     show,
     hide,
-    isOpen: () => open !== null,
+    isOpen: () => open,
   };
 }

@@ -44,7 +44,7 @@ button {
 :focus { outline: none; }
 :focus-visible { outline: 3px solid rgba(43, 98, 196, 0.55); outline-offset: 2px; }
 
-.frosted, .round, .presets, #diag {
+.frosted, .round, .presets, .hud-chip > span, #diag {
   background: var(--panel);
   -webkit-backdrop-filter: var(--frost);
   backdrop-filter: var(--frost);
@@ -57,7 +57,42 @@ button {
 #hud > * { pointer-events: auto; }
 /* The settings sheet takes over: the controls make way rather than peek out from under it. */
 body.settings-open #hud { opacity: 0; }
-body.settings-open #hud > * { pointer-events: none; }
+body.settings-open #hud > *, body.settings-open #hud-chips > * { pointer-events: none; }
+
+/* The chips over the map (the time, the snow's state, the live data's), centred on the settings button beside them; more
+   than fit in a row wrap. A 44 px touch target round a 36 px pill. */
+#hud-chips {
+  position: absolute;
+  top: calc(18px + var(--inset-top));
+  left: calc(16px + var(--inset-left));
+  right: calc(16px + 48px + 8px + var(--inset-right));
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+#hud > #hud-chips { pointer-events: none; }
+#hud-chips > * { pointer-events: auto; }
+.hud-chip { max-width: 100%; height: 44px; font-size: 14px; font-weight: 600; letter-spacing: 0.005em; }
+.hud-chip > span {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px 0 10px;
+  border-radius: 18px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 120ms, transform 120ms var(--ease);
+}
+.hud-chip svg { flex: none; }
+.hud-chip span span { overflow: hidden; text-overflow: ellipsis; }
+.hud-chip:active > span { transform: scale(0.96); background-color: rgba(236, 241, 248, 0.92); }
+
+/* The snow's status (src/ui/snowChip.ts): two lines where the row is too narrow for its longest text. */
+#snow-chip { height: auto; min-height: 44px; padding: 4px 0; text-align: left; animation: card-in 200ms var(--ease); }
+#snow-chip > span { height: auto; min-height: 36px; padding: 8px 14px; line-height: 20px; white-space: normal; }
+#snow-chip[data-tone='warn'] > span::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #e08a1e; }
 
 .hud-corner {
   position: absolute;
@@ -214,6 +249,10 @@ body.settings-open #hud > * { pointer-events: none; }
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+#card-snow { margin: 10px 0 0; font-size: 14px; line-height: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
+#card-note { margin: 2px 0 0; font-size: 12px; line-height: 16px; color: var(--ink-soft); }
+#card-facts:not(:empty) ~ #card-note { margin-top: 8px; }
+#card-snow:not([hidden]) ~ #card-note { margin-top: 1px; }
 #card .icon-button { flex: none; margin: 0; }
 body.settings-open #card { opacity: 0; pointer-events: none; }
 @media (orientation: landscape) {
@@ -359,6 +398,13 @@ body.settings-open #card { opacity: 0; pointer-events: none; }
 }
 .time-note { margin: 0 0 4px; font-size: 13px; line-height: 18px; color: var(--ink-soft); text-align: right; }
 
+/* "About the snow": folded, so the sheet stays short. */
+#about-snow summary { min-height: 48px; line-height: 48px; cursor: pointer; }
+#about-snow ul { margin: 0 0 10px; padding-left: 18px; font-size: 14px; line-height: 20px; }
+#about-snow li { margin: 0 0 4px; }
+#about-snow .snow-stations { font-variant-numeric: tabular-nums; }
+.snow-provisional { margin: 0 0 8px; font-size: 13px; line-height: 18px; color: var(--ink-soft); overflow-wrap: anywhere; }
+
 .attribution { margin: 24px 0 0; font-size: 12px; line-height: 16px; color: var(--ink-soft); overflow-wrap: anywhere; }
 .attribution .group-title { margin-bottom: 4px; }
 .attribution p { margin: 0 0 6px; }
@@ -388,7 +434,7 @@ body.settings-open #card { opacity: 0; pointer-events: none; }
 #diag {
   position: fixed;
   z-index: 1;
-  top: calc(16px + var(--inset-top));
+  top: calc(16px + var(--inset-top) + var(--chips-height, 0px));
   left: calc(16px + var(--inset-left));
   box-sizing: border-box;
   max-width: min(320px, calc(100% - 96px - var(--inset-left) - var(--inset-right)));
@@ -406,6 +452,6 @@ body.settings-open #card { opacity: 0; pointer-events: none; }
 #diag p { margin: 4px 0 0; color: var(--ink-soft); overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) {
-  #hud, .sheet, .sheet.open, .scrim, .scrim.open, .round, .switch .track, .switch .track::after, #card { transition-duration: 0s; }
-  #card { animation: none; }
+  #hud, .sheet, .sheet.open, .scrim, .scrim.open, .round, .hud-chip > span, .switch .track, .switch .track::after, #card { transition-duration: 0s; }
+  #card, #snow-chip { animation: none; }
 }

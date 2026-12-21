@@ -12,6 +12,7 @@ import { createCard } from './ui/card';
 import { createDiagnostics } from './ui/diagnostics';
 import { createHud } from './ui/hud';
 import { createSettings, storedLabels } from './ui/settings';
+import { createSnowChip } from './ui/snowChip';
 import './ui/styles.css';
 
 const MESSAGES = {
@@ -91,6 +92,7 @@ function startControls(app: App): void {
   const diagnostics = createDiagnostics(app, diag);
   const settings = createSettings(app, { time, diag, onDiag: (on) => diagnostics.show(on) });
   createHud(app, { openSettings: () => settings.open() });
+  createSnowChip(app, () => settings.openAboutSnow());
   // Android Back: close the settings sheet if it is open, else the card; otherwise leave Back to the system.
   const back = createBackStack();
   back.add(() => {
