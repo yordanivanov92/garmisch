@@ -9,6 +9,12 @@
  * finger lands or lifts, so every change in the number of fingers starts from where they are
  * and nothing jumps). A pan or pinch that ends while moving glides on briefly (not in still mode).
  *
+ * With two fingers down, the moves of one touch event (the same event time) are applied together. A busy browser can
+ * hand them to the page with a frame between them (Chrome does, under load); applied half-moved, a tilt would pinch and
+ * turn about a moved midpoint, and the halves would not cancel. So a frame holds back the moves of the latest touch
+ * event if they came since the last frame, and the next frame (or a later event, a finger landing or lifting) applies
+ * them: one frame late at most. A finger held still sends no moves, so nothing waits for it.
+ *
  * A flight started while fingers are on the map (a preset tapped with another finger) wins: from
  * then on that gesture's movement is ignored, during the flight and after it has landed, until
  * every finger has lifted, and lifting them does not glide (which would stop the flight). On a
@@ -41,7 +47,8 @@ const WHEEL_ZOOM = 0.002;
 /** A tap: down and up within this many pixels and milliseconds. */
 export const TAP = { px: 8, ms: 400 } as const;
 
-interface Finger { x: number; y: number; ax: number; ay: number }
+/** Where a finger is (x, y), where it was last applied (ax, ay), its latest move's event time (t), where it was before that move (px, py). */
+interface Finger { x: number; y: number; ax: number; ay: number; t: number; px: number; py: number }
 /** Movement applied in one go, from time t0 to t1 (event times, ms): pan pixels and zoom e-folds. */
 interface Sample { t0: number; t1: number; dx: number; dy: number; dz: number }
 
@@ -71,6 +78,10 @@ export function attachGestures(el: HTMLElement, app: App, opts: { onTap?: (clien
   let raf = 0;
   let appliedTime = 0; // event time of the last movement applied
   let eventTime = 0; // event time of the latest movement
+  let groupTime = -Infinity; // event time of the latest touch event's moves (one event moves several fingers)
+  let groupHeldIn: number | null = null; // the frame that held that event's moves back (null: none yet)
+  let beforeGroup = 0; // event time of the movement before that event
+  let frameCount = 0; // frames counted where the browser has no document.timeline
   let samples: Sample[] = [];
   let pinchCentre = { ox: 0, oy: 0 };
   let flightsSeen = 0; // flights started on the app, as of the last time the fingers were applied
@@ -101,18 +112,43 @@ export function attachGestures(el: HTMLElement, app: App, opts: { onTap?: (clien
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   };
 
-  /** Applies the movement since the last call to the camera. */
-  function apply(): void {
+  /** The frame being drawn: every callback of one frame sees the same document.timeline time. */
+  const frameNow = (): number => {
+    const t = typeof document === 'undefined' ? null : document.timeline?.currentTime;
+    return typeof t === 'number' ? t : ++frameCount;
+  };
+
+  /**
+   * Applies the movement since the last call to the camera. In a frame (`frame`: the frame's time), with two fingers
+   * down, the latest touch event's moves wait for the next frame if they came since the last one (see the note above);
+   * called on a finger landing or lifting (no frame), everything so far is applied.
+   */
+  function apply(frame?: number): void {
     if (raf !== 0) { cancelAnimationFrame(raf); raf = 0; }
     if (fingers.size > 0 && yieldToFlight()) return;
     if (!pending) return;
-    pending = false;
+    // The latest touch event's moves wait if they came since the last frame (held in no frame yet, or in this one).
+    const unapplied = (f: Finger) => f.t === groupTime && (f.x !== f.ax || f.y !== f.ay);
+    const hold = frame !== undefined && fingers.size > 1 && (groupHeldIn === null || groupHeldIn === frame)
+      && [...fingers.values()].some(unapplied);
+    // Where each finger is applied to: before the held event's move, if held and not yet applied.
+    const at = (f: Finger) => (hold && unapplied(f) ? { x: f.px, y: f.py } : { x: f.x, y: f.y });
+    if (hold) {
+      groupHeldIn = frame;
+      // The next frame applies them, whether or not the app draws one.
+      raf = requestAnimationFrame((t) => { raf = 0; apply(t); });
+      if ([...fingers.values()].every((f) => at(f).x === f.ax && at(f).y === f.ay)) return;
+    }
+    pending = hold;
     const w = el.clientWidth;
     const h = el.clientHeight;
     const hf = app.hf;
-    const [a, b] = fingers.values();
+    const [fa, fb] = fingers.values();
+    const a = fa && { ...at(fa), ax: fa.ax, ay: fa.ay };
+    const b = fb && { ...at(fb), ax: fb.ax, ay: fb.ay };
     let s: CameraState = app.camera;
-    const sample: Sample = { t0: appliedTime, t1: eventTime, dx: 0, dy: 0, dz: 0 };
+    const until = hold ? beforeGroup : eventTime;
+    const sample: Sample = { t0: appliedTime, t1: until, dx: 0, dy: 0, dz: 0 };
     if (a && !b) {
       const dx = a.x - a.ax;
       const dy = a.y - a.ay;
@@ -136,8 +172,12 @@ export function attachGestures(el: HTMLElement, app: App, opts: { onTap?: (clien
       }
       s = tiltBy(s, after.my - before.my, h, hf);
     }
-    reanchor();
-    appliedTime = eventTime;
+    for (const f of fingers.values()) {
+      const p = at(f);
+      f.ax = p.x;
+      f.ay = p.y;
+    }
+    appliedTime = until;
     samples = samples.filter((x) => x.t1 > eventTime - VELOCITY_WINDOW);
     samples.push(sample);
     app.setCamera(s);
@@ -195,7 +235,7 @@ export function attachGestures(el: HTMLElement, app: App, opts: { onTap?: (clien
     tap = fingers.size === 0 && !moving && (!mouse || e.button === 0) ? { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp } : null;
     orbit = mouse && e.button === 2;
     const p = local(e);
-    fingers.set(e.pointerId, { x: p.x, y: p.y, ax: p.x, ay: p.y });
+    fingers.set(e.pointerId, { x: p.x, y: p.y, ax: p.x, ay: p.y, t: e.timeStamp, px: p.x, py: p.y });
     appliedTime = eventTime = e.timeStamp;
     try { el.setPointerCapture(e.pointerId); } catch { /* the pointer is already gone */ }
   }
@@ -205,12 +245,21 @@ export function attachGestures(el: HTMLElement, app: App, opts: { onTap?: (clien
     if (!f) return;
     const p = local(e);
     if (p.x === f.x && p.y === f.y) return;
+    // A later touch event: the one before it has handed over all its moves.
+    if (e.timeStamp !== groupTime) {
+      beforeGroup = eventTime;
+      groupTime = e.timeStamp;
+      groupHeldIn = null;
+    }
+    f.px = f.x;
+    f.py = f.y;
     f.x = p.x;
     f.y = p.y;
+    f.t = e.timeStamp;
     if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > TAP.px) tap = null;
     eventTime = e.timeStamp;
     pending = true;
-    if (raf === 0) raf = requestAnimationFrame(() => { raf = 0; apply(); });
+    if (raf === 0) raf = requestAnimationFrame((t) => { raf = 0; apply(t); });
   }
 
   /**
@@ -258,7 +307,7 @@ export function attachGestures(el: HTMLElement, app: App, opts: { onTap?: (clien
   el.addEventListener('lostpointercapture', onCancel);
   el.addEventListener('wheel', onWheel, { passive: false });
   el.addEventListener('contextmenu', noMenu);
-  const stopFrames = app.onFrame(() => apply());
+  const stopFrames = app.onFrame(() => apply(frameNow()));
 
   return () => {
     el.removeEventListener('pointerdown', onDown);

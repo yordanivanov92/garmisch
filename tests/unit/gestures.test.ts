@@ -31,8 +31,10 @@ class FakeApp {
     return () => { this.callbacks = this.callbacks.filter((c) => c !== cb); };
   }
   step(dt = 0.016): void {
+    // A new frame: as in the browser, every callback of one frame sees the same document.timeline.currentTime.
+    frameTime += dt * 1000;
     for (const cb of [...this.callbacks]) cb(dt);
-    for (const cb of rafQueue.splice(0)) cb(0);
+    for (const cb of rafQueue.splice(0)) cb(frameTime);
   }
   get subscribers(): number { return this.callbacks.length; }
 }
@@ -48,8 +50,11 @@ function touch(type: string, id: number, x: number, y: number, t: number): Event
 }
 
 let rafQueue: FrameRequestCallback[] = [];
+let frameTime = 0;
 beforeEach(() => {
   rafQueue = [];
+  frameTime = 0;
+  vi.stubGlobal('document', { timeline: { get currentTime() { return frameTime; } } });
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => rafQueue.push(cb));
   vi.stubGlobal('cancelAnimationFrame', (id: number) => { rafQueue[id - 1] = () => {}; });
 });
@@ -194,4 +199,70 @@ test('after detach, pointer events do nothing', () => {
   el.dispatchEvent(touch('pointerup', 1, 200, 400, 32));
   app.step();
   expect(app.state).toEqual(start);
+});
+
+/**
+ * Two fingers, 160 px apart about the middle, both moving up 15 px a step (tests/e2e/gestures.spec.ts's tilt), each step
+ * one touch event: both moves carry its time. frames(k) are the frames stepped after step k's first finger, before its
+ * second; after(k) the frames after both. Returns the camera after every frame stepped, and at the end.
+ */
+function twoFingerTilt(frames: (k: number) => number, after: (k: number) => number = () => 1) {
+  const app = new FakeApp(true, start);
+  const el = new FakeElement();
+  attachGestures(el as unknown as HTMLElement, asApp(app));
+  const y = (k: number) => H / 2 + 75 - 15 * k;
+  el.dispatchEvent(touch('pointerdown', 1, W / 2 - 80, y(0), 0));
+  el.dispatchEvent(touch('pointerdown', 2, W / 2 + 80, y(0), 0));
+  const seen: CameraState[] = [];
+  const step = (n: number) => { for (let i = 0; i < n; i++) { app.step(); seen.push(app.camera); } };
+  for (let k = 1; k <= 10; k++) {
+    el.dispatchEvent(touch('pointermove', 1, W / 2 - 80, y(k), 16 * k));
+    step(frames(k));
+    el.dispatchEvent(touch('pointermove', 2, W / 2 + 80, y(k), 16 * k));
+    step(after(k));
+  }
+  step(2);
+  el.dispatchEvent(touch('pointerup', 1, W / 2 - 80, y(10), 200));
+  el.dispatchEvent(touch('pointerup', 2, W / 2 + 80, y(10), 200));
+  return { seen, end: app.camera };
+}
+
+// A busy browser can hand the two pointer moves of one touch event to the page with a frame between them (seen in
+// Chrome under load: the same event time, an animation frame apart). The pair must not be applied half-moved: a tilt
+// would then pinch and turn about a moved midpoint, and the halves do not cancel (gestures.spec's tilt moved 3 m).
+test('two fingers moved in one touch event are never applied half-moved, even with a frame between their moves', () => {
+  const whole = twoFingerTilt(() => 0);
+  expect(whole.end.tilt).toBeLessThan(start.tilt - 0.05);
+  for (const k of [1, 5, 10]) {
+    const split = twoFingerTilt((j) => (j === k ? 1 : 0));
+    expect(split.end, `split at step ${k}`).toEqual(whole.end);
+    // and no frame drew the pair half-moved: every camera seen is one the whole run saw
+    for (const s of split.seen) expect(whole.seen, `split at step ${k}`).toContainEqual(s);
+  }
+});
+
+// On a phone a finger held still sends no moves: a pinch or a tilt with one finger still is applied as it comes, one
+// frame late at most (while a move of the other finger could still be on its way), and nothing is left behind.
+test('two fingers, one held still: the other\'s moves are applied one frame late at most, and all of them', () => {
+  const run = (framesPerMove: number) => {
+    const app = new FakeApp(true, start);
+    const el = new FakeElement();
+    attachGestures(el as unknown as HTMLElement, asApp(app));
+    el.dispatchEvent(touch('pointerdown', 1, 120, 400, 0));
+    el.dispatchEvent(touch('pointerdown', 2, 280, 400, 0));
+    const seen: CameraState[] = [];
+    for (let k = 1; k <= 8; k++) {
+      el.dispatchEvent(touch('pointermove', 2, 280 + 10 * k, 400 - 5 * k, 16 * k)); // spreads and rises: zoom, turn, tilt
+      for (let i = 0; i < framesPerMove; i++) app.step();
+      seen.push(app.camera);
+    }
+    app.step();
+    return { seen, end: app.camera };
+  };
+  const settled = run(2); // two frames after each move: each one applied before the next comes
+  const live = run(1);
+  expect(settled.end.distance).toBeLessThan(start.distance * 0.8);
+  expect(live.end).toEqual(settled.end); // nothing stalls or is lost
+  // one frame after move k, the camera is where it is with move k − 1 applied, or move k
+  for (let k = 1; k < 8; k++) expect([settled.seen[k - 1], settled.seen[k]]).toContainEqual(live.seen[k]);
 });
