@@ -211,37 +211,24 @@ const BUSIEST: Record<'low' | 'medium' | 'high', { name: string; view: string; c
   medium: { name: 'Garmisch 1.5 km', view: 'classic', cam: BUSY['Garmisch 1.5 km'] },
   high: { name: 'farchant', view: 'farchant', cam: null },
 };
-test.describe('a station picked, on a phone (2.625)', () => {
-  test.use({ deviceScaleFactor: 2.625 });
-  for (const q of ['low', 'medium', 'high'] as const) {
-    test(`budget ${q} ${BUSIEST[q].name} with a station picked: whole frame and parts, the ring's two calls included`, async ({ page }, info) => {
-      test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
-      // Opening, the tap and the settle after it take up to about 3 min at high on this machine.
-      test.setTimeout(600_000);
-      await cheapRaster(page);
-      await open(page, { still: '1', quality: q, view: BUSIEST[q].view, time: WORST_TIME });
-      const cam = BUSIEST[q].cam;
-      if (cam) {
-        await page.evaluate((c) => window.__garmisch.setCamera(c), cam);
-        await page.evaluate(() => window.__garmisch.settle());
-      }
-      await page.evaluate(() => window.__garmisch.frame());
-      const before = await page.evaluate(() => window.__garmisch.stats());
-      const station = await selectStation(page);
-      await page.evaluate(() => window.__garmisch.settle());
-      await page.evaluate(() => window.__garmisch.frame());
-      const s = await page.evaluate(() => window.__garmisch.stats());
-      const b = BUDGET[q];
-      console.log(`budget ${q} ${BUSIEST[q].name}, ${station} picked: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls} `
-        + `(${before.calls} before); parts ${JSON.stringify(s.parts)} (lifts ${before.parts.lifts} before), tree calls ${s.treeCalls}`);
-      // The ring is drawn: the lifts' share holds its triangles (2 passes of 512).
-      expect(s.parts.lifts).toBeGreaterThanOrEqual(before.parts.lifts + 1024);
-      expect(s.triangles).toBeLessThanOrEqual(b.triangles);
-      expect(s.calls).toBeLessThanOrEqual(b.calls);
-      shares(q, s, `${q} ${BUSIEST[q].name} with ${station} picked`);
-    });
-  }
-});
+/**
+ * A station picked at the quality's busiest view (the page there, `before` its figures): whole frame and parts, the
+ * ring's two calls included.
+ */
+async function stationPicked(page: Page, q: keyof typeof BUDGET, before: Awaited<ReturnType<typeof frameStats>>): Promise<void> {
+  const station = await selectStation(page);
+  await page.evaluate(() => window.__garmisch.settle());
+  await page.evaluate(() => window.__garmisch.frame());
+  const s = await page.evaluate(() => window.__garmisch.stats());
+  const b = BUDGET[q];
+  console.log(`budget ${q} ${BUSIEST[q].name}, ${station} picked: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls} `
+    + `(${before.calls} before); parts ${JSON.stringify(s.parts)} (lifts ${before.parts.lifts} before), tree calls ${s.treeCalls}`);
+  // The ring is drawn: the lifts' share holds its triangles (2 passes of 512).
+  expect(s.parts.lifts).toBeGreaterThanOrEqual(before.parts.lifts + 1024);
+  expect(s.triangles).toBeLessThanOrEqual(b.triangles);
+  expect(s.calls).toBeLessThanOrEqual(b.calls);
+  shares(q, s, `${q} ${BUSIEST[q].name} with ${station} picked`);
+}
 
 // The live sky (src/live/skyLayer.ts): its cloud shells are one draw call however many there are (2 to 4 a layer, 2 or 3
 // layers), and the shadows and fog are drawn by the materials already there. With an overcast, a broken low deck and a
@@ -289,11 +276,44 @@ test.describe('the live sky over the busiest frames, on a phone (2.625)', { tag:
 const PRECIP_CALLS = 2;
 // (These pages, and the live sky's above, open with sky=1: the materials carry the live sky's include from the start, as
 // with live data on, so the test sky and rain do not compile them again.)
-test.describe('the live rain and snow over the busiest frames, on a phone (2.625)', () => {
+/** Snow and rain under the sky at the quality's busiest view (the page there, `clear` its figures): budgets hold. */
+async function rainAndSnow(page: Page, q: keyof typeof BUDGET, clear: Awaited<ReturnType<typeof frameStats>>): Promise<void> {
+  const b = BUDGET[q];
+  for (const [sky, rain] of [['broken-low', 'snow-all'], ['overcast-mid', 'mixed-by-height']] as const) {
+    await page.evaluate((k) => window.__garmisch.setTestRain(k), null);
+    await page.evaluate((k) => window.__garmisch.setTestSky(k), sky);
+    const skyOnly = await page.evaluate(() => window.__garmisch.stats());
+    expect(skyOnly.calls - clear.calls).toBeLessThanOrEqual(SKY_CALLS);
+    await page.evaluate((k) => window.__garmisch.setTestRain(k), rain);
+    const s = await page.evaluate(() => window.__garmisch.stats());
+    const st = await page.evaluate(() => window.__garmisch.precipStats());
+    console.log(`budget ${q} ${BUSIEST[q].name}, ${sky} + ${rain}: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls} `
+      + `(${skyOnly.calls} calls, ${skyOnly.triangles} triangles under the sky alone; ${clear.calls} clear, ${clear.triangles} triangles); `
+      + `particles ${st.particles}`);
+    expect(st.particles).toBeGreaterThan(0);
+    expect(s.calls - skyOnly.calls).toBeLessThanOrEqual(PRECIP_CALLS);
+    expect(s.triangles).toBeLessThanOrEqual(b.triangles);
+    expect(s.calls).toBeLessThanOrEqual(b.calls);
+    shares(q, s, `${q} ${BUSIEST[q].name} under ${sky} with ${rain}`);
+  }
+}
+
+/** The renderer's figures of a frame drawn now. */
+async function frameStats(page: Page) {
+  await page.evaluate(() => window.__garmisch.frame());
+  return page.evaluate(() => window.__garmisch.stats());
+}
+
+// The station test and the rain and snow test open the same page, the quality's busiest view on a phone (sky=1 changes
+// nothing drawn: the materials carry the sky's include, which with no sky returns its input): one page for both. The
+// rain and snow first, from the page as it opened; then the sky and the rain off again, the frame back to the clear
+// one's figures (checked), and the station picked, from there.
+test.describe('the busiest frames, on a phone (2.625)', () => {
   test.use({ deviceScaleFactor: 2.625 });
   for (const q of ['low', 'medium', 'high'] as const) {
-    test(`budgets hold with snow and rain under the sky (${q}, ${BUSIEST[q].name})`, async ({ page }, info) => {
+    test(`budgets hold with snow and rain under the sky (${q}, ${BUSIEST[q].name}); budget ${q} ${BUSIEST[q].name} with a station picked: whole frame and parts, the ring's two calls included`, async ({ page }, info) => {
       test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
+      // Opening, the rain and snow, the tap and the settle after it take up to about 4 min at high on this machine.
       test.setTimeout(600_000);
       await cheapRaster(page);
       await open(page, { still: '1', sky: '1', quality: q, view: BUSIEST[q].view, time: WORST_TIME });
@@ -302,26 +322,14 @@ test.describe('the live rain and snow over the busiest frames, on a phone (2.625
         await page.evaluate((c) => window.__garmisch.setCamera(c), cam);
         await page.evaluate(() => window.__garmisch.settle());
       }
-      await page.evaluate(() => window.__garmisch.frame());
-      const clear = await page.evaluate(() => window.__garmisch.stats());
-      const b = BUDGET[q];
-      for (const [sky, rain] of [['broken-low', 'snow-all'], ['overcast-mid', 'mixed-by-height']] as const) {
-        await page.evaluate((k) => window.__garmisch.setTestRain(k), null);
-        await page.evaluate((k) => window.__garmisch.setTestSky(k), sky);
-        const skyOnly = await page.evaluate(() => window.__garmisch.stats());
-        expect(skyOnly.calls - clear.calls).toBeLessThanOrEqual(SKY_CALLS);
-        await page.evaluate((k) => window.__garmisch.setTestRain(k), rain);
-        const s = await page.evaluate(() => window.__garmisch.stats());
-        const st = await page.evaluate(() => window.__garmisch.precipStats());
-        console.log(`budget ${q} ${BUSIEST[q].name}, ${sky} + ${rain}: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls} `
-          + `(${skyOnly.calls} calls, ${skyOnly.triangles} triangles under the sky alone; ${clear.calls} clear, ${clear.triangles} triangles); `
-          + `particles ${st.particles}`);
-        expect(st.particles).toBeGreaterThan(0);
-        expect(s.calls - skyOnly.calls).toBeLessThanOrEqual(PRECIP_CALLS);
-        expect(s.triangles).toBeLessThanOrEqual(b.triangles);
-        expect(s.calls).toBeLessThanOrEqual(b.calls);
-        shares(q, s, `${q} ${BUSIEST[q].name} under ${sky} with ${rain}`);
-      }
+      const clear = await frameStats(page);
+      await test.step(`budgets hold with snow and rain under the sky (${q}, ${BUSIEST[q].name})`, () => rainAndSnow(page, q, clear));
+      await page.evaluate(() => window.__garmisch.setTestRain(null));
+      await page.evaluate(() => window.__garmisch.setTestSky(null));
+      const before = await frameStats(page);
+      expect({ triangles: before.triangles, calls: before.calls, parts: before.parts }, 'the clear frame again')
+        .toEqual({ triangles: clear.triangles, calls: clear.calls, parts: clear.parts });
+      await test.step(`budget ${q} ${BUSIEST[q].name} with a station picked: whole frame and parts, the ring's two calls included`, () => stationPicked(page, q, before));
     });
   }
 });
