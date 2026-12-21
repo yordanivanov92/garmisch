@@ -74,6 +74,40 @@ test('two-finger vertical drag tilts', async ({ map: page }) => {
   expect(after.distance).toBeCloseTo(before.distance, 6);
 });
 
+// A busy browser can hand the page the two pointer moves of one touch event with an animation frame between them (seen
+// in Chrome under load: the same event time, a frame apart; the test above then moved 3 m in 2 of 6 gate runs). The same
+// drag, its two fingers' moves sent so, a frame apart at every step: it tilts, and moves nothing else.
+test('two-finger vertical drag tilts, its two fingers\' moves handed over a frame apart', async ({ map: page }) => {
+  const before = await camera(page);
+  const c = centre(page);
+  await page.evaluate(async ({ x, y }) => {
+    const el = document.querySelector('canvas')!;
+    const send = (type: string, id: number, cx: number, cy: number, t: number) => {
+      const e = new PointerEvent(type, { pointerId: id, clientX: cx, clientY: cy, pointerType: 'touch', isPrimary: id === 1, bubbles: true, cancelable: true });
+      Object.defineProperty(e, 'timeStamp', { value: t }); // the moves of one touch event carry its time
+      el.dispatchEvent(e);
+    };
+    const frame = () => new Promise((r) => requestAnimationFrame(r));
+    const at = (k: number) => y + 75 - 15 * k;
+    const t0 = performance.now();
+    send('pointerdown', 1, x - 80, at(0), t0);
+    send('pointerdown', 2, x + 80, at(0), t0);
+    for (let k = 1; k <= 10; k++) {
+      send('pointermove', 1, x - 80, at(k), t0 + 16 * k);
+      await frame(); // the page's frame (the gesture's own, asked for by the move) comes between them
+      send('pointermove', 2, x + 80, at(k), t0 + 16 * k);
+      await frame();
+    }
+    send('pointerup', 1, x - 80, at(10), t0 + 200);
+    send('pointerup', 2, x + 80, at(10), t0 + 200);
+  }, c);
+  const after = await cameraAfterFrame(page);
+  expect(after.tilt).toBeLessThan(before.tilt - 5 * DEG);
+  expect(Math.abs(after.tx - before.tx)).toBeLessThan(1);
+  expect(Math.abs(after.tz - before.tz)).toBeLessThan(1);
+  expect(after.distance).toBeCloseTo(before.distance, 6);
+});
+
 test('pinching to nothing is safe', async ({ map: page }) => {
   const c = centre(page);
   const touch = await touchscreen(page);
