@@ -881,6 +881,32 @@ function meshUploads(view: BuildingView): number {
   return bytes;
 }
 
+/**
+ * The most frames in a row a cell level within its upload reach may wait for room in its mesh: a compaction moves up to
+ * half a frame's 120 000 vertices a frame, short of that by less than a slot, so the largest mesh here (520 000) is
+ * closed up in 9 to 13 frames, and the level is uploaded in the next.
+ */
+const ROOM_WAIT_FRAMES = 15;
+
+/**
+ * Cell levels of the view, within their upload reach (150 m ahead of the near range, 300 m of the far: buildingView.ts
+ * NEAR_AHEAD_M, FAR_AHEAD_M), that wait for room in their mesh: it was full (stats().dropped), or is being compacted.
+ */
+function waitingLevels(view: BuildingView): string[] {
+  type Level = { slot: unknown; data: unknown; weight: number; waitFor: number };
+  const v = view as unknown as { chunks: { entry: { key: string }; cells: { cell: number; dMin: number; keep: number; near: Level; far: Level }[] | null }[];
+    lastRanges: { N: number; F: number } };
+  const out: string[] = [];
+  for (const c of v.chunks) {
+    for (const cell of c.cells ?? []) {
+      for (const [name, l, reach] of [['near', cell.near, v.lastRanges.N + 150], ['far', cell.far, Math.max(v.lastRanges.F, cell.keep) + 300]] as const) {
+        if (!l.slot && l.data && l.weight > 0 && l.waitFor >= 0 && cell.dMin < reach) out.push(`${c.entry.key}/${cell.cell}/${name}`);
+      }
+    }
+  }
+  return out;
+}
+
 test('over the towns no frame sends more of the buildings than a frame\'s upload limit: a full mesh is compacted over frames, at low and medium', async () => {
   // The harness's flights over Garmisch and Farchant (.cache/perf/run.mjs): a pan at 1500 m, a zoom in to 600 m, a zoom
   // out to 3000 m turning, in live frames. The meshes fill and are compacted on the way (stats().compactions).
@@ -912,18 +938,30 @@ test('over the towns no frame sends more of the buildings than a frame\'s upload
     const view = await makeView(q);
     let most = 0;
     const bad: string[] = [];
+    // How long each level in reach has been waiting for room, in frames in a row, and the longest any did.
+    let waiting = new Map<string, number>();
+    let longest = { frames: 0, level: '' };
+    let waited = 0;
     for (const states of flights) {
       for (let k = 0; k < states.length + 60; k++) {
         const { view: cam, shadow } = cameras(states[Math.min(k, states.length - 1)]);
         view.update(cam, shadow, 0, 1 / 60);
         most = Math.max(most, meshUploads(view));
+        const now = waitingLevels(view);
+        waited += now.filter((l) => !waiting.has(l)).length;
+        waiting = new Map(now.map((l) => [l, (waiting.get(l) ?? 0) + 1]));
+        for (const [level, frames] of waiting) if (frames > longest.frames) longest = { frames, level };
         if (k % 10 === 0) bad.push(...slotsIntact(view).slice(0, 3));
         await settleTicks();
       }
     }
     const st = view.stats();
-    if (process.env.STEP_REPORT) console.log(`${q}: most sent in a frame ${(most / 1e6).toFixed(2)} MB, compactions ${st.compactions}, dropped ${st.dropped}`);
+    if (process.env.STEP_REPORT) console.log(`${q}: most sent in a frame ${(most / 1e6).toFixed(2)} MB, compactions ${st.compactions}, dropped ${st.dropped}, `
+      + `${waited} levels waited for room, at most ${longest.frames} frames (${longest.level})`);
     expect(st.compactions, `${q}: the flight fills a mesh`).toBeGreaterThan(0);
+    // A level that finds its mesh full or being compacted gets its slot soon after: none is dropped for good.
+    expect(waited, `${q}: levels that waited for room`).toBeGreaterThan(0);
+    expect(longest.frames, `${q}: frames ${longest.level} waited for room`).toBeLessThanOrEqual(ROOM_WAIT_FRAMES);
     expect(bad.slice(0, 5), `${q}: slots whose vertices or indices are not their own`).toEqual([]);
     expect(most, `${q}: bytes sent in one frame`).toBeLessThanOrEqual(TOWN_UPLOAD_BYTES);
     view.dispose();
