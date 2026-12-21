@@ -16,9 +16,11 @@
  *   stands within their radius and CROWD_M (the match missed it); a station so crowded is drawn bare. A funicular's
  *   track lies on the true ground, in pieces, and its cars stand on it. Each stands on
  *   the ground as drawn: the terrain drawn farther away is coarser, lower or higher than the true ground (groundY), so
- *   every frame each visible model's foot (its vertices flagged to sink) goes down to the lowest point of the drawn
+ *   in every frame each visible model's foot (its vertices flagged to sink) goes down to the lowest point of the drawn
  *   terrain under it (TerrainRenderer.heightAt) whenever that is below its true ground: nothing floats; where the drawn
- *   ground is higher, the foot is buried, which hides nothing but a little of its base.
+ *   ground is higher, the foot is buried, which hides nothing but a little of its base. The drawn ground is read again
+ *   only where it may have changed since it was last read (a tile in, a change of level, a fade, the morph as the eye
+ *   moves: TerrainRenderer.surfaceToken).
  * - Carriers (carriers.ts): placed at the lifts' clock (liftClock: they move from 08:00 to 17:00 local time, and stand
  *   where 17:00 left them otherwise), from a pool of instances handed out each frame to the carriers worth drawing.
  *
@@ -127,7 +129,7 @@ export const SLICE = { ms: 4, pieces: 8, steps: 64, reads: 4000 } as const;
 export const WORKER_SILENCE_MS = 15_000;
 
 /** A static model to place: where it stands and its shape (by its key). */
-type Item = Omit<StaticItem, 'instance' | 'sphere' | 'triangles' | 'alpha' | 'sink' | 'shown'> & { key: string; m: ModelData };
+type Item = Omit<StaticItem, 'instance' | 'sphere' | 'triangles' | 'alpha' | 'sink' | 'shown' | 'tokens' | 'ground'> & { key: string; m: ModelData };
 /**
  * A lift's cables as strips (cablesOf): per vertex its point, the points before and after, its side and its cable (its
  * diameter, its fade distances and how much of it is shown: liftMaterial.ts aCable); and the cables' lines themselves
@@ -235,6 +237,11 @@ interface StaticItem {
   instance: number;
   /** As last written: opacity, sink depth, drawn. */
   alpha: number; sink: number; shown: boolean;
+  /**
+   * The drawn ground's tokens under its foot (LiftInput.groundToken) when it was last read, and the sink it gave
+   * (null: not read yet).
+   */
+  tokens: Float64Array | null; ground: number;
 }
 
 export interface LiftRecord {
@@ -277,6 +284,11 @@ export interface LiftInput {
   windows: number;
   /** Height of the terrain as drawn at (x, z) (NaN where not known). */
   heightAt: (x: number, z: number) => number;
+  /**
+   * A token for the terrain as drawn at (x, z) (TerrainRenderer.surfaceToken): where it equals the one of the frame a
+   * model's foot was last sunk in, heightAt there is unchanged and is not read again. Without it, every frame reads it.
+   */
+  groundToken?: (x: number, z: number) => number;
   /**
    * Seconds since the last frame: the cables let go after being held back fade in by it (at most MAX_DT_S a frame, as
    * the buildings do); Infinity (still mode) at once.
@@ -1291,7 +1303,7 @@ export class LiftView {
       mesh.setVisibleAt(instance, false);
       const sphere = mesh.getBoundingSphereAt(id, new Sphere())!.applyMatrix4(_m);
       const { key: _k, m, ...rest } = it;
-      this.items.push({ ...rest, instance, sphere, triangles: m.triangles, alpha: 0, sink: 0, shown: false });
+      this.items.push({ ...rest, instance, sphere, triangles: m.triangles, alpha: 0, sink: 0, shown: false, tokens: null, ground: 0 });
       const rec = this.lifts.get(it.owner);
       if (rec && it.role === 'pylon') rec.pylons.push(instance);
       if (rec && it.role === 'belt') rec.belt = instance;
@@ -1344,9 +1356,9 @@ export class LiftView {
           it.shown = shown;
         }
         if (!shown) continue;
-        let low = Infinity;
-        for (let k = 0; k < it.foot.length; k += 2) low = Math.min(low, input.heightAt(it.foot[k], it.foot[k + 1]));
-        const sink = Number.isFinite(low) ? Math.max(0, it.groundY - low) : 0;
+        // The drawn ground under its foot is read again only where it may have changed (a tile in, a change of level, a
+        // fade, the morph as the eye moves: groundToken); else the sink it gave stands.
+        const sink = this.footSink(it, input);
         if (Math.abs(sink - it.sink) > SINK_EPS_M || Math.abs(alpha - it.alpha) > ALPHA_EPS || (alpha === 1) !== (it.alpha === 1)) {
           it.sink = sink;
           it.alpha = alpha;
@@ -1460,6 +1472,30 @@ export class LiftView {
     frame.changing = this.object.visible && changing;
     this.news = false;
     return frame;
+  }
+
+  /**
+   * How deep a model's foot goes to reach the lowest point of the drawn terrain under it (0 where that is not below its
+   * true ground, or not known): read again only where the ground's token changed since it was last read.
+   */
+  private footSink(it: StaticItem, input: LiftInput): number {
+    const token = input.groundToken;
+    if (token) {
+      let same = it.tokens !== null;
+      it.tokens ??= new Float64Array(it.foot.length / 2);
+      for (let k = 0; k < it.foot.length; k += 2) {
+        const t = token(it.foot[k], it.foot[k + 1]);
+        if (t !== it.tokens[k / 2]) {
+          same = false;
+          it.tokens[k / 2] = t;
+        }
+      }
+      if (same) return it.ground;
+    }
+    let low = Infinity;
+    for (let k = 0; k < it.foot.length; k += 2) low = Math.min(low, input.heightAt(it.foot[k], it.foot[k + 1]));
+    it.ground = Number.isFinite(low) ? Math.max(0, it.groundY - low) : 0;
+    return it.ground;
   }
 
   /** The pool's k-th instance, showing the given geometry; the pool grows (doubling) as needed. */

@@ -300,3 +300,61 @@ describe('on the real map, panning along a lift', () => {
     buildings.dispose();
   }, 180_000);
 });
+
+describe('the models stand on the drawn ground', () => {
+  // The terrain's token (TerrainRenderer.surfaceToken) says where the drawn ground may have changed since a frame: a
+  // model's foot is read again only there, and the sink it gives is the one a full read gives.
+  test('a foot is read on the drawn ground again only where its token changed; without tokens, every frame', async () => {
+    const { view, end } = await heldView();
+    end.ready = true;
+    const cam = camera();
+    let reads = 0;
+    let lowered = { x: NaN, z: NaN, by: 0 };
+    const heightAt = (x: number, z: number) => {
+      reads++;
+      return ground(x, z) - (Math.hypot(x - lowered.x, z - lowered.z) < 1 ? lowered.by : 0);
+    };
+    const tokens = new Map<string, number>();
+    const groundToken = (x: number, z: number) => tokens.get(`${x} ${z}`) ?? 1;
+    const at = (more: Partial<LiftInput>) => ({ ...input(1 / 30), heightAt, groundToken, ...more });
+    view.update(cam, null, at({}));
+    for (let k = 0; k < 60 && view.stats().fading.length > 0; k++) view.update(cam, null, at({}));
+    const shown = view.stats().modelsDrawn;
+    expect(shown, 'pylons and stations drawn').toBeGreaterThan(2);
+    // Unchanged ground: no read at all, frame after frame.
+    reads = 0;
+    for (let k = 0; k < 10; k++) view.update(cam, null, at({}));
+    expect(reads, 'reads of an unchanged drawn ground').toBe(0);
+    // One foot point's ground goes 3 m down (a finer tile came in there): that model alone reads again, and sinks 3 m.
+    const pylon = GONDOLA.supports[1];
+    const mesh = view.object.getObjectByName('lift-models') as BatchedMesh;
+    const c = new Vector4();
+    const sinkOf = (i: number) => mesh.getColorAt(i, c).y;
+    const inst = view.lifts.get(GONDOLA.id)!.pylons[0];
+    const before = sinkOf(inst);
+    const foot = (view as unknown as { items: { instance: number; foot: number[] }[] }).items.find((it) => it.instance === inst)!.foot;
+    let nearest = 0;
+    for (let k = 0; k < foot.length; k += 2) {
+      if (Math.hypot(foot[k] - pylon.x, foot[k + 1] - pylon.z) < Math.hypot(foot[nearest] - pylon.x, foot[nearest + 1] - pylon.z)) nearest = k;
+    }
+    lowered = { x: foot[nearest], z: foot[nearest + 1], by: 3 };
+    tokens.set(`${foot[nearest]} ${foot[nearest + 1]}`, 2);
+    reads = 0;
+    view.update(cam, null, at({}));
+    expect(reads, 'the one model whose ground changed reads its foot').toBe(foot.length / 2);
+    expect(sinkOf(inst) - before).toBeCloseTo(3, 5);
+    reads = 0;
+    view.update(cam, null, at({}));
+    expect(reads).toBe(0);
+    // A token new every frame (the morph moving with the eye): read every frame. No tokens at all: likewise.
+    for (const k of [...tokens.keys()]) tokens.set(k, -1);
+    let frame = 1;
+    const moving = (x: number, z: number) => (`${x} ${z}` === `${foot[nearest]} ${foot[nearest + 1]}` ? -frame : 1);
+    reads = 0;
+    for (; frame <= 3; frame++) view.update(cam, null, at({ groundToken: moving }));
+    expect(reads).toBe(3 * foot.length / 2);
+    reads = 0;
+    view.update(cam, null, at({ groundToken: undefined }));
+    expect(reads, 'without tokens every shown foot is read').toBeGreaterThanOrEqual(shown);
+  });
+});

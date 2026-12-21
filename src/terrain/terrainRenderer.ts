@@ -30,7 +30,7 @@ import { Heightfield } from '../geo/heightfield';
 import { QUALITY, type Quality } from '../quality';
 import {
   BORN_SETTLED, edgeRamp, FADE_SECONDS, lodRanges, morphStart, NODE0, nodeHeightRange, RENDER_LEVELS, renderedHeightAt,
-  selectNodes, type NodeSel, type Selection, type TileRef,
+  selectNodes, SurfaceStamps, type NodeSel, type Selection, type TileRef,
 } from './cdlod';
 import { CDLOD_INSTANCE_ATTRIBUTES } from './cdlodShader';
 import { drawnSnowId, FREERIDE_MAX_SEGMENTS, PAINT_INSTANCE_ATTRIBUTES, freerideDashLines, paintInfo, streetReach } from './paint';
@@ -412,6 +412,9 @@ export class TerrainRenderer {
   /** The ranges of the last update (lodRanges), and the tile getter heightAt reads with: made once, not per query. */
   private ranges: number[] = [];
   private readonly tileOf = (r: TileRef): Uint16Array | null => this.cache.get(r);
+  /** Which parts of the drawn surface changed since an earlier update (surfaceToken). */
+  private readonly stamps = new SurfaceStamps();
+  private readonly hasTile = (r: TileRef): boolean => this.cache.get(r) !== null;
   private settled = false;
   private waiters: (() => void)[] = [];
   private readonly mapTextures: { normal: { dispose(): void }; cover: { dispose(): void } };
@@ -578,6 +581,7 @@ export class TerrainRenderer {
 
     const ranges = lodRanges(this.lodD0);
     this.ranges = ranges;
+    this.stamps.update(plan.main, this.eye, ranges, QUALITY[this.quality].terrainGrid, now, this.hasTile);
     this.mainAttrs = this.layout(this.mainMesh, this.mainAttrs, plan.drawn, QUALITY[this.quality].terrainGrid, ranges);
     this.casterAttrs = this.layout(this.casterMesh, this.casterAttrs, plan.casters, SHADOW_GRID, ranges);
     this.casterMesh.visible = shadowCamera !== null && plan.casters.length > 0;
@@ -734,6 +738,15 @@ export class TerrainRenderer {
     for (const id of ids) data[4 * id + 3] = 255;
     this.highlighted = ids;
     this.paintInfoTexture.needsUpdate = true;
+  }
+
+  /**
+   * A token for the surface drawn at world (x, z) as of the last update: equal to one taken at an earlier update only
+   * where heightAt(x, z) is the same now (cdlod.ts SurfaceStamps). Whatever stands on the drawn ground reads its height
+   * again only where the token changed.
+   */
+  surfaceToken(x: number, z: number): number {
+    return this.plan ? this.stamps.token(x, z) : NaN;
   }
 
   /** Height in metres of the surface drawn at world (x, z) as of the last update (NaN before the first or off the map). */

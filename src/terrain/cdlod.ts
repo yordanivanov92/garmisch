@@ -674,3 +674,134 @@ export function renderedHeightAt(sel: Selection, x: number, z: number, eye: { x:
   }
   return NaN;
 }
+
+// ---------------------------------------------------------------------------------------------- surface tokens
+
+/** A node's stamp: what of the surface it draws can change without its stamp changing (the eye's distance morph). */
+interface Stamped {
+  node: NodeSel; stamp: number;
+  /** Renewed with its stamp, and whenever the eye moves: the token where the surface moves with the eye. */
+  moving: number;
+  /** Both its tiles are at hand (else the surface is NaN all over it). */
+  complete: boolean;
+  /** It, or a neighbour's ramp towards it, is fading: its surface changes with time alone. */
+  fading: boolean;
+}
+
+/**
+ * Which parts of the drawn surface (renderedHeightAt) can have changed from one selection to the next, for whatever stands
+ * on it (the lifts' models sink to it, liftView.ts): token(x, z) is equal in two frames only where the surface there is
+ * the same in both. A node keeps its stamp while its tiles, its edge and corner morphs and its fade stay as they were
+ * (the same tiles at hand, no fade running) and the ranges and grid do not change; within it, a point's surface also
+ * depends on the eye, through the distance morph of the grid vertices round it, except where that morph is 0 or 1 all
+ * round it (nearer than the morph's start or beyond the range): there the token is the node's stamp and which of the
+ * two; elsewhere the token is new every update. So the tile arriving, a split or a merge (a change of level), a fade
+ * and the morph as the eye moves each give a new token, and an eye that moves without changing the surface under a point
+ * does not.
+ */
+export class SurfaceStamps {
+  private stamps = new Map<number, Stamped>();
+  private previous = new Map<number, Stamped>();
+  private next = 1;
+  private settings = '';
+  private eye = { x: NaN, y: NaN, z: NaN };
+  private eyeLift = 0;
+  private ranges: number[] = [];
+  private gridCells = 2;
+  private originX = 0;
+  private originZ = 0;
+  private any = false;
+
+  /**
+   * Takes a frame's selection, as renderedHeightAt reads it: the eye, ranges and grid, the clock (`now`, for fades) and
+   * which tiles are at hand (`has`, as the tile getter it reads).
+   */
+  update(sel: Selection, eye: { x: number; y: number; z: number }, ranges: number[], gridCells: number, now: number,
+    has: (ref: TileRef) => boolean): void {
+    const settings = `${ranges.join(' ')} ${gridCells}`;
+    if (settings !== this.settings) {
+      this.settings = settings;
+      this.stamps.clear();
+    }
+    const old = this.stamps;
+    const stamps = this.previous;
+    stamps.clear();
+    const moved = eye.x !== this.eye.x || eye.y !== this.eye.y || eye.z !== this.eye.z || sel.eyeLift !== this.eyeLift;
+    for (const node of sel.nodes) {
+      const key = nodeKey(node.n, node.ix, node.iz);
+      const complete = has(node.data) && has(node.parentData);
+      const fading = node.bornAt !== BORN_SETTLED && now - node.bornAt < FADE_SECONDS || partial(node.edgeMorph) || partial(node.cornerMorph);
+      const was = old.get(key);
+      if (was && was.complete === complete && !was.fading && !fading && sameRef(was.node.data, node.data)
+        && sameRef(was.node.parentData, node.parentData) && same4(was.node.edgeMorph, node.edgeMorph)
+        && same4(was.node.cornerMorph, node.cornerMorph)) {
+        was.node = node;
+        if (moved) was.moving = this.next++;
+        stamps.set(key, was);
+        continue;
+      }
+      const s = was ?? { node, stamp: 0, moving: 0, complete, fading };
+      s.node = node;
+      s.stamp = this.next++;
+      s.moving = this.next++;
+      s.complete = complete;
+      s.fading = fading;
+      stamps.set(key, s);
+    }
+    this.previous = old;
+    this.stamps = stamps;
+    this.eye.x = eye.x;
+    this.eye.y = eye.y;
+    this.eye.z = eye.z;
+    this.eyeLift = sel.eyeLift;
+    this.ranges = ranges;
+    this.gridCells = gridCells;
+    this.any = sel.nodes.length > 0;
+    if (this.any) {
+      const n = sel.nodes[0];
+      this.originX = n.x0 - n.ix * n.size;
+      this.originZ = n.z0 - n.iz * n.size;
+    }
+  }
+
+  /**
+   * The token of the drawn surface at (x, z): equal to one taken at an earlier update only if the surface there is the
+   * same now. Positive while it is fixed by its node (the node's stamp, and whether the morph round it is 0 or 1);
+   * negative where it moves with the eye (new whenever the eye moves or the node changes), or (new every update) where
+   * the node fades, misses a tile or is not found.
+   */
+  token(x: number, z: number): number {
+    // New whenever anything changed (every change hands out a stamp), and never a stamp.
+    const fresh = -(this.next + 0.5);
+    if (!this.any) return fresh;
+    let s: Stamped | undefined;
+    for (let n = 0; n < RENDER_LEVELS && !s; n++) {
+      const size = NODE0 / 2 ** n;
+      s = this.stamps.get(nodeKey(n, Math.floor((x - this.originX) / size), Math.floor((z - this.originZ) / size)));
+    }
+    if (!s || s.fading) return fresh;
+    const node = s.node;
+    // The grid vertices whose morph enters the surface at (x, z) lie within three cells of it (nodeHeightAt).
+    const c = (3 * node.size) / this.gridCells;
+    const hMin = Math.max(gap(this.eye.x, x - c, x + c), gap(this.eye.z, z - c, z + c));
+    const hMax = Math.max(Math.abs(this.eye.x - (x - c)), Math.abs(this.eye.x - (x + c)), Math.abs(this.eye.z - (z - c)), Math.abs(this.eye.z - (z + c)));
+    const lift2 = this.eyeLift * this.eyeLift;
+    const dMin = Math.sqrt(hMin * hMin + lift2);
+    const dMax = Math.sqrt(hMax * hMax + lift2);
+    // Morph 0 all round (nearer than its start), or 1 all round (beyond the range): the eye does not enter.
+    if (dMax <= morphStart(node.n, this.ranges)) return 2 * s.stamp;
+    if (dMin >= this.ranges[node.n]) return 2 * s.stamp + 1;
+    return -s.moving;
+  }
+}
+
+/** A node's key by level and cell (cells per side stay well under 4096 at every level). */
+function nodeKey(n: number, ix: number, iz: number): number {
+  return (n * 4096 + (iz & 4095)) * 4096 + (ix & 4095);
+}
+const sameRef = (a: TileRef, b: TileRef): boolean => a.level === b.level && a.tx === b.tx && a.tz === b.tz;
+const same4 = (a: number[], b: number[]): boolean => a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
+/** Whether a ramp is part-way (a neighbour fading in): it changes with time. */
+const partial = (m: number[]): boolean => (m[0] > 0 && m[0] < 1) || (m[1] > 0 && m[1] < 1) || (m[2] > 0 && m[2] < 1) || (m[3] > 0 && m[3] < 1);
+/** Distance from v to the interval [lo, hi] (0 inside). */
+const gap = (v: number, lo: number, hi: number): number => (v < lo ? lo - v : v > hi ? v - hi : 0);

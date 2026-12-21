@@ -296,6 +296,7 @@ export class App {
   private frameLinks = 0;
   /** The terrain's height as drawn (one function for every frame's parts, not one made per frame). */
   private readonly drawnHeightAt = (x: number, z: number): number => this.terrain.heightAt(x, z);
+  private readonly drawnToken = (x: number, z: number): number => this.terrain.surfaceToken(x, z);
 
   /**
    * Creates the app inside host: checks for WebGL 2, loads the map data and builds the scene.
@@ -971,7 +972,7 @@ export class App {
     const lifts = this.lifts.update(this.view, this.sky.shadowCamera, {
       timeMs: motionMs, wallMs: date.getTime(), clockRuns: moving, windows: windowLight(sun.elevationRad),
       pxPerRad: size.y / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), width: size.x, height: size.y,
-      heightAt: this.drawnHeightAt, dt: this.still ? Infinity : dt, jumped: this.buildings.jumped,
+      heightAt: this.drawnHeightAt, groundToken: this.drawnToken, dt: this.still ? Infinity : dt, jumped: this.buildings.jumped,
     });
     // The busyness figures, on the terrain as drawn this frame; moving while the clock runs and the map is in use.
     const figs = this.figures.update(this.view, {
