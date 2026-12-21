@@ -6,7 +6,9 @@ import { HOUR, radarBody, rainCell, stationBody } from '../unit/live/answers';
 import { makeResortHtml, type GroupSpec } from '../unit/live/makeResortHtml';
 import { ASPECT_FREE, cheapRaster, consoleErrors, open, setHidden } from './helpers';
 
-// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts).
+// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts). Two pairs
+// that open the same page share it (the second test of each a step of the first). No test reads a pixel: every page
+// draws with cheap raster (helpers.ts).
 test.describe.configure({ mode: 'parallel' });
 
 // The live client in the app (src/live/start.ts). No request leaves the machine: fixture mode answers from
@@ -101,22 +103,26 @@ function liveChunkRequests(page: Page): string[] {
 // the requests. These tests check chunk fetches against the first frame, the hooks' contents, requests and their
 // freshness, the snapshot's clock while hidden, and the worker's warning. Whether a frame is drawn at rest depends on
 // what is in view (a carrier on screen draws), so that one runs in both projects.
-test('the live runtime is a chunk of its own: never fetched with live=off, fetched after the first frame otherwise', { tag: ASPECT_FREE }, async ({ page }) => {
+// The chunk test's second page is the fixture test's page (still, live=fixture): the fixture test runs on it, its
+// requests watched from before that page's load, as on a page of its own.
+test('the live runtime is a chunk of its own: never fetched with live=off, fetched after the first frame otherwise; fixture mode fills the three hooks without any request leaving the page', { tag: ASPECT_FREE }, async ({ page, baseURL }) => {
+  await cheapRaster(page);
   const off = liveChunkRequests(page);
   await open(page, { still: '1', live: 'off' });
   await page.waitForTimeout(1500);
   expect(off).toEqual([]);
   expect(await page.evaluate(() => window.__garmisch.live().snapshot())).toBeNull();
   const fixture = liveChunkRequests(page);
+  const outside = outsideRequests(page, new URL(baseURL!).origin);
   await open(page, { still: '1', live: 'fixture' });
   await page.waitForFunction(() => window.__garmisch.live().snapshot() !== null);
   expect([...new Set(fixture)].sort()).toEqual(['fixture', 'names', 'start']);
   expect(consoleErrors(page)).toEqual([]);
+  await test.step('fixture mode fills the three hooks without any request leaving the page', () => fixtureHooks(page, outside));
 });
 
-test('fixture mode fills the three hooks without any request leaving the page', { tag: ASPECT_FREE }, async ({ page, baseURL }) => {
-  const outside = outsideRequests(page, new URL(baseURL!).origin);
-  await open(page, { still: '1', live: 'fixture' });
+/** Fixture mode fills the three hooks without any request leaving the page (requests watched since its load). */
+async function fixtureHooks(page: Page, outside: string[]): Promise<void> {
   await page.waitForFunction(() => {
     const o = window.__garmisch.overlays;
     return o.weather.get() !== null && o.busyness.get() !== null && o.carParks.get() !== null;
@@ -130,9 +136,12 @@ test('fixture mode fills the three hooks without any request leaving the page', 
   await page.waitForTimeout(2000);
   expect(outside).toEqual([]);
   expect(consoleErrors(page)).toEqual([]);
-});
+}
 
-test('on mode with routed hosts: all sources fresh within one minute of app time', { tag: ASPECT_FREE }, async ({ page, baseURL }) => {
+// The hidden test opens the same page (still, live=on, the sources routed) and runs on it once the sources are fresh:
+// what it checks is the snapshot's clock from the moment it is hidden.
+test('on mode with routed hosts: all sources fresh within one minute of app time; hidden, the live client stands still; shown again, it ticks and asks at once', { tag: ASPECT_FREE }, async ({ page, baseURL }) => {
+  await cheapRaster(page);
   const outside = outsideRequests(page, new URL(baseURL!).origin);
   const seen = await serveSources(page);
   await open(page, { still: '1', live: 'on' });
@@ -149,11 +158,11 @@ test('on mode with routed hosts: all sources fresh within one minute of app time
   // every request of the live client was answered by a route: none reached the hosts
   expect(outside.filter((u) => !LIVE_HOSTS.has(new URL(u).hostname))).toEqual([]);
   expect(consoleErrors(page)).toEqual([]);
+  await test.step('hidden, the live client stands still; shown again, it ticks and asks at once', () => hiddenStandsStill(page));
 });
 
-test('hidden, the live client stands still; shown again, it ticks and asks at once', { tag: ASPECT_FREE }, async ({ page }) => {
-  await serveSources(page);
-  await open(page, { still: '1', live: 'on' });
+/** Hidden, the live client stands still; shown again, it ticks and asks at once. */
+async function hiddenStandsStill(page: Page): Promise<void> {
   await page.waitForFunction(() => window.__garmisch.live().snapshot() !== null);
   await setHidden(page, true);
   const held = await page.evaluate(() => window.__garmisch.live().snapshot()!.nowMs);
@@ -165,7 +174,7 @@ test('hidden, the live client stands still; shown again, it ticks and asks at on
   const shown = await page.evaluate(() => window.__garmisch.live().snapshot()!.nowMs);
   await page.waitForFunction((t) => window.__garmisch.live().snapshot()!.nowMs > t, shown);
   expect(consoleErrors(page)).toEqual([]);
-});
+}
 
 // The page's clock is in the test's hands (Playwright's clock: Date, timers, animation frames), so the minute is known:
 // the settings' clock (src/ui/settings.ts, every 10 s) redraws the map once when a new minute begins (the sun moves on).
@@ -198,6 +207,7 @@ test('filling the hooks every second draws no frame within a minute; a new minut
 });
 
 test('a live worker that cannot be made leaves the map without live data, not broken', { tag: ASPECT_FREE }, async ({ page }) => {
+  await cheapRaster(page);
   await page.addInitScript(() => {
     (window as unknown as { Worker: unknown }).Worker = class { constructor() { throw new Error('no workers here'); } };
   });
