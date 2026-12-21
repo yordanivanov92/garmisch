@@ -94,6 +94,58 @@ test('following the clock, the sun moves on by itself each minute', async ({ pag
     .toBeGreaterThan(before);
 });
 
+// A two-finger gesture over a map at rest (a fixed time: no carrier, figure or sky moves; the lifts hidden besides) is
+// drawn every frame: one touch event before each frame, both fingers moved in it, as a phone sends them. The page's own
+// frames are counted (animation frames) against the frames the map drew while the fingers moved. (A move held back for
+// a frame, gestures.ts, must ask the map for the frame that applies it: a map at rest draws only when asked.)
+test('a two-finger gesture over a map at rest is drawn every frame', async ({ page }) => {
+  await cheapRaster(page);
+  await open(page, { still: 'open', quality: 'low', view: 'overview', time: TIME });
+  await page.evaluate(() => window.__garmisch.showLifts(false));
+  await settle(page);
+  const { frames, renders } = await page.evaluate(async () => {
+    const el = document.querySelector('canvas')!;
+    const r = el.getBoundingClientRect();
+    const [cx, cy] = [r.left + r.width / 2, r.top + r.height / 2];
+    const send = (type: string, id: number, x: number, y: number, t: number) => {
+      const e = new PointerEvent(type, { pointerId: id, clientX: x, clientY: y, pointerType: 'touch', isPrimary: id === 1, bubbles: true, cancelable: true });
+      Object.defineProperty(e, 'timeStamp', { value: t }); // the moves of one touch event carry its time
+      el.dispatchEvent(e);
+    };
+    // Between two frames (after one is drawn, before the next one's callbacks), as input comes.
+    const betweenFrames = () => new Promise<void>((res) => requestAnimationFrame(() => setTimeout(res, 0)));
+    const t0 = performance.now();
+    send('pointerdown', 1, cx - 50, cy, t0);
+    send('pointerdown', 2, cx + 50, cy, t0);
+    await betweenFrames();
+    // a slow twist about the middle (a degree a frame): no new tile is wanted, so nothing else keeps the loop going
+    const at = (k: number) => {
+      const a = (k * Math.PI) / 180;
+      return [cx - 50 * Math.cos(a), cy - 50 * Math.sin(a), cx + 50 * Math.cos(a), cy + 50 * Math.sin(a)];
+    };
+    // one touch event, then its frame (its moves are held there: not counted)
+    send('pointermove', 1, at(1)[0], at(1)[1], t0 + 16);
+    send('pointermove', 2, at(1)[2], at(1)[3], t0 + 16);
+    await betweenFrames();
+    const g = window.__garmisch;
+    const before = g.stats().renders;
+    let frames = 0;
+    for (let k = 2; k <= 21; k++) {
+      send('pointermove', 1, at(k)[0], at(k)[1], t0 + 16 * k);
+      send('pointermove', 2, at(k)[2], at(k)[3], t0 + 16 * k);
+      await betweenFrames();
+      frames++;
+    }
+    const renders = g.stats().renders - before;
+    send('pointerup', 1, at(21)[0], at(21)[1], t0 + 400);
+    send('pointerup', 2, at(21)[2], at(21)[3], t0 + 400);
+    return { frames, renders };
+  });
+  console.log(`two-finger gesture at rest: ${renders} frames drawn in ${frames} frames`);
+  expect(renders).toBe(frames);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
 test('with diagnostics shown the loop runs continuously, and says so; hidden again, it stops', async ({ page }) => {
   await cheapRaster(page);
   await open(page, { still: 'open', quality: 'low', view: 'overview', time: TIME, diag: '1' });
