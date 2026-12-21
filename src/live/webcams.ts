@@ -12,7 +12,7 @@
  */
 import { lonLatToWorld } from './geo';
 
-export const WEBCAM_CREDIT = 'www.foto-webcam.eu';
+export { WEBCAM_CREDIT } from './layerWords';
 
 export interface Webcam {
   id: string;

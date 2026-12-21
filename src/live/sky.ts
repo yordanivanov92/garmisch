@@ -21,9 +21,8 @@ const DEG = Math.PI / 180;
 
 /** Credit lines and the fixed UI text for the clouds. */
 export const WEATHER_CREDIT = 'Deutscher Wetterdienst (DWD), CC BY 4.0, via Bright Sky';
-export const CLOUD_BASE_CREDIT = 'Deutscher Wetterdienst (DWD), CC BY 4.0';
 export const SATELLITE_CREDIT = 'EUMETSAT';
-export const CLOUDS_LABEL = 'Clouds: reconstructed from station reports';
+export { CLOUDS_LABEL, CLOUD_BASE_CREDIT } from './layerWords';
 
 /** DWD's observations of Garmisch (WMO 10963, the valley station), last 25 hours, with the measured cloud base. */
 export const CLOUD_BASE_URL = 'https://opendata.dwd.de/weather/weather_reports/poi/10963-BEOB.csv';

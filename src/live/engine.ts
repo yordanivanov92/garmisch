@@ -47,6 +47,7 @@ import { sunAt } from '../snow/solar';
 import { brightSkyUrl } from '../snow/weather';
 import { berlinParts, isValidTime } from './calendar';
 import { lonLatToWorld } from './geo';
+import { NOTICES } from './layerWords';
 import { RADAR_URL, base64ToBytes, decodeRadar, rateAt, type RadarSeries } from './radar';
 import { FACILITIES_URL, PARKING_URL, STATUS_CREDIT, parseFacilities, parseParking, type StatusItem } from './resort';
 import {
@@ -103,15 +104,7 @@ export const LIVE = Object.freeze({
   serverAgreeMs: 2 * MIN,
 });
 
-/** The notices that are fixed sentences (the others name an age or a time). */
-export const NOTICES = Object.freeze({
-  radarUnavailable: 'Rain radar unavailable',
-  weatherUnavailable: 'Weather report unavailable',
-  liftsUnavailable: 'Lift status unavailable',
-  parkingUnavailable: 'Parking status unavailable',
-  /** Some data's time is ahead of the device clock, or the clock moved back: ages are not known. */
-  clockDiffers: "Device clock differs from the data's time",
-});
+export { NOTICES };
 
 export { isValidTime };
 

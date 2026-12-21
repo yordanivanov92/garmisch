@@ -85,6 +85,7 @@ export function lateLive(mode: LiveMode, ctx: LiveContext, opts: LateLiveOptions
       return () => { hookChanges.delete(cb); };
     },
     visibilityChanged: () => inner?.visibilityChanged(),
+    settingsChanged: () => inner?.settingsChanged(),
     start() {
       starting ??= load();
       return starting;

@@ -59,7 +59,7 @@ export interface LiveStartOptions {
   page?: PageLike;
   /** Default IndexedDB ('on') or memory ('fixture'). */
   store?: LiveStore;
-  /** Default LIVE_DEFAULTS (the layers sheet will give its switches). */
+  /** The layers sheet's switches (ui/layerSettings.ts); default LIVE_DEFAULTS. */
   settings?: () => LiveSettings;
 }
 
@@ -159,6 +159,7 @@ export function createLive(mode: LiveMode, ctx: LiveContext, opts: LiveStartOpti
       return () => { hookChanges.delete(cb); };
     },
     visibilityChanged: () => inner?.visibilityChanged(),
+    settingsChanged: () => inner?.settingsChanged(),
     start() {
       // never fails the app: whatever goes wrong here leaves the map without live data, with one console.warn
       starting ??= run().catch((e: unknown) => {

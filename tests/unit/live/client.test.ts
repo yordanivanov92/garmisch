@@ -885,6 +885,44 @@ describe('live client rulings', () => {
   });
 });
 
+// ---------------------------------------------------------------- the switches
+
+describe('settingsChanged', () => {
+  test('a layer switched on is asked for and shown at once; switched off, its items go at once and nothing is asked again', async () => {
+    const h = harness({ settings: { status: false } });
+    await h.start();
+    expect(h.ids()).not.toContain('facilities');
+    expect(h.client.snapshot()!.status).toBeNull();
+    h.settings.status = true;
+    h.client.settingsChanged();
+    expect(h.ids()).toEqual(expect.arrayContaining(['facilities', 'parking']));
+    await h.settle();
+    await h.advance(1000);
+    expect(h.client.snapshot()!.status).not.toBeNull();
+    const asked = h.requests.length;
+    h.settings.status = false;
+    h.client.settingsChanged();
+    expect(h.client.snapshot()!.status).toBeNull();
+    expect(h.client.snapshot()!.statusEnabled).toBe(false);
+    expect(h.client.matches().lifts.size).toBe(0);
+    await h.advance(2 * HOUR);
+    expect(h.requests.slice(asked).map((r) => r.id).filter((id) => id === 'facilities' || id === 'parking')).toEqual([]);
+  });
+
+  test('hidden, or before the start, it does nothing', async () => {
+    const h = harness();
+    h.client.settingsChanged();
+    expect(h.requests).toEqual([]);
+    await h.start();
+    h.env.visible = false;
+    h.client.visibilityChanged();
+    const asked = h.requests.length, snap = h.client.snapshot();
+    h.client.settingsChanged();
+    expect(h.requests.length).toBe(asked);
+    expect(h.client.snapshot()).toBe(snap);
+  });
+});
+
 // ---------------------------------------------------------------- saving
 
 describe('saveText', () => {

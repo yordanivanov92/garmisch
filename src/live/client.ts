@@ -42,13 +42,11 @@ import { precipKind } from './radar';
 import { AREAS, matchToMap, normaliseName, type Area, type MapName, type State, type StatusItem } from './resort';
 import { createSampler, type LiveSampler } from './sampler';
 import type { SkyInputs, SkyRow } from './sky';
+import type { LiveSettings } from './settings';
 import type { LiveStore } from './store';
 import type { FromWorker, LiveResult, ToWorker } from './worker';
 
-export interface LiveSettings { clouds: boolean; precipitation: boolean; status: boolean; busyness: boolean; carParks: boolean; webcams: boolean; keepAnimating: boolean }
-export const LIVE_DEFAULTS: LiveSettings = Object.freeze({
-  clouds: true, precipitation: true, status: true, busyness: true, carParks: true, webcams: true, keepAnimating: false,
-});
+export { LIVE_DEFAULTS, type LiveSettings } from './settings';
 
 /**
  * The sources the switched-on layers need; the others are not asked for.
@@ -122,6 +120,10 @@ export interface LiveClient {
    *  ticks at once, and starts the timer again. (A tick that finds the page hidden stops as hiding does; only this
    *  call starts it again.) */
   visibilityChanged(): void;
+  /** Call when a switch of LiveDeps.settings changed: what a layer switched on needs is asked for, and the snapshot and
+   *  the hooks follow, at once rather than at the next tick. Nothing while hidden or before the start (then too they
+   *  are read anew). */
+  settingsChanged(): void;
   start(): Promise<void>; dispose(): void;
 }
 
@@ -583,6 +585,11 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
       const vis = deps.visible();
       if (vis && !shown) goShown();
       else if (!vis && shown) goHidden();
+    },
+    settingsChanged() {
+      if (!running || !shown) return;
+      guard('asking what is due', askDue);
+      guard('the tick', refresh);
     },
     start() {
       starting ??= (async () => {
