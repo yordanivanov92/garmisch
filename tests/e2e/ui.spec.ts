@@ -90,6 +90,7 @@ test('compass resets north', async ({ map: page }) => {
 });
 
 test('quality persists', async ({ page }) => {
+  await cheapRaster(page);
   await open(page, { still: '1' });
   await openSettings(page);
   await expect(page.locator('#q-medium')).toHaveAttribute('aria-pressed', 'true');
@@ -171,6 +172,7 @@ test('diagnostics shows speed and chip', async ({ map: page }) => {
 });
 
 test('time of day starts on Now, or on the time asked for', async ({ page }) => {
+  await cheapRaster(page);
   await open(page, { still: '1' });
   await openSettings(page);
   await expect(page.locator('#time-now')).toBeChecked();
@@ -208,6 +210,7 @@ test('time slider moves the sun and turns Now off', async ({ map: page }) => {
 });
 
 test('rotation keeps the picture right', async ({ page }) => {
+  await cheapRaster(page);
   await page.setViewportSize({ width: 412, height: 915 });
   await open(page, { still: '1', quality: 'high' });
   const before = await camera(page);
@@ -234,6 +237,7 @@ test('settings sheet opens and closes, and the scrim closes it too', async ({ ma
 // "diag=1 shows diagnostics from the start" opens the same page (still, diag=1): it runs first on this one, and the
 // settings sheet it opens is closed again before the clock and diagnostics are watched.
 test('diag=1 shows diagnostics from the start; the clock and the diagnostics pause while the app is hidden, and catch up at once when it is back', async ({ page }) => {
+  await cheapRaster(page);
   await watchTimers(page);
   await open(page, { still: '1', diag: '1' });
   await test.step('diag=1 shows diagnostics from the start', async () => {
@@ -324,6 +328,7 @@ const brokenFiles: { name: string; body: string; contentType: string; want: stri
 
 for (const file of brokenFiles) {
   test(`attribution: every required credit is shown when attribution.json ${file.name}`, async ({ page }) => {
+    await cheapRaster(page);
     await page.route('**/data/attribution.json', (r) => r.fulfill({ status: 200, contentType: file.contentType, body: file.body }));
     const info: string[] = [];
     // Only the credits' own messages: other parts of the app (the snow service) say things too.

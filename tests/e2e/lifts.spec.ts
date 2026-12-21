@@ -77,6 +77,7 @@ test('unmatched huts get a chalet, matched ones do not', async ({ map: page }) =
 });
 
 test('carriers are not drawn in the overview, and the lifts there cost little', async ({ page }) => {
+  await cheapRaster(page);
   await open(page, { still: '1', quality: 'low', time: TEN }, { fixture: true });
   await page.evaluate(() => window.__garmisch.flyTo('overview', false));
   await page.evaluate(() => window.__garmisch.settle());
@@ -237,6 +238,7 @@ test.describe('real map', () => {
   });
 
   test('without the worker the page fits the lifts in slices, each of SLICE\'s steps and reads of the ground at most', async ({ page }) => {
+    await cheapRaster(page);
     // The worker cannot be made: the page falls back to fitting the lifts itself.
     await page.addInitScript(() => {
       const Real = window.Worker;
@@ -412,6 +414,7 @@ test.describe('real map', () => {
   });
 
   test('the map\'s frames do not wait for the lifts; a worker that never answers is given up on after WORKER_SILENCE_MS, and the page fits them', async ({ page }) => {
+    await cheapRaster(page);
     test.setTimeout(360_000);
     await page.addInitScript(() => {
       const Real = window.Worker;
@@ -505,6 +508,7 @@ async function cablePoints(page: Page, ids: string[]): Promise<Record<string, [n
 }
 
 test('a cable waits for its station\'s building: after a jump to the Zugspitze its cables are held until the summit building is in', async ({ page }) => {
+  await cheapRaster(page);
   test.setTimeout(600_000);
   // Far off first (the overview: the summit's building chunk is not in), then at once to the zugspitze preset.
   await open(page, { still: '1', quality: 'low', view: 'overview', time: TEN });

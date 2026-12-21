@@ -6,7 +6,7 @@ import type { MapMeta } from '../../src/data/formats';
 import { Heightfield } from '../../src/geo/heightfield';
 import { FIXTURE_DIR } from '../fixtures/serve';
 import { hf } from '../unit/terrain';
-import { consoleErrors, distinctCanvasColours, expect, FULL, open, test } from './helpers';
+import { cheapRaster, consoleErrors, distinctCanvasColours, expect, FULL, open, test } from './helpers';
 
 test('boots, shows terrain, no console errors', async ({ map: page }) => {
   await open(page, { still: '1' });
@@ -43,6 +43,7 @@ test('boots on the fixture map: map.json and the logic grid come through the dat
 });
 
 test('view parameter selects a preset', async ({ page }) => {
+  await cheapRaster(page);
   await open(page, { still: '1', view: 'farchant' });
   const cam = await page.evaluate(() => window.__garmisch.getCamera());
   const want = presetState('farchant', hf);
@@ -51,6 +52,7 @@ test('view parameter selects a preset', async ({ page }) => {
 
 // A page of its own: the jump must find farchant's forest not yet placed (on a shared page an earlier test may have).
 test('in still mode a frame is complete when it resolves: the forest is all there, later frames add nothing', async ({ page }) => {
+  await cheapRaster(page);
   await open(page, { still: '1', view: 'classic' });
   const stats = () => page.evaluate(() => window.__garmisch.stats());
   const settled = async () => { const s = await stats(); return [s.triangles, s.calls]; };

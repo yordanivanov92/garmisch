@@ -6,7 +6,7 @@ import { Heightfield } from '../../src/geo/heightfield';
 import { liftMidpoint } from '../../src/labels/labelModel';
 import { FIXTURE_VIEWS } from '../fixtures/makeFixtures';
 import { FIXTURE_DIR } from '../fixtures/serve';
-import { expect, open, test, testConsoleErrors, touchscreen, type Point } from './helpers';
+import { cheapRaster, expect, open, test, testConsoleErrors, touchscreen, type Point } from './helpers';
 
 // Tapping the map: a tap on a piste, a lift, a hut, a station or a cross-country track opens its card; a tap on empty
 // ground or the card's close button closes it; a pan is not a tap. Taps go through the DevTools protocol's touch input.
@@ -299,6 +299,7 @@ test.describe('fixture', () => {
 
 test.describe('fixture, live loop', () => {
   test('a tap never glides: a tap that moved a few pixels pans by those pixels only', async ({ page }) => {
+    await cheapRaster(page);
     await open(page, { still: '0', quality: 'low', time: NOON }, { fixture: true });
     // Open snow: the tap opens nothing.
     const s: CameraState = { tx: -600, tz: -1200, distance: 1200, azimuth: 0, tilt: 60 * DEG };
@@ -325,6 +326,7 @@ test.describe('fixture, live loop', () => {
 
 test.describe('fixture with labels', () => {
   test('a tap on a label picks what it names, and no label lies under the card', async ({ page }) => {
+    await cheapRaster(page);
     await open(page, { still: '1', quality: 'low', time: NOON, labels: 'on' }, { fixture: true });
     await page.evaluate((cam) => { window.__garmisch.setCamera(cam); return window.__garmisch.settle(); }, FIXTURE_VIEWS.overview);
     const labels = await page.evaluate(() => window.__garmisch.labels());
@@ -348,6 +350,7 @@ test.describe('fixture with labels', () => {
 // The real map: the Kandahar, the Hausbergbahn mid-span, the Kreuzeckbahn's valley station, a hut and a track at Farchant.
 test.describe('real data', () => {
   test('taps open the right cards', async ({ page }) => {
+    await cheapRaster(page);
     test.setTimeout(600_000);
     const f: MapFeatures = JSON.parse(readFileSync('public/data/features.json', 'utf8'));
     await open(page, { still: '1', quality: 'low', time: NOON });

@@ -175,6 +175,7 @@ test('no pops as the levels change', { tag: FULL }, async ({ map: page }) => {
 });
 
 test('stays within its layers', async ({ page }) => {
+  await cheapRaster(page);
   test.setTimeout(600_000);
   await open(page, { still: '1', quality: 'low', time: '2026-12-21T12:00:00Z' });
   const stats = () => page.evaluate(() => window.__garmisch.terrainStats());
@@ -200,6 +201,7 @@ test('stays within its layers', async ({ page }) => {
 });
 
 test('detail where it matters', async ({ page }) => {
+  await cheapRaster(page);
   test.setTimeout(300_000);
   await open(page, { still: '1', time: '2026-12-21T12:00:00Z' });
   const summit = new Projection(realMeta).toWorld(47.42934, 11.04764);

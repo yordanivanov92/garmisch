@@ -7,9 +7,10 @@ import type { SnowStartMeta } from '../../src/data/load';
 import type { BrightSkyRow } from '../../src/snow/weather';
 import { ROOT } from '../fixtures/makeFixtures';
 import { FIXTURE_DIR } from '../fixtures/serve';
-import { ASPECT_FREE, consoleErrors, open } from './helpers';
+import { ASPECT_FREE, cheapRaster, consoleErrors, open } from './helpers';
 
-// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts).
+// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts). No test reads
+// a pixel: the pages draw with cheap raster (helpers.ts).
 test.describe.configure({ mode: 'parallel' });
 
 // The snow worker on the fixture map's baked snow start (the map itself is the app's own). No request leaves the
@@ -107,6 +108,7 @@ const snowView = (page: Page) => page.evaluate(() => window.__garmisch.snow().vi
 const frameInfo = (page: Page) => page.evaluate(() => window.__garmisch.snow().frames().map((f) => ({ at: f.at, w: f.w, h: f.h, bytes: f.rgba.length })));
 
 test('baked mode shows frames without any request leaving the page', { tag: ASPECT_FREE }, async ({ page, baseURL }) => {
+  await cheapRaster(page);
   const outside: string[] = [];
   page.context().on('request', (r) => { if (new URL(r.url()).origin !== new URL(baseURL!).origin) outside.push(r.url()); });
   await serveSnowStart(page);
@@ -132,6 +134,7 @@ test('baked mode shows frames without any request leaving the page', { tag: ASPE
 });
 
 test('a start whose .gz member is served with Content-Encoding: gzip loads, and the snow runs', { tag: ASPECT_FREE }, async ({ page }) => {
+  await cheapRaster(page);
   const messages: string[] = [];
   page.on('console', (m) => { if (m.text().includes('snow')) messages.push(`${m.type()}: ${m.text()}`); });
   await recordPhases(page);
@@ -146,6 +149,7 @@ test('a start whose .gz member is served with Content-Encoding: gzip loads, and 
 });
 
 test('live mode: one round reaches phase current and survives a reload from IndexedDB', { tag: ASPECT_FREE }, async ({ page }) => {
+  await cheapRaster(page);
   await recordPhases(page);
   await serveSnowStart(page);
   const seen = await serveWeather(page);
@@ -226,6 +230,7 @@ test('idbStore: a torn write is not visible; snapshots that left keep are delete
 });
 
 test('without a baked snow start the snow is off: one console.info, no error, nothing retried', { tag: ASPECT_FREE }, async ({ page }) => {
+  await cheapRaster(page);
   const messages: { type: string; text: string }[] = [];
   page.on('console', (m) => { if (m.text().includes('snow')) messages.push({ type: m.type(), text: m.text() }); });
   const snowRequests: string[] = [];
@@ -246,6 +251,7 @@ test('without a baked snow start the snow is off: one console.info, no error, no
 });
 
 test('a baked snow start of another version is off with one console.warn naming why', { tag: ASPECT_FREE }, async ({ page }) => {
+  await cheapRaster(page);
   const messages: { type: string; text: string }[] = [];
   page.on('console', (m) => { if (m.text().includes('snow')) messages.push({ type: m.type(), text: m.text() }); });
   await serveSnowStart(page);
@@ -258,6 +264,7 @@ test('a baked snow start of another version is off with one console.warn naming 
 });
 
 test('the map does not wait for the snow: its first frame is drawn while the baked snow start is still loading', { tag: ASPECT_FREE }, async ({ page }) => {
+  await cheapRaster(page);
   let release = () => {};
   const held = new Promise<void>((resolve) => { release = resolve; });
   await serveSnowStart(page);
@@ -271,6 +278,7 @@ test('the map does not wait for the snow: its first frame is drawn while the bak
 });
 
 test('a snow worker that cannot be made leaves the map without snow, with one console.warn', { tag: ASPECT_FREE }, async ({ page }) => {
+  await cheapRaster(page);
   const messages: { type: string; text: string }[] = [];
   page.on('console', (m) => { if (m.text().includes('snow')) messages.push({ type: m.type(), text: m.text() }); });
   await page.addInitScript(() => {
@@ -289,6 +297,7 @@ test('a snow worker that cannot be made leaves the map without snow, with one co
 });
 
 test('live mode: a round every 30 min while visible, no timer while hidden, a round on return after 10 min; dispose stops all', { tag: ASPECT_FREE }, async ({ page }) => {
+  await cheapRaster(page);
   // The page's timers of 30 min and the rounds asked of the worker are recorded; the page's two clocks, monotonic
   // (performance.now) and wall (Date.now), can be moved by hand. The browser cannot be put to sleep here: that the
   // monotonic clock stands still while an Android phone sleeps, and the wall clock goes on, is what the moved clocks

@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { FIXTURE_VIEWS } from '../fixtures/makeFixtures';
-import { expect, open, test, testConsoleErrors } from './helpers';
+import { cheapRaster, expect, open, test, testConsoleErrors } from './helpers';
 
 // The name labels (src/labels) on the fixture map: DOM text over the map that never overlaps itself or the controls,
 // never leaves the screen, follows the Labels setting, and keeps the frame loop at rest.
@@ -67,6 +67,7 @@ test('peak label shows', async ({ map: page }) => {
 });
 
 test('labels setting', async ({ page }) => {
+  await cheapRaster(page);
   await page.addInitScript(() => { if (!sessionStorage.getItem('seeded')) { localStorage.clear(); sessionStorage.setItem('seeded', '1'); } });
   await overview(page);
   expect((await shown(page)).length).toBeGreaterThan(0);
@@ -108,6 +109,7 @@ function rendersOver(page: Page, n: number): Promise<number> {
 }
 
 test('in the live loop the labels keep nothing drawing, and are placed again only when the camera moves', async ({ page }) => {
+  await cheapRaster(page);
   await open(page, { quality: 'low', time: NOON, labels: 'on' }, { fixture: true });
   await page.evaluate((cam) => window.__garmisch.setCamera(cam), FIXTURE_VIEWS.overview);
   await expect.poll(() => rendersOver(page, 20), { timeout: 150_000, intervals: [0] }).toBe(0);
