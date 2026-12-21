@@ -5,7 +5,8 @@
  */
 import type { Attribution } from '../data/formats';
 
-type CreditId = Attribution['lines'][number]['id'];
+/** The file's DWD line (the snow at the start) is not shown: the app's own weather credit covers it. */
+type CreditId = Exclude<Attribution['lines'][number]['id'], 'dwd'>;
 
 /** The required credits, in the order shown. */
 const REQUIRED: readonly CreditId[] = ['bvv', 'osm', 'copernicus'];

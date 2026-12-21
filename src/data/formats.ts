@@ -176,4 +176,4 @@ export interface TreeIndex { format: 'garmisch-trees-1'; total: number; chunks: 
 //   trees, for any N) is an even thinning of the whole chunk: it keeps about the same share of every part of it, closed
 //   and thin forest alike, evenly spread within each.
 export interface Attribution { format: 'garmisch-attribution-1';
-  lines: { id: 'bvv' | 'osm' | 'copernicus'; text: string; url: string }[] }
+  lines: { id: 'bvv' | 'osm' | 'copernicus' | 'dwd'; text: string; url: string }[] }
