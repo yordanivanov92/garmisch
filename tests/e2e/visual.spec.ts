@@ -97,16 +97,27 @@ test.describe(() => {
 
   // --- The post chain follows the canvas ---
 
-  test('medium quality renders through post; switching to low turns it off, and back on', async ({ page }) => {
+  test('medium quality renders through post; switching to low turns it off, and back on through high; no switch links a program in a frame', async ({ page }) => {
     const gl = watchGl(page);
     await open(page, { still: '1', quality: 'medium', view: 'classic', time: '2026-12-21T12:30:00Z' });
     const on = await page.evaluate(() => window.__garmisch.stats());
     expect(on.post).toBe('copy'); // the test browser's canvas is antialiased, so the copy path
     expect(await distinctCanvasColours(page)).toBeGreaterThanOrEqual(8);
+    // A quality change makes what the new quality draws (the post chain coming back on, the new trees' programs) ready
+    // before any frame draws with it: no frame links a program, through medium -> low -> high -> medium.
+    const switchTo = async (q: 'low' | 'medium' | 'high') => {
+      const before = (await page.evaluate(() => window.__garmisch.stats())).frameLinks;
+      await page.evaluate((quality) => { window.__garmisch.setQuality(quality); return window.__garmisch.frame(); }, q);
+      await page.evaluate(() => window.__garmisch.settle());
+      const after = await page.evaluate(() => window.__garmisch.stats());
+      expect(after.frameLinks - before, `programs linked in frames by the switch to ${q}`).toBe(0);
+      return after;
+    };
     // Quality low turns it off: the same scene without the three post passes.
-    await page.evaluate(() => { window.__garmisch.setQuality('low'); return window.__garmisch.frame(); });
-    expect((await page.evaluate(() => window.__garmisch.stats())).post).toBe(null);
-    await page.evaluate(() => { window.__garmisch.setQuality('medium'); return window.__garmisch.frame(); });
+    expect((await switchTo('low')).post).toBe(null);
+    expect((await switchTo('high')).post).toBe('copy');
+    await switchTo('medium');
+    await page.evaluate(() => window.__garmisch.frame());
     const again = await page.evaluate(() => window.__garmisch.stats());
     expect(again.post).toBe('copy');
     expect(again).toMatchObject({ triangles: on.triangles, calls: on.calls });

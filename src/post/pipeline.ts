@@ -274,6 +274,32 @@ export class PostPipeline {
     }
   }
 
+  /**
+   * Compiles every program the chain draws with, for the target each draws into, before its first frame (a quality
+   * that turns it on: App.setQuality): the blur, the combine to the screen, and on the target path the scene for its
+   * render target (a render target's programs differ from the screen's). The path is chosen here as the first frame
+   * would choose it.
+   */
+  compileAll(): void {
+    const r = this.renderer;
+    if (this.current === null) {
+      this.current = choosePostPath(this.requested, { antialias: r.getContext().getContextAttributes()?.antialias === true, copyFailed: false });
+    }
+    this.compileBlur();
+    const was = r.getRenderTarget();
+    try {
+      r.setRenderTarget(null);
+      r.compile(this.quad, this.quadCamera);
+      if (this.current === 'target') {
+        // (Any render target: the programs differ by drawing into one, not by which.)
+        r.setRenderTarget(this.blurA);
+        r.compile(this.scene, this.camera);
+      }
+    } finally {
+      r.setRenderTarget(was);
+    }
+  }
+
   /** Pixel sizes of the textures, for checks. */
   get size(): PostSizes {
     return { ...this.sizes };

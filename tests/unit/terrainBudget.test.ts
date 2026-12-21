@@ -116,6 +116,8 @@ const realTrees: ForestSource = {
 const fakeRenderer = {
   initTexture() {}, getContext: () => ({ texSubImage2D() {} }), state: { bindTexture() {}, pixelStorei() {} },
   properties: { get: () => ({ __webglTexture: {} }) }, compileAsync: () => Promise.resolve(),
+  compile() {}, getRenderTarget: () => null, setRenderTarget() {}, extensions: { has: () => false }, shadowMap: { enabled: false },
+  info: { programs: [] },
 } as unknown as WebGLRenderer;
 /** As app.ts: terrain and trees take this share of the frame; the rest (sky, table, buildings, lifts) at least OTHER calls. */
 const SHARE = 0.75;

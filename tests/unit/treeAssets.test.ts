@@ -13,24 +13,34 @@ const decodeImage = async (url: string) => {
 // A small plan with every kind of set: one spruce and the bare tree, a spruce mesh, the pruned mesh, near cards.
 const plan: TreePlan = { impostors: [0, 3], atlasLevel: 1, meshes: [0], meshTriangles: 10_000, middle: { variant: 4, cap: 10 }, nearCards: true, nearCap: 10 };
 
-/** A renderer that records what the trees ask of it. */
+/**
+ * A renderer that records what the trees ask of it: the view programs compiled (a group of dummies) and the shadow
+ * program (a mesh with its caster material), each in a task of its own, off the frame; a compile may fail.
+ */
 function mockRenderer() {
-  const log = { init: 0, sub: 0, compiled: [] as InstancedMesh[][] };
-  let finish: () => void = () => {};
-  let fail: (e: Error) => void = () => {};
+  const log = { init: 0, sub: 0, compiled: [] as InstancedMesh[][], casters: [] as { mesh: InstancedMesh; material: Material }[] };
+  let failure: Error | null = null;
   const gl = { TEXTURE_2D: 1, RGBA: 2, RG: 3, RED: 4, UNSIGNED_BYTE: 5, texSubImage2D: () => { log.sub++; } };
   const renderer = {
     initTexture: () => { log.init++; },
     getContext: () => gl,
     state: { bindTexture() {}, pixelStorei() {} },
     properties: { get: () => ({ __webglTexture: {} }) },
-    compileAsync: (group: { children: InstancedMesh[] }) => {
-      log.compiled.push([...group.children]);
-      return new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
+    info: { programs: [] },
+    extensions: { has: () => false },
+    shadowMap: { enabled: true },
+    getRenderTarget: () => null,
+    setRenderTarget() {},
+    compile: (o: InstancedMesh & { children: InstancedMesh[] }) => {
+      if (failure) throw failure;
+      if ((o as unknown as { isGroup?: boolean }).isGroup) log.compiled.push([...o.children]);
+      else log.casters.push({ mesh: o, material: o.material as Material });
     },
   } as unknown as WebGLRenderer;
-  return { renderer, log, finishCompile: () => finish(), failCompile: (e: Error) => fail(e) };
+  return { renderer, log, failCompile: (e: Error) => { failure = e; } };
 }
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
 
 const materialsOf = (t: TreeAssets): Material[] =>
   [t.impostor.material, t.impostor.nearMaterial!, ...[...t.meshes.values()].map((m) => m.material)];
@@ -45,14 +55,15 @@ describe('tree assets', () => {
     for (const m of [far, near, middle, spruce]) expect((m.material as Material).visible).toBe(false);
     expect(trees.ready).toBe(false);
 
-    const { renderer, log, finishCompile } = mockRenderer();
+    const { renderer, log } = mockRenderer();
     const scene = new Scene();
     const camera = new PerspectiveCamera();
-    // Upload: a step a call (budget 0), materials invisible the whole time.
+    // Upload: a step a call (budget 0), materials invisible the whole time; then the compile, in a task of its own.
     let calls = 0;
     while (log.compiled.length === 0) {
       expect(trees.prepare(renderer, scene, camera, 0)).toBe(false);
       for (const m of materialsOf(trees)) expect(m.visible).toBe(false);
+      await tick();
       if (++calls > 10_000) throw new Error('upload never finished');
     }
     // Every texture was allocated and filled before compiling: 3 atlas textures, the needle mask, two barks.
@@ -70,10 +81,12 @@ describe('tree assets', () => {
       expect(d.instanceColor).not.toBeNull();
       expect(d.geometry.getAttribute('treeInstance').itemSize).toBe(3);
     }
-    // Waiting for the compile: still nothing.
-    expect(trees.prepare(renderer, scene, camera, 0)).toBe(false);
-    finishCompile();
-    await new Promise((r) => setTimeout(r, 0));
+    // The shadow program in the same task, as the shadow pass takes it: the hidden caster drawn with the far cards' depth
+    // material, its side and alpha test as three's shadow pass sets them from the caster's view material.
+    expect(log.casters).toHaveLength(1);
+    expect(log.casters[0].mesh).toBe(dummies[0]);
+    expect(log.casters[0].material).toBe(trees.impostor.depthMaterial);
+    expect(trees.impostor.depthMaterial.alphaTest).toBe(trees.impostor.material.alphaToCoverage ? 0.5 : trees.impostor.material.alphaTest);
     // The shadow frame: the hidden caster is in the scene, the trees still invisible.
     expect(trees.prepare(renderer, scene, camera, 0)).toBe(false);
     const caster = dummies[0];
@@ -96,13 +109,17 @@ describe('tree assets', () => {
 
   it('throws a TreeAssetError from prepare() if the programs fail to compile, and never draws', async () => {
     const trees = await loadTreeAssets(plan, { fetchBytes, decodeImage, worker: false });
-    const { renderer, log, failCompile } = mockRenderer();
+    const { renderer, failCompile } = mockRenderer();
     const scene = new Scene();
     const camera = new PerspectiveCamera();
-    while (log.compiled.length === 0) trees.prepare(renderer, scene, camera, 1000);
-    expect(trees.prepare(renderer, scene, camera)).toBe(false);
     failCompile(new Error('link failed'));
-    await new Promise((r) => setTimeout(r, 0));
+    // Up to the compile, which fails in its task.
+    let thrownFirst: unknown = null;
+    for (let k = 0; k < 10_000 && thrownFirst === null; k++) {
+      try { trees.prepare(renderer, scene, camera, 1000); } catch (e) { thrownFirst = e; }
+      await tick();
+    }
+    expect(thrownFirst).toBeInstanceOf(TreeAssetError);
     for (let i = 0; i < 2; i++) {
       let thrown: unknown = null;
       try { trees.prepare(renderer, scene, camera); } catch (e) { thrown = e; }

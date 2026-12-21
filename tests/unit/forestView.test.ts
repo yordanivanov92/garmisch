@@ -34,6 +34,8 @@ const decodeImage = async (url: string) => {
 const renderer = {
   initTexture() {}, getContext: () => ({ texSubImage2D() {} }), state: { bindTexture() {}, pixelStorei() {} },
   properties: { get: () => ({ __webglTexture: {} }) }, compileAsync: () => Promise.resolve(),
+  compile() {}, getRenderTarget: () => null, setRenderTarget() {}, extensions: { has: () => false }, shadowMap: { enabled: false },
+  info: { programs: [] },
 } as unknown as WebGLRenderer;
 
 // A map of 2 x 2 chunks (2560 m square), world x and z from −1280 to 1280.

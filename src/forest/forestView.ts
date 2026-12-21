@@ -86,7 +86,7 @@
 import {
   Box3, DataTexture, DataUtils, DynamicDrawUsage, Frustum, Group, HalfFloatType, InstancedBufferAttribute, InstancedMesh, LinearFilter,
   Matrix4, RGBAFormat, Sphere,
-  UnsignedByteType, Vector3, Vector4, RedFormat, type OrthographicCamera, type PerspectiveCamera, type Scene, type WebGLRenderer,
+  UnsignedByteType, Vector3, Vector4, RedFormat, type OrthographicCamera, type PerspectiveCamera, type Scene, type WebGLRenderer, type WebGLRenderTarget,
 } from 'three';
 import { CHUNK_SIZE, type MapMeta, type TreeIndex } from '../data/formats';
 import { fetchTreeChunk, loadTreeIndex, type TreeChunk } from '../data/load';
@@ -456,6 +456,8 @@ export interface ForestInput {
   callRoom?: number;
   /** The sun's shadow camera and its map's size (texels per side), if shadows are drawn. */
   shadow?: { camera: OrthographicCamera; mapSize: number } | null;
+  /** The render target the scene is drawn into (the post chain's), or null: the canvas. The trees' programs are made for it. */
+  drawTarget?: WebGLRenderTarget | null;
 }
 
 export interface ForestFrame {
@@ -911,7 +913,7 @@ export class ForestView {
     let mustDraw = false;
     if (this.assetState === 'preparing' && this.assets) {
       try {
-        if (this.assets.prepare(input.renderer, input.scene, camera)) this.assetState = 'ready';
+        if (this.assets.prepare(input.renderer, input.scene, camera, undefined, input.drawTarget ?? null)) this.assetState = 'ready';
         else mustDraw = true;
       } catch (e) {
         this.fail(e);

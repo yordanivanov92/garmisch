@@ -627,6 +627,11 @@ export class LiftView {
     this.carriers.castShadow = q !== 'low';
   }
 
+  /** The meshes that cast shadows at a quality (its programs made before the quality is drawn: App.setQuality). */
+  castersAt(q: Quality): Mesh[] {
+    return q === 'low' ? [] : [this.carriers as unknown as Mesh];
+  }
+
   stats(): LiftStats {
     return this.last;
   }

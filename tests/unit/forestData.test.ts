@@ -42,6 +42,8 @@ const source: ForestSource = {
 const renderer = {
   initTexture() {}, getContext: () => ({ texSubImage2D() {} }), state: { bindTexture() {}, pixelStorei() {} },
   properties: { get: () => ({ __webglTexture: {} }) }, compileAsync: () => Promise.resolve(),
+  compile() {}, getRenderTarget: () => null, setRenderTarget() {}, extensions: { has: () => false }, shadowMap: { enabled: false },
+  info: { programs: [] },
 } as unknown as WebGLRenderer;
 
 // ------------------------------------------------------------------------------------------ the paint

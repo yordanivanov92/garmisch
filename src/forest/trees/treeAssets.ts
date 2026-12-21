@@ -61,7 +61,7 @@
 import {
   BufferAttribute, BufferGeometry, ClampToEdgeWrapping, DataTexture, InstancedBufferAttribute, InstancedMesh, LinearFilter,
   LinearMipmapLinearFilter, NoColorSpace, RedFormat, RepeatWrapping, RGBAFormat, RGFormat, Sphere, Box3, Vector3, DynamicDrawUsage,
-  Group, Matrix4, MeshBasicMaterial, type Camera, type Material, type MeshDepthMaterial, type MeshStandardMaterial, type Scene,
+  Group, Matrix4, MeshBasicMaterial, WebGLRenderTarget, type Camera, type Material, type MeshDepthMaterial, type MeshStandardMaterial, type Scene,
   type WebGLRenderer,
 } from 'three';
 import type { TreeMeshVariant } from './meshData';
@@ -76,6 +76,7 @@ import {
 } from './treeMaterials';
 import { TREE_VARIANTS } from './variants';
 import { addSkyStandIns } from '../../live/skySwitch';
+import { compileInto, compileMesh, compileOffFrame } from '../../programs';
 
 export { buildAtlasLevels, loadTreeMeshData, TreeAssetError } from './treeAssetData';
 
@@ -124,7 +125,7 @@ export interface TreeAssets {
    * Every material stays invisible until it returns true. Throws a TreeAssetError (asset COMPILE_ASSET) once the
    * programs have failed to compile, on every call from then on; the materials then never draw.
    */
-  prepare(renderer: WebGLRenderer, scene: Scene, camera: Camera, budgetMs?: number): boolean;
+  prepare(renderer: WebGLRenderer, scene: Scene, camera: Camera, budgetMs?: number, target?: WebGLRenderTarget | null): boolean;
   /** Whether prepare() has finished: the materials draw. */
   readonly ready: boolean;
   dispose(): void;
@@ -399,7 +400,7 @@ export async function loadTreeAssets(plan: TreePlan, opts: TreeAssetOptions = {}
       if (!set) throw new Error(`no mesh for variant ${variant} in this plan`);
       return instanced(set.geometry, set.material, capacity, false);
     },
-    prepare(renderer, scene, camera, budgetMs = UPLOAD_BUDGET_MS) {
+    prepare(renderer, scene, camera, budgetMs = UPLOAD_BUDGET_MS, target = null) {
       switch (stage) {
         case 'upload':
           if (upload(renderer, budgetMs)) stage = 'compile';
@@ -411,11 +412,25 @@ export async function loadTreeAssets(plan: TreePlan, opts: TreeAssetOptions = {}
           // The live sky's switch compiles the trees' programs through them too: the scene may hold no trees then.
           leaveStandIns = addSkyStandIns(dummies);
           stage = 'compiling';
-          renderer.compileAsync(dummies, camera, scene).then(() => { if (stage === 'compiling') stage = 'shadow'; }, (e: unknown) => {
+          // Off the frame, in a task of its own (programs.ts compileOffFrame): the view programs into the target the scene
+          // is drawn into, the shadow program as the shadow pass takes it, and each waited for (its first use, or ready
+          // with KHR_parallel_shader_compile), so no frame waits for one: not at the start, nor after a quality change.
+          setTimeout(() => {
             if (stage !== 'compiling') return;
-            failure = new TreeAssetError(COMPILE_ASSET, e instanceof Error ? e.message : String(e));
-            stage = 'failed';
-          });
+            const shadowTarget = new WebGLRenderTarget(1, 1);
+            try {
+              compileOffFrame(renderer, () => {
+                compileInto(renderer, dummies, camera, scene, target);
+                compileMesh(renderer, shadowCaster, camera, scene, target, shadowTarget, 'caster');
+              }, () => {
+                shadowTarget.dispose();
+                if (stage === 'compiling') stage = 'shadow';
+              });
+            } catch (e) {
+              failure = new TreeAssetError(COMPILE_ASSET, e instanceof Error ? e.message : String(e));
+              stage = 'failed';
+            }
+          }, 0);
           return false;
         }
         case 'compiling':

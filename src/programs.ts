@@ -74,9 +74,18 @@ export function compileMesh(renderer: WebGLRenderer, mesh: Mesh, camera: Camera,
       renderer.compile(mesh, camera, scene);
     }
     const depth = mesh.customDepthMaterial;
-    if (which !== 'colour' && mesh.castShadow && depth && renderer.shadowMap.enabled) {
-      // As WebGLShadowMap's getDepthMaterial sets it for each draw.
-      depth.side = material.shadowSide ?? SHADOW_SIDE[material.side];
+    // (Its caster asked for by name: made whether it casts now or not, for a quality it will cast at.)
+    if (which !== 'colour' && (mesh.castShadow || which === 'caster') && depth && renderer.shadowMap.enabled) {
+      // As WebGLShadowMap's getDepthMaterial sets it for each draw, from the mesh's own material.
+      const from = material as Material & { alphaMap?: Texture | null; map?: Texture | null; displacementMap?: Texture | null;
+        displacementScale?: number; displacementBias?: number };
+      Object.assign(depth, {
+        side: material.shadowSide ?? SHADOW_SIDE[material.side],
+        alphaMap: from.alphaMap ?? null, alphaTest: material.alphaToCoverage ? 0.5 : material.alphaTest, map: from.map ?? null,
+        clipShadows: material.clipShadows, clippingPlanes: material.clippingPlanes, clipIntersection: material.clipIntersection,
+        displacementMap: from.displacementMap ?? null, displacementScale: from.displacementScale ?? 1,
+        displacementBias: from.displacementBias ?? 0,
+      });
       renderer.setRenderTarget(shadowTarget);
       mesh.material = depth;
       // The shadow pass draws its casters in no scene (three's empty one: no fog), in the scene's light.

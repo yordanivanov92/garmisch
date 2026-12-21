@@ -303,6 +303,8 @@ export class App {
    */
   private readonly warm = { due: true, running: false, gen: 0, waiters: [] as (() => void)[] };
   private readonly liveData: boolean;
+  /** A quality switched to whose first programs are being made (setQuality); its post chain, if it turns one on. */
+  private pendingQuality: { q: Quality; post: PostPipeline | null } | null = null;
   /** The terrain's height as drawn (one function for every frame's parts, not one made per frame). */
   private readonly drawnHeightAt = (x: number, z: number): number => this.terrain.heightAt(x, z);
   private readonly drawnToken = (x: number, z: number): number => this.terrain.surfaceToken(x, z);
@@ -504,10 +506,6 @@ export class App {
     this.invalidate();
   }
 
-  get quality(): Quality {
-    return this.level;
-  }
-
   /** The canvas the map is drawn on. */
   get canvas(): HTMLCanvasElement {
     return this.renderer.domElement;
@@ -541,8 +539,57 @@ export class App {
     this.invalidate();
   }
 
+  /**
+   * Switches to a quality. What it draws first is made ready before any frame draws it: a post chain coming back on (its
+   * programs), the carriers' caster where they start to cast; the new trees make theirs themselves, off the frame
+   * (treeAssets.ts), and the rest after its first complete frame (warmUp). Meanwhile, a task or more (without
+   * KHR_parallel_shader_compile, one task: its first use waits for the links), the old quality draws on, whole, and no
+   * frame counts as complete; `quality` says the new one.
+   */
   setQuality(q: Quality): void {
-    if (q === this.level) return;
+    if (q === this.quality) return;
+    const superseded = this.pendingQuality;
+    if (superseded) {
+      superseded.post?.dispose();
+      this.pendingQuality = null;
+    }
+    if (q === this.level) {
+      this.invalidate();
+      return;
+    }
+    const post = QUALITY[q].post && !this.post && this.debug !== 'cracks'
+      ? new PostPipeline(this.renderer, this.scene, this.view, this.postPath) : null;
+    const pending = { q, post };
+    this.pendingQuality = pending;
+    this.invalidate();
+    setTimeout(() => {
+      if (this.pendingQuality !== pending) return;
+      const r = this.renderer;
+      const shadowTarget = new WebGLRenderTarget(1, 1);
+      const apply = () => {
+        shadowTarget.dispose();
+        if (this.pendingQuality !== pending) return;
+        this.pendingQuality = null;
+        this.applyQuality(q, post);
+      };
+      try {
+        compileOffFrame(r, () => {
+          post?.compileAll();
+          for (const m of this.lifts.castersAt(q)) compileMesh(r, m, this.view, this.scene, null, shadowTarget, 'caster');
+        }, apply);
+      } catch {
+        // (a lost context): the switch has been made; the frames make what they need, as they always could
+      }
+    }, 0);
+  }
+
+  /** The quality, whatever is still being made ready for one it switches to (setQuality). */
+  get quality(): Quality {
+    return this.pendingQuality?.q ?? this.level;
+  }
+
+  /** Switches to a quality, now (setQuality: once what it draws first is ready); post: its post chain, compiled. */
+  private applyQuality(q: Quality, post: PostPipeline | null): void {
     this.level = q;
     // The new quality's meshes and programs are made ready again, after its first complete frame.
     this.warmAgain();
@@ -552,17 +599,20 @@ export class App {
     this.lifts.setQuality(q);
     this.figures.setQuality(q);
     this.sky.setShadowMapSize(QUALITY[q].shadowMap);
-    this.setPost(QUALITY[q].post);
+    this.setPost(QUALITY[q].post, post);
     this.resize();
     this.invalidate();
   }
 
-  /** Turns post-processing on or off; off releases its textures. */
-  private setPost(on: boolean): void {
+  /** Turns post-processing on (with `made`, where given: compiled ahead) or off; off releases its textures. */
+  private setPost(on: boolean, made: PostPipeline | null = null): void {
     if (this.debug === 'cracks') on = false;
-    if (on === (this.post !== null)) return;
+    if (on === (this.post !== null)) {
+      made?.dispose();
+      return;
+    }
     this.post?.dispose();
-    this.post = on ? new PostPipeline(this.renderer, this.scene, this.view, this.postPath) : null;
+    this.post = on ? made ?? new PostPipeline(this.renderer, this.scene, this.view, this.postPath) : null;
     const size = this.renderer.getSize(new Vector2());
     this.post?.setSize(size.x, size.y, this.renderer.getPixelRatio());
   }
@@ -606,7 +656,7 @@ export class App {
     const { render } = this.renderer.info;
     const c = this.renderer.domElement;
     return { triangles: render.triangles, calls: render.calls, pixels: c.width * c.height, fps: this.frameTimes.length,
-      gpu: this.gpu, quality: this.level, post: this.post?.path ?? null,
+      gpu: this.gpu, quality: this.quality, post: this.post?.path ?? null,
       parts: { ...this.parts, trees: this.forest.measured.triangles },
       trees: this.lastTrees, treeCalls: this.forest.measured.calls, renders: this.renders, loop: this.continuous ? 'continuous' : 'on demand',
       textures: this.renderer.info.memory.textures, programs: this.renderer.info.programs?.length ?? 0, frameLinks: this.frameLinks };
@@ -1075,7 +1125,7 @@ export class App {
     const shadow = this.renderer.shadowMap.enabled ? { camera: this.sky.shadowCamera, mapSize: QUALITY[this.level].shadowMap } : null;
     const trees = this.forest.update({ camera: this.view, renderer: this.renderer, scene: this.scene,
       heightPx: this.renderer.domElement.height, dt: this.still ? Infinity : dt, pitchDeg: (this.state.tilt * 180) / Math.PI,
-      room, callRoom, shadow });
+      room, callRoom, shadow, drawTarget: this.post?.sceneDrawTarget ?? null });
     this.parts = { terrain: ground.triangles, trees: trees.triangles, buildings: houses.triangles,
       lifts: lifts.triangles + this.ring.triangles, figures: figs.triangles };
     // The terrain is unsettled while a tile it asked for is loading or a level is fading or morphing in; the buildings
@@ -1084,9 +1134,11 @@ export class App {
     // only in still mode (complete pictures only); otherwise they keep the loop going (busy) until they are in.
     const ready = !trees.pending && this.terrain.isSettled && !houses.pending && (!lifts.pending || !this.still)
       && (!figs.pending || !this.still);
-    const complete = ready && !skyHeld;
-    // Complete but for the live sky, whose compile asks for a frame once it is in.
-    const held = ready && skyHeld;
+    // A quality switched to whose first programs are being made: the old one draws on, and no frame is complete.
+    const qualityHeld = this.pendingQuality !== null;
+    const complete = ready && !skyHeld && !qualityHeld;
+    // Complete but for the live sky, or the quality, whose compile asks for a frame once it is in.
+    const held = ready && (skyHeld || qualityHeld);
     // The lifts keep the loop going only for what they add (they ask for a frame then) and while a lift's cables fade in:
     // not while they wait for their tiles or their fit.
     const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed || lifts.changing;
