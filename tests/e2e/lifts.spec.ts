@@ -236,7 +236,37 @@ test.describe('real map', () => {
     expect(consoleErrors(page)).toEqual([]);
   });
 
-  test('the lifts are fitted off the frame loop: the map draws meanwhile, and every lift is drawn in the end', async ({ page }) => {
+  test('without the worker the page fits the lifts in slices, each of SLICE\'s steps and reads of the ground at most', async ({ page }) => {
+    // The worker cannot be made: the page falls back to fitting the lifts itself.
+    await page.addInitScript(() => {
+      const Real = window.Worker;
+      window.Worker = function (url: string | URL, options?: WorkerOptions) {
+        if (String(url).includes('liftWorker')) throw new Error('no worker here');
+        return new Real(url, options);
+      } as unknown as typeof Worker;
+    });
+    await open(page, { still: '1', quality: 'medium', time: TEN });
+    const s = await page.evaluate(() => window.__garmisch.liftStats());
+    const b = s.build;
+    console.log(`lifts fitted on the page in ${b.slices} slices (${b.steps} steps), all in ${b.ms.toFixed(0)} ms: at most ${b.maxSteps} steps `
+      + `and ${b.maxReads} reads of the ground a slice, the longest ${b.maxSliceMs.toFixed(1)} ms; ${b.tasks} tasks, at most `
+      + `${b.maxPieces} pieces in one, the longest ${b.maxTaskMs.toFixed(1)} ms (piece ${b.maxPieceMs.toFixed(1)} ms); its start ${b.startMs.toFixed(1)} ms`);
+    expect(b.mode).toBe('slices');
+    expect(b.fallback).toBe('refused');
+    expect(b.slices).toBeGreaterThan(10);
+    expect(b.maxSteps).toBeLessThanOrEqual(SLICE.steps);
+    expect(b.maxReads).toBeLessThanOrEqual(SLICE.reads + STEP_READS);
+    expect(b.maxPieces).toBeLessThanOrEqual(SLICE.pieces);
+    expect(s.unfit.map((u) => u.lift)).toEqual(['lift:w176076149']);
+    expect(b.lifts).toBe(b.of - 1);
+  });
+
+  // Three tests open the same page: the live loop at medium, the lifts' worker, live data off, the lifts' time TEN (the
+  // first had no time: what it checks, the fit and its tasks, does not read the time of day). One page for the three,
+  // each watching what it watched from the page's start (the animation frames, the terrain tiles fetched, the arrays
+  // handed to the graphics chip: none touches what another watches), a step each.
+  test('the lifts are fitted off the frame loop: the map draws meanwhile, and every lift is drawn in the end; the lifts ask for their terrain tiles only after the map\'s first complete frame, PATCH_TILES_IN_FLIGHT at a time, and no tile is fetched twice; in live mode every lift\'s ropes, models and carriers reach the graphics chip (worker)', async ({ page }) => {
+    test.setTimeout(300_000);
     const errors: string[] = [];
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
     page.on('pageerror', (e) => errors.push(e.message));
@@ -271,62 +301,6 @@ test.describe('real map', () => {
       };
       requestAnimationFrame(tick);
     });
-    await page.goto('/?snow=baked&live=off&quality=medium');
-    await page.waitForFunction(() => (window as unknown as { __liftLog: { done: number } }).__liftLog.done >= 0, undefined, { timeout: 120_000 });
-    const log = await page.evaluate(() => (window as unknown as { __liftLog: { first: number; done: number; rendersAtFirst: number; rendersAtDone: number; longest: number } }).__liftLog);
-    const s = await page.evaluate(() => window.__garmisch.liftStats());
-    const b = s.build;
-    console.log(`lifts fitted in the ${b.mode} (${b.workerMs.toFixed(0)} ms there), all in ${b.ms.toFixed(0)} ms: its start ${b.startMs.toFixed(1)} ms, `
-      + `${b.tasks} tasks on the page, at most ${b.maxPieces} pieces of work in one, the longest ${b.maxTaskMs.toFixed(1)} ms (piece `
-      + `${b.maxPieceMs.toFixed(1)} ms); ${b.slices} slices of the fit on the page `
-      + `(at most ${b.maxSteps} steps and ${b.maxReads} reads of the ground); the first frame at ${log.first.toFixed(0)} ms, the lifts all in at `
-      + `${log.done.toFixed(0)} ms, ${log.rendersAtDone - log.rendersAtFirst} frames drawn between, the longest wait between animation frames `
-      + `${log.longest.toFixed(0)} ms`);
-    expect(log.first).toBeGreaterThanOrEqual(0);
-    // Here the lifts are in before the map's first frame (its terrain takes longer in software); that the first frame
-    // does not wait for them is the next test but one.
-    // The page's work for the lifts comes in bounded tasks: SLICE's pieces of work at most (a lift's models made, its
-    // cables made, it added to the meshes), and none of the fit on the page (the worker does it).
-    expect(b.mode).toBe('worker');
-    expect(b.fallback).toBe('');
-    expect(b.maxPieces).toBeLessThanOrEqual(SLICE.pieces);
-    expect(b.slices).toBe(0);
-    // Every lift drawn but the one over the limits: the Laber-Bergbahn (the map's edge cuts it, and its top station's
-    // terminal would stand 28 m high).
-    expect(s.unfit.map((u) => u.lift)).toEqual(['lift:w176076149']);
-    expect(b.lifts).toBe(b.of - 1);
-    expect(s.clipped.sort()).toEqual(['lift:w150432510', 'lift:w176076149', 'lift:w48479534']);
-    expect(s.stations.length).toBeGreaterThan(30);
-    expect(errors).toEqual([]);
-  });
-
-  test('without the worker the page fits the lifts in slices, each of SLICE\'s steps and reads of the ground at most', async ({ page }) => {
-    // The worker cannot be made: the page falls back to fitting the lifts itself.
-    await page.addInitScript(() => {
-      const Real = window.Worker;
-      window.Worker = function (url: string | URL, options?: WorkerOptions) {
-        if (String(url).includes('liftWorker')) throw new Error('no worker here');
-        return new Real(url, options);
-      } as unknown as typeof Worker;
-    });
-    await open(page, { still: '1', quality: 'medium', time: TEN });
-    const s = await page.evaluate(() => window.__garmisch.liftStats());
-    const b = s.build;
-    console.log(`lifts fitted on the page in ${b.slices} slices (${b.steps} steps), all in ${b.ms.toFixed(0)} ms: at most ${b.maxSteps} steps `
-      + `and ${b.maxReads} reads of the ground a slice, the longest ${b.maxSliceMs.toFixed(1)} ms; ${b.tasks} tasks, at most `
-      + `${b.maxPieces} pieces in one, the longest ${b.maxTaskMs.toFixed(1)} ms (piece ${b.maxPieceMs.toFixed(1)} ms); its start ${b.startMs.toFixed(1)} ms`);
-    expect(b.mode).toBe('slices');
-    expect(b.fallback).toBe('refused');
-    expect(b.slices).toBeGreaterThan(10);
-    expect(b.maxSteps).toBeLessThanOrEqual(SLICE.steps);
-    expect(b.maxReads).toBeLessThanOrEqual(SLICE.reads + STEP_READS);
-    expect(b.maxPieces).toBeLessThanOrEqual(SLICE.pieces);
-    expect(s.unfit.map((u) => u.lift)).toEqual(['lift:w176076149']);
-    expect(b.lifts).toBe(b.of - 1);
-  });
-
-  test('the lifts ask for their terrain tiles only after the map\'s first complete frame, PATCH_TILES_IN_FLIGHT at a time, and no tile is fetched twice', async ({ page }) => {
-    test.setTimeout(300_000);
     // From the page's start: every terrain tile fetched (when), and when the map was ready (its first complete frame).
     await page.addInitScript(() => {
       const log = { fetches: [] as { url: string; t: number }[], readyAt: -1 };
@@ -344,53 +318,98 @@ test.describe('real map', () => {
       };
       requestAnimationFrame(wait);
     });
+    await watchBuffers(page);
     await page.goto(`/?${new URLSearchParams({ snow: 'baked', live: 'off', quality: 'medium', time: TEN })}`);
     await page.waitForFunction(() => window.__garmisch !== undefined);
     await page.evaluate(() => window.__garmisch.ready);
-    await page.waitForFunction(() => !window.__garmisch.liftStats().pending, undefined, { timeout: 240_000, polling: 500 });
-    const inAt = await page.evaluate(() => performance.now());
-    const log = await page.evaluate(() => (window as unknown as { __tileLog: { fetches: { url: string; t: number }[]; readyAt: number } }).__tileLog);
-    const counts = new Map<string, number>();
-    for (const f of log.fetches) counts.set(f.url, (counts.get(f.url) ?? 0) + 1);
-    const twice = [...counts].filter(([, n]) => n > 1).map(([u]) => u);
-    const early = log.fetches.filter((f) => f.t < log.readyAt).length;
-    console.log(`the map ready at ${log.readyAt.toFixed(0)} ms, the lifts all in by ${inAt.toFixed(0)} ms; ${log.fetches.length} terrain tiles `
-      + `fetched, ${early} before the map was ready, ${twice.length} of them twice`);
-    expect(log.readyAt).toBeGreaterThan(0);
-    // No tile fetched twice: the lifts read the terrain's own (data/sharedTiles.ts).
-    expect(twice).toEqual([]);
-    const t = (await page.evaluate(() => window.__garmisch.liftStats())).build.tiles;
-    console.log(`the lifts' tiles: ${t.tiles}, at most ${t.maxInFlight} at once, the first ${(t.firstAt - log.readyAt).toFixed(0)} ms after the map was ready`);
-    expect(t.tiles).toBeGreaterThan(0);
-    expect(t.firstAt).toBeGreaterThan(log.readyAt);
-    expect(t.maxInFlight).toBeLessThanOrEqual(PATCH_TILES_IN_FLIGHT);
-  });
-
-  // In live mode the lifts arrive over many frames, several between two frames: every one of them must reach the
-  // graphics chip (each lift's ropes are added to the uploaded buffers in place, appendCables).
-  for (const worker of [true, false]) {
-    test(`in live mode every lift's ropes, models and carriers reach the graphics chip (${worker ? 'worker' : 'fitted on the page'})`, async ({ page }) => {
-      test.setTimeout(300_000);
-      await watchBuffers(page);
-      if (!worker) await noLiftWorker(page);
-      await page.goto(`/?${new URLSearchParams({ snow: 'baked', live: 'off', quality: 'medium', time: TEN })}`);
-      await page.waitForFunction(() => window.__garmisch !== undefined);
-      await page.evaluate(() => window.__garmisch.ready);
+    await test.step('the lifts are fitted off the frame loop: the map draws meanwhile, and every lift is drawn in the end', async () => {
+      await page.waitForFunction(() => (window as unknown as { __liftLog: { done: number } }).__liftLog.done >= 0, undefined, { timeout: 120_000 });
+      const log = await page.evaluate(() => (window as unknown as { __liftLog: { first: number; done: number; rendersAtFirst: number; rendersAtDone: number; longest: number } }).__liftLog);
+      const s = await page.evaluate(() => window.__garmisch.liftStats());
+      const b = s.build;
+      console.log(`lifts fitted in the ${b.mode} (${b.workerMs.toFixed(0)} ms there), all in ${b.ms.toFixed(0)} ms: its start ${b.startMs.toFixed(1)} ms, `
+        + `${b.tasks} tasks on the page, at most ${b.maxPieces} pieces of work in one, the longest ${b.maxTaskMs.toFixed(1)} ms (piece `
+        + `${b.maxPieceMs.toFixed(1)} ms); ${b.slices} slices of the fit on the page `
+        + `(at most ${b.maxSteps} steps and ${b.maxReads} reads of the ground); the first frame at ${log.first.toFixed(0)} ms, the lifts all in at `
+        + `${log.done.toFixed(0)} ms, ${log.rendersAtDone - log.rendersAtFirst} frames drawn between, the longest wait between animation frames `
+        + `${log.longest.toFixed(0)} ms`);
+      expect(log.first).toBeGreaterThanOrEqual(0);
+      // Here the lifts are in before the map's first frame (its terrain takes longer in software); that the first frame
+      // does not wait for them is the silent worker's test below.
+      // The page's work for the lifts comes in bounded tasks: SLICE's pieces of work at most (a lift's models made, its
+      // cables made, it added to the meshes), and none of the fit on the page (the worker does it).
+      expect(b.mode).toBe('worker');
+      expect(b.fallback).toBe('');
+      expect(b.maxPieces).toBeLessThanOrEqual(SLICE.pieces);
+      expect(b.slices).toBe(0);
+      // Every lift drawn but the one over the limits: the Laber-Bergbahn (the map's edge cuts it, and its top station's
+      // terminal would stand 28 m high).
+      expect(s.unfit.map((u) => u.lift)).toEqual(['lift:w176076149']);
+      expect(b.lifts).toBe(b.of - 1);
+      expect(s.clipped.sort()).toEqual(['lift:w150432510', 'lift:w176076149', 'lift:w48479534']);
+      expect(s.stations.length).toBeGreaterThan(30);
+    });
+    await test.step('the lifts ask for their terrain tiles only after the map\'s first complete frame, PATCH_TILES_IN_FLIGHT at a time, and no tile is fetched twice', async () => {
+      await page.waitForFunction(() => !window.__garmisch.liftStats().pending, undefined, { timeout: 240_000, polling: 500 });
+      const inAt = await page.evaluate(() => performance.now());
+      const log = await page.evaluate(() => (window as unknown as { __tileLog: { fetches: { url: string; t: number }[]; readyAt: number } }).__tileLog);
+      const counts = new Map<string, number>();
+      for (const f of log.fetches) counts.set(f.url, (counts.get(f.url) ?? 0) + 1);
+      const twice = [...counts].filter(([, n]) => n > 1).map(([u]) => u);
+      const early = log.fetches.filter((f) => f.t < log.readyAt).length;
+      console.log(`the map ready at ${log.readyAt.toFixed(0)} ms, the lifts all in by ${inAt.toFixed(0)} ms; ${log.fetches.length} terrain tiles `
+        + `fetched, ${early} before the map was ready, ${twice.length} of them twice`);
+      expect(log.readyAt).toBeGreaterThan(0);
+      // No tile fetched twice: the lifts read the terrain's own (data/sharedTiles.ts).
+      expect(twice).toEqual([]);
+      const t = (await page.evaluate(() => window.__garmisch.liftStats())).build.tiles;
+      console.log(`the lifts' tiles: ${t.tiles}, at most ${t.maxInFlight} at once, the first ${(t.firstAt - log.readyAt).toFixed(0)} ms after the map was ready`);
+      expect(t.tiles).toBeGreaterThan(0);
+      expect(t.firstAt).toBeGreaterThan(log.readyAt);
+      expect(t.maxInFlight).toBeLessThanOrEqual(PATCH_TILES_IN_FLIGHT);
+    });
+    await test.step('in live mode every lift\'s ropes, models and carriers reach the graphics chip (worker)', async () => {
       await page.waitForFunction(() => !window.__garmisch.liftStats().pending, undefined, { timeout: 240_000, polling: 500 });
       await page.evaluate(() => window.__garmisch.frame());
       await page.evaluate(() => window.__garmisch.frame());
       const s = await page.evaluate(() => window.__garmisch.liftStats());
-      expect(s.build.mode).toBe(worker ? 'worker' : 'slices');
+      expect(s.build.mode).toBe('worker');
       expect(s.build.lifts).toBe(s.build.of - 1);
       const off = await buffersOff(page);
-      console.log(`live, ${worker ? 'worker' : 'on the page'}: values on the chip that differ from the page's, by buffer: ${JSON.stringify(off)}`);
+      console.log(`live, worker: values on the chip that differ from the page's, by buffer: ${JSON.stringify(off)}`);
       expect(Object.keys(off).filter((k) => k.startsWith('lift-cables.')).sort()).toEqual(
         ['aCable', 'aNext', 'aPrev', 'aSide', 'index', 'position'].map((k) => `lift-cables.${k}`));
       expect(Object.keys(off).some((k) => k.startsWith('lift-models.'))).toBe(true);
       expect(Object.keys(off).some((k) => k.startsWith('lift-carriers.'))).toBe(true);
       expect(Object.entries(off).filter(([, n]) => n !== 0)).toEqual([]);
     });
-  }
+    expect(errors).toEqual([]);
+  });
+
+  // In live mode the lifts arrive over many frames, several between two frames: every one of them must reach the
+  // graphics chip (each lift's ropes are added to the uploaded buffers in place, appendCables). With the worker: above,
+  // on the page the two tests before it share.
+  test('in live mode every lift\'s ropes, models and carriers reach the graphics chip (fitted on the page)', async ({ page }) => {
+    test.setTimeout(300_000);
+    await watchBuffers(page);
+    await noLiftWorker(page);
+    await page.goto(`/?${new URLSearchParams({ snow: 'baked', live: 'off', quality: 'medium', time: TEN })}`);
+    await page.waitForFunction(() => window.__garmisch !== undefined);
+    await page.evaluate(() => window.__garmisch.ready);
+    await page.waitForFunction(() => !window.__garmisch.liftStats().pending, undefined, { timeout: 240_000, polling: 500 });
+    await page.evaluate(() => window.__garmisch.frame());
+    await page.evaluate(() => window.__garmisch.frame());
+    const s = await page.evaluate(() => window.__garmisch.liftStats());
+    expect(s.build.mode).toBe('slices');
+    expect(s.build.lifts).toBe(s.build.of - 1);
+    const off = await buffersOff(page);
+    console.log(`live, on the page: values on the chip that differ from the page's, by buffer: ${JSON.stringify(off)}`);
+    expect(Object.keys(off).filter((k) => k.startsWith('lift-cables.')).sort()).toEqual(
+      ['aCable', 'aNext', 'aPrev', 'aSide', 'index', 'position'].map((k) => `lift-cables.${k}`));
+    expect(Object.keys(off).some((k) => k.startsWith('lift-models.'))).toBe(true);
+    expect(Object.keys(off).some((k) => k.startsWith('lift-carriers.'))).toBe(true);
+    expect(Object.entries(off).filter(([, n]) => n !== 0)).toEqual([]);
+  });
 
   test('the map\'s frames do not wait for the lifts; a worker that never answers is given up on after WORKER_SILENCE_MS, and the page fits them', async ({ page }) => {
     test.setTimeout(360_000);
