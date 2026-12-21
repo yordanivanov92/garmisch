@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import type { MapFeatures } from '../../src/data/formats';
-import { cheapRaster, consoleErrors, open } from './helpers';
+import { cheapRaster, consoleErrors, FULL, open } from './helpers';
 
 // The busyness drawn as skiers and queues (src/live/figureView.ts), from the live client's fixture (live=fixture: the
 // recorded weather and a made-up resort status on Saturday 5 December 2026, its clock at 11:00 in Germany). The time
@@ -176,7 +176,7 @@ test('figures that stand still draw no frame: a fixed time, the loop rests', asy
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   test.setTimeout(600_000);
   // The render count only: no pixel is read. still=open: the live loop from the first complete frame on (the figures'
-  // cold start in the live loop is the motion test's, below).
+  // cold start in the live loop is the motion test's, below, in the full run).
   await cheapRaster(page);
   await open(page, { still: 'open', live: 'fixture', view: 'classic', time: VERY_BUSY });
   await page.waitForFunction(() => window.__garmisch.figureStats().drawn.skiers > 0);
@@ -327,84 +327,90 @@ const LOOP_RISE_M = 20;
 
 // The live motion in the running app: the time follows the clock (the page's clock set to the fixture's day and
 // running), not still mode. While in use the skiers move down their pistes; idle, everything holds and no frame is
-// drawn; a touch, and they go on from where they stood. A true cold start in the live loop (no still=open): the live
-// layers' own start, from the first frame, stays covered here. It compares pictures: no cheap raster.
-test('the figures move while the map is in use, hold still when idle, and go on from there', async ({ page }, info) => {
-  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
-  test.setTimeout(900_000);
-  const dir = process.env.REVIEW_DIR;
-  await page.clock.install({ time: new Date(VERY_BUSY) });
-  await page.clock.resume();
-  await open(page, { live: 'fixture', view: 'classic', quality: 'medium' });
-  await page.waitForFunction(() => window.__garmisch.figureStats().drawn.skiers > 50, undefined, { timeout: 300_000 });
-  // in use: a touch (the camera set where it is), then two frames 2 s apart
-  await page.evaluate(() => window.__garmisch.setCamera({}));
-  await page.evaluate(() => window.__garmisch.frame());
-  const a = await figureStats(page);
-  const rendersA = await page.evaluate(() => window.__garmisch.stats().renders);
-  const shotA = await page.screenshot(dir ? { path: `${dir}/motion-a.png` } : {});
-  await page.waitForTimeout(2000);
-  await page.evaluate(() => window.__garmisch.frame());
-  const b = await figureStats(page);
-  const rendersB = await page.evaluate(() => window.__garmisch.stats().renders);
-  const shotB = await page.screenshot(dir ? { path: `${dir}/motion-b-2s-later.png` } : {});
-  expect(rendersB).toBeGreaterThan(rendersA);
-  expect(shotA.equals(shotB)).toBe(false);
-  // the same skiers, moved down their pistes by the motion time between the two frames (measured: however slow the
-  // frames, the bounds follow it) at 6-14 m/s along their runs; seen from above, and slowed where a run climbs, at least
-  // 1 m/s; at most 14 m/s and the turns (× 1.5). Those that reached the bottom of their run meanwhile start again at
-  // the top: they rose (by more than LOOP_RISE_M, which no skier on a run climbs in that time) and are left out; the
-  // longer the time between the frames, the more of them
-  const dt = (b.motionMs - a.motionMs) / 1000;
-  expect(dt).toBeGreaterThan(1);
-  const all = a.sample.flatMap((p) => {
-    const q = b.sample.find((x) => x.id === p.id && x.k === p.k);
-    return q ? [{ d: Math.hypot(q.x - p.x, q.z - p.z), dy: q.y - p.y }] : [];
+// drawn; a touch, and they go on from where they stood. It compares pictures: no cheap raster.
+// In the gate the page opens with still=open (the first complete frame in still mode, then the live loop): what the test
+// checks is what the live loop does once open. The same test from a true cold start in the live loop (no still=open:
+// the live layers' own start, from the first frame, about 3 minutes in software) is release only (FULL). The live
+// loop's cold opening stays in the gate (ondemand.spec's first test), as do the live layers' start after the first
+// frame (live.spec: the runtime fetched after it, the hooks filled) and the figures in the live loop (the rest test).
+for (const opening of ['still=open', 'a cold start in the live loop'] as const) {
+  test(`the figures move while the map is in use, hold still when idle, and go on from there (${opening})`, { tag: opening === 'still=open' ? [] : FULL }, async ({ page }, info) => {
+    test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+    test.setTimeout(900_000);
+    const dir = process.env.REVIEW_DIR;
+    await page.clock.install({ time: new Date(VERY_BUSY) });
+    await page.clock.resume();
+    await open(page, { ...(opening === 'still=open' ? { still: 'open' } : {}), live: 'fixture', view: 'classic', quality: 'medium' });
+    await page.waitForFunction(() => window.__garmisch.figureStats().drawn.skiers > 50, undefined, { timeout: 300_000 });
+    // in use: a touch (the camera set where it is), then two frames 2 s apart
+    await page.evaluate(() => window.__garmisch.setCamera({}));
+    await page.evaluate(() => window.__garmisch.frame());
+    const a = await figureStats(page);
+    const rendersA = await page.evaluate(() => window.__garmisch.stats().renders);
+    const shotA = await page.screenshot(dir ? { path: `${dir}/motion-a.png` } : {});
+    await page.waitForTimeout(2000);
+    await page.evaluate(() => window.__garmisch.frame());
+    const b = await figureStats(page);
+    const rendersB = await page.evaluate(() => window.__garmisch.stats().renders);
+    const shotB = await page.screenshot(dir ? { path: `${dir}/motion-b-2s-later.png` } : {});
+    expect(rendersB).toBeGreaterThan(rendersA);
+    expect(shotA.equals(shotB)).toBe(false);
+    // the same skiers, moved down their pistes by the motion time between the two frames (measured: however slow the
+    // frames, the bounds follow it) at 6-14 m/s along their runs; seen from above, and slowed where a run climbs, at least
+    // 1 m/s; at most 14 m/s and the turns (× 1.5). Those that reached the bottom of their run meanwhile start again at
+    // the top: they rose (by more than LOOP_RISE_M, which no skier on a run climbs in that time) and are left out; the
+    // longer the time between the frames, the more of them
+    const dt = (b.motionMs - a.motionMs) / 1000;
+    expect(dt).toBeGreaterThan(1);
+    const all = a.sample.flatMap((p) => {
+      const q = b.sample.find((x) => x.id === p.id && x.k === p.k);
+      return q ? [{ d: Math.hypot(q.x - p.x, q.z - p.z), dy: q.y - p.y }] : [];
+    });
+    const moves = all.filter((m) => m.dy <= LOOP_RISE_M);
+    console.log(`motion over ${dt.toFixed(2)} s: ${all.length} skiers tracked, ${all.length - moves.length} started again at the top; `
+      + `moved ${all.map((m) => m.d.toFixed(1)).join(', ')} m; down ${all.map((m) => (-m.dy).toFixed(1)).join(', ')} m`);
+    expect(moves.length).toBeGreaterThanOrEqual(5);
+    const plausible = moves.filter((m) => m.d >= 1 * dt && m.d <= 21 * dt + 5);
+    expect(plausible.length).toBeGreaterThanOrEqual(Math.ceil(moves.length * 0.8));
+    expect(moves.filter((m) => m.dy < 0).length).toBeGreaterThanOrEqual(Math.ceil(moves.length * 0.6));
+    // idle: held, no frame drawn. Watched on the page's clock, within one minute: a new minute draws a frame of its own
+    // (the settings' clock moves the sun on, every 10 s; the live client's busyness is the new minute's), as in live.spec's
+    // hooks test. A window of real time can cross a minute (one frame more was seen in a gate run at 4 workers). Held at
+    // 15 s into the next minute: 5 s later the settings' clock has seen it.
+    await page.evaluate(() => window.__garmisch.holdStill());
+    const heldAt = await page.evaluate(() => Date.now());
+    const heldStats = await figureStats(page);
+    const heldFrom = await page.evaluate(() => window.__garmisch.stats().renders);
+    await page.clock.pauseAt(Math.ceil(heldAt / 60_000) * 60_000 + 15_000);
+    await page.clock.runFor(5_000);
+    const held = await page.evaluate(() => window.__garmisch.stats().renders);
+    // the new minute's frame was drawn (the sun moved on), and the held figures stand where they stood in it: the motion's
+    // time unchanged (no jump to the clock's time in a picture held still)
+    expect(held).toBeGreaterThan(heldFrom);
+    expect((await figureStats(page)).motionMs).toBe(heldStats.motionMs);
+    if (dir) await page.screenshot({ path: `${dir}/idle-held.png` });
+    await page.clock.runFor(3_000);
+    expect(await page.evaluate(() => window.__garmisch.stats().renders)).toBe(held);
+    if (dir) await page.screenshot({ path: `${dir}/idle-held-3s-later.png` });
+    await page.clock.resume();
+    // a touch: on from where they stood. The motion's time goes on by the frame's time only, not by the idle time (from
+    // the hold, through the clock's move to the next minute, to the touch)
+    await page.evaluate(() => window.__garmisch.setCamera({}));
+    await page.evaluate(() => window.__garmisch.frame());
+    const resumed = await figureStats(page);
+    const wall = ((await page.evaluate(() => Date.now())) - heldAt) / 1000;
+    const dtResume = (resumed.motionMs - heldStats.motionMs) / 1000;
+    console.log(`resume: ${wall.toFixed(1)} s on the clock since held, ${dtResume.toFixed(2)} s of motion`);
+    expect(dtResume).toBeLessThan(wall - 2.5);
+    if (dir) await page.screenshot({ path: `${dir}/idle-resumed.png` });
+    // (one that reached the bottom of its run meanwhile starts again at the top: left out, as above)
+    const jumps = heldStats.sample.flatMap((p) => {
+      const q = resumed.sample.find((x) => x.id === p.id && x.k === p.k);
+      return q && q.y - p.y <= LOOP_RISE_M ? [Math.hypot(q.x - p.x, q.z - p.z)] : [];
+    });
+    console.log(`resume: ${jumps.length} skiers tracked; moved ${jumps.map((d) => d.toFixed(1)).join(', ')} m`);
+    expect(jumps.length).toBeGreaterThanOrEqual(5);
+    expect(jumps.filter((d) => d <= 21 * dtResume + 5).length).toBeGreaterThanOrEqual(Math.ceil(jumps.length * 0.8));
+    expect(consoleErrors(page)).toEqual([]);
   });
-  const moves = all.filter((m) => m.dy <= LOOP_RISE_M);
-  console.log(`motion over ${dt.toFixed(2)} s: ${all.length} skiers tracked, ${all.length - moves.length} started again at the top; `
-    + `moved ${all.map((m) => m.d.toFixed(1)).join(', ')} m; down ${all.map((m) => (-m.dy).toFixed(1)).join(', ')} m`);
-  expect(moves.length).toBeGreaterThanOrEqual(5);
-  const plausible = moves.filter((m) => m.d >= 1 * dt && m.d <= 21 * dt + 5);
-  expect(plausible.length).toBeGreaterThanOrEqual(Math.ceil(moves.length * 0.8));
-  expect(moves.filter((m) => m.dy < 0).length).toBeGreaterThanOrEqual(Math.ceil(moves.length * 0.6));
-  // idle: held, no frame drawn. Watched on the page's clock, within one minute: a new minute draws a frame of its own
-  // (the settings' clock moves the sun on, every 10 s; the live client's busyness is the new minute's), as in live.spec's
-  // hooks test. A window of real time can cross a minute (one frame more was seen in a gate run at 4 workers). Held at
-  // 15 s into the next minute: 5 s later the settings' clock has seen it.
-  await page.evaluate(() => window.__garmisch.holdStill());
-  const heldAt = await page.evaluate(() => Date.now());
-  const heldStats = await figureStats(page);
-  const heldFrom = await page.evaluate(() => window.__garmisch.stats().renders);
-  await page.clock.pauseAt(Math.ceil(heldAt / 60_000) * 60_000 + 15_000);
-  await page.clock.runFor(5_000);
-  const held = await page.evaluate(() => window.__garmisch.stats().renders);
-  // the new minute's frame was drawn (the sun moved on), and the held figures stand where they stood in it: the motion's
-  // time unchanged (no jump to the clock's time in a picture held still)
-  expect(held).toBeGreaterThan(heldFrom);
-  expect((await figureStats(page)).motionMs).toBe(heldStats.motionMs);
-  if (dir) await page.screenshot({ path: `${dir}/idle-held.png` });
-  await page.clock.runFor(3_000);
-  expect(await page.evaluate(() => window.__garmisch.stats().renders)).toBe(held);
-  if (dir) await page.screenshot({ path: `${dir}/idle-held-3s-later.png` });
-  await page.clock.resume();
-  // a touch: on from where they stood. The motion's time goes on by the frame's time only, not by the idle time (from
-  // the hold, through the clock's move to the next minute, to the touch)
-  await page.evaluate(() => window.__garmisch.setCamera({}));
-  await page.evaluate(() => window.__garmisch.frame());
-  const resumed = await figureStats(page);
-  const wall = ((await page.evaluate(() => Date.now())) - heldAt) / 1000;
-  const dtResume = (resumed.motionMs - heldStats.motionMs) / 1000;
-  console.log(`resume: ${wall.toFixed(1)} s on the clock since held, ${dtResume.toFixed(2)} s of motion`);
-  expect(dtResume).toBeLessThan(wall - 2.5);
-  if (dir) await page.screenshot({ path: `${dir}/idle-resumed.png` });
-  // (one that reached the bottom of its run meanwhile starts again at the top: left out, as above)
-  const jumps = heldStats.sample.flatMap((p) => {
-    const q = resumed.sample.find((x) => x.id === p.id && x.k === p.k);
-    return q && q.y - p.y <= LOOP_RISE_M ? [Math.hypot(q.x - p.x, q.z - p.z)] : [];
-  });
-  console.log(`resume: ${jumps.length} skiers tracked; moved ${jumps.map((d) => d.toFixed(1)).join(', ')} m`);
-  expect(jumps.length).toBeGreaterThanOrEqual(5);
-  expect(jumps.filter((d) => d <= 21 * dtResume + 5).length).toBeGreaterThanOrEqual(Math.ceil(jumps.length * 0.8));
-  expect(consoleErrors(page)).toEqual([]);
-});
+}
