@@ -11,8 +11,14 @@ import { createBackStack } from './ui/back';
 import { createCard } from './ui/card';
 import { createDiagnostics } from './ui/diagnostics';
 import { createHud } from './ui/hud';
+import { createLayerSettings } from './ui/layerSettings';
+import { createLayersSheet } from './ui/layersSheet';
+import { createLivePanel } from './ui/livePanel';
+import { createOneOpen, type Openable } from './ui/oneOpen';
 import { createSettings, storedLabels } from './ui/settings';
+import { createWebcamCard } from './ui/webcamCard';
 import './ui/styles.css';
+import './ui/live.css';
 
 const MESSAGES = {
   data: 'Map data could not be loaded.',
@@ -74,6 +80,10 @@ const shadows = params.get('shadows') !== 'off';
 // For tests: labels=on|off shows or hides the name labels for this visit (not saved); otherwise the saved setting.
 const labelsParam = params.get('labels');
 const labelsOn = labelsParam === 'on' ? true : labelsParam === 'off' ? false : storedLabels();
+// The live layers' switches and "Keep animating", as last chosen. Markers for the webcams only with live data, and (for
+// tests, as the names) not with labels=off.
+const layers = createLayerSettings();
+const switches = () => ({ ...layers.get(), webcams: layers.get().webcams && labelsParam !== 'off' });
 const loading = document.getElementById('loading')!;
 const errorBox = document.getElementById('error')!;
 
@@ -83,26 +93,36 @@ function showError(message: string): void {
   errorBox.hidden = false;
 }
 
-/** The controls over the map: touch navigation, the HUD, the settings sheet and diagnostics. */
+/** The controls over the map: touch navigation, the HUD, the sheets, the cards and diagnostics. */
 function startControls(app: App): void {
   const diag = params.get('diag') === '1';
   const card = createCard(app);
-  attachGestures(app.canvas, app, { onTap: (x, y) => card.tapAt(x, y) });
+  // One sheet, panel or card at a time: whatever opens closes the others first.
+  const one = createOneOpen();
+  const open = (o: Openable & { open(): void }) => { one.opening(o); o.open(); };
+  const tapCard: Openable = { isOpen: () => card.isOpen(), close: () => card.hide() };
+  const webcam = createWebcamCard(app);
+  attachGestures(app.canvas, app, { onTap: (x, y) => {
+    const cams = app.webcamAt(x, y);
+    one.opening(cams ? webcam : tapCard);
+    if (cams) webcam.show(cams);
+    else card.tapAt(x, y);
+  } });
   const diagnostics = createDiagnostics(app, diag);
-  const settings = createSettings(app, { time, diag, onDiag: (on) => diagnostics.show(on) });
-  createHud(app, { openSettings: () => settings.open() });
-  // Android Back: close the settings sheet if it is open, else the card; otherwise leave Back to the system.
+  const settings = createSettings(app, { time, diag, onDiag: (on) => diagnostics.show(on), layers });
+  createHud(app, { openSettings: () => open(settings), ...(liveMode === 'off' ? {} : { openLayers: () => open(sheet) }) });
+  for (const o of [tapCard, webcam, settings]) one.add(o);
+  const panel = createLivePanel(app, layers, { open: () => open(panel) });
+  const sheet = createLayersSheet(layers, { openPanel: () => open(panel) });
+  for (const o of [sheet, panel]) one.add(o);
+  layers.onChange((s) => {
+    app.setLayers(switches());
+    app.live.settingsChanged();
+    if (!s.webcams) webcam.close();
+  });
+  // Android Back: close the sheet, the panel or the card that is open; otherwise leave Back to the system.
   const back = createBackStack();
-  back.add(() => {
-    if (!card.isOpen()) return false;
-    card.hide();
-    return true;
-  });
-  back.add(() => {
-    if (!settings.isOpen()) return false;
-    settings.close();
-    return true;
-  });
+  back.add(() => one.back());
   window.garmischBack = () => back.handle();
 }
 
@@ -110,7 +130,8 @@ async function boot(): Promise<App> {
   try {
     const app = await App.create(document.getElementById('map')!, { quality, still: stillParam === '1' || stillParam === 'open', time, postPath, debug, shadows, snow, skyAtStart,
       liveData: liveMode !== 'off',
-      live: (ctx, features) => lateLive(liveMode, ctx, { features: liveFeatures(features) }), labels: { layer: document.getElementById('labels')!, on: labelsOn } });
+      live: (ctx, features) => lateLive(liveMode, ctx, { features: liveFeatures(features), settings: () => layers.get() }),
+      layers: switches(), keepAnimating: () => layers.get().keepAnimating, labels: { layer: document.getElementById('labels')!, on: labelsOn } });
     app.setCamera(presetState(view, app.hf, app.aspect));
     app.onContextChange((lost) => { loading.hidden = !lost; });
     await app.frame();

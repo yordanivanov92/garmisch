@@ -44,7 +44,7 @@ button {
 :focus { outline: none; }
 :focus-visible { outline: 3px solid rgba(43, 98, 196, 0.55); outline-offset: 2px; }
 
-.frosted, .round, .presets, #diag {
+.frosted, .round, .presets, .hud-chip > span, #diag {
   background: var(--panel);
   -webkit-backdrop-filter: var(--frost);
   backdrop-filter: var(--frost);
@@ -57,7 +57,37 @@ button {
 #hud > * { pointer-events: auto; }
 /* The settings sheet takes over: the controls make way rather than peek out from under it. */
 body.settings-open #hud { opacity: 0; }
-body.settings-open #hud > * { pointer-events: none; }
+body.settings-open #hud > *, body.settings-open #hud-chips > * { pointer-events: none; }
+
+/* The chips over the map (the time, the snow's state, the live data's), centred on the settings button beside them; more
+   than fit in a row wrap. A 44 px touch target round a 36 px pill. */
+#hud-chips {
+  position: absolute;
+  top: calc(18px + var(--inset-top));
+  left: calc(16px + var(--inset-left));
+  right: calc(16px + 48px + 8px + var(--inset-right));
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+#hud > #hud-chips { pointer-events: none; }
+#hud-chips > * { pointer-events: auto; }
+.hud-chip { max-width: 100%; height: 44px; font-size: 14px; font-weight: 600; letter-spacing: 0.005em; }
+.hud-chip > span {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px 0 10px;
+  border-radius: 18px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 120ms, transform 120ms var(--ease);
+}
+.hud-chip svg { flex: none; }
+.hud-chip span span { overflow: hidden; text-overflow: ellipsis; }
+.hud-chip:active > span { transform: scale(0.96); background-color: rgba(236, 241, 248, 0.92); }
 
 .hud-corner {
   position: absolute;
@@ -388,7 +418,7 @@ body.settings-open #card { opacity: 0; pointer-events: none; }
 #diag {
   position: fixed;
   z-index: 1;
-  top: calc(16px + var(--inset-top));
+  top: calc(16px + var(--inset-top) + var(--chips-height, 0px));
   left: calc(16px + var(--inset-left));
   box-sizing: border-box;
   max-width: min(320px, calc(100% - 96px - var(--inset-left) - var(--inset-right)));
@@ -406,6 +436,6 @@ body.settings-open #card { opacity: 0; pointer-events: none; }
 #diag p { margin: 4px 0 0; color: var(--ink-soft); overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) {
-  #hud, .sheet, .sheet.open, .scrim, .scrim.open, .round, .switch .track, .switch .track::after, #card { transition-duration: 0s; }
+  #hud, .sheet, .sheet.open, .scrim, .scrim.open, .round, .hud-chip > span, .switch .track, .switch .track::after, #card { transition-duration: 0s; }
   #card { animation: none; }
 }

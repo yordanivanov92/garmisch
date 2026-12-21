@@ -14,12 +14,14 @@ import { ForestView } from './forest/forestView';
 import { Heightfield } from './geo/heightfield';
 import { AREA_LABELS, type PlacedLabel } from './labels/labelModel';
 import { LabelView, type LabelStats } from './labels/labelView';
+import { tappedWebcam, webcamCandidates, webcamGroups, type WebcamGroup } from './labels/webcamLabels';
 import { cableEnds, LiftView } from './lifts/liftView';
 import { AREA_BOXES } from './live/areas';
 import { areaCardText, areaLabelText, figureScaleText, liftLabelText, liftWaitMin, queueWaitText } from './live/busyText';
 import type { LiveClient } from './live/client';
 import { FigureView, snowCoverAt } from './live/figureView';
 import { lateLive, type LiveContext } from './live/late';
+import { LayerFades, type LayerSwitches } from './live/layerFade';
 import { MotionClock } from './live/motionClock';
 import { PrecipLayer, type PrecipAt } from './live/precipLayer';
 import type { TestRain } from './live/precipCore';
@@ -78,6 +80,9 @@ export interface AppOptions {
   liveData?: boolean;
   /** The live layers' "Keep animating" setting (LiveSettings.keepAnimating): motion goes on without a touch; default off. */
   keepAnimating?: () => boolean;
+  /** The live layers' switches as they start (setLayers changes them); webcams: their markers (none on a page without
+   *  live data). Default: clouds, rain and snow on, no webcam markers. */
+  layers?: LayerSwitches & { webcams: boolean };
 }
 
 /** Share of the triangle budget terrain and trees may take together (buildings, lifts and huts take the rest). */
@@ -216,6 +221,10 @@ export class App {
   skyFrame: SkyFrame | null = null;
   /** Rain and snow from the radar: veils and near particles (live/precipLayer.ts); it reads skyFrame too. */
   private readonly precipLayer: PrecipLayer;
+  /** The clouds' and the rain and snow's switches: the two layers read the live data through it (live/layerFade.ts). */
+  private readonly layerFades: LayerFades;
+  /** The webcams' markers in the label layer; none on a page without live data. */
+  private readonly webcams: readonly WebcamGroup[];
   /** The height of the map block's floor (the table under it), m. */
   readonly floorY: number;
   private readonly labelView: LabelView | null;
@@ -412,15 +421,18 @@ export class App {
     this.scene.add(this.terrain.object, this.forest.object, this.buildings.object, this.lifts.object, this.figures.object, this.ring.object);
     // The live sky reads the live client's sampler at its time, through the frame the app gives it (skyFrame).
     this.floorY = hf.meta.minElev - BASE_DEPTH;
-    this.skyLayer = new SkyLayer(this, this.live, () => QUALITY[this.level]);
+    this.layerFades = new LayerFades(this.live, opts.layers ?? { clouds: true, precipitation: true });
+    this.skyLayer = new SkyLayer(this, this.layerFades.clouds, () => QUALITY[this.level]);
     this.scene.add(this.skyLayer.object);
-    this.precipLayer = new PrecipLayer(this, this.live, () => QUALITY[this.level]);
+    this.precipLayer = new PrecipLayer(this, this.layerFades.precipitation, () => QUALITY[this.level]);
     this.scene.add(this.precipLayer.object);
     this.skySwitch = new SkySwitch({ renderer: this.renderer, scene: this.scene, camera: this.view,
       sceneTarget: () => this.post?.sceneDrawTarget ?? null, requestFrame: () => this.invalidate() });
     // The labels come from the features; the huts' and lifts' wait until those are placed (only drawn lifts are labelled).
+    this.webcams = this.liveData ? webcamGroups(core.meta, (x, z) => hf.heightAt(x, z)) : [];
     this.labelView = opts.labels && this.debug !== 'cracks' ? new LabelView(opts.labels.layer, features,
-      { still: this.still, on: opts.labels.on, heightAt: (x, z) => hf.heightAt(x, z), models: this.lifts }) : null;
+      { still: this.still, on: opts.labels.on, heightAt: (x, z) => hf.heightAt(x, z), models: this.lifts,
+        webcams: { markers: webcamCandidates(this.webcams), on: opts.layers?.webcams ?? false } }) : null;
     if (this.debug === 'cracks') {
       this.buildings.object.visible = false;
       this.lifts.object.visible = false;
@@ -759,6 +771,21 @@ export class App {
     this.labelView?.setEnabled(on);
   }
 
+  /** Switches the live layers: the clouds and the rain and snow fade out or in (live/layerFade.ts), the webcams' markers
+   *  as labels do. The lifts' status, the busyness and the car parks go by the live client's settings. */
+  setLayers(on: LayerSwitches & { webcams: boolean }): void {
+    this.layerFades.set(on);
+    this.labelView?.setWebcams(on.webcams);
+    this.invalidate();
+  }
+
+  /** The webcams' marker a tap at client point (clientX, clientY) means (labels/webcamLabels.ts), or null. */
+  webcamAt(clientX: number, clientY: number): WebcamGroup | null {
+    const r = this.host.getBoundingClientRect();
+    const id = tappedWebcam(this.labels(), clientX - r.left, clientY - r.top);
+    return id === null ? null : this.webcams.find((g) => g.id === id) ?? null;
+  }
+
   /** The labels shown, as placed in the last frame (CSS px boxes); and the placements' figures. */
   labels(): PlacedLabel[] {
     return this.labelView?.labels() ?? [];
@@ -926,7 +953,8 @@ export class App {
    *   - the buildings' meshes: their colour and caster programs, then their buffers (made empty at their full size when
    *     the index came, sent to the graphics chip here: three sends a buffer whole the first time it is drawn);
    *   - the tilt-shift blur (drawn only close to the ground);
-   *   - the busyness figures, where live data is on.
+   *   - the busyness figures, the clouds and the rain and snow's particles, where live data is on (a layer may come long
+   *     after the first frame, or be switched on).
    * Programs already made (a first view over a town) are not made again. Still mode (tests and pictures) makes them in
    * the frame that first draws them, as always.
    */
@@ -944,7 +972,7 @@ export class App {
     for (const m of meshes) steps.push(() => compileMesh(r, m, this.view, this.scene, sceneTarget(), shadowTarget, 'caster'));
     for (const m of meshes) steps.push(() => primeBuffers(r, m.geometry, this.view, shadowTarget, m.instanceTextures()));
     steps.push(() => this.post?.compileBlur());
-    if (this.liveData) steps.push(() => compileInto(r, this.figures.object, this.view, this.scene, sceneTarget()));
+    if (this.liveData) for (const o of [this.figures.object, this.skyLayer.object, this.precipLayer.object]) steps.push(() => compileInto(r, o, this.view, this.scene, sceneTarget()));
     const finish = () => {
       shadowTarget.dispose();
       if (gen !== w.gen) return;
@@ -1099,6 +1127,8 @@ export class App {
     this.skyFrame = { camera: this.view, target, distance: this.state.distance, aspect: this.view.aspect, fovDeg: FOV_DEG,
       maxDistance: LIMITS.maxDistance, heightPx: this.renderer.domElement.height, widthPx: this.renderer.domElement.width,
       pixelRatio: this.renderer.getPixelRatio(), lighting, wallMs: date.getTime(), motionMs, moving, fixedTime: !clockRuns };
+    // A layer switched on or off fades: a step before the layers read their data (it keeps the loop going until done).
+    const switching = this.layerFades.step(performance.now(), this.still);
     if (this.debug !== 'cracks') this.skyLayer.update();
     // Rain and snow after the sky (its light), before the terrain and the rest draw with the veil.
     if (this.debug !== 'cracks') this.precipLayer.update();
@@ -1162,7 +1192,8 @@ export class App {
     const held = ready && (skyHeld || qualityHeld);
     // The lifts keep the loop going only for what they add (they ask for a frame then) and while a lift's cables fade in:
     // not while they wait for their tiles or their fit.
-    const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed || lifts.changing;
+    const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed || lifts.changing
+      || switching;
     // The map is in but for the lifts: they may now ask for their terrain tiles.
     if (this.mapDrawn && !trees.pending && this.terrain.isSettled && !houses.pending && this.startup !== 'compiling') {
       this.mapDrawn();

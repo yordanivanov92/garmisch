@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import { presetState } from '../../src/camera/mapCamera';
 import type { Attribution, MapFeatures } from '../../src/data/formats';
-import { creditLines } from '../../src/ui/attribution';
+import { LIVE_CREDITS, creditLines } from '../../src/ui/attribution';
 import { berlinMinutes } from '../../src/ui/settings';
 import { FIXTURE_DIR } from '../fixtures/serve';
 import { hf } from '../unit/terrain';
@@ -326,8 +326,8 @@ test('attribution', async ({ map: page }) => {
   const attribution = JSON.parse(readFileSync(`${FIXTURE_DIR}/attribution.json`, 'utf8')) as Attribution;
   await open(page, { still: '1' }, { fixture: true });
   await openSettings(page);
-  // The file's lines, then the tree models' and the weather service's credits, which the app always adds.
-  await expect(page.locator('#attribution p')).toHaveText([...attribution.lines.map((l) => l.text), TREE_MODEL_CREDIT, WEATHER_CREDIT]);
+  // The file's lines, then the tree models', the live data's and the weather service's credits, which the app always adds.
+  await expect(page.locator('#attribution p')).toHaveText([...attribution.lines.map((l) => l.text), TREE_MODEL_CREDIT, ...LIVE_CREDITS, WEATHER_CREDIT]);
   // One Credits block: software, the map data, and the weather credit last.
   await expect(page.locator('#settings h3', { hasText: 'Credits' })).toHaveCount(1);
   await expect(page.locator('#settings .credits p').last()).toHaveText(WEATHER_CREDIT);
@@ -338,12 +338,12 @@ test('attribution', async ({ map: page }) => {
 const brokenFiles: { name: string; body: string; contentType: string; want: string[] }[] = [
   // What the preview server answers for a file it does not have: the app's page, not JSON.
   { name: 'cannot be loaded', contentType: 'text/html', body: '<!doctype html><html></html>',
-    want: [BUILT_IN_CREDITS.bvv, BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, TREE_MODEL_CREDIT, WEATHER_CREDIT] },
+    want: [BUILT_IN_CREDITS.bvv, BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, TREE_MODEL_CREDIT, ...LIVE_CREDITS, WEATHER_CREDIT] },
   { name: 'is malformed', contentType: 'application/json', body: JSON.stringify({ format: 'garmisch-attribution-1', lines: 'none' }),
-    want: [BUILT_IN_CREDITS.bvv, BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, TREE_MODEL_CREDIT, WEATHER_CREDIT] },
+    want: [BUILT_IN_CREDITS.bvv, BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, TREE_MODEL_CREDIT, ...LIVE_CREDITS, WEATHER_CREDIT] },
   { name: 'lacks required credits', contentType: 'application/json',
     body: JSON.stringify({ format: 'garmisch-attribution-1', lines: [{ id: 'bvv', text: 'BVV from the file', url: 'https://www.geodaten.bayern.de' }] }),
-    want: ['BVV from the file', BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, TREE_MODEL_CREDIT, WEATHER_CREDIT] },
+    want: ['BVV from the file', BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, TREE_MODEL_CREDIT, ...LIVE_CREDITS, WEATHER_CREDIT] },
 ];
 
 test.describe(() => {
