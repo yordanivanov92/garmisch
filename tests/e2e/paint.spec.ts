@@ -1,13 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { deflateSync, inflateSync } from 'node:zlib';
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { INFRA_KINDS } from '../../src/data/formats';
 import { PNG } from 'pngjs';
 import { FIXTURE_VIEWS } from '../fixtures/makeFixtures';
 import { FIXTURE_BASE, serveFixture } from '../fixtures/serve';
-import { open } from './helpers';
+import { expect, open, test, testConsoleErrors } from './helpers';
 
-// Every test here has a page of its own: they run in parallel across the workers (playwright.config.ts).
+// They run in parallel across the workers (playwright.config.ts), each on a page of its own, but for the four that open
+// the same page (medium, still, noon, the fixture map) and only look at it: those share the map page (helpers.ts), one
+// after another in one worker.
 test.describe.configure({ mode: 'parallel' });
 
 // Ground paint on the fixture map (tests/fixtures/makeFixtures.ts), still mode, medium quality, winter noon at Garmisch.
@@ -62,62 +64,100 @@ async function coloursAt(page: Page, points: [number, number][], r = 0, darkest 
   return out;
 }
 
-test('pistes are painted', async ({ page }) => {
-  await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
-  // The Kandahar's first segment, (700, −450) to (300, 200), 25 m wide, from 250 m, the camera's closest.
-  // The edge band, 1.6 m wide as drawn, starts at the drawn edge, 0.5 m outside the true one: its middle is 0.3 m inside.
-  const a = [700, -450];
-  const b = [300, 200];
-  const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-  const along = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
-  const across = [-along[1], along[0]];
-  const at = (t: number) => [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
-  await look(page, { tx: at(0.25)[0], tz: at(0.25)[1], distance: 250, azimuth: 180 * DEG, tilt: 70 * DEG });
-  const centre: [number, number][] = [];
-  const edge: [number, number][] = [];
-  for (const t of [0.24, 0.25, 0.26]) {
-    const c = at(t);
-    centre.push([c[0], c[1]]);
-    for (const side of [-1, 1]) edge.push([c[0] + side * (12.5 - 0.3) * across[0], c[1] + side * (12.5 - 0.3) * across[1]]);
-  }
-  for (const c of await coloursAt(page, centre, 1)) expect(luma(c)).toBeGreaterThan(215);
-  // The band as drawn here: 1.6 m across is about 10 pixels upright (915 px tall) and 4.5 on its side (412 px). From 6
-  // pixels the band turns soft (at most 0.8 of the black: about 95 to 110 measured), under it hard (about 20 to 50).
-  const [b0, b1] = [await screenAt(page, edge[0][0], edge[0][1]),
-    await screenAt(page, edge[0][0] - 1.6 * across[0], edge[0][1] - 1.6 * across[1])];
-  const bandPx = Math.hypot(b1.x - b0.x, b1.y - b0.y);
-  const soft = bandPx >= 6;
-  for (const c of await coloursAt(page, edge, 1)) expect(luma(c)).toBeLessThan(soft ? 130 : 70);
+test.describe(() => {
+  test.describe.configure({ mode: 'default' });
+  test.afterEach(() => { expect(testConsoleErrors()).toEqual([]); });
 
-  // The Red Area, seen from the south: its north edge (z = 125), 0.3 m inside, clear of the Fixture Blue. (Seen from
-  // the north, the trees standing just beyond that edge are in front of it.)
-  await look(page, { tx: 1250, tz: 180, distance: 450, azimuth: 0, tilt: 40 * DEG });
-  for (const [r, g] of await coloursAt(page, [[1230, 125.3], [1250, 125.3], [1270, 125.3]], 1, true)) expect(r - g).toBeGreaterThan(60);
-});
+  test('pistes are painted', async ({ map: page }) => {
+    await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
+    // The Kandahar's first segment, (700, −450) to (300, 200), 25 m wide, from 250 m, the camera's closest.
+    // The edge band, 1.6 m wide as drawn, starts at the drawn edge, 0.5 m outside the true one: its middle is 0.3 m inside.
+    const a = [700, -450];
+    const b = [300, 200];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const along = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+    const across = [-along[1], along[0]];
+    const at = (t: number) => [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+    await look(page, { tx: at(0.25)[0], tz: at(0.25)[1], distance: 250, azimuth: 180 * DEG, tilt: 70 * DEG });
+    const centre: [number, number][] = [];
+    const edge: [number, number][] = [];
+    for (const t of [0.24, 0.25, 0.26]) {
+      const c = at(t);
+      centre.push([c[0], c[1]]);
+      for (const side of [-1, 1]) edge.push([c[0] + side * (12.5 - 0.3) * across[0], c[1] + side * (12.5 - 0.3) * across[1]]);
+    }
+    for (const c of await coloursAt(page, centre, 1)) expect(luma(c)).toBeGreaterThan(215);
+    // The band as drawn here: 1.6 m across is about 10 pixels upright (915 px tall) and 4.5 on its side (412 px). From 6
+    // pixels the band turns soft (at most 0.8 of the black: about 95 to 110 measured), under it hard (about 20 to 50).
+    const [b0, b1] = [await screenAt(page, edge[0][0], edge[0][1]),
+      await screenAt(page, edge[0][0] - 1.6 * across[0], edge[0][1] - 1.6 * across[1])];
+    const bandPx = Math.hypot(b1.x - b0.x, b1.y - b0.y);
+    const soft = bandPx >= 6;
+    for (const c of await coloursAt(page, edge, 1)) expect(luma(c)).toBeLessThan(soft ? 130 : 70);
 
-test('ice, road and railway', async ({ page }) => {
-  await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
-  const at = (tx: number, tz: number, distance: number) => look(page, { tx, tz, distance, azimuth: 200 * DEG, tilt: 45 * DEG });
+    // The Red Area, seen from the south: its north edge (z = 125), 0.3 m inside, clear of the Fixture Blue. (Seen from
+    // the north, the trees standing just beyond that edge are in front of it.)
+    await look(page, { tx: 1250, tz: 180, distance: 450, azimuth: 0, tilt: 40 * DEG });
+    for (const [r, g] of await coloursAt(page, [[1230, 125.3], [1250, 125.3], [1270, 125.3]], 1, true)) expect(r - g).toBeGreaterThan(60);
+  });
 
-  await at(-1500, 1500, 600);
-  const [lake] = await coloursAt(page, [[-1500, 1500]], 2);
-  expect(lake[2]).toBeGreaterThan(lake[0] + 8);
+  test('ice, road and railway', async ({ map: page }) => {
+    await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
+    const at = (tx: number, tz: number, distance: number) => look(page, { tx, tz, distance, azimuth: 200 * DEG, tilt: 45 * DEG });
 
-  await at(-2300, 0, 300);
-  const [road] = await coloursAt(page, [[-2300, 0]], 1);
-  expect(luma(road)).toBeGreaterThan(110);
-  expect(luma(road)).toBeLessThan(180);
-  expect(Math.abs(road[0] - road[2])).toBeLessThan(25);
+    await at(-1500, 1500, 600);
+    const [lake] = await coloursAt(page, [[-1500, 1500]], 2);
+    expect(lake[2]).toBeGreaterThan(lake[0] + 8);
 
-  await at(2300, 0, 300);
-  // The railway's 4 m ribbon across: the darkest pixel along a line across it is darker than the road.
-  const rail = await coloursAt(page, [-1.5, -1, -0.5, 0, 0.5, 1, 1.5].map((dx) => [2300 + dx, 0] as [number, number]));
-  expect(Math.min(...rail.map(luma))).toBeLessThan(luma(road));
+    await at(-2300, 0, 300);
+    const [road] = await coloursAt(page, [[-2300, 0]], 1);
+    expect(luma(road)).toBeGreaterThan(110);
+    expect(luma(road)).toBeLessThan(180);
+    expect(Math.abs(road[0] - road[2])).toBeLessThan(25);
 
-  // The river leaving the lake: a dark ribbon.
-  await at(-1500, 2100, 400);
-  const [river] = await coloursAt(page, [[-1500, 2100]], 1);
-  expect(luma(river)).toBeLessThan(luma(road) - 30);
+    await at(2300, 0, 300);
+    // The railway's 4 m ribbon across: the darkest pixel along a line across it is darker than the road.
+    const rail = await coloursAt(page, [-1.5, -1, -0.5, 0, 0.5, 1, 1.5].map((dx) => [2300 + dx, 0] as [number, number]));
+    expect(Math.min(...rail.map(luma))).toBeLessThan(luma(road));
+
+    // The river leaving the lake: a dark ribbon.
+    await at(-1500, 2100, 400);
+    const [river] = await coloursAt(page, [[-1500, 2100]], 1);
+    expect(luma(river)).toBeLessThan(luma(road) - 30);
+  });
+
+  test('snow lies over infrastructure: the piste hides the road it crosses', async ({ map: page }) => {
+    await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
+    // The minor road (z = 1150) crosses the Kandahar's last segment, (0, 800) to (−250, 1300), at x = −175.
+    await look(page, { tx: -150, tz: 1150, distance: 350, azimuth: 180 * DEG, tilt: 45 * DEG });
+    // The fixture gondola's bottom station stands at (−200, 1200), its shadow by the crossing: the lifts hidden.
+    await page.evaluate(() => window.__garmisch.showLifts(false));
+    // The crossing is as bright as the piste 20 m up it; the road beside the piste is darker.
+    const [crossing, piste, road] = await coloursAt(page, [[-175, 1150], [-165, 1130], [-110, 1150]], 1);
+    expect(Math.abs(luma(crossing) - luma(piste))).toBeLessThan(8);
+    expect(luma(road)).toBeLessThan(luma(piste) - 30);
+  });
+
+  test('no shimmer far away', async ({ map: page }) => {
+    await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
+    // The Red Area (x 1050..1350, z 125..275) from 900 m: a pixel covers 0.5 to 1.3 m, more than the corduroy's period.
+    // The fixture's stand-in forest stands trees on the area: the patch, 32 pixels square around (1250, 150), is where
+    // they are fewest, and their pixels and shadows (far darker than any shimmer of the snow) are left out.
+    await look(page, { tx: 1290, tz: 200, distance: 900, azimuth: 180 * DEG, tilt: 60 * DEG });
+    const p = await screenAt(page, 1250, 150);
+    const png = await shot(page);
+    const all: number[] = [];
+    for (let y = Math.round(p.y) - 16; y < Math.round(p.y) + 16; y++) {
+      for (let x = Math.round(p.x) - 16; x < Math.round(p.x) + 16; x++) all.push(luma(colourAt(png, x, y)));
+    }
+    const median = [...all].sort((u, v) => u - v)[all.length >> 1];
+    const values = all.filter((v) => Math.abs(v - median) < 20);
+    expect(values.length).toBeGreaterThan(0.75 * all.length);
+    const mean = values.reduce((s, v) => s + v, 0) / values.length;
+    const sd = Math.sqrt(values.reduce((s, v) => s + (v - mean) ** 2, 0) / values.length);
+    expect(mean).toBeGreaterThan(200);
+    expect(sd).toBeLessThan(6);
+  });
 });
 
 test('the fixture\'s street is drawn from mask level 2 and gone where level 1 draws the ground', async ({ page }) => {
@@ -147,39 +187,6 @@ test('the fixture\'s street is drawn from mask level 2 and gone where level 1 dr
   const coarse = await contrast();
   console.log(`street darker than the snow by ${fine.toFixed(1)} (level 2), ${coarse.toFixed(1)} (level 1)`);
   expect(Math.abs(coarse)).toBeLessThan(2.5);
-});
-
-test('snow lies over infrastructure: the piste hides the road it crosses', async ({ page }) => {
-  await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
-  // The minor road (z = 1150) crosses the Kandahar's last segment, (0, 800) to (−250, 1300), at x = −175.
-  await look(page, { tx: -150, tz: 1150, distance: 350, azimuth: 180 * DEG, tilt: 45 * DEG });
-  // The fixture gondola's bottom station stands at (−200, 1200), its shadow by the crossing: the lifts hidden.
-  await page.evaluate(() => window.__garmisch.showLifts(false));
-  // The crossing is as bright as the piste 20 m up it; the road beside the piste is darker.
-  const [crossing, piste, road] = await coloursAt(page, [[-175, 1150], [-165, 1130], [-110, 1150]], 1);
-  expect(Math.abs(luma(crossing) - luma(piste))).toBeLessThan(8);
-  expect(luma(road)).toBeLessThan(luma(piste) - 30);
-});
-
-test('no shimmer far away', async ({ page }) => {
-  await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
-  // The Red Area (x 1050..1350, z 125..275) from 900 m: a pixel covers 0.5 to 1.3 m, more than the corduroy's period.
-  // The fixture's stand-in forest stands trees on the area: the patch, 32 pixels square around (1250, 150), is where
-  // they are fewest, and their pixels and shadows (far darker than any shimmer of the snow) are left out.
-  await look(page, { tx: 1290, tz: 200, distance: 900, azimuth: 180 * DEG, tilt: 60 * DEG });
-  const p = await screenAt(page, 1250, 150);
-  const png = await shot(page);
-  const all: number[] = [];
-  for (let y = Math.round(p.y) - 16; y < Math.round(p.y) + 16; y++) {
-    for (let x = Math.round(p.x) - 16; x < Math.round(p.x) + 16; x++) all.push(luma(colourAt(png, x, y)));
-  }
-  const median = [...all].sort((u, v) => u - v)[all.length >> 1];
-  const values = all.filter((v) => Math.abs(v - median) < 20);
-  expect(values.length).toBeGreaterThan(0.75 * all.length);
-  const mean = values.reduce((s, v) => s + v, 0) / values.length;
-  const sd = Math.sqrt(values.reduce((s, v) => s + (v - mean) ** 2, 0) / values.length);
-  expect(mean).toBeGreaterThan(200);
-  expect(sd).toBeLessThan(6);
 });
 
 test('paint adds no draw calls', async ({ page }) => {
