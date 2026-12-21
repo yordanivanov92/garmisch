@@ -298,6 +298,8 @@ test.describe('fixture', () => {
 });
 
 test.describe('fixture, live loop', () => {
+  // A page of its own: in parallel with the shared map page's tests (playwright.config.ts).
+  test.describe.configure({ mode: 'parallel' });
   test('a tap never glides: a tap that moved a few pixels pans by those pixels only', async ({ page }) => {
     await cheapRaster(page);
     await open(page, { still: '0', quality: 'low', time: NOON }, { fixture: true });
@@ -325,6 +327,8 @@ test.describe('fixture, live loop', () => {
 });
 
 test.describe('fixture with labels', () => {
+  // A page of its own: in parallel with the shared map page's tests (playwright.config.ts).
+  test.describe.configure({ mode: 'parallel' });
   test('a tap on a label picks what it names, and no label lies under the card', async ({ page }) => {
     await cheapRaster(page);
     await open(page, { still: '1', quality: 'low', time: NOON, labels: 'on' }, { fixture: true });
@@ -349,6 +353,8 @@ test.describe('fixture with labels', () => {
 
 // The real map: the Kandahar, the Hausbergbahn mid-span, the Kreuzeckbahn's valley station, a hut and a track at Farchant.
 test.describe('real data', () => {
+  // A page of its own: in parallel with the shared map page's tests (playwright.config.ts).
+  test.describe.configure({ mode: 'parallel' });
   test('taps open the right cards', async ({ page }) => {
     await cheapRaster(page);
     test.setTimeout(600_000);

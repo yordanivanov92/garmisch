@@ -174,124 +174,128 @@ test('no pops as the levels change', { tag: FULL }, async ({ map: page }) => {
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('stays within its layers', async ({ page }) => {
-  await cheapRaster(page);
-  test.setTimeout(600_000);
-  await open(page, { still: '1', quality: 'low', time: '2026-12-21T12:00:00Z' });
-  const stats = () => page.evaluate(() => window.__garmisch.terrainStats());
-  // Fresh at the overview: nothing finer than level 2 was ever loaded.
-  let s = await stats();
-  expect(s.layersUsed).toBeLessThanOrEqual(s.layersCap);
-  expect(s.inUsePerLevel[3]).toBe(0);
-  expect(s.residentPerLevel[3]).toBe(0);
-  for (let round = 0; round < 2; round++) {
-    for (const v of ['classic', 'zugspitze', 'farchant', 'overview'] as const) {
-      await page.evaluate((name) => window.__garmisch.flyTo(name, false), v);
-      await page.evaluate(() => window.__garmisch.settle());
-      s = await stats();
-      expect(s.layersUsed, v).toBeLessThanOrEqual(s.layersCap);
-      expect(s.failed, v).toBe(0);
-      // Back at the overview the view uses no level-3 tile (tiles loaded for the other views stay cached until their
-      // layers are needed).
-      if (v === 'overview') expect(s.inUsePerLevel[3]).toBe(0);
-      else expect(s.nodes).toBeGreaterThan(0);
-    }
-  }
-  expect(consoleErrors(page)).toEqual([]);
-});
-
-test('detail where it matters', async ({ page }) => {
-  await cheapRaster(page);
-  test.setTimeout(300_000);
-  await open(page, { still: '1', time: '2026-12-21T12:00:00Z' });
-  const summit = new Projection(realMeta).toWorld(47.42934, 11.04764);
-  await page.evaluate((s) => window.__garmisch.setCamera(s), { tx: summit.x, tz: summit.z, distance: 600, tilt: 40 * DEG, azimuth: 0.5 });
-  await page.evaluate(() => window.__garmisch.settle());
-  const s = await page.evaluate(() => window.__garmisch.terrainStats());
-  // The finest data level (2.5 m) is drawn: render levels 5 and finer read it.
-  expect(s.inUsePerLevel[3]).toBeGreaterThan(0);
-  expect(s.perLevel.slice(5).reduce((a, b) => a + b, 0)).toBeGreaterThan(0);
-  const top = await page.evaluate(({ x, z }) => {
-    let best = -Infinity;
-    for (let dz = -20; dz <= 20; dz++) {
-      for (let dx = -20; dx <= 20; dx++) {
-        if (dx * dx + dz * dz <= 400) best = Math.max(best, window.__garmisch.heightAt(x + dx, z + dz));
+test.describe(() => {
+  // Pages of their own: in parallel with the shared map page's tests (playwright.config.ts).
+  test.describe.configure({ mode: 'parallel' });
+  test('stays within its layers', async ({ page }) => {
+    await cheapRaster(page);
+    test.setTimeout(600_000);
+    await open(page, { still: '1', quality: 'low', time: '2026-12-21T12:00:00Z' });
+    const stats = () => page.evaluate(() => window.__garmisch.terrainStats());
+    // Fresh at the overview: nothing finer than level 2 was ever loaded.
+    let s = await stats();
+    expect(s.layersUsed).toBeLessThanOrEqual(s.layersCap);
+    expect(s.inUsePerLevel[3]).toBe(0);
+    expect(s.residentPerLevel[3]).toBe(0);
+    for (let round = 0; round < 2; round++) {
+      for (const v of ['classic', 'zugspitze', 'farchant', 'overview'] as const) {
+        await page.evaluate((name) => window.__garmisch.flyTo(name, false), v);
+        await page.evaluate(() => window.__garmisch.settle());
+        s = await stats();
+        expect(s.layersUsed, v).toBeLessThanOrEqual(s.layersCap);
+        expect(s.failed, v).toBe(0);
+        // Back at the overview the view uses no level-3 tile (tiles loaded for the other views stay cached until their
+        // layers are needed).
+        if (v === 'overview') expect(s.inUsePerLevel[3]).toBe(0);
+        else expect(s.nodes).toBeGreaterThan(0);
       }
     }
-    return best;
-  }, summit);
-  expect(Math.abs(top - 2628)).toBeLessThanOrEqual(3);
-  expect(consoleErrors(page)).toEqual([]);
-});
+    expect(consoleErrors(page)).toEqual([]);
+  });
 
-test('changing quality while live keeps the terrain drawn', async ({ page }) => {
-  // (Opening in the live loop waits for the trees, the buildings and the lifts, and each switch loads a quality's
-  // tiles: in software rendering, minutes. The live-loop tests' allowance, as in ondemand.spec and forest.spec.)
-  test.setTimeout(1_200_000);
-  // Figures only (the selection, the drawn instances, the level-0 tiles): no pixel is read.
-  await cheapRaster(page);
-  // The live loop (no still mode): every frame drawn in between counts.
-  await open(page, { still: 'open', view: 'classic', time: '2026-12-21T12:00:00Z' });
-  const pinned = realIndex.tiles.filter((t) => t[0] === 0).length;
-  for (const q of ['low', 'high', 'medium'] as const) {
-    // Every frame after the switch until the new quality's tiles have loaded (at least 5, at most 60 s): what the
-    // selection picked, what was drawn, and the level-0 tiles at hand.
-    const frames = await page.evaluate(async (quality) => {
-      const out: { nodes: number; instances: number; level0: number; pending: number }[] = [];
-      window.__garmisch.setQuality(quality);
-      const end = performance.now() + 60_000;
-      while (performance.now() < end && (out.length < 5 || out[out.length - 1].pending > 0)) {
-        await new Promise((r) => requestAnimationFrame(r));
-        const s = window.__garmisch.terrainStats();
-        out.push({ nodes: s.nodes, instances: s.instances, level0: s.residentPerLevel[0], pending: s.pending });
-      }
-      return out;
-    }, q);
-    expect(frames.length, q).toBeGreaterThanOrEqual(5);
-    // The floor: every node the selection picks is drawn (it only picks nodes whose tiles, or their parents', are at
-    // hand), there are nodes, and the level-0 tiles that cover the whole map never leave.
-    const bad = frames.filter((f) => f.nodes === 0 || f.instances !== f.nodes || f.level0 !== pinned);
-    expect(bad.slice(0, 3), `${q}: ${bad.length} of ${frames.length} frames`).toEqual([]);
-  }
-  expect(consoleErrors(page)).toEqual([]);
-});
-
-// Still mode draws nothing until the scene is complete, so the tiles a switch asks for load before the new layer
-// arrays are first uploaded. Three uploads only the layers it was told about once any are: the tiles carried over
-// from the old arrays must be among them, or they arrive on the graphics chip as zeros and the ground drawn from them
-// drops to 0 m. The camera moves with the first switch so that tiles must load (with a fixed view, as in visual.spec's
-// round trip, every tile wanted is carried over and the upload is whole); each picture is compared with the same
-// quality and camera on a page that never switched.
-test('after a quality round trip in still mode the ground is drawn as on a fresh page', { tag: FULL }, async ({ page }) => {
-  test.setTimeout(240_000);
-  const params = { still: '1', view: 'classic', time: '2026-12-21T12:30:00Z' };
-  await open(page, { ...params, quality: 'medium' });
-  await page.evaluate(() => window.__garmisch.frame());
-  const home = await page.evaluate(() => window.__garmisch.getCamera());
-  const away = { ...home, tx: home.tx + 8000, tz: home.tz - 3000 };
-  const fresh = await page.context().newPage();
-  for (const [q, cam] of [['low', away], ['medium', home]] as const) {
-    await page.evaluate(([quality, c]) => {
-      window.__garmisch.setQuality(quality);
-      window.__garmisch.setCamera(c);
-      return window.__garmisch.frame();
-    }, [q, cam] as const);
+  test('detail where it matters', async ({ page }) => {
+    await cheapRaster(page);
+    test.setTimeout(300_000);
+    await open(page, { still: '1', time: '2026-12-21T12:00:00Z' });
+    const summit = new Projection(realMeta).toWorld(47.42934, 11.04764);
+    await page.evaluate((s) => window.__garmisch.setCamera(s), { tx: summit.x, tz: summit.z, distance: 600, tilt: 40 * DEG, azimuth: 0.5 });
     await page.evaluate(() => window.__garmisch.settle());
+    const s = await page.evaluate(() => window.__garmisch.terrainStats());
+    // The finest data level (2.5 m) is drawn: render levels 5 and finer read it.
+    expect(s.inUsePerLevel[3]).toBeGreaterThan(0);
+    expect(s.perLevel.slice(5).reduce((a, b) => a + b, 0)).toBeGreaterThan(0);
+    const top = await page.evaluate(({ x, z }) => {
+      let best = -Infinity;
+      for (let dz = -20; dz <= 20; dz++) {
+        for (let dx = -20; dx <= 20; dx++) {
+          if (dx * dx + dz * dz <= 400) best = Math.max(best, window.__garmisch.heightAt(x + dx, z + dz));
+        }
+      }
+      return best;
+    }, summit);
+    expect(Math.abs(top - 2628)).toBeLessThanOrEqual(3);
+    expect(consoleErrors(page)).toEqual([]);
+  });
+
+  test('changing quality while live keeps the terrain drawn', async ({ page }) => {
+    // (Opening in the live loop waits for the trees, the buildings and the lifts, and each switch loads a quality's
+    // tiles: in software rendering, minutes. The live-loop tests' allowance, as in ondemand.spec and forest.spec.)
+    test.setTimeout(1_200_000);
+    // Figures only (the selection, the drawn instances, the level-0 tiles): no pixel is read.
+    await cheapRaster(page);
+    // The live loop (no still mode): every frame drawn in between counts.
+    await open(page, { still: 'open', view: 'classic', time: '2026-12-21T12:00:00Z' });
+    const pinned = realIndex.tiles.filter((t) => t[0] === 0).length;
+    for (const q of ['low', 'high', 'medium'] as const) {
+      // Every frame after the switch until the new quality's tiles have loaded (at least 5, at most 60 s): what the
+      // selection picked, what was drawn, and the level-0 tiles at hand.
+      const frames = await page.evaluate(async (quality) => {
+        const out: { nodes: number; instances: number; level0: number; pending: number }[] = [];
+        window.__garmisch.setQuality(quality);
+        const end = performance.now() + 60_000;
+        while (performance.now() < end && (out.length < 5 || out[out.length - 1].pending > 0)) {
+          await new Promise((r) => requestAnimationFrame(r));
+          const s = window.__garmisch.terrainStats();
+          out.push({ nodes: s.nodes, instances: s.instances, level0: s.residentPerLevel[0], pending: s.pending });
+        }
+        return out;
+      }, q);
+      expect(frames.length, q).toBeGreaterThanOrEqual(5);
+      // The floor: every node the selection picks is drawn (it only picks nodes whose tiles, or their parents', are at
+      // hand), there are nodes, and the level-0 tiles that cover the whole map never leave.
+      const bad = frames.filter((f) => f.nodes === 0 || f.instances !== f.nodes || f.level0 !== pinned);
+      expect(bad.slice(0, 3), `${q}: ${bad.length} of ${frames.length} frames`).toEqual([]);
+    }
+    expect(consoleErrors(page)).toEqual([]);
+  });
+
+  // Still mode draws nothing until the scene is complete, so the tiles a switch asks for load before the new layer
+  // arrays are first uploaded. Three uploads only the layers it was told about once any are: the tiles carried over
+  // from the old arrays must be among them, or they arrive on the graphics chip as zeros and the ground drawn from them
+  // drops to 0 m. The camera moves with the first switch so that tiles must load (with a fixed view, as in visual.spec's
+  // round trip, every tile wanted is carried over and the upload is whole); each picture is compared with the same
+  // quality and camera on a page that never switched.
+  test('after a quality round trip in still mode the ground is drawn as on a fresh page', { tag: FULL }, async ({ page }) => {
+    test.setTimeout(240_000);
+    const params = { still: '1', view: 'classic', time: '2026-12-21T12:30:00Z' };
+    await open(page, { ...params, quality: 'medium' });
     await page.evaluate(() => window.__garmisch.frame());
-    const switched = await shot(page);
-    await open(fresh, { ...params, quality: q });
-    await fresh.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.frame(); }, cam);
-    await fresh.evaluate(() => window.__garmisch.settle());
-    await fresh.evaluate(() => window.__garmisch.frame());
-    const reference = await shot(fresh);
-    const mean = meanDiff(switched, reference) * 255;
-    const block = blockDiff(switched, reference) * 255;
-    // The same state drawn on two pages: equal but for rounding (measured: mean 0.00, block max at most 0.16). With
-    // the carried-over layers left out of the upload the ground drawn from them is missing (low: mean 7.6 and 15.3,
-    // block max 111 and 162, portrait and landscape).
-    expect.soft(mean, `${q}: mean ${mean.toFixed(2)}/255, block max ${block.toFixed(2)}/255`).toBeLessThanOrEqual(0.5);
-    expect.soft(block, `${q}: block max ${block.toFixed(2)}/255`).toBeLessThanOrEqual(4);
-  }
-  expect(consoleErrors(page)).toEqual([]);
-  expect(consoleErrors(fresh)).toEqual([]);
+    const home = await page.evaluate(() => window.__garmisch.getCamera());
+    const away = { ...home, tx: home.tx + 8000, tz: home.tz - 3000 };
+    const fresh = await page.context().newPage();
+    for (const [q, cam] of [['low', away], ['medium', home]] as const) {
+      await page.evaluate(([quality, c]) => {
+        window.__garmisch.setQuality(quality);
+        window.__garmisch.setCamera(c);
+        return window.__garmisch.frame();
+      }, [q, cam] as const);
+      await page.evaluate(() => window.__garmisch.settle());
+      await page.evaluate(() => window.__garmisch.frame());
+      const switched = await shot(page);
+      await open(fresh, { ...params, quality: q });
+      await fresh.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.frame(); }, cam);
+      await fresh.evaluate(() => window.__garmisch.settle());
+      await fresh.evaluate(() => window.__garmisch.frame());
+      const reference = await shot(fresh);
+      const mean = meanDiff(switched, reference) * 255;
+      const block = blockDiff(switched, reference) * 255;
+      // The same state drawn on two pages: equal but for rounding (measured: mean 0.00, block max at most 0.16). With
+      // the carried-over layers left out of the upload the ground drawn from them is missing (low: mean 7.6 and 15.3,
+      // block max 111 and 162, portrait and landscape).
+      expect.soft(mean, `${q}: mean ${mean.toFixed(2)}/255, block max ${block.toFixed(2)}/255`).toBeLessThanOrEqual(0.5);
+      expect.soft(block, `${q}: block max ${block.toFixed(2)}/255`).toBeLessThanOrEqual(4);
+    }
+    expect(consoleErrors(page)).toEqual([]);
+    expect(consoleErrors(fresh)).toEqual([]);
+  });
 });

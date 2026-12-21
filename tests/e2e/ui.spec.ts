@@ -58,17 +58,21 @@ test('fly-to buttons', async ({ map: page }) => {
   await expect(page.locator('#go-zugspitze')).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('fly-to buttons fly in live mode', async ({ page }) => {
-  await page.setViewportSize({ width: 360, height: 480 });
-  // The camera only: no pixel is read.
-  await cheapRaster(page);
-  await open(page, { still: 'open', time: '2026-12-21T12:30:00Z' });
-  await page.locator('#go-farchant').click();
-  expect(await page.evaluate(() => window.__garmisch.moving())).toBe(true);
-  await expect.poll(() => page.evaluate(() => window.__garmisch.moving()), { timeout: 60_000 }).toBe(false);
-  const cam = await camera(page);
-  const want = presetState('farchant', hf);
-  for (const k of ['tx', 'tz', 'distance', 'azimuth', 'tilt'] as const) expect(Math.abs(cam[k] - want[k]), k).toBeLessThan(1e-3);
+test.describe(() => {
+  // A page of its own: in parallel with the shared map page's tests (playwright.config.ts).
+  test.describe.configure({ mode: 'parallel' });
+  test('fly-to buttons fly in live mode', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 480 });
+    // The camera only: no pixel is read.
+    await cheapRaster(page);
+    await open(page, { still: 'open', time: '2026-12-21T12:30:00Z' });
+    await page.locator('#go-farchant').click();
+    expect(await page.evaluate(() => window.__garmisch.moving())).toBe(true);
+    await expect.poll(() => page.evaluate(() => window.__garmisch.moving()), { timeout: 60_000 }).toBe(false);
+    const cam = await camera(page);
+    const want = presetState('farchant', hf);
+    for (const k of ['tx', 'tz', 'distance', 'azimuth', 'tilt'] as const) expect(Math.abs(cam[k] - want[k]), k).toBeLessThan(1e-3);
+  });
 });
 
 test('compass resets north', async ({ map: page }) => {
@@ -89,22 +93,26 @@ test('compass resets north', async ({ map: page }) => {
   expect(after.tilt).toBeCloseTo(before.tilt, 6);
 });
 
-test('quality persists', async ({ page }) => {
-  await cheapRaster(page);
-  await open(page, { still: '1' });
-  await openSettings(page);
-  await expect(page.locator('#q-medium')).toHaveAttribute('aria-pressed', 'true');
-  await page.locator('#q-low').click();
-  await expect(page.locator('#q-low')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('#q-medium')).toHaveAttribute('aria-pressed', 'false');
-  expect((await stats(page)).quality).toBe('low');
-  await page.reload();
-  await page.evaluate(() => window.__garmisch.ready);
-  const s = await stats(page);
-  expect(s.quality).toBe('low');
-  expect(s.pixels).toBeLessThanOrEqual(1_200_000);
-  await openSettings(page);
-  await expect(page.locator('#q-low')).toHaveAttribute('aria-pressed', 'true');
+test.describe(() => {
+  // A page of its own: in parallel with the shared map page's tests (playwright.config.ts).
+  test.describe.configure({ mode: 'parallel' });
+  test('quality persists', async ({ page }) => {
+    await cheapRaster(page);
+    await open(page, { still: '1' });
+    await openSettings(page);
+    await expect(page.locator('#q-medium')).toHaveAttribute('aria-pressed', 'true');
+    await page.locator('#q-low').click();
+    await expect(page.locator('#q-low')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#q-medium')).toHaveAttribute('aria-pressed', 'false');
+    expect((await stats(page)).quality).toBe('low');
+    await page.reload();
+    await page.evaluate(() => window.__garmisch.ready);
+    const s = await stats(page);
+    expect(s.quality).toBe('low');
+    expect(s.pixels).toBeLessThanOrEqual(1_200_000);
+    await openSettings(page);
+    await expect(page.locator('#q-low')).toHaveAttribute('aria-pressed', 'true');
+  });
 });
 
 test('Back (from the Android shell) closes the settings sheet; with nothing open it is left to the system', async ({ map: page }) => {
@@ -171,18 +179,22 @@ test('diagnostics shows speed and chip', async ({ map: page }) => {
   await expect(page.locator('#diag')).toBeHidden();
 });
 
-test('time of day starts on Now, or on the time asked for', async ({ page }) => {
-  await cheapRaster(page);
-  await open(page, { still: '1' });
-  await openSettings(page);
-  await expect(page.locator('#time-now')).toBeChecked();
-  const now = berlinMinutes(new Date());
-  expect(minutesApart(Number(await page.locator('#time-slider').inputValue()), now)).toBeLessThanOrEqual(2);
-  await open(page, { still: '1', time: '2026-12-21T12:30:00Z' });
-  await openSettings(page);
-  await expect(page.locator('#time-now')).not.toBeChecked();
-  await expect(page.locator('#time-slider')).toHaveValue(String(13 * 60 + 30));
-  await expect(page.locator('#time-label')).toHaveText('13:30');
+test.describe(() => {
+  // A page of its own: in parallel with the shared map page's tests (playwright.config.ts).
+  test.describe.configure({ mode: 'parallel' });
+  test('time of day starts on Now, or on the time asked for', async ({ page }) => {
+    await cheapRaster(page);
+    await open(page, { still: '1' });
+    await openSettings(page);
+    await expect(page.locator('#time-now')).toBeChecked();
+    const now = berlinMinutes(new Date());
+    expect(minutesApart(Number(await page.locator('#time-slider').inputValue()), now)).toBeLessThanOrEqual(2);
+    await open(page, { still: '1', time: '2026-12-21T12:30:00Z' });
+    await openSettings(page);
+    await expect(page.locator('#time-now')).not.toBeChecked();
+    await expect(page.locator('#time-slider')).toHaveValue(String(13 * 60 + 30));
+    await expect(page.locator('#time-label')).toHaveText('13:30');
+  });
 });
 
 test('time slider moves the sun and turns Now off', async ({ map: page }) => {
@@ -209,18 +221,22 @@ test('time slider moves the sun and turns Now off', async ({ map: page }) => {
   expect(minutesApart(Number(await page.locator('#time-slider').inputValue()), now)).toBeLessThanOrEqual(2);
 });
 
-test('rotation keeps the picture right', async ({ page }) => {
-  await cheapRaster(page);
-  await page.setViewportSize({ width: 412, height: 915 });
-  await open(page, { still: '1', quality: 'high' });
-  const before = await camera(page);
-  await page.setViewportSize({ width: 915, height: 412 });
-  await expect.poll(() => page.evaluate(() => window.__garmisch.aspect())).toBeCloseTo(915 / 412, 2);
-  await frame(page);
-  const box = (await page.locator('canvas').boundingBox())!;
-  expect(box).toEqual({ x: 0, y: 0, width: 915, height: 412 });
-  expect(await camera(page)).toEqual(before);
-  expect((await stats(page)).pixels).toBeLessThanOrEqual(4_000_000);
+test.describe(() => {
+  // A page of its own: in parallel with the shared map page's tests (playwright.config.ts).
+  test.describe.configure({ mode: 'parallel' });
+  test('rotation keeps the picture right', async ({ page }) => {
+    await cheapRaster(page);
+    await page.setViewportSize({ width: 412, height: 915 });
+    await open(page, { still: '1', quality: 'high' });
+    const before = await camera(page);
+    await page.setViewportSize({ width: 915, height: 412 });
+    await expect.poll(() => page.evaluate(() => window.__garmisch.aspect())).toBeCloseTo(915 / 412, 2);
+    await frame(page);
+    const box = (await page.locator('canvas').boundingBox())!;
+    expect(box).toEqual({ x: 0, y: 0, width: 915, height: 412 });
+    expect(await camera(page)).toEqual(before);
+    expect((await stats(page)).pixels).toBeLessThanOrEqual(4_000_000);
+  });
 });
 
 test('settings sheet opens and closes, and the scrim closes it too', async ({ map: page }) => {
@@ -234,34 +250,38 @@ test('settings sheet opens and closes, and the scrim closes it too', async ({ ma
   await expect(page.locator('#settings')).toBeHidden();
 });
 
-// "diag=1 shows diagnostics from the start" opens the same page (still, diag=1): it runs first on this one, and the
-// settings sheet it opens is closed again before the clock and diagnostics are watched.
-test('diag=1 shows diagnostics from the start; the clock and the diagnostics pause while the app is hidden, and catch up at once when it is back', async ({ page }) => {
-  await cheapRaster(page);
-  await watchTimers(page);
-  await open(page, { still: '1', diag: '1' });
-  await test.step('diag=1 shows diagnostics from the start', async () => {
-    await expect(page.locator('#diag')).toBeVisible();
-    await expect(page.locator('#diag')).toHaveText(/fps/i);
+test.describe(() => {
+  // A page of its own: in parallel with the shared map page's tests (playwright.config.ts).
+  test.describe.configure({ mode: 'parallel' });
+  // "diag=1 shows diagnostics from the start" opens the same page (still, diag=1): it runs first on this one, and the
+  // settings sheet it opens is closed again before the clock and diagnostics are watched.
+  test('diag=1 shows diagnostics from the start; the clock and the diagnostics pause while the app is hidden, and catch up at once when it is back', async ({ page }) => {
+    await cheapRaster(page);
+    await watchTimers(page);
+    await open(page, { still: '1', diag: '1' });
+    await test.step('diag=1 shows diagnostics from the start', async () => {
+      await expect(page.locator('#diag')).toBeVisible();
+      await expect(page.locator('#diag')).toHaveText(/fps/i);
+      await openSettings(page);
+      await expect(page.locator('#diag-toggle')).toBeChecked();
+    });
+    await closeSettings(page);
+    // "Now" is on (10 s clock) and diagnostics are shown (refreshed every 500 ms).
+    expect(await activeIntervals(page)).toEqual([500, 10_000]);
+    await setHidden(page, true);
+    expect(await activeIntervals(page)).toEqual([]);
+    const fps = page.locator('#diag [data-k="fps"]');
+    await fps.evaluate((el) => { el.textContent = 'stale'; });
+    await page.waitForTimeout(1200);
+    await expect(fps).toHaveText('stale');
+    await setHidden(page, false);
+    expect(await activeIntervals(page)).toEqual([500, 10_000]);
+    expect(await fps.textContent()).toMatch(/fps/); // refreshed on the spot, not half a second later
+    // With "Now" off there is no clock to run, hidden or not.
     await openSettings(page);
-    await expect(page.locator('#diag-toggle')).toBeChecked();
+    await page.locator('#time-slider').fill('600');
+    expect(await activeIntervals(page)).toEqual([500]);
   });
-  await closeSettings(page);
-  // "Now" is on (10 s clock) and diagnostics are shown (refreshed every 500 ms).
-  expect(await activeIntervals(page)).toEqual([500, 10_000]);
-  await setHidden(page, true);
-  expect(await activeIntervals(page)).toEqual([]);
-  const fps = page.locator('#diag [data-k="fps"]');
-  await fps.evaluate((el) => { el.textContent = 'stale'; });
-  await page.waitForTimeout(1200);
-  await expect(fps).toHaveText('stale');
-  await setHidden(page, false);
-  expect(await activeIntervals(page)).toEqual([500, 10_000]);
-  expect(await fps.textContent()).toMatch(/fps/); // refreshed on the spot, not half a second later
-  // With "Now" off there is no clock to run, hidden or not.
-  await openSettings(page);
-  await page.locator('#time-slider').fill('600');
-  expect(await activeIntervals(page)).toEqual([500]);
 });
 
 test('hooks draw nothing yet', async ({ map: page }) => {
@@ -326,19 +346,23 @@ const brokenFiles: { name: string; body: string; contentType: string; want: stri
     want: ['BVV from the file', BUILT_IN_CREDITS.osm, BUILT_IN_CREDITS.copernicus, TREE_MODEL_CREDIT, WEATHER_CREDIT] },
 ];
 
-for (const file of brokenFiles) {
-  test(`attribution: every required credit is shown when attribution.json ${file.name}`, async ({ page }) => {
-    await cheapRaster(page);
-    await page.route('**/data/attribution.json', (r) => r.fulfill({ status: 200, contentType: file.contentType, body: file.body }));
-    const info: string[] = [];
-    // Only the credits' own messages: other parts of the app (the snow service) say things too.
-    page.on('console', (m) => { if (m.type() === 'info' && /attribution|credit/.test(m.text())) info.push(m.text()); });
-    await open(page, { still: '1' });
-    // Once the file has been read (said once, as information, not as an error) the lines stay as they are.
-    await expect.poll(() => info.length).toBe(1);
-    await openSettings(page);
-    await expect(page.locator('#attribution p')).toHaveText(file.want);
-    await expect(page.locator('#settings')).not.toContainText('Mapzen');
-    expect(info).toHaveLength(1);
-  });
-}
+test.describe(() => {
+  // Pages of their own: in parallel with the shared map page's tests (playwright.config.ts).
+  test.describe.configure({ mode: 'parallel' });
+  for (const file of brokenFiles) {
+    test(`attribution: every required credit is shown when attribution.json ${file.name}`, async ({ page }) => {
+      await cheapRaster(page);
+      await page.route('**/data/attribution.json', (r) => r.fulfill({ status: 200, contentType: file.contentType, body: file.body }));
+      const info: string[] = [];
+      // Only the credits' own messages: other parts of the app (the snow service) say things too.
+      page.on('console', (m) => { if (m.type() === 'info' && /attribution|credit/.test(m.text())) info.push(m.text()); });
+      await open(page, { still: '1' });
+      // Once the file has been read (said once, as information, not as an error) the lines stay as they are.
+      await expect.poll(() => info.length).toBe(1);
+      await openSettings(page);
+      await expect(page.locator('#attribution p')).toHaveText(file.want);
+      await expect(page.locator('#settings')).not.toContainText('Mapzen');
+      expect(info).toHaveLength(1);
+    });
+  }
+});

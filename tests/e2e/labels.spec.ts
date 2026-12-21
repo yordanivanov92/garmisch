@@ -66,68 +66,72 @@ test('peak label shows', async ({ map: page }) => {
   await expect(page.locator('#labels .label', { hasText: 'Fixture Peak 1800 m' })).toBeVisible();
 });
 
-test('labels setting', async ({ page }) => {
-  await cheapRaster(page);
-  await page.addInitScript(() => { if (!sessionStorage.getItem('seeded')) { localStorage.clear(); sessionStorage.setItem('seeded', '1'); } });
-  await overview(page);
-  expect((await shown(page)).length).toBeGreaterThan(0);
-  const toggle = page.locator('#labels-toggle');
-  await page.locator('#open-settings').click();
-  await expect(toggle).toBeChecked();
-  await page.locator('label[for="labels-toggle"]').click();
-  await expect(toggle).not.toBeChecked();
-  await page.locator('#close-settings').click();
-  await expect(page.locator('#labels .label:visible')).toHaveCount(0);
-  expect(await page.evaluate(() => localStorage.getItem('garmisch.labels'))).toBe('off');
+test.describe(() => {
+  // Pages of their own: in parallel with the shared map page's tests (playwright.config.ts).
+  test.describe.configure({ mode: 'parallel' });
+  test('labels setting', async ({ page }) => {
+    await cheapRaster(page);
+    await page.addInitScript(() => { if (!sessionStorage.getItem('seeded')) { localStorage.clear(); sessionStorage.setItem('seeded', '1'); } });
+    await overview(page);
+    expect((await shown(page)).length).toBeGreaterThan(0);
+    const toggle = page.locator('#labels-toggle');
+    await page.locator('#open-settings').click();
+    await expect(toggle).toBeChecked();
+    await page.locator('label[for="labels-toggle"]').click();
+    await expect(toggle).not.toBeChecked();
+    await page.locator('#close-settings').click();
+    await expect(page.locator('#labels .label:visible')).toHaveCount(0);
+    expect(await page.evaluate(() => localStorage.getItem('garmisch.labels'))).toBe('off');
 
-  // Reloaded: still off.
-  await page.reload();
-  await page.evaluate(() => window.__garmisch.ready);
-  await page.evaluate(() => window.__garmisch.settle());
-  await expect(page.locator('#labels .label:visible')).toHaveCount(0);
-  expect(await page.evaluate(() => window.__garmisch.labels())).toEqual([]);
-  await page.locator('#open-settings').click();
-  await expect(toggle).not.toBeChecked();
+    // Reloaded: still off.
+    await page.reload();
+    await page.evaluate(() => window.__garmisch.ready);
+    await page.evaluate(() => window.__garmisch.settle());
+    await expect(page.locator('#labels .label:visible')).toHaveCount(0);
+    expect(await page.evaluate(() => window.__garmisch.labels())).toEqual([]);
+    await page.locator('#open-settings').click();
+    await expect(toggle).not.toBeChecked();
 
-  // On again: back, at once (no frame is needed for it).
-  const renders = await page.evaluate(() => window.__garmisch.stats().renders);
-  await page.locator('label[for="labels-toggle"]').click();
-  await expect(toggle).toBeChecked();
-  await page.locator('#close-settings').click();
-  await expect(page.locator('#labels .label', { hasText: 'Fixture Peak 1800 m' })).toBeVisible();
-  expect(await page.evaluate(() => window.__garmisch.stats().renders)).toBe(renders);
-  expect(await page.evaluate(() => localStorage.getItem('garmisch.labels'))).toBe('on');
-});
+    // On again: back, at once (no frame is needed for it).
+    const renders = await page.evaluate(() => window.__garmisch.stats().renders);
+    await page.locator('label[for="labels-toggle"]').click();
+    await expect(toggle).toBeChecked();
+    await page.locator('#close-settings').click();
+    await expect(page.locator('#labels .label', { hasText: 'Fixture Peak 1800 m' })).toBeVisible();
+    expect(await page.evaluate(() => window.__garmisch.stats().renders)).toBe(renders);
+    expect(await page.evaluate(() => localStorage.getItem('garmisch.labels'))).toBe('on');
+  });
 
-/** Renders the app made while the page ran n animation frames. */
-function rendersOver(page: Page, n: number): Promise<number> {
-  return page.evaluate(async (frames) => {
-    const before = window.__garmisch.stats().renders;
-    for (let k = 0; k < frames; k++) await new Promise((r) => requestAnimationFrame(r));
-    return window.__garmisch.stats().renders - before;
-  }, n);
-}
+  /** Renders the app made while the page ran n animation frames. */
+  function rendersOver(page: Page, n: number): Promise<number> {
+    return page.evaluate(async (frames) => {
+      const before = window.__garmisch.stats().renders;
+      for (let k = 0; k < frames; k++) await new Promise((r) => requestAnimationFrame(r));
+      return window.__garmisch.stats().renders - before;
+    }, n);
+  }
 
-test('in the live loop the labels keep nothing drawing, and are placed again only when the camera moves', async ({ page }) => {
-  await cheapRaster(page);
-  await open(page, { quality: 'low', time: NOON, labels: 'on' }, { fixture: true });
-  await page.evaluate((cam) => window.__garmisch.setCamera(cam), FIXTURE_VIEWS.overview);
-  await expect.poll(() => rendersOver(page, 20), { timeout: 150_000, intervals: [0] }).toBe(0);
-  const rest = (await page.evaluate(() => window.__garmisch.labelStats()))!;
-  expect(rest.shown).toBeGreaterThan(0);
-  expect(await rendersOver(page, 60)).toBe(0);
-  expect((await page.evaluate(() => window.__garmisch.labelStats()))!.placements).toBe(rest.placements);
-  // Hidden and shown again: placed (once each) without a frame.
-  await page.evaluate(() => { window.__garmisch.setLabels(false); window.__garmisch.setLabels(true); });
-  expect(await rendersOver(page, 10)).toBe(0);
-  expect((await page.evaluate(() => window.__garmisch.labelStats()))!.placements).toBe(rest.placements + 2);
-  // A turn of the camera draws and places again; then all rests again.
-  await page.evaluate(() => window.__garmisch.setCamera({ azimuth: window.__garmisch.getCamera().azimuth + 0.02 }));
-  await expect.poll(() => rendersOver(page, 20), { timeout: 150_000, intervals: [0] }).toBe(0);
-  const after = (await page.evaluate(() => window.__garmisch.labelStats()))!;
-  expect(after.placements).toBeGreaterThan(rest.placements + 2);
-  expect(await rendersOver(page, 60)).toBe(0);
-  expect((await page.evaluate(() => window.__garmisch.labelStats()))!.placements).toBe(after.placements);
+  test('in the live loop the labels keep nothing drawing, and are placed again only when the camera moves', async ({ page }) => {
+    await cheapRaster(page);
+    await open(page, { quality: 'low', time: NOON, labels: 'on' }, { fixture: true });
+    await page.evaluate((cam) => window.__garmisch.setCamera(cam), FIXTURE_VIEWS.overview);
+    await expect.poll(() => rendersOver(page, 20), { timeout: 150_000, intervals: [0] }).toBe(0);
+    const rest = (await page.evaluate(() => window.__garmisch.labelStats()))!;
+    expect(rest.shown).toBeGreaterThan(0);
+    expect(await rendersOver(page, 60)).toBe(0);
+    expect((await page.evaluate(() => window.__garmisch.labelStats()))!.placements).toBe(rest.placements);
+    // Hidden and shown again: placed (once each) without a frame.
+    await page.evaluate(() => { window.__garmisch.setLabels(false); window.__garmisch.setLabels(true); });
+    expect(await rendersOver(page, 10)).toBe(0);
+    expect((await page.evaluate(() => window.__garmisch.labelStats()))!.placements).toBe(rest.placements + 2);
+    // A turn of the camera draws and places again; then all rests again.
+    await page.evaluate(() => window.__garmisch.setCamera({ azimuth: window.__garmisch.getCamera().azimuth + 0.02 }));
+    await expect.poll(() => rendersOver(page, 20), { timeout: 150_000, intervals: [0] }).toBe(0);
+    const after = (await page.evaluate(() => window.__garmisch.labelStats()))!;
+    expect(after.placements).toBeGreaterThan(rest.placements + 2);
+    expect(await rendersOver(page, 60)).toBe(0);
+    expect((await page.evaluate(() => window.__garmisch.labelStats()))!.placements).toBe(after.placements);
+  });
 });
 
 test('a slow turn keeps the labels steady: none goes and comes back', async ({ map: page }) => {

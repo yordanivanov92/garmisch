@@ -20,8 +20,9 @@ export default defineConfig({
   globalSetup: './tests/e2e/globalSetup.ts',
   // Review screenshots are made on request only: REVIEW_DIR=<dir> npx playwright test review --trace off
   testIgnore: process.env.REVIEW_DIR ? [] : ['**/review.spec.ts'],
-  // Spec files whose tests each have a page of their own run them in parallel (describe.configure); the specs that
-  // share a map page run file by file, one worker each.
+  // Spec files whose tests each have a page of their own run them in parallel (describe.configure); the tests that
+  // share a map page run one after another in one worker, file by file, and the other tests of those files (pages of
+  // their own) in parallel.
   workers: /^\d+$/.test(process.env.E2E_WORKERS ?? '') ? Number(process.env.E2E_WORKERS) : 4,
   timeout: 180_000,
   expect: { timeout: 60_000 },

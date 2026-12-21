@@ -168,6 +168,8 @@ test('tap the Zugspitze cable car: mid-span, from the zugspitze preset', async (
 });
 
 test.describe('three-area flight', () => {
+  // Pages of their own: in parallel with the shared map page's tests (playwright.config.ts).
+  test.describe.configure({ mode: 'parallel' });
   for (const q of ['low', 'high'] as const) {
     test(`three-area flight stays within caps, ${q}: classic, zugspitze, farchant, three times`, { tag: FULL }, async ({ page }, info) => {
       test.skip(info.project.name !== 'portrait', 'one orientation is enough');
