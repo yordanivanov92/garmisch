@@ -240,8 +240,12 @@ test.describe('in motion', () => {
   for (const q of ['low', 'medium', 'high'] as const) motion(q);
 });
 
+// The gate flies at low and at high; at medium the same flights are release only (FULL). The code is one (forestView's
+// reach, cap, thinning and fades, with the quality's constants): low is where the cap binds hardest and the near trees
+// are thinned, high where the most trees, calls and card memory are drawn; medium's caps lie between, and its frames'
+// budgets are checked in the gate at rest on budgets.spec's cold pages (every preset, Kreuzeck 400 m, the busiest frames).
 function motion(q: 'low' | 'medium' | 'high') {
-  test(`in motion (fly-to, orbit, pan, fast pan) on a phone at ${q}: the reach moves smoothly, the trees keep the cap, the calls, the triangles and the memory, nothing is cut without a fade, and near trees never give way`, async ({ page }, info) => {
+  test(`in motion (fly-to, orbit, pan, fast pan) on a phone at ${q}: the reach moves smoothly, the trees keep the cap, the calls, the triangles and the memory, nothing is cut without a fade, and near trees never give way`, { tag: q === 'medium' ? FULL : [] }, async ({ page }, info) => {
     test.skip(info.project.name !== 'portrait', 'one orientation is enough');
     test.setTimeout(3_600_000);
     // Figures only: no pixel is read.
