@@ -1,10 +1,12 @@
 /**
  * The clock of the map's live motion (the lifts' carriers and the busyness figures): the wall time while the motion
  * runs, held where it stands while it is paused (the app idle: no touch for a while), and going on from there when it
- * runs again, so that nothing jumps. The pauses add up to an offset behind the wall time, but never more than
- * `longPauseMs` at once: after a longer pause the motion takes up the wall time again (after so long a still picture a
- * jump is not seen as one), and reset() drops the offset (the user moved the time, the page came back into view). So
- * the motion never runs far behind the time shown. Pure: the wall time is passed in.
+ * runs again, so that nothing jumps. Each pause of up to `longPauseMs` adds to an offset behind the wall time; the sum
+ * has no bound of its own: many short pauses can put the motion far behind the time shown. Only a longer pause (the
+ * motion then takes up the wall time again: after so long a still picture a jump is not seen as one) and reset() (the
+ * user moved the time, the page came back into view) drop it. A cap on the sum would be a jump after a short pause. So
+ * the motion's time is good for the phase of what moves (where the carriers and figures are, how far the clouds have
+ * drifted), not for what depends on the hour: that reads the wall time. Pure: the wall time is passed in.
  */
 export class MotionClock {
   private offsetMs = 0;
