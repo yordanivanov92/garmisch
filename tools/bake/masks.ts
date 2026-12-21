@@ -7,8 +7,10 @@
  *
  * Painted shapes: piste lines widthM wide, piste areas their outline; nordic tracks 4 m; road_major 9 m; road_minor
  * 6.5 m; railways 4 m; river lines 14 m; lakes, river polygons and parking their outline (lib/sdf.ts paints them).
+ * The ground between the ends of a yard's tracks is railway too (features/yard.ts).
  * At each level, parts of car parks narrower than 1.5 pixels are not painted (lib/sdf.ts openedArea), nor pieces of what
- * remains under PARKING_PAINT_M2, before the closing.
+ * remains under PARKING_PAINT_M2, before the closing; a car park level 1 would lose whole though level 2 paints it is
+ * painted there widened to 1.5 pixels.
  * Each channel's union is closed per level as drawn: gaps between its shapes, as the app draws them, under 1.5 pixels
  * fill (lib/sdf.ts closingRadiusM, drawnMarginM).
  * A tile gets a file iff any pixel, apron included, has a code in either channel; terrain/index.json's hasMask flags are rewritten
@@ -31,6 +33,7 @@ import { PARKING_PAINT_M2, selectInfrastructure, type InfraElement } from './fea
 import { extractChoice, linesOf, osmId, readExtract, ringsOf, type OsmElement, type OsmQueryName } from './lib/osm';
 import { pointAt2 } from './features/common';
 import { EASE_M, riverRibbons, taperedCapsule, type RiverPolygon } from './features/riverWidth';
+import { yardEnds } from './features/yard';
 import { MaskPainter, PAINT_ORDER, closingRadiusM, idReachM, type PaintShape, type Pt } from './lib/sdf';
 import { DETAIL_AREAS, LOGIC } from './lib/world';
 
@@ -119,6 +122,12 @@ export function paintShapes(features: MapFeatures, infra: InfraElement[]): Paint
       shapes.push({ id, kind, lines: linesOf(element), halfWidth: PAINT_WIDTH_M[kind]! / 2 });
     }
   });
+  // The ground between a yard's track ends, its edge as far outside them as the tracks' own round ends.
+  const railways = infra.filter((e) => e.kind === 'railway');
+  for (const { element, ring: r } of yardEnds(railways.map((e) => e.element))) {
+    const id = features.paint.length + infra.findIndex((e) => e.kind === 'railway' && e.element === element);
+    shapes.push({ id, kind: 'railway', rings: [r] }, { id, kind: 'railway', lines: [r], halfWidth: PAINT_WIDTH_M.railway! / 2 });
+  }
   return shapes;
 }
 
@@ -314,7 +323,7 @@ export function bakeMasks(): void {
 
   type Channels = { snow: number; infrastructure: number };
   const levels: { level: number; tiles: number; masks: number; bytes: number; speckleCleaned: Channels; lonePixels: Channels;
-    thinParking: { dropped: string[]; cut: string[] }; streetPixels: number }[] = [];
+    thinParking: { dropped: string[]; cut: string[]; widened: string[] }; streetPixels: number }[] = [];
   const osmOf = (id: number) => osmId(infra[id - features.paint.length].element);
   const shaOut: Record<string, string> = {};
   for (let level = 0; level < MASK_LEVELS; level++) {
@@ -387,9 +396,9 @@ export function bakeMasks(): void {
       }
     }
     const thin = painter.thinParking(s);
-    const thinParking = { dropped: thin.dropped.map(osmOf), cut: thin.cut.map(osmOf) };
+    const thinParking = { dropped: thin.dropped.map(osmOf), cut: thin.cut.map(osmOf), widened: thin.widened.map(osmOf) };
     levels.push({ level, tiles: entries.length, masks, bytes, speckleCleaned: cleaned, lonePixels: lone, thinParking, streetPixels });
-    log(`level ${level}: ${masks} of ${entries.length} tiles have a mask, ${bytes} bytes; speckle pixels cleaned ${JSON.stringify(cleaned)}, lone pixels left ${JSON.stringify(lone)}; car parks thinner than 1.5 px dropped ${thinParking.dropped.length}, cut ${thinParking.cut.length}; street pixels ${streetPixels}; filled-gap pixels given a line at a seam ${seams}, then left alone ${seamLone}; street pixels in a road's footprint given to the road ${footprint}, between road pixels ${inroad}; filled-gap pixels between railway tracks keyed to the railway ${ownGap}`);
+    log(`level ${level}: ${masks} of ${entries.length} tiles have a mask, ${bytes} bytes; speckle pixels cleaned ${JSON.stringify(cleaned)}, lone pixels left ${JSON.stringify(lone)}; car parks thinner than 1.5 px dropped ${thinParking.dropped.length}, cut ${thinParking.cut.length}, widened ${thinParking.widened.length}; street pixels ${streetPixels}; filled-gap pixels given a line at a seam ${seams}, then left alone ${seamLone}; street pixels in a road's footprint given to the road ${footprint}, between road pixels ${inroad}; filled-gap pixels between railway tracks keyed to the railway ${ownGap}`);
   }
   for (const entry of index.tiles) if (entry[0] >= MASK_LEVELS) entry[5] = 0;
   // Mask files of an earlier bake that this one did not write (stale, or beside a tile no longer in the index).

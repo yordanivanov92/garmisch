@@ -1450,6 +1450,47 @@ describe('ground-paint masks', () => {
     }
   });
 
+  test('a car park level 2 shows is not lost at level 1', () => {
+    // In the blend from level 2 to level 1 a car park only level 2 holds breaks into specks. The one at (1222, -2112), a
+    // 12 m strip, among them.
+    const lost: string[] = [];
+    let seen = 0;
+    for (const { kind, element } of infrastructure()) {
+      if (kind !== 'parking') continue;
+      const { outer, inner } = ringsOf(element);
+      const px = pixelsInside([...outer, ...inner]);
+      const shown = px.filter(([i, j]) => { const p = L2.pixel(i, j); return INFRA_KINDS[p[1]] === 'parking' && p[3] > SDF_ZERO; });
+      if (shown.length * L2.s * L2.s < PARKING_PAINT_M2 / 2) continue;
+      seen++;
+      const L1 = levels[1];
+      const held = shown.some(([i, j]) => { const p = L1.pixel(i >> 1, j >> 1); return p[1] !== 0 && p[3] > SDF_ZERO; });
+      if (!held) lost.push(`${osmId(element)} at (${outer[0][0].x.toFixed(0)}, ${outer[0][0].z.toFixed(0)})`);
+    }
+    expect(seen).toBeGreaterThan(130);
+    expect(lost).toEqual([]);
+  });
+
+  test('a yard\'s outline is not notched between the ends of its tracks', () => {
+    // The Garmisch station yard's five tracks that end at its southern end, and the Grainau depot's nine: every point
+    // between two neighbouring ends (x, z, in order across the yard) is drawn as railway at levels 2 and 1.
+    const ENDS: Record<string, [number, number][]> = {
+      'Garmisch station': [[1749.8, -1970.2], [1745, -1960.5], [1768.1, -1953.6], [1772.6, -1956.9]],
+      'Grainau depot': [[-4193.9, 298.7], [-4200.1, 308.3], [-4194.2, 328.1], [-4194.5, 344.1]],
+    };
+    const open: string[] = [];
+    for (const [name, ends] of Object.entries(ENDS)) {
+      for (const lv of [levels[1], L2]) {
+        for (let k = 0; k + 1 < ends.length; k++) {
+          for (let t = 0; t <= 20; t++) {
+            const [x, z] = [0, 1].map((c) => ends[k][c] + ((ends[k + 1][c] - ends[k][c]) * t) / 20);
+            if (INFRA_KINDS[lv.at(x, z)[1]] !== 'railway' || lv.sdf(x, z, 3) <= paintThresholdM('railway', lv.s)) open.push(`${name}, level ${lv.level}: (${x.toFixed(1)}, ${z.toFixed(1)})`);
+          }
+        }
+      }
+    }
+    expect(open).toEqual([]);
+  });
+
   test('coarse levels keep wide features', () => {
     // Streets are painted at level 2 only: where level 2's depth may come from a street (one within that depth and a
     // pixel), the coarse levels owe nothing; counted.

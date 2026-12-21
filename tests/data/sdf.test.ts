@@ -826,16 +826,46 @@ describe('thin car parks', () => {
   const metres = (b: number) => (b - SDF_ZERO) * SDF_UNIT;
   const LEVELS = [20, 10, 5];
 
-  test('a car park 0.8 px wide is not painted at that level', () => {
+  test('a car park 0.7 px wide is not painted at that level', () => {
     for (const s of LEVELS) {
-      // A bar 0.8 px wide along z, crossing the tile.
-      const m = new MaskPainter([area(1, 'parking', [square(100 * s, -1000 * s, 100.8 * s, 1000 * s)])]).paint(0, 0, s);
+      // A bar 0.7 px wide along z, crossing the tile.
+      const m = new MaskPainter([area(1, 'parking', [square(100 * s, -1000 * s, 100.7 * s, 1000 * s)])]).paint(0, 0, s);
       for (let r = -1; r <= 256; r++) {
         for (let c = 90; c <= 110; c++) {
           expect(pixel(m, c, r)[1], `s ${s}, pixel (${c}, ${r})`).toBe(0);
           expect(metres(pixel(m, c, r)[3]), `s ${s}, pixel (${c}, ${r})`).toBeLessThan(paintThresholdM('parking', s));
         }
       }
+    }
+  });
+
+  test('a car park level 2 paints is not lost at level 1: too thin for it, it is painted there widened to 1.5 px', () => {
+    // A 12 m x 73 m strip, as the one at (1222, -2112): 2.4 px at level 2, 1.2 px at level 1.
+    const at = { x: 1000, z: 1000 };
+    const long = 73, wide = 12;
+    for (const deg of [0, 27, 45, 58]) {
+      const [c, q] = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
+      const p = (u: number, v: number) => P(at.x + u * c - v * q, at.z + u * q + v * c);
+      const ring = [p(0, 0), p(long, 0), p(long, wide), p(0, wide), p(0, 0)];
+      const painter = new MaskPainter([area(1, 'parking', [ring])], 500);
+      const drawn = (s: number) => {
+        const m = painter.paint(0, 0, s);
+        return (u: number, v: number): boolean => {
+          const o = p(u, v), a = o.x / s - 0.5, b = o.z / s - 0.5, i = Math.floor(a), j = Math.floor(b), fu = a - i, fv = b - j;
+          const g = (x: number, y: number) => metres(pixel(m, x, y)[3]);
+          return pixel(m, Math.round(a), Math.round(b))[1] === PARKING
+            && (g(i, j) * (1 - fu) + g(i + 1, j) * fu) * (1 - fv) + (g(i, j + 1) * (1 - fu) + g(i + 1, j + 1) * fu) * fv > 0;
+        };
+      };
+      const [fine, coarse] = [drawn(5), drawn(10)];
+      for (let u = 0; u <= long; u++) {
+        // Whole along its middle, no dashes, at both levels; at level 1 no further than 0.25 px (2.5 m) outside it.
+        if (u >= 3 && u <= long - 3) expect([fine(u, wide / 2), coarse(u, wide / 2)], `${deg} deg, ${u} m along`).toEqual([true, true]);
+        for (const v of [-3, wide + 3]) expect(coarse(u, v), `${deg} deg, ${u} m along, ${v} m across`).toBe(false);
+      }
+      // At level 0 it is dropped.
+      const l0 = painter.paint(0, 0, 20);
+      for (let r = -1; r <= 256; r++) for (let k = -1; k <= 256; k++) expect(pixel(l0, k, r)[1]).toBe(0);
     }
   });
 

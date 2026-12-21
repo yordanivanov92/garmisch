@@ -8,8 +8,8 @@
  * edge of the union of their shapes: an edge of one shape that lies inside another is no edge, so overlapping and
  * touching shapes make one surface without seams. Ribbons enter the union as polygons whose round ends have chords
  * at most CHORD_SAG_M inside the true circle. At each level, car parks lose their parts narrower than CLOSE_GAP_PX
- * pixels (openedPoly); then each layer's union is closed as drawn (closingRadiusM, drawnMarginM): gaps between its shapes
- * narrower than CLOSE_GAP_PX pixels as the app draws them are filled, and a shape alone keeps its exact distances.
+ * pixels (openedPoly; one that level 1 would lose whole is widened there instead, widenedPoly); then each layer's union
+ * is closed as drawn (closingRadiusM, drawnMarginM): gaps between its shapes narrower than CLOSE_GAP_PX pixels as the app draws them are filled, and a shape alone keeps its exact distances.
  * A kind not painted at a pixel size (formats.ts paintedAt: streets at levels 1 and 0) is left out of that level altogether:
  * no code, no part in the union or its closing.
  *
@@ -494,14 +494,63 @@ function smallPieces(inside: (x: number, z: number) => boolean, box: { x0: numbe
 }
 
 /**
- * The part of a parking area the masks paint at pixel size s (see openedPoly; pieces under minPieceM2 dropped): null
+ * The pixel size (m) at which a car park too thin for it, but painted at the next finer level, is painted widened
+ * (widenedPoly) instead of dropped: level 1's. Dropped there, it broke into specks on the way from level 2 to level 1,
+ * 6 to 9 km off. Level 0 drops its thin car parks: at its distances they are under a screen pixel.
+ */
+const WIDEN_PARKING_PIXEL_M = 10;
+/** The widened car park grows from the centres of the discs of this share of its largest inscribed disc's radius: under
+ *  1, so that a strip whose width varies a little is widened along its length, not at its widest spot alone. */
+const WIDEN_CORE_SHARE = 0.9;
+
+/**
+ * A car park thinner than 1.5 pixels everywhere, widened until it is just over that: its core (the centres of the discs
+ * of WIDEN_CORE_SHARE of its largest inscribed radius that fit inside it) grown by closingRadiusM(s). As the drawing rule
+ * widens thin roads at coarse levels (paintThresholdM).
+ */
+function widenedPoly(P: Poly, s: number): Poly | null {
+  const h = s / 20;
+  let r = 0;
+  for (let z = P.z0 + h / 2; z < P.z1; z += h) for (let x = P.x0 + h / 2; x < P.x1; x += h) r = Math.max(r, edgesSd(P.e, x, z));
+  r *= WIDEN_CORE_SHARE;
+  const sag = s * DILATION_SAG_PER_PX;
+  const band: Poly[] = [];
+  for (let k = 0; k < P.e.length; k += 4) band.push(capsule(P.e[k], P.e[k + 1], P.e[k + 2], P.e[k + 3], r, sag));
+  const bandEdge = unionEdge(band);
+  const grown: Poly[] = [];
+  for (let k = 0; k < bandEdge.length; k += 4) {
+    if (insidePoly(P, (bandEdge[k] + bandEdge[k + 2]) / 2, (bandEdge[k + 1] + bandEdge[k + 3]) / 2)) {
+      grown.push(capsule(bandEdge[k], bandEdge[k + 1], bandEdge[k + 2], bandEdge[k + 3], closingRadiusM(s), sag));
+    }
+  }
+  if (grown.length === 0) return null;
+  const inBand = inAny(band), inGrown = inAny(grown);
+  const edge = unionEdge(grown);
+  const out: number[] = [];
+  for (let k = 0; k < edge.length; k += 4) {   // but for the edges inside the core
+    const mx = (edge[k] + edge[k + 2]) / 2, mz = (edge[k + 1] + edge[k + 3]) / 2;
+    if (!insidePoly(P, mx, mz) || inBand(mx, mz)) out.push(edge[k], edge[k + 1], edge[k + 2], edge[k + 3]);
+  }
+  return { ...withBox(Float64Array.from(out)), inside: (x, z) => inGrown(x, z) || (insidePoly(P, x, z) && !inBand(x, z)) };
+}
+
+/** The part of a car park painted at pixel size s: openedPoly, or where that drops a car park whole that the next finer
+ *  level paints, at WIDEN_PARKING_PIXEL_M, widenedPoly (`widened`). */
+function parkingPoly(P: Poly, s: number, minPieceM2: number): { poly: Poly | null | 'same'; widened: boolean } {
+  const poly = openedPoly(P, s, minPieceM2);
+  if (poly !== null || s !== WIDEN_PARKING_PIXEL_M || openedPoly(P, s / 2, minPieceM2) === null) return { poly, widened: false };
+  return { poly: widenedPoly(P, s), widened: true };
+}
+
+/**
+ * The part of a parking area the masks paint at pixel size s (see parkingPoly; pieces under minPieceM2 dropped): null
  * if nothing; else its edges [ax, az, bx, bz, ...] (for distances), whether the area is kept whole (its own edges), and
  * its inside.
  */
 export function openedArea(rings: Pt[][], s: number, minPieceM2 = 0): { edges: Float64Array; same: boolean; inside: (p: Pt) => boolean } | null {
   const P = polyOf(rings);
   if (!P) return null;
-  const o = openedPoly(P, s, minPieceM2);
+  const o = parkingPoly(P, s, minPieceM2).poly;
   if (o === null) return null;
   const q = o === 'same' ? P : o;
   return { edges: q.e, same: o === 'same', inside: (p) => insidePoly(q, p.x, p.z) };
@@ -514,7 +563,7 @@ interface Feature { id: number; kind: PaintKind; channel: 0 | 1; value: number; 
   x0: number; z0: number; x1: number; z1: number }
 interface Layer { polys: Poly[]; edge: Float64Array; edgeBuckets: Buckets; seen: Int32Array }
 /** The infrastructure at one pixel size (MaskPainter.infraAt). */
-interface InfraAt { layer: Layer; areas: { poly: Poly; rank: number }[]; poly: Map<number, Poly | null>; dropped: number[]; cut: number[] }
+interface InfraAt { layer: Layer; areas: { poly: Poly; rank: number }[]; poly: Map<number, Poly | null>; dropped: number[]; cut: number[]; widened: number[] }
 const EMPTY: Poly = { e: new Float64Array(0), x0: 0, z0: 0, x1: 0, z1: 0 };
 
 function layerOf(polys: Poly[]): Layer {
@@ -627,8 +676,8 @@ export class MaskPainter {
   }
 
   /**
-   * The infrastructure at pixel size s, its car parks opened (openedPoly: parts narrower than 1.5 pixels dropped) before
-   * the closing: the union's layer, the areas for its dilation, and each parking feature's polygon there (null: dropped).
+   * The infrastructure at pixel size s, its car parks as painted there (parkingPoly: parts narrower than 1.5 pixels dropped)
+   * before the closing: the union's layer, the areas for its dilation, and each parking feature's polygon there (null: dropped).
    */
   private infraAt(s: number): InfraAt {
     let at = this.levels.get(s);
@@ -636,28 +685,28 @@ export class MaskPainter {
       const polys = this.infraPolys.slice();
       const areas = this.areasOf[1].slice();
       const poly = new Map<number, Poly | null>();
-      const dropped: number[] = [], cut: number[] = [];
+      const dropped: number[] = [], cut: number[] = [], widened: number[] = [];
       for (const p of this.parking) {
-        const o = openedPoly(this.infraPolys[p.poly], s, this.minParkingPieceM2);
+        const { poly: o, widened: wide } = parkingPoly(this.infraPolys[p.poly], s, this.minParkingPieceM2);
         if (o === 'same') continue;
         poly.set(p.feature, o);
-        (o === null ? dropped : cut).push(this.features[p.feature].id);
+        (o === null ? dropped : wide ? widened : cut).push(this.features[p.feature].id);
         polys[p.poly] = o ?? EMPTY;
         areas[p.area] = { poly: o ?? EMPTY, rank: areas[p.area].rank };
       }
       // Kinds not painted at this pixel size (paintedAt: streets at levels 1 and 0) leave the union.
       const keep = (q: Poly): boolean => q !== EMPTY;
       at = { layer: layerOf(polys.filter((q, i) => keep(q) && paintedAt(this.infraPolyKind[i], s))),
-        areas: areas.filter((a) => keep(a.poly) && paintedAt(PAINT_ORDER[a.rank], s)), poly, dropped, cut };
+        areas: areas.filter((a) => keep(a.poly) && paintedAt(PAINT_ORDER[a.rank], s)), poly, dropped, cut, widened };
       this.levels.set(s, at);
     }
     return at;
   }
 
-  /** The paint ids of the car parks dropped whole, and of those cut, at pixel size s. */
-  thinParking(s: number): { dropped: number[]; cut: number[] } {
+  /** The paint ids of the car parks dropped whole, of those cut and of those widened, at pixel size s. */
+  thinParking(s: number): { dropped: number[]; cut: number[]; widened: number[] } {
     const at = this.infraAt(s);
-    return { dropped: at.dropped, cut: at.cut };
+    return { dropped: at.dropped, cut: at.cut, widened: at.widened };
   }
 
   /**
