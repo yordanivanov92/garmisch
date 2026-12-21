@@ -275,10 +275,8 @@ test('mixed by height keeps its particles: rain below and snow above, as many as
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('at dusk, flakes against the sky are never darker than the sky behind them', async ({ page }, info) => {
-  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
-  test.setTimeout(900_000);
-  await open(page, { still: '1', sky: '1', quality: 'medium', time: '2026-12-21T15:30:00Z', view: 'classic' });
+/** At dusk, flakes against the sky are never darker than the sky behind them (at the classic view). */
+async function duskSky(page: Page): Promise<void> {
   // the flakes' pixels: where the test mode draws them (magenta at their opacity) over the picture without them
   await rain(page, 'none');
   const dry = await shot(page);
@@ -300,7 +298,7 @@ test('at dusk, flakes against the sky are never darker than the sky behind them'
   expect(nf).toBeGreaterThan(20);
   expect(flake / nf).toBeGreaterThanOrEqual(sky / ns);
   expect(consoleErrors(page)).toEqual([]);
-});
+}
 
 /** Rows at and below where world (x, y, z) appears: a band of the picture under that height near the target. */
 async function rowOf(page: Page, x: number, y: number, z: number): Promise<number> {
@@ -409,10 +407,8 @@ test('mixed weather at Farchant, frame by frame: the valley rain never pulses an
   expect(consoleErrors(page)).toEqual([]);
 });
 
-test('at dusk, flakes over the terrain are snow: near the snowfields\' colour and brightness, never embers', async ({ page }, info) => {
-  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
-  test.setTimeout(900_000);
-  await open(page, { still: '1', sky: '1', quality: 'medium', time: '2026-12-21T15:30:00Z', view: 'farchant' });
+/** At dusk, flakes over the terrain are snow: near the snowfields' colour and brightness, never embers (at Farchant). */
+async function duskTerrain(page: Page): Promise<void> {
   await page.evaluate(() => window.__garmisch.showLifts(false));
   await rain(page, 'none');
   const dry = await shot(page);
@@ -444,4 +440,19 @@ test('at dusk, flakes over the terrain are snow: near the snowfields\' colour an
   expect(flake[0] - flake[2]).toBeLessThan(8);
   expect(flakeLum).toBeLessThan(1.35 * snowfield);
   expect(consoleErrors(page)).toEqual([]);
+}
+
+// The two dusk tests open the same page but for the view: one page, the classic view first, then Farchant (a jump, as the
+// shared map page's reset makes it; the particles sit on a world-anchored lattice, so where they are does not depend on
+// the page's history), the precipitation and its test mode off in between, as the page opened.
+test('at dusk, flakes against the sky are never darker than the sky behind them; flakes over the terrain are snow: near the snowfields\' colour and brightness, never embers', async ({ page }, info) => {
+  test.skip(info.project.name !== 'portrait', 'one orientation is enough');
+  test.setTimeout(900_000);
+  await open(page, { still: '1', sky: '1', quality: 'medium', time: '2026-12-21T15:30:00Z', view: 'classic' });
+  await test.step('at dusk, flakes against the sky are never darker than the sky behind them', () => duskSky(page));
+  await rain(page, null);
+  await page.evaluate(() => window.__garmisch.precipDebug(null));
+  await page.evaluate(() => window.__garmisch.flyTo('farchant', false));
+  await page.evaluate(() => window.__garmisch.settle());
+  await test.step('at dusk, flakes over the terrain are snow: near the snowfields\' colour and brightness, never embers', () => duskTerrain(page));
 });
