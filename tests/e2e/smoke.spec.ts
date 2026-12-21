@@ -6,7 +6,7 @@ import type { MapMeta } from '../../src/data/formats';
 import { Heightfield } from '../../src/geo/heightfield';
 import { FIXTURE_DIR } from '../fixtures/serve';
 import { hf } from '../unit/terrain';
-import { consoleErrors, distinctCanvasColours, expect, open, test } from './helpers';
+import { consoleErrors, distinctCanvasColours, expect, FULL, open, test } from './helpers';
 
 test('boots, shows terrain, no console errors', async ({ map: page }) => {
   await open(page, { still: '1' });
@@ -175,8 +175,13 @@ function rendersOver(p: Page, n: number): Promise<number> {
   }, n);
 }
 
+// The gate runs the start-up compile test in still mode; in the live loop (two cold starts in the live loop, about 2.5
+// minutes in software) it is release only (FULL). App.startCompile is the same code in both: asked before the first
+// frame drawn, it holds the loop's frames (not its steps) until the compile is in. In the live loop that first frame
+// comes while the data still loads; the loop's cold start itself stays in the gate (ondemand.spec's first test, labels',
+// pick's and lifts' live-loop tests).
 for (const mode of ['still mode', 'the live loop'] as const) {
-  test(`in ${mode}, the start-up compile waits for the parallel compile, and the first complete frame is the same with it and without it`, async ({ page, browser }) => {
+  test(`in ${mode}, the start-up compile waits for the parallel compile, and the first complete frame is the same with it and without it`, { tag: mode === 'the live loop' ? FULL : [] }, async ({ page, browser }) => {
     test.setTimeout(420_000);
     // A fixed time: in the live loop the sun and the carriers stand still too.
     const params = { ...(mode === 'still mode' ? { still: '1' } : {}), quality: 'medium', view: 'overview', time: '2026-12-21T12:30:00Z' };
