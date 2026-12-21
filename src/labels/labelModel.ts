@@ -11,7 +11,9 @@ import type { Area } from '../live/resort';
 export type LabelKind = 'peak' | 'place' | 'lift' | 'piste' | 'hut' | 'lake' | 'parking' | 'area';
 
 /** A feature that may be labelled: its text, its anchor (world metres), its priority and how far away it is still labelled. */
-export interface LabelCandidate { id: string; kind: LabelKind; text: string; x: number; y: number; z: number; priority: number; maxDistance: number }
+export interface LabelCandidate { id: string; kind: LabelKind; text: string; x: number; y: number; z: number; priority: number; maxDistance: number;
+  /** A car park's label: the ids of the car parks it stands for (its own among them). */
+  lots?: string[] }
 
 /** A label as placed: its box in CSS pixels (left, top, width, height). */
 export interface PlacedLabel { id: string; kind: LabelKind; text: string; x: number; y: number; w: number; h: number }
@@ -225,7 +227,7 @@ function ownParkingText(name: string): string {
  * serving a lift has priority LIFT_PARKING_PRIORITY (it must hold its own against the huts round a valley station);
  * the others LABEL_RULES.parking. Unusable and serving no lift: no label.
  */
-function parkingCandidates(f: MapFeatures): LabelCandidate[] {
+export function parkingCandidates(f: MapFeatures): LabelCandidate[] {
   const lifts = new Map(f.lifts.map((l) => [l.id, l]));
   const serving = f.carParks.filter((c) => c.nearLiftIds.some((id) => named(lifts.get(id)?.name ?? null)));
   const liftName = new Map<CarPark, string>();
@@ -253,7 +255,7 @@ function parkingCandidates(f: MapFeatures): LabelCandidate[] {
       const at = group.reduce((a, c) => (Math.hypot(c.x - mx, c.z - mz) < Math.hypot(a.x - mx, a.z - mz) ? c : a));
       out.push({ id: at.id, kind: 'parking', text: t, x: at.x, y: at.y + ANCHOR_RISE_M, z: at.z,
         priority: group.some((c) => liftName.has(c)) ? LIFT_PARKING_PRIORITY : LABEL_RULES.parking.priority,
-        maxDistance: LABEL_RULES.parking.distance });
+        maxDistance: LABEL_RULES.parking.distance, lots: group.map((c) => c.id) });
     }
   }
   return out;

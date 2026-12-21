@@ -145,6 +145,7 @@ export function createLive(mode: LiveMode, ctx: LiveContext, opts: LiveStartOpti
     sampler: () => inner?.sampler() ?? idle,
     busyness: () => inner?.busyness() ?? null,
     matches: () => inner?.matches() ?? NO_MATCHES,
+    status: () => inner?.status() ?? null,
     setTime(tMs) {
       shownTime = tMs === null || !isValidTime(tMs) ? null : tMs;
       inner?.setTime(shownTime);

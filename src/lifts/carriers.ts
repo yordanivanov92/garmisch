@@ -37,7 +37,7 @@ export const HANGER: Record<CarrierKind, number> = { cabin_large: 6, cabin: 4, c
 export const OPERATING_HOURS = { open: 8, close: 17 } as const;
 
 /** Seconds of the shuttling cars' wait at each end of each trip, and of their loop. */
-const DWELL_S = 30;
+export const DWELL_S = 30;
 /** Share of a trip spent setting off, and the same stopping (constant acceleration). */
 const RAMP = 0.1;
 /** Steps of the paths carriers follow, m (the cable is a smooth parabola: a polyline this fine is within a millimetre). */

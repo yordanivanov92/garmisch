@@ -11,6 +11,7 @@ import { lonLatToWorld } from './geo';
 import { precipKind } from './radar';
 import { normaliseName, type Area, type StatusItem } from './resort';
 import { createSampler } from './sampler';
+import { hoursKnown, withinHours } from './shown';
 import { skyAt, type SkyRow } from './sky';
 
 const HOUR = 3_600_000;
@@ -50,13 +51,6 @@ export function rowValueAt(rows: SkyRow[], key: 'temperature' | 'dew_point' | 'r
   if (lo && hi) return hi.t === lo.t ? lo.v : lo.v + ((hi.v - lo.v) * (tMs - lo.t)) / (hi.t - lo.t);
   const one = lo ?? hi;
   return one && Math.abs(one.t - tMs) <= 3 * HOUR ? one.v : NaN;
-}
-
-/** Whether a lift's hours ("HH:MM–HH:MM", or '' for none given) hold the local minute. */
-export function withinHours(hours: string, minutes: number): boolean {
-  const m = /^(\d{2}):(\d{2})–(\d{2}):(\d{2})$/.exec(hours);
-  if (!m) return true;
-  return minutes >= Number(m[1]) * 60 + Number(m[2]) && minutes < Number(m[3]) * 60 + Number(m[4]);
 }
 
 const isOpen = (s: StatusItem['state']): boolean => s === 'open' || s === 'limited';
@@ -145,11 +139,6 @@ export function busyInputs(snap: LiveSnapshot, ctx: AreaContext): BusyInputs & {
   };
   if (pistes.length > 0) { out.pistesOpen = counts.pistesOpen; out.pistesTotal = counts.pistesTotal; }
   return out;
-}
-
-/** Whether a page item's hours ("HH:MM–HH:MM") can be read. */
-export function hoursKnown(hours: string): boolean {
-  return /^(\d{2}):(\d{2})–(\d{2}):(\d{2})$/.test(hours);
 }
 
 /**

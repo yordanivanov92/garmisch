@@ -358,3 +358,68 @@ describe('the models stand on the drawn ground', () => {
     expect(reads, 'without tokens every shown foot is read').toBeGreaterThanOrEqual(shown);
   });
 });
+
+describe('a lift of a known status (setShown)', () => {
+  const NOW = Date.parse('2026-12-21T09:00:00Z');
+  /** The view drawn once with the lift in and the clock running from NOW, and a way to draw the next frames. */
+  async function running() {
+    const { view, end } = await heldView();
+    end.ready = true;
+    const cam = camera();
+    let t = NOW;
+    const frame = (dt = 1 / 30, more: Partial<LiftInput> = {}) => { t += Number.isFinite(dt) ? dt * 1000 : 0; return view.update(cam, null, { ...input(dt), timeMs: t, clockRuns: true, ...more }); };
+    frame();
+    return { view, frame };
+  }
+
+  test('closed: its cabins fade off the line, its cables go to half strength; then nothing of it moves and the loop may rest', async () => {
+    const { view, frame } = await running();
+    expect(frame().animating).toBe(true);
+    const there = view.stats().carriersInView;
+    expect(there).toBeGreaterThan(2);
+    view.setShown(GONDOLA.id, 'closed');
+    let f = frame();
+    expect(f.changing).toBe(true);
+    const first = carrierAlphas(view);
+    expect(Math.max(...first)).toBeGreaterThan(0.9);
+    expect(cableShown(view).min).toBeGreaterThan(0.95);
+    for (let k = 0; k < 40; k++) f = frame();
+    expect(Math.max(...carrierAlphas(view))).toBeLessThan(0.6);
+    for (let k = 0; k < 200; k++) f = frame();
+    expect(view.stats().carriers).toBe(0);
+    expect(cableShown(view)).toEqual({ min: 0.5, max: 0.5 });
+    expect([f.animating, f.changing, f.changed]).toEqual([false, false, false]);
+    // its pylons and stations stand as they were, and it is picked as ever, at full strength while picked
+    expect(Math.min(...modelAlphas(view))).toBeGreaterThan(0.99);
+    expect(view.pickLines().has(GONDOLA.id)).toBe(true);
+    view.highlight(GONDOLA.id);
+    frame();
+    expect(cableShown(view)).toEqual({ min: 1, max: 1 });
+    view.highlight(null);
+    frame();
+    expect(cableShown(view)).toEqual({ min: 0.5, max: 0.5 });
+    // unknown again: as if there had never been a status
+    view.setShown(GONDOLA.id, 'unknown');
+    for (let k = 0; k < 200; k++) f = frame();
+    expect(view.stats().carriersInView).toBeGreaterThanOrEqual(there - 1);
+    expect(cableShown(view)).toEqual({ min: 1, max: 1 });
+    expect([f.animating, f.changing]).toEqual([true, false]);
+    expect(view.stats().runs).toEqual({});
+  });
+
+  test('with the motion held a change fades and then rests; out of the view it takes no frame of its own', async () => {
+    const { view, frame } = await running();
+    view.setShown(GONDOLA.id, 'closed');
+    let n = 0;
+    while (frame(1 / 30, { clockRuns: false, timeMs: NOW + 1000 }).changing) expect(++n).toBeLessThan(120);
+    expect(n).toBeGreaterThan(20);
+    expect(view.stats().carriers).toBe(0);
+    const away = camera();
+    away.lookAt(600, 1100, 375);
+    away.updateMatrixWorld();
+    view.update(away, null, input(1 / 30));
+    view.setShown(GONDOLA.id, 'open');
+    expect(view.update(away, null, input(1 / 30)).changing).toBe(false);
+    expect(cableShown(view)).toEqual({ min: 1, max: 1 });
+  });
+});

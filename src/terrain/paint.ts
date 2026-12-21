@@ -106,6 +106,8 @@ export const PAINT_COLOURS = {
   street: '#bab9b4',
   // unknown: '#8a96a8' darkened by 3 per channel, so that it stands out from groomed snow (WCAG contrast 3.0, was 2.9).
   edge: { novice: '#2b6fd6', easy: '#2b6fd6', intermediate: '#d63a34', advanced: '#1d1f24', expert: '#1d1f24', freeride: '#e8891c', unknown: '#8793a5' },
+  // A closed piste's band: a grey of no hue, darker than the unknown's blue grey (contrast 3.6 on groomed snow).
+  closed: '#808284',
 } as const;
 /**
  * A cross-country track's colour, as a trail map draws its tracks: a calm line far away, a quiet edge close up
@@ -134,6 +136,17 @@ export const DIFFICULTY_CODE: Record<Difficulty, number> = {
 };
 /** Paint-info flags (blue channel). Tracks are track-set, so groomed; their style is classic, skating or both. */
 export const PAINT_FLAG = { groomed: 1, snowmaking: 2, area: 4, classic: 8, skating: 16 } as const;
+/**
+ * How far a closed piste (the resort's status, live/statusLayer.ts) has turned grey, in PISTE_CLOSED_STEPS steps: the
+ * top bits of the paint-info table's blue channel, over the flags. Its band goes to PAINT_COLOURS.closed and its
+ * corduroy goes; the snow stays as it is.
+ */
+export const PISTE_CLOSED_STEPS = 7;
+const PISTE_CLOSED_SHIFT = 5;
+/** A paint-info blue byte with a closed step (0..PISTE_CLOSED_STEPS) put in, its flags kept. */
+export function withClosedStep(blue: number, step: number): number {
+  return (blue & ((1 << PISTE_CLOSED_SHIFT) - 1)) | (step << PISTE_CLOSED_SHIFT);
+}
 export const PAINT_INFO_WIDTH = 1024;
 /**
  * How the green channel holds a difficulty code (low bits) and half the ribbon's width in metres (high bits; areas and
@@ -1289,6 +1302,7 @@ const float PAINT_MAX_PIXEL[${INFRA_KINDS.length}] = float[](${INFRA_KINDS.map((
 vec3 PAINT_INFRA[${INFRA_KINDS.length}];
 const vec3 PAINT_YARD_BED = ${linear(RAIL_YARD_BED)};
 const vec3 PAINT_GROOMED = ${linear(PAINT_COLOURS.groomed)};
+const vec3 PAINT_CLOSED = ${linear(PAINT_COLOURS.closed)};
 const vec3 PAINT_NORDIC = ${linear(PAINT_COLOURS.nordic)};
 const vec3 PAINT_TRACK = ${linear(TRACK_COLOUR)};
 // Display (sRGB) colours: the pick overlay is drawn over the finished picture.
@@ -1911,13 +1925,15 @@ void paintAddEntry(inout PaintLevel L, ivec4 e, float w, float s, float d, float
   L.picked += e.w > 127 ? w : 0.0;
   float groomed = (e.z & PAINT_FLAG_GROOMED) != 0 ? 1.0 : 0.0;
   L.base += w * (piste ? vec4(PAINT_GROOMED, groomed) : vec4(PAINT_NORDIC, 1.0));
-  L.style += w * (piste ? vec4(groomed, difficulty == PAINT_DIFFICULTY_FREERIDE ? 1.0 : 0.0, 0.0, 0.0)
+  // A closed piste (withClosedStep): no corduroy, its band grey.
+  float closed = float(e.z >> ${PISTE_CLOSED_SHIFT}) / ${glslFloat(PISTE_CLOSED_STEPS)};
+  L.style += w * (piste ? vec4(groomed * (1.0 - closed), difficulty == PAINT_DIFFICULTY_FREERIDE ? 1.0 : 0.0, 0.0, 0.0)
     : vec4(0.0, 0.0, (e.z & PAINT_FLAG_CLASSIC) != 0 ? 1.0 : 0.0, (e.z & PAINT_FLAG_SKATING) != 0 ? 1.0 : 0.0));
   if (piste) {
     float halfW = float(e.y >> PAINT_HALF_WIDTH_SHIFT);
     float a = paintPisteAmount(halfW, d, fw, pxm, s);
     // The colour by how strongly each piste paints here, so a piste's band keeps its own colour beside another's.
-    L.edge += vec4(w * (a + 1e-3) * PAINT_EDGE[difficulty], w);
+    L.edge += vec4(w * (a + 1e-3) * mix(PAINT_EDGE[difficulty], PAINT_CLOSED, closed), w);
     L.amount += w * a;
     // The corduroy ends 2 m before the ribbon's middle dips (an area's: before the distances' range ends).
     float end = min(halfW - 0.5 * s, 28.0);
