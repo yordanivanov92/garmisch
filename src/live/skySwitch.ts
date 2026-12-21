@@ -9,7 +9,7 @@
  *     waits for the link), all in one task before the next frame, as the frame that first drew them used to wait.
  *   - Only then does a frame switch, all materials at once: their programs are there, and none is compiled in a frame.
  *     A material made meanwhile (new tree assets after a quality change), or compiled meanwhile without the include,
- *     has no program with it: the switch waits for one more compile.
+ *     has no program with it: the switch waits for one more compile (once: SKY_RECOMPILES).
  *   - It never switches back within the page's life: with the include and no sky or rain the picture is the same, and
  *     the programs without it would only be made again.
  *   - Meanwhile the sky or rain waits (App.render): a frame is drawn as without them, and does not count as complete,
@@ -39,11 +39,20 @@ export function addSkyStandIns(objects: Object3D): () => void {
   return () => { standIns.delete(objects); };
 }
 
+/**
+ * Compiles again for materials compiled without the include meanwhile (SkySwitch.missing), at most. Then the frame
+ * switches all the same and links what is still missing, as every switch did before the compile ahead: a material the
+ * compile cannot reach (in neither the scene nor the stand-ins) would otherwise hold the sky back for ever.
+ */
+export const SKY_RECOMPILES = 1;
+
 export class SkySwitch {
   /** Whether the programs with the include are being compiled. */
   private compiling = false;
   /** Whether they are compiled and in: the next frame that wants them switches. */
   private ready = false;
+  /** Compiles made again for materials missing the include (SKY_RECOMPILES). */
+  private recompiles = 0;
 
   constructor(private readonly host: SkySwitchHost) {}
 
@@ -53,7 +62,10 @@ export class SkySwitch {
    */
   step(wanted: boolean): void {
     if (!wanted || isSkyCompiled()) return;
-    if (this.ready && this.missing()) this.ready = false;
+    if (this.ready && this.recompiles < SKY_RECOMPILES && this.missing()) {
+      this.ready = false;
+      this.recompiles++;
+    }
     if (this.ready) {
       setSkyCompiled(true);
       return;

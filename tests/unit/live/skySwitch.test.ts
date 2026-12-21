@@ -218,3 +218,23 @@ test('with parallel compile, a program released while it compiles (a quality cha
   sw.step(true);
   expect(isSkyCompiled()).toBe(true);
 });
+
+test('a material the compile cannot reach waits for one more compile only, then the frame switches (and links it, as before)', () => {
+  const { renderer, compiled, compileMaterial } = fakeRenderer(false);
+  const sw = new SkySwitch({ renderer, scene: new Scene(), camera: new PerspectiveCamera(), sceneTarget: () => null, requestFrame: () => {} });
+  // A material compiled without the include, in neither the scene nor the stand-ins: no compile of the switch gives it one.
+  const stray = skyMaterial(new MeshStandardMaterial());
+  onTestFinished(() => stray.dispose());
+  compileMaterial(stray, {});
+  sw.step(true);
+  vi.runAllTimers();
+  let frames = 1;
+  while (!isSkyCompiled() && frames < 10) {
+    sw.step(true);
+    vi.runAllTimers();
+    frames++;
+  }
+  expect(isSkyCompiled()).toBe(true);
+  expect(compiled).toHaveLength(2);
+  expect(frames).toBe(3);
+});
