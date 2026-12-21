@@ -3,19 +3,24 @@
  * time, as the sky is):
  *
  *   - The radar field: the 40 × 34 cells at the shown time as one small texture (uPrecipField), refreshed when the core's
- *     frame or cross-fade changes it. It is smoothed between cell centres (upsampleField: a quintic B-spline, which keeps an
- *     even field even, at points moved by a smooth few hundred metres), so no 1 km square or straight cell edge shows.
+ *     frame or cross-fade changes it: the veil's strength at the rates, smoothed between cell centres (upsampleStrength:
+ *     a quintic B-spline, which keeps an even field even, at points moved by a smooth few hundred metres), so no 1 km
+ *     square or straight cell edge shows, and dry cells between showers stay dry. It holds the strength twice: even, and
+ *     drawn as shafts a few hundred metres wide (shaftPattern: its mean is 1, and none where it is dry: they are how the
+ *     rain of a cell is drawn, not showers of their own).
  *   - Veils (skyGlsl.ts precipVeil, in the shared include on every opaque material): the air below the veil's top (the
- *     cloud base) veiled by the rate and the ray's length through it; grey and streaked downwards for rain, white and
- *     softer for snow. Seen from far away this gives showers their shafts.
- *   - Near particles: one instanced draw of QualityPreset.precipParticles streaks (rain) or flakes (snow) in a box round
- *     the camera's target, shown by the rate where each one is, falling and drifting with the wind at the box's height.
- *     They sit on a world-anchored lattice that wraps inside the box, fading out before its sides, top and bottom, so
- *     none pops; their density changes smoothly with the rate (each shows above its own threshold of it). Each instance
- *     is two slots, a streak and a flake, each at its own place and shown by the snow share there (the streak by
- *     1 − share, the flake by share): in rain or snow alone one of them, in a mixed case flakes above the melting height
- *     and streaks below, each as strong as alone, fading smoothly as they fall through the melting heights. They are drawn in perspective, sized
- *     for the target's distance. They stand on the terrain as drawn (a lowered grid of it under the box); what falls
+ *     cloud base) veiled by the strength and the ray's length through it; grey shafts leaning with the wind for rain, a
+ *     white and nearly even veil for snow.
+ *   - Particles: one instanced draw of QualityPreset.precipParticles streaks (rain) or flakes (snow) in a box round
+ *     the camera's target, shown by the rate where each one is, falling and drifting with the valley and summit wind
+ *     blended at its height in the box. They sit on a world-anchored lattice that wraps inside the box, fading out before
+ *     its sides, top and bottom, so none pops; their density changes smoothly with the rate (each shows above its own
+ *     threshold of it). Each instance is two slots, a streak and a flake, each at its own place and shown by the snow
+ *     share there (the streak by 1 − share, the flake by share): in rain or snow alone one of them, in a mixed case flakes
+ *     above the melting height and streaks below, each as strong as alone, fading smoothly as they fall through the melting
+ *     heights. They are drawn in perspective, sized for the target's distance, each its own size and opacity. The streaks
+ *     are drawn from any distance (smaller far off), the flakes only from near: from far off a dot is a speck on the map,
+ *     and the veil shows the snow. They stand on the terrain as drawn (a lowered grid of it under the box); what falls
  *     below the ground or into a building is hidden by it. They cast no shadow.
  *   - Rain or snow by height: precipCore.ts snowShareAt from the two stations (lapse, wetBulbAt, precipKind), as a table
  *     of heights; with no station air the kind is not known, and only a neutral veil is drawn (no particles).
@@ -31,7 +36,7 @@
  */
 import {
   BufferAttribute, ClampToEdgeWrapping, Color, DataTexture, DoubleSide, DataUtils, HalfFloatType, InstancedBufferAttribute,
-  InstancedBufferGeometry, LinearFilter, Mesh, RedFormat, ShaderMaterial, UniformsLib, UniformsUtils, UnsignedByteType, Vector3,
+  InstancedBufferGeometry, LinearFilter, Mesh, RedFormat, RGFormat, ShaderMaterial, UniformsLib, UniformsUtils, UnsignedByteType,
 } from 'three';
 import type { Heightfield } from '../geo/heightfield';
 import type { QualityPreset } from '../quality';
@@ -39,19 +44,16 @@ import type { LightingParams } from '../sky/sun';
 import type { LiveClient } from './client';
 import type { LiveSnapshot, XZ } from './engine';
 import { LiveTime } from './liveTime';
+import { FIELD_MARGIN, FIELD_SCALE, TEXELS_PER_POINT, fieldTexels, prepareField, shaftPattern, upsampleStrength } from './precipField';
+import { Skyline } from './skyline';
 import type { PrecipAir, PrecipKindName, RadarView, TestRain, TestRainData } from './precipCore';
 import type { CloudsNow, LiveSampler } from './sampler';
 import { PRECIP_DRAW, SHARE_HEIGHTS, SKY_UNIFORMS, encodeRate, precipFieldGlsl, shareFromTable, smoothstep, type SkyUniforms } from './skyGlsl';
-import { random, skyNoiseTexture, type SkyFrame } from './skyLayer';
+import { random, type SkyFrame } from './skyLayer';
 
 /** The time chip's words when there is no radar for the shown time. Brief. */
 export const NO_RADAR_TEXT = 'no radar for this time';
 
-/** The field's texels per radar cell, and the cells of no precipitation round the box (it fades out to them). */
-export const FIELD_SCALE = 4, FIELD_MARGIN = 3;
-/** The field's points are moved by up to about this much of a cell (smooth, a few km across), so no outline follows a
- *  cell line. Kept under 1 / (the waves' steepest slope): the move never folds the field over. */
-const WARP_CELLS = 0.3;
 /** A tick asks for a frame when the field changed by this many byte steps somewhere (about 10 % of a rate), or its
  *  availability changed; a frame drawn anyway takes any change. */
 const TICK_STEP = 3;
@@ -62,10 +64,11 @@ const VEIL_TOP_M = 3000, VEIL_TOP_RANGE = [1500, 4500];
 /** A layer the rain falls from: at least this cover, and mostly low or mid cloud. */
 const RAIN_CLOUD_COVER = 0.25;
 /** Particles: the box is this many times the camera's distance wide (so at a low tilt it reaches from the bottom of the
- *  picture well beyond the target), within BOX_RANGE m; its height this share of its width, within BOX_HEIGHT m. They
- *  fade out with the camera's distance between FADE_FROM and FADE_TO (m): from far off the veil alone shows the rain. */
-const BOX_PER_DISTANCE = 1.2, BOX_RANGE = [300, 8000], BOX_HEIGHT_SHARE = 0.5, BOX_HEIGHT = [150, 1500];
-const FADE_FROM = 9000, FADE_TO = 14_000;
+ *  picture well beyond the target), within BOX_RANGE m; its height this share of its width, within BOX_HEIGHT m, and
+ *  BOX_FAR_HEIGHT where the box is widest. The flakes fade out with the camera's distance between FADE_FROM and FADE_TO
+ *  (m), and there the streaks grow smaller and thinner on screen, to FAR_STREAK of their size. */
+const BOX_PER_DISTANCE = 1.2, BOX_RANGE = [300, 26_000], BOX_HEIGHT_SHARE = 0.5, BOX_HEIGHT = [150, 1500], BOX_FAR = [8000, 26_000], BOX_FAR_HEIGHT = 2000;
+const FADE_FROM = 9000, FADE_TO = 14_000, FAR_STREAK = 0.75;
 /** The particles' ground grid: nodes per side, its spacing at least the box's width over GROUND_PER_BOX (a power of two
  *  metres, on world-anchored nodes, so it does not move under them as the box does), each node the lowest of the
  *  terrain round it (as drawn, and the map's own heights), lowered by GROUND_BELOW_M: the particles reach into the
@@ -82,80 +85,21 @@ const SPEED_PER_M = 50, SPEED_MAX = 200, RAIN_SLANT = 1, SNOW_SLANT = 2;
 const STREAK_PX = 18, STREAK_WIDTH_PX = 1.5, FLAKE_PX = 4.5, RAIN_ALPHA = 0.55, SNOW_ALPHA = 0.9, MIN_PX = 1.3;
 /** The most particles of any quality (the buffer's size). */
 const MAX_PARTICLES = 8000;
+/** Each flake's size within these times FLAKE_PX (more small ones than large) and its opacity down to this share; each
+ *  streak's length within ± this share and its opacity down to that. */
+const FLAKE_SIZES = [0.65, 1.55], FLAKE_LEAST = 0.55, STREAK_SPREAD = 0.35, STREAK_LEAST = 0.65;
 /** A flake is at least as bright (luminance) as the sky's colours (horizon and top) times this. */
 const FLAKE_OVER_SKY = 1.1;
-/** The skyline's azimuth bins across the view. */
-const SKYLINE_BINS = 48;
-
-// ---------------------------------------------------------------------------------------------------- the field
-
-/** Quintic B-spline weight at distance t (cells): sums to 1 over the cells, so an even field stays even, and is close
- *  to a Gaussian of 0.7 cells, so a lone cell is round and the steps of a staircase of cells are smoothed away (a cubic
- *  one leaves them at about a sixth). */
-function bspline5(t: number): number {
-  const a = Math.abs(t);
-  if (a >= 3) return 0;
-  const p = (x: number): number => (x > 0 ? x * x * x * x * x : 0);
-  return (p(3 - a) - 6 * p(2 - a) + 15 * p(1 - a)) / 120;
-}
-
-/** The smooth move (cells) of the field's point at cell coordinates (c, r): sums of waves 2–4 cells long in directions
- *  that share no common period, so it shows no pattern. */
-function warp(c: number, r: number, out: { c: number; r: number }): void {
-  out.c = WARP_CELLS * (0.45 * Math.sin(1.9 * c + 0.7 * r + 1.3) + 0.3 * Math.sin(-0.8 * c + 2.3 * r + 4.1) + 0.25 * Math.sin(2.6 * c - 1.4 * r + 2.2));
-  out.r = WARP_CELLS * (0.45 * Math.sin(-0.6 * c + 2.0 * r + 0.4) + 0.3 * Math.sin(2.4 * c + 0.9 * r + 5.3) + 0.25 * Math.sin(1.1 * c - 2.7 * r + 3.0));
-}
-
-/** Each fine texel's first cell (column, row) and its six weights across and down: fixed for a box's size. */
-interface Taps { w: number; h: number; c0: Int16Array; r0: Int16Array; wc: Float32Array; wr: Float32Array }
-let taps: Taps | null = null;
-
-function tapsFor(rows: number, cols: number): Taps {
-  const S = FIELD_SCALE, M = FIELD_MARGIN;
-  const w = (cols + 2 * M) * S, h = (rows + 2 * M) * S;
-  if (taps && taps.w === w && taps.h === h) return taps;
-  const n = w * h;
-  const t: Taps = { w, h, c0: new Int16Array(n), r0: new Int16Array(n), wc: new Float32Array(6 * n), wr: new Float32Array(6 * n) };
-  const mv = { c: 0, r: 0 };
-  for (let i = 0; i < h; i++) {
-    const r0 = (i + 0.5) / S - 0.5 - M;
-    for (let j = 0; j < w; j++) {
-      const c0 = (j + 0.5) / S - 0.5 - M;
-      warp(c0, r0, mv);
-      const c = c0 + mv.c, r = r0 + mv.r, k = i * w + j;
-      t.c0[k] = Math.floor(c) - 2; t.r0[k] = Math.floor(r) - 2;
-      for (let q = 0; q < 6; q++) { t.wc[6 * k + q] = bspline5(c - (t.c0[k] + q)); t.wr[6 * k + q] = bspline5(r - (t.r0[k] + q)); }
-    }
-  }
-  taps = t;
-  return t;
-}
-
-/**
- * The fine field of a frame of rates (mm/h per cell, rows × cols, north row first) into `out` (encoded bytes,
- * ((cols + 2 FIELD_MARGIN) × FIELD_SCALE) per row, ((rows + 2 FIELD_MARGIN) × FIELD_SCALE) rows, north first): each texel
- * the quintic B-spline of the cells at its centre, moved by warp; cells beyond the box count as dry.
- */
-export function upsampleField(rates: Float32Array, rows: number, cols: number, out: Uint8Array): void {
-  const t = tapsFor(rows, cols);
-  const n = t.w * t.h;
-  for (let k = 0; k < n; k++) {
-    const ci = t.c0[k], ri = t.r0[k];
-    let v = 0;
-    for (let a = 0; a < 6; a++) {
-      const rr = ri + a;
-      if (rr < 0 || rr >= rows) continue;
-      const wa = t.wr[6 * k + a], row = rr * cols;
-      let u = 0;
-      for (let b = 0; b < 6; b++) {
-        const cc = ci + b;
-        if (cc >= 0 && cc < cols) u += t.wc[6 * k + b] * rates[row + cc];
-      }
-      v += wa * u;
-    }
-    out[k] = v > 0 ? Math.round(encodeRate(v) * 255) : 0;
-  }
-}
+/** The skyline's azimuth bins across the view, how many times wider than the view they reach, and by how much (rad) a
+ *  ridge of it may have moved against the eye before it is made again: half the band a flake's colour changes over. */
+const SKYLINE_BINS = 48, SKYLINE_WIDER = 1.4, SKYLINE_SOFT = 0.004;
+/** The snow share's table is made again this often (ms of the shown time), and with every new snapshot. */
+const SHARE_EVERY_MS = 1000;
+/** The box is wet where the field somewhere reaches this strength (a third of that at 0.1 mm/h). */
+const WET_STRENGTH = PRECIP_DRAW.visibleStrength / 3;
+/** How far the snow's colour, in the veil and on the flakes, is moved from the light's towards grey: the light on snow is
+ *  bluish by day (the sky's share), and a blue flake reads as ice or glass. */
+const SNOW_NEUTRAL = 0.9;
 
 // ---------------------------------------------------------------------------------------------------- particles
 
@@ -167,12 +111,13 @@ attribute vec4 aSeed;    // place in the box (x, z, height) and the rate's share
 uniform vec4 uBox;       // the box's west and north sides (m), its width, its height
 uniform vec4 uDrift;     // how far the wind has carried the streaks (x, z) and the flakes, in box widths
 uniform vec2 uFall;      // how far the streaks and the flakes have fallen, in box heights
-uniform vec4 uCentre;    // the target's x and z, the particles' fade, unused
+uniform vec4 uCentre;    // the target's x and z, the streaks' and the flakes' fade
 uniform vec2 uWobble;    // the flakes' wobble phases (rad)
 uniform vec4 uSize;      // metres per device px at the target, a streak's length and width and a flake's size there (device px)
 uniform vec2 uTop;       // the particles' top (m; none above it), the target's distance from the eye (m)
 uniform vec2 uViewport;  // device px
-uniform vec3 uRainDir;   // the streaks' fall (unit)
+uniform vec4 uShear;     // how the wind's change with height bends the paths: box widths, streaks (x, z) and flakes
+uniform vec4 uRainWind;  // the wind that carries the streaks at the box's middle (m/s, x and z) and its change over the box
 uniform sampler2D uGround;
 uniform vec4 uGroundRect; // node 0's x and z, 1 / spacing, 1 / nodes
 uniform float uSkyline[${SKYLINE_BINS}];   // the terrain's skyline seen from the eye: its elevation (rad) by azimuth
@@ -195,8 +140,11 @@ void main() {
   bool rain = position.z < 0.5;
   vFam = rain ? 0.0 : 1.0;
   vec3 sd = rain ? aSeed.xyz : fract(aSeed.yzx + 0.37);
-  vec2 xz = uBox.xy + fract(sd.xy + (rain ? uDrift.xy : uDrift.zw) - uBox.xy / uBox.z) * uBox.z;
   float h = fract(sd.z - (rain ? uFall.x : uFall.y));
+  // carried by the wind at the box's middle, and bent by its change over the height fallen: the velocity at h is the
+  // valley and summit wind blended there
+  vec2 carried = (rain ? uDrift.xy : uDrift.zw) - (rain ? uShear.xy : uShear.zw) * (h - 0.5) * (h - 0.5);
+  vec2 xz = uBox.xy + fract(sd.xy + carried - uBox.xy / uBox.z) * uBox.z;
   vec3 c = vec3(xz.x, groundBase(xz) + h * uBox.w, xz.y);
   // rain or snow by the snow share at the slot's own place, and nowhere else: the streak by the rain's share there,
   // the flake by the snow's. In rain or snow alone one slot is all there is; in a mixed case flakes above the melting
@@ -214,15 +162,18 @@ void main() {
   vSky = smoothstep(skyline - 0.004, skyline + 0.004, atan(ray.y, length(ray.xz)));
   // faded out before the box's sides (round, so the box never shows), top and bottom: wrapping shows nothing
   float r = length(xz - uCentre.xy) / (0.5 * uBox.z);
-  float a = (1.0 - smoothstep(0.55, 0.95, r)) * smoothstep(0.0, 0.06, h) * (1.0 - smoothstep(0.8, 1.0, h)) * uCentre.z * kind;
+  float a = (1.0 - smoothstep(0.55, 0.95, r)) * smoothstep(0.0, 0.06, h) * (1.0 - smoothstep(0.8, 1.0, h)) * (rain ? uCentre.z : uCentre.w) * kind;
   // below the cloud they fall from
   a *= 1.0 - smoothstep(uTop.x - 150.0, uTop.x + 50.0, c.y);
   // shown by the rate where it is (above its own share of it: the density follows the rate smoothly)
-  a *= smoothstep(aSeed.w, aSeed.w + 0.1, precipDensity(precipRateOf(precipE(xz))));
+  a *= smoothstep(aSeed.w, aSeed.w + 0.1, precipDensity(precipField(xz).y));
   // in perspective: sized for the target's distance, nearer larger and farther smaller; never thinner than the least
   // width, drawn fainter instead
   float k = uTop.y / max(distance(c, cameraPosition), 1.0);
-  float wide = (rain ? uSize.z : uSize.w) * k;
+  // each its own size and opacity: more small ones than large
+  float vary = fract(aSeed.x * 57.0 + aSeed.z * 31.0), faint = fract(aSeed.y * 71.0 + aSeed.x * 13.0);
+  float wide = (rain ? uSize.z : uSize.w * mix(${f(FLAKE_SIZES[0])}, ${f(FLAKE_SIZES[1])}, vary * vary)) * k;
+  a *= mix(rain ? ${f(STREAK_LEAST)} : ${f(FLAKE_LEAST)}, 1.0, faint);
   a *= min(wide / ${f(MIN_PX)}, 1.0);
   wide = max(wide, ${f(MIN_PX)});
   vAlpha = a;
@@ -234,7 +185,8 @@ void main() {
   vec4 p;
   if (rain) {
     // a streak along the fall, uSize.y device px long at the target, widened across on screen
-    vec3 hl = uRainDir * (0.5 * uSize.y * m);
+    vec2 w = uRainWind.xy + uRainWind.zw * (h - 0.5);
+    vec3 hl = normalize(vec3(w.x, ${f(-FALL_RAIN)}, w.y)) * (0.5 * uSize.y * m * (1.0 + ${f(STREAK_SPREAD)} * (2.0 * vary - 1.0)));
     vec4 p0 = projectionMatrix * viewMatrix * vec4(c - hl, 1.0);
     vec4 p1 = projectionMatrix * viewMatrix * vec4(c + hl, 1.0);
     vec2 d = (p1.xy / p1.w - p0.xy / p0.w) * uViewport;
@@ -305,13 +257,25 @@ type Core = typeof import('./precipCore');
 /** What a tap card says: rate, kind and whether it is the nowcast, at a world point and the shown time. */
 export interface PrecipAt { available: boolean; rateMmH: number; kind: PrecipKindName; forecast: boolean }
 
-/** Moves c by `share` towards a neutral grey of its own brightness. */
+const luminance = (c: Color): number => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+
+/** Moves c by `share` towards a neutral grey of its own brightness (luminance: it looks as light as before). */
 function neutral(c: Color, share: number): void {
-  const m = (c.r + c.g + c.b) / 3;
+  const m = luminance(c);
   c.r += (m - c.r) * share; c.g += (m - c.g) * share; c.b += (m - c.b) * share;
 }
 
 const fract = (v: number): number => v - Math.floor(v);
+
+/** A uniform of n floats, written in place every frame (set): typed, so writing leaves nothing behind. */
+const numbers = (n: number): { value: Float32Array } => ({ value: new Float32Array(n) });
+
+/** Writes a uniform's numbers in place. */
+function set(out: Float32Array | number[], a: number, b: number, c = 0, d = 0): void {
+  out[0] = a; out[1] = b;
+  if (out.length > 2) out[2] = c;
+  if (out.length > 3) out[3] = d;
+}
 
 export class PrecipLayer {
   /** The near particles: one instanced draw call (hidden when none shows). */
@@ -346,18 +310,37 @@ export class PrecipLayer {
   private readonly rainColour = new Color();
   private readonly snowColour = new Color();
   private readonly scratch = new Color();
+  private readonly lit = new Color();
   /** The particles' wind carriage (box widths: streaks x, z; flakes x, z), fall (box heights), and the motion time
    *  they were moved to. */
-  private readonly drift = [0, 0, 0, 0];
-  private readonly fall = [0, 0];
+  private readonly drift = new Float64Array(4);
+  private readonly fall = new Float64Array(2);
   private motionAt: number | null = null;
   private ground: DataTexture | null = null;
   private readonly groundData = new Uint16Array(GROUND_NODES * GROUND_NODES);
-  private groundKey = '';
-  private skylineKey = '';
-  private groundRange: [number, number] = [NaN, NaN];
+  /** The ground grid's spacing and first node, and its heights before the lowest round each is taken. */
+  private groundStep = NaN;
+  private groundI = NaN;
+  private groundJ = NaN;
+  private readonly groundRaw = new Float64Array((GROUND_NODES + 2) * (GROUND_NODES + 2));
+  private readonly groundRange = [0, 0];
+  private readonly skyline = new Skyline(SKYLINE_BINS, SKYLINE_WIDER, SKYLINE_SOFT);
+  /** The smooth field, and the shafts' pattern it is drawn with. */
+  private strength: Float32Array | null = null;
+  private shafts: Float32Array = new Float32Array(0);
+  /** Reused every frame (nothing of a frame is thrown away): what source() gives, the winds, and the snow share's
+   *  inputs (the snapshot and the time it was made for: made again once a second at most) and outcome. */
+  private readonly src = { view: null as RadarView | null, sampler: null as unknown as LiveSampler, t: 0, snap: null as LiveSnapshot | null };
+  private readonly clientTime = (): number => this.client.time();
+  private readonly windV: XZ = { x: 0, z: 0 };
+  private readonly windS: XZ = { x: 0, z: 0 };
+  private readonly windTop: XZ = { x: 0, z: 0 };
+  private readonly windFoot: XZ = { x: 0, z: 0 };
+  private shareOf: LiveSnapshot | TestRainData | null = null;
+  private shareT = NaN;
+  private kindKnown = false;
   /** What the last frame drew, for tests. */
-  private last = { on: false, topM: 0, boxM: 0, wet: false, particles: 0, snowAtTarget: NaN, groundM: [NaN, NaN] };
+  private readonly last = { on: false, topM: 0, boxM: 0, wet: false, particles: 0, snowAtTarget: NaN };
 
   constructor(private readonly app: PrecipHost, private readonly client: LiveClient, private readonly quality: () => QualityPreset) {
     const g = new InstancedBufferGeometry();
@@ -372,10 +355,10 @@ export class PrecipLayer {
     g.instanceCount = 0;
     const material = new ShaderMaterial({
       uniforms: UniformsUtils.merge([UniformsLib.fog, {
-        uBox: { value: [0, 0, 1, 1] }, uDrift: { value: [0, 0, 0, 0] }, uFall: { value: [0, 0] }, uCentre: { value: [0, 0, 0, 0] }, uWobble: { value: [0, 0] },
-        uSize: { value: [0, 0, 0, 0] }, uTop: { value: [0, 1] }, uViewport: { value: [1, 1] }, uRainDir: { value: [0, -1, 0] },
-        uGround: { value: null }, uGroundRect: { value: [0, 0, 1, 1] },
-        uSkyline: { value: new Array<number>(SKYLINE_BINS).fill(-1) }, uSkylineAz: { value: [0, 1] }, uRainColour: { value: this.rainColour },
+        uBox: numbers(4), uDrift: numbers(4), uFall: numbers(2), uCentre: numbers(4), uWobble: numbers(2),
+        uSize: numbers(4), uTop: numbers(2), uViewport: numbers(2), uShear: numbers(4), uRainWind: numbers(4),
+        uGround: { value: null }, uGroundRect: numbers(4), uSkyline: { value: this.skyline.bins }, uSkylineAz: numbers(2),
+        uRainColour: { value: this.rainColour },
         uSnowColour: { value: this.snowColour }, uDebug: { value: 0 },
       }]),
       vertexShader: PARTICLE_VERTEX, fragmentShader: PARTICLE_FRAGMENT,
@@ -420,28 +403,37 @@ export class PrecipLayer {
    *  the particles' ground grid (m). */
   stats(): { on: boolean; topM: number; boxM: number; wet: boolean; particles: number; snowAtTarget: number; groundM: number[];
     drift: number[]; fall: number[]; motionMs: number | null } {
-    return { ...this.last, groundM: [...this.last.groundM], drift: [...this.drift], fall: [...this.fall], motionMs: this.motionAt };
+    return { ...this.last, groundM: this.last.particles > 0 ? [...this.groundRange] : [NaN, NaN], drift: [...this.drift], fall: [...this.fall], motionMs: this.motionAt };
   }
 
   private load(): Promise<void> {
-    this.loading ??= import('./precipCore').then((m) => { this.core = m; this.app.requestFrame(); });
+    this.loading ??= import('./precipCore').then((m) => {
+      // what the field needs once is made here, in a task of its own, not in the first frame with rain
+      prepareField(m.RADAR_BOX.rows, m.RADAR_BOX.cols);
+      this.shafts = shaftPattern();
+      this.core = m;
+      this.app.requestFrame();
+    });
     return this.loading;
   }
 
-  /** The radar to read now: the test rain's or the snapshot's, with its sampler and the shown time; null when none. */
-  private source(frame: SkyFrame | null): { view: RadarView; sampler: LiveSampler; t: number; snap: LiveSnapshot | null } | null {
-    const core = this.core;
+  /** The radar to read now: the test rain's or the snapshot's, with its sampler and the shown time (this.src, reused); null
+   *  when none. */
+  private source(frame: SkyFrame | null): { view: RadarView | null; sampler: LiveSampler; t: number; snap: LiveSnapshot | null } | null {
+    const core = this.core, src = this.src;
     if (this.test) {
       if (!core) { void this.load(); return null; }
       this.testData ??= core.testRain(this.test);
       this.testSampler ??= core.createSampler();
-      return { view: this.testData.view, sampler: this.testSampler, t: frame?.wallMs ?? 0, snap: null };
+      src.view = this.testData.view; src.sampler = this.testSampler; src.t = frame?.wallMs ?? 0; src.snap = null;
+      return src;
     }
     const snap = this.client.snapshot();
     if (!snap) return null;
     if (!core) { void this.load(); return null; }
-    const t = frame ? this.liveTime.at(snap, frame.fixedTime, () => this.client.time()) : this.client.time();
-    return { view: snap, sampler: this.client.sampler(), t, snap };
+    src.view = snap; src.sampler = this.client.sampler(); src.snap = snap;
+    src.t = frame ? this.liveTime.at(snap, frame.fixedTime, this.clientTime) : this.client.time();
+    return src;
   }
 
   /** The time chip's words for the shown time: NO_RADAR_TEXT when there is no radar for it, else ''. */
@@ -494,7 +486,7 @@ export class PrecipLayer {
     // the first snapshot loads the core (which asks for a frame once in)
     if (!this.core) { void this.load(); return; }
     const { rows, cols } = this.core.RADAR_BOX;
-    const t = this.liveTime.at(snap, frame.fixedTime, () => this.client.time(), false);
+    const t = this.liveTime.at(snap, frame.fixedTime, this.clientTime, false);
     this.tickRates ??= new Float32Array(rows * cols);
     this.tickEnc ??= new Uint8Array(rows * cols);
     const available = this.client.sampler().precipFrame(snap, t, this.tickRates);
@@ -508,7 +500,13 @@ export class PrecipLayer {
     this.animating = false;
     this.triangles = 0;
     this.shown = false;
-    this.last = { on: false, topM: 0, boxM: 0, wet: false, particles: 0, snowAtTarget: NaN, groundM: [NaN, NaN] };
+    this.drewLast(false, 0);
+  }
+
+  /** The start of a frame's figures (stats). */
+  private drewLast(on: boolean, topM: number): void {
+    const l = this.last;
+    l.on = on; l.topM = topM; l.boxM = 0; l.wet = false; l.particles = 0; l.snowAtTarget = NaN;
   }
 
   /** Reads the precipitation for this frame and writes the field, the veil's uniforms and the particles. */
@@ -529,19 +527,26 @@ export class PrecipLayer {
     const now = performance.now();
     if (this.encode(this.coarse, this.enc, 1)
       && (!wasShown || now - this.fieldAt >= FIELD_EVERY_MS || this.encode(this.coarse, this.enc, TICK_STEP))) {
-      this.drawnEnc = this.enc.slice();
+      (this.drawnEnc ??= new Uint8Array(rows * cols)).set(this.enc);
       this.fieldAt = now;
-      upsampleField(this.coarse, rows, cols, this.fieldData as Uint8Array);
+      this.strength ??= new Float32Array((this.fieldW * this.fieldH) / TEXELS_PER_POINT ** 2);
+      upsampleStrength(this.coarse, rows, cols, this.strength);
+      fieldTexels(this.strength, this.fieldW / TEXELS_PER_POINT, this.fieldH / TEXELS_PER_POINT, this.shafts, this.fieldData as Uint8Array);
       (this.field as DataTexture).needsUpdate = true;
     }
-    skyNoiseTexture();
 
     // rain or snow by height (unknown without the stations' air), the veil's top and the winds
-    const air = this.air(src.snap, src.t);
-    const share = this.uniforms.uPrecipShare.value;
-    for (let k = 0; k < share.length; k++) share[k] = air ? core.snowShareAt(air, SHARE_HEIGHTS[k]) : 0.5;
+    const now0 = this.testData ?? src.snap;
+    if (now0 !== this.shareOf || !(Math.abs(src.t - this.shareT) < SHARE_EVERY_MS)) {
+      this.shareOf = now0;
+      this.shareT = src.t;
+      const air = this.air(src.snap, src.t), share = this.uniforms.uPrecipShare.value;
+      for (let k = 0; k < share.length; k++) share[k] = air ? core.snowShareRaw(air, SHARE_HEIGHTS[k]) : 0.5;
+      this.kindKnown = air !== null;
+    }
     let topM = VEIL_TOP_M;
-    const windV: XZ = { x: 0, z: 0 }, windS: XZ = { x: 0, z: 0 };
+    const windV = this.windV, windS = this.windS;
+    windV.x = windV.z = windS.x = windS.z = 0;
     if (this.testData) {
       topM = this.testData.topM;
       Object.assign(windV, this.testData.windValley); Object.assign(windS, this.testData.windSummit);
@@ -554,21 +559,24 @@ export class PrecipLayer {
     }
     const u = this.uniforms;
     u.uPrecipOn.value.set(1, topM, this.debug, 0);
-    u.uPrecipWind.value.set(0.5 * (windV.x + windS.x), 0.5 * (windV.z + windS.z), 0);
+    // the shafts lean with the wind over the fall (rain's: snow's veil is nearly even)
+    const wx = (0.5 * (windV.x + windS.x)) / FALL_RAIN, wz = (0.5 * (windV.z + windS.z)) / FALL_RAIN;
+    const lean = Math.min(1, PRECIP_DRAW.fallSlantMost / Math.max(Math.hypot(wx, wz), 1e-6));
+    u.uPrecipWind.value.set(lean * wx, lean * wz, 0);
     this.colours(frame.lighting);
-    this.last = { on: true, topM, boxM: 0, wet: false, particles: 0, snowAtTarget: NaN, groundM: [NaN, NaN] };
-    this.particles(frame, core, air !== null, windV, windS, topM);
+    this.drewLast(true, topM);
+    this.particles(frame, core, topM);
   }
 
   /** The field's texture and its coordinates, made once the core is in (the box's size is the core's). */
   private fieldTexture(core: Core): void {
     if (this.field) return;
     const { rows, cols } = core.RADAR_BOX;
-    const S = FIELD_SCALE, M = FIELD_MARGIN;
+    const S = FIELD_SCALE * TEXELS_PER_POINT, M = FIELD_MARGIN;
     this.fieldW = (cols + 2 * M) * S;
     this.fieldH = (rows + 2 * M) * S;
-    this.fieldData = new Uint8Array(this.fieldW * this.fieldH);
-    const t = new DataTexture(this.fieldData, this.fieldW, this.fieldH, RedFormat, UnsignedByteType);
+    this.fieldData = new Uint8Array(2 * this.fieldW * this.fieldH);
+    const t = new DataTexture(this.fieldData, this.fieldW, this.fieldH, RGFormat, UnsignedByteType);
     t.wrapS = t.wrapT = ClampToEdgeWrapping;
     t.magFilter = t.minFilter = LinearFilter;
     t.generateMipmaps = false;
@@ -581,49 +589,59 @@ export class PrecipLayer {
     this.uniforms.uPrecipV.value.set((ex.row - o.row) * kv, (ez.row - o.row) * kv, (o.row + 0.5 + M) * kv);
   }
 
-  /** The encoded field's largest value over the square of half-width `half` round (x, z) (the CPU copy). */
+  /** The smooth field's largest strength (0..1) over the square of half-width `half` round (x, z). */
   private fieldMax(x: number, z: number, half: number): number {
-    const U = this.uniforms.uPrecipU.value, V = this.uniforms.uPrecipV.value, data = this.fieldData as Uint8Array;
-    let j0 = Infinity, j1 = -Infinity, i0 = Infinity, i1 = -Infinity;
-    for (const [px, pz] of [[x - half, z - half], [x + half, z - half], [x - half, z + half], [x + half, z + half]]) {
-      const j = (U.x * px + U.y * pz + U.z) * this.fieldW, i = (V.x * px + V.y * pz + V.z) * this.fieldH;
-      j0 = Math.min(j0, j); j1 = Math.max(j1, j); i0 = Math.min(i0, i); i1 = Math.max(i1, i);
-    }
+    const U = this.uniforms.uPrecipU.value, V = this.uniforms.uPrecipV.value, data = this.strength as Float32Array;
+    const w = this.fieldW / TEXELS_PER_POINT, h = this.fieldH / TEXELS_PER_POINT;
+    // the field's coordinates are affine in the world's: the square's middle and its half extents there
+    const j = (U.x * x + U.y * z + U.z) * w, dj = (Math.abs(U.x) + Math.abs(U.y)) * half * w;
+    const i = (V.x * x + V.y * z + V.z) * h, di = (Math.abs(V.x) + Math.abs(V.y)) * half * h;
+    const j0 = Math.max(0, Math.floor(j - dj)), j1 = Math.min(w - 1, Math.ceil(j + dj)), i1 = Math.min(h - 1, Math.ceil(i + di));
     let m = 0;
-    for (let i = Math.max(0, Math.floor(i0)); i <= Math.min(this.fieldH - 1, Math.ceil(i1)); i++) {
-      for (let j = Math.max(0, Math.floor(j0)); j <= Math.min(this.fieldW - 1, Math.ceil(j1)); j++) m = Math.max(m, data[i * this.fieldW + j]);
-    }
-    return m / 255;
+    for (let r = Math.max(0, Math.floor(i - di)); r <= i1; r++) for (let c = r * w + j0; c <= r * w + j1; c++) if (data[c] > m) m = data[c];
+    return m;
+  }
+
+  /** Whether some height in the rain's air has more than a trace of rain (above) or of snow. */
+  private falls(kind: 'rain' | 'snow'): boolean {
+    const share = this.uniforms.uPrecipShare.value;
+    for (let k = 0; k < share.length; k++) if (kind === 'rain' ? share[k] < 0.996 : share[k] > 0.004) return true;
+    return false;
   }
 
   /** The particles for this frame: box, motion, ground, size, visibility. */
-  private particles(frame: SkyFrame, core: Core, kindKnown: boolean, windV: XZ, windS: XZ, topM: number): void {
-    const { target, distance } = frame;
+  private particles(frame: SkyFrame, core: Core, topM: number): void {
+    const { target, distance } = frame, { windV, windS, kindKnown } = this;
     const fovK = 2 * Math.tan((frame.fovDeg * Math.PI) / 360);
     const W = Math.min(Math.max(BOX_PER_DISTANCE * distance, BOX_RANGE[0]), BOX_RANGE[1]);
-    const H = Math.min(Math.max(BOX_HEIGHT_SHARE * W, BOX_HEIGHT[0]), BOX_HEIGHT[1]);
-    const fade = kindKnown ? 1 - smoothstep(FADE_FROM, FADE_TO, distance) : 0;
-    const wet = this.fieldMax(target.x, target.z, 0.5 * W) >= encodeRate(PRECIP_DRAW.noneMmH);
+    const farBox = Math.min(Math.max((W - BOX_FAR[0]) / (BOX_FAR[1] - BOX_FAR[0]), 0), 1);
+    const H = Math.min(Math.max(BOX_HEIGHT_SHARE * W, BOX_HEIGHT[0]), BOX_HEIGHT[1]) + (BOX_FAR_HEIGHT - BOX_HEIGHT[1]) * farBox;
+    const far = smoothstep(FADE_FROM, FADE_TO, distance);
+    const rainFade = kindKnown && this.falls('rain') ? 1 : 0, snowFade = kindKnown && this.falls('snow') ? 1 - far : 0;
+    const drawn = Math.max(rainFade, snowFade) > 0.004;
+    const wet = this.fieldMax(target.x, target.z, 0.5 * W) >= WET_STRENGTH;
     const count = Math.min(this.quality().precipParticles, MAX_PARTICLES);
-    const snowAtTarget = kindKnown ? shareFromTable(this.uniforms.uPrecipShare.value, target.y) : NaN;
-    Object.assign(this.last, { boxM: W, wet, snowAtTarget });
-    const show = fade > 0.004 && wet && this.debug !== 1 && count > 0;
+    this.last.boxM = W; this.last.wet = wet;
+    this.last.snowAtTarget = kindKnown ? shareFromTable(this.uniforms.uPrecipShare.value, target.y) : NaN;
+    const show = drawn && wet && this.debug !== 1 && count > 0;
     // the motion, on the live motion's clock (still when the map is idle or the time fixed), sped up as the particles
     // are enlarged (by the camera's distance): they cross the screen as fast from near and far. The wind slants them
-    // as it would (the streaks along the slant), flakes at most so far that they still fall.
+    // as it would (the streaks along the slant), flakes at most so far that they still fall. It is the valley's and the
+    // summit's blended by height: `wind` at the box's middle over the target, changing by (gx, gz) from its foot to its top.
     const dt = this.motionAt === null ? 0 : (frame.motionMs - this.motionAt) / 1000;
     this.motionAt = frame.motionMs;
-    const wind = core.windAt(windV, windS, target.y + 0.5 * H);
+    const foot = core.windAt(windV, windS, target.y, this.windFoot), head = core.windAt(windV, windS, target.y + H, this.windTop);
+    const wx = 0.5 * (foot.x + head.x), wz = 0.5 * (foot.z + head.z), gx = head.x - foot.x, gz = head.z - foot.z;
     const speedUp = Math.min(Math.max(distance / SPEED_PER_M, 1), SPEED_MAX);
-    const along = Math.hypot(wind.x, wind.z);
+    const along = Math.hypot(wx, wz);
     const rainK = Math.min(1, (RAIN_SLANT * FALL_RAIN) / Math.max(along, 1e-6));
     const snowK = Math.min(1, (SNOW_SLANT * FALL_SNOW) / Math.max(along, 1e-6));
     if (dt !== 0 && Number.isFinite(dt)) {
       const t = dt * speedUp;
-      this.drift[0] = fract(this.drift[0] + (rainK * wind.x * t) / W);
-      this.drift[1] = fract(this.drift[1] + (rainK * wind.z * t) / W);
-      this.drift[2] = fract(this.drift[2] + (snowK * wind.x * t) / W);
-      this.drift[3] = fract(this.drift[3] + (snowK * wind.z * t) / W);
+      this.drift[0] = fract(this.drift[0] + (rainK * wx * t) / W);
+      this.drift[1] = fract(this.drift[1] + (rainK * wz * t) / W);
+      this.drift[2] = fract(this.drift[2] + (snowK * wx * t) / W);
+      this.drift[3] = fract(this.drift[3] + (snowK * wz * t) / W);
       this.fall[0] = fract(this.fall[0] + (FALL_RAIN * t) / H);
       this.fall[1] = fract(this.fall[1] + (FALL_SNOW * t) / H);
     }
@@ -634,64 +652,38 @@ export class PrecipLayer {
       return;
     }
     const m = this.object.material.uniforms;
-    m.uBox.value = [target.x - 0.5 * W, target.z - 0.5 * W, W, H];
-    m.uDrift.value = [...this.drift];
-    m.uFall.value = [...this.fall];
-    m.uCentre.value = [target.x, target.z, fade, 0];
+    set(m.uBox.value, target.x - 0.5 * W, target.z - 0.5 * W, W, H);
+    set(m.uDrift.value, this.drift[0], this.drift[1], this.drift[2], this.drift[3]);
+    // a particle at height h (0..1 of the box) falling at v is carried at wind + g (h − ½): off the straight path of the
+    // middle's wind by −g H / 2v (h − ½)², the same at the top and the foot, so it wraps without a jump
+    const bendRain = (rainK * H) / (2 * FALL_RAIN * W), bendSnow = (snowK * H) / (2 * FALL_SNOW * W);
+    set(m.uShear.value, bendRain * gx, bendRain * gz, bendSnow * gx, bendSnow * gz);
+    set(m.uRainWind.value, rainK * wx, rainK * wz, rainK * gx, rainK * gz);
+    set(m.uFall.value, this.fall[0], this.fall[1]);
+    set(m.uCentre.value, target.x, target.z, rainFade, snowFade);
     // (each phase taken round a whole turn here, so it never jumps: a sine of it is continuous)
     const sec = frame.motionMs / 1000;
-    m.uWobble.value = [(sec * 1.7) % (2 * Math.PI), (sec * 2.2) % (2 * Math.PI)];
-    const pr = frame.pixelRatio;
-    m.uSize.value = [fovK / Math.max(frame.heightPx, 1), STREAK_PX * pr, STREAK_WIDTH_PX * pr, FLAKE_PX * pr];
+    set(m.uWobble.value, (sec * 1.7) % (2 * Math.PI), (sec * 2.2) % (2 * Math.PI));
+    const pr = frame.pixelRatio, streak = 1 + (FAR_STREAK - 1) * far;
+    set(m.uSize.value, fovK / Math.max(frame.heightPx, 1), STREAK_PX * streak * pr, STREAK_WIDTH_PX * streak * pr, FLAKE_PX * pr);
     // below the rain's cloud, unless the target stands above its base (in the cloud the rain or snow falls from)
-    m.uTop.value = [target.y < topM ? topM : 1e6, frame.camera.position.distanceTo(new Vector3(target.x, target.y, target.z))];
-    m.uViewport.value = [frame.widthPx, frame.heightPx];
-    const len = Math.hypot(rainK * wind.x, FALL_RAIN, rainK * wind.z);
-    m.uRainDir.value = [(rainK * wind.x) / len, -FALL_RAIN / len, (rainK * wind.z) / len];
+    const eye = frame.camera.position;
+    set(m.uTop.value, target.y < topM ? topM : 1e6, Math.hypot(eye.x - target.x, eye.y - target.y, eye.z - target.z));
+    set(m.uViewport.value, frame.widthPx, frame.heightPx);
     m.uDebug.value = this.debug >= 4 ? 2 : this.debug >= 2 ? 1 : 0;
     // (3, 5: through the terrain too, so a particle passing behind a ridge does not read as one gone)
     this.object.material.depthTest = this.debug !== 3 && this.debug !== 5;
     this.groundGrid(target.x, target.z, W);
-    this.skyline(frame);
+    const look = Math.atan2(target.x - eye.x, -(target.z - eye.z));
+    this.skyline.update(this.app.hf, eye, look, Math.atan(Math.tan((frame.fovDeg * Math.PI) / 360) * Math.max(frame.aspect, 1)));
+    set(m.uSkylineAz.value, this.skyline.first, this.skyline.perRad);
     // seen from above the rain's cloud the clouds are drawn over the particles; from below, the particles over them
     this.object.renderOrder = frame.camera.position.y > topM ? 0.4 : 0.6;
     this.object.geometry.instanceCount = count;
     this.object.visible = true;
     this.triangles = 4 * count;
     this.last.particles = count;
-    this.last.groundM = [...this.groundRange];
     this.animating = frame.moving;
-  }
-
-  /**
-   * The terrain's skyline as the eye sees it, by azimuth across the view (and a margin): for each, the highest
-   * elevation of the map's heights out to its edge. Made again when the camera moves.
-   */
-  private skyline(frame: SkyFrame): void {
-    const cam = frame.camera, eye = cam.position;
-    const key = `${eye.x.toFixed(0)},${eye.y.toFixed(0)},${eye.z.toFixed(0)},${frame.target.x.toFixed(0)},${frame.target.z.toFixed(0)},${frame.aspect.toFixed(3)}`;
-    if (key === this.skylineKey) return;
-    this.skylineKey = key;
-    const hf = this.app.hf, halfX = hf.proj.sizeX / 2, halfZ = hf.proj.sizeZ / 2;
-    const look = Math.atan2(frame.target.x - eye.x, -(frame.target.z - eye.z));
-    const half = Math.atan(Math.tan((frame.fovDeg * Math.PI) / 360) * Math.max(frame.aspect, 1)) * 1.4 + 0.05;
-    const step = (2 * half) / (SKYLINE_BINS - 1);
-    const m = this.object.material.uniforms;
-    const out = m.uSkyline.value as number[];
-    for (let i = 0; i < SKYLINE_BINS; i++) {
-      const az = look - half + i * step, dx = Math.sin(az), dz = -Math.cos(az);
-      let best = -Math.PI / 2;
-      for (let d = 20; d < 60_000; d *= 1.06) {
-        const x = eye.x + dx * d, z = eye.z + dz * d;
-        if (Math.abs(x) > halfX || Math.abs(z) > halfZ) {
-          if (d > Math.hypot(halfX, halfZ) * 2) break;
-          continue;
-        }
-        best = Math.max(best, Math.atan2(hf.heightAt(x, z) - eye.y, d));
-      }
-      out[i] = best;
-    }
-    m.uSkylineAz.value = [look - half, 1 / step];
   }
 
   /** The particles' ground under the box: world-anchored nodes, each the lowest drawn terrain round it, lowered. */
@@ -699,11 +691,10 @@ export class PrecipLayer {
     const s = 2 ** Math.ceil(Math.log2(W / GROUND_PER_BOX));
     const n = GROUND_NODES;
     const i0 = Math.floor((x - 0.75 * W) / s), j0 = Math.floor((z - 0.75 * W) / s);
-    const key = `${s},${i0},${j0}`;
     // made only when the box moves onto other nodes: a node's value does not change under particles standing still
-    if (key === this.groundKey) return;
-    this.groundKey = key;
-    const raw = new Float64Array((n + 2) * (n + 2));
+    const raw = this.groundRaw;
+    if (this.groundStep === s && this.groundI === i0 && this.groundJ === j0) return;
+    this.groundStep = s; this.groundI = i0; this.groundJ = j0;
     for (let j = 0; j < n + 2; j++) {
       for (let i = 0; i < n + 2; i++) {
         const x = (i0 + i - 1) * s, z = (j0 + j - 1) * s;
@@ -728,7 +719,7 @@ export class PrecipLayer {
         this.groundData[j * n + i] = DataUtils.toHalfFloat(base);
       }
     }
-    this.groundRange = [lowest, highest];
+    set(this.groundRange, lowest, highest);
     if (!this.ground) {
       const t = new DataTexture(this.groundData, n, n, RedFormat, HalfFloatType);
       t.wrapS = t.wrapT = ClampToEdgeWrapping;
@@ -738,29 +729,29 @@ export class PrecipLayer {
       this.object.material.uniforms.uGround.value = t;
     }
     this.ground.needsUpdate = true;
-    this.object.material.uniforms.uGroundRect.value = [i0 * s, j0 * s, 1 / s, 1 / n];
+    set(this.object.material.uniforms.uGroundRect.value, i0 * s, j0 * s, 1 / s, 1 / n);
   }
 
   /** The veil's and the particles' colours for the light (linear, as the fog's): grey rain, white snow. */
   private colours(l: LightingParams): void {
     const sunScale = this.app.liveSky.light.sunScale;
-    const lit = new Color(l.sunColor).multiplyScalar(l.sunIntensity * sunScale * (0.35 + 0.65 * Math.max(l.lightDir.y, 0)))
-      .add(new Color(l.hemiSky).multiplyScalar(l.hemiIntensity)).multiplyScalar(1 / Math.PI);
+    const lit = this.lit.set(l.sunColor).multiplyScalar(l.sunIntensity * sunScale * (0.35 + 0.65 * Math.max(l.lightDir.y, 0)))
+      .add(this.scratch.set(l.hemiSky).multiplyScalar(l.hemiIntensity)).multiplyScalar(1 / Math.PI);
     const u = this.uniforms;
     u.uPrecipSnow.value.copy(lit).multiplyScalar(0.85);
-    neutral(u.uPrecipSnow.value, 0.5);
-    u.uPrecipRain.value.copy(lit).multiplyScalar(0.45);
+    neutral(u.uPrecipSnow.value, SNOW_NEUTRAL);
+    // darker than the snow and the cloud it falls from, as rain seen from afar is
+    u.uPrecipRain.value.copy(lit).multiplyScalar(0.33);
     neutral(u.uPrecipRain.value, 0.7);
     this.rainColour.copy(lit).multiplyScalar(0.5);
     neutral(this.rainColour, 0.6);
     this.snowColour.copy(lit);
-    neutral(this.snowColour, 0.3);
+    neutral(this.snowColour, SNOW_NEUTRAL);
     // a flake is never darker than the sky it hangs against (at dusk the sky outshines the light on a flake, and a
     // darker flake reads as a speck of dirt): as bright as the sky a little lightened, but in the snow's own colour (the
     // light on it, as on the snowfields it falls on), not the sky's: a pink flake over the snow would read as an ember
-    const lum = (c: Color): number => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-    const sky = FLAKE_OVER_SKY * Math.max(lum(this.scratch.setHex(l.skyHorizon)), lum(this.scratch.setHex(l.skyTop)));
-    const own = lum(this.snowColour);
+    const sky = FLAKE_OVER_SKY * Math.max(luminance(this.scratch.setHex(l.skyHorizon)), luminance(this.scratch.setHex(l.skyTop)));
+    const own = luminance(this.snowColour);
     if (own > 0 && own < sky) this.snowColour.multiplyScalar(sky / own);
   }
 

@@ -8,6 +8,7 @@
  * the radar's split of a rate by it (radar.ts precipKind); never a fixed snow line. Pure: time and data are arguments.
  */
 import { wetBulbAt } from '../snow/point';
+import { P } from '../snow/params';
 import { lapse, rhFromDewPoint } from '../snow/weather';
 import { rowValueAt } from './busy';
 import { NOTICES, type LiveSnapshot, type XZ } from './engine';
@@ -54,9 +55,19 @@ export function snowShareAt(air: PrecipAir, h: number): number {
   return precipKind(1, tw).snow;
 }
 
+/**
+ * snowShareAt before its clamp to 0..1: straight in the wet-bulb temperature, which bends little with height, so a coarse
+ * table of it, clamped after interpolating, holds the rain/snow line (skyGlsl.ts shareFromTable).
+ */
+export function snowShareRaw(air: PrecipAir, h: number): number {
+  const tw = wetBulbAt(lapse(air.valley.tempC, air.summit.tempC, h), lapse(air.valley.rh, air.summit.rh, h), h);
+  return (P.rainAllTw - tw) / (P.rainAllTw - P.snowAllTw);
+}
+
 /** The wind (m/s, world x and z) at height h (m), between the stations' as the snow model lapses its weather. */
-export function windAt(valley: XZ, summit: XZ, h: number): XZ {
-  return { x: lapse(valley.x, summit.x, h), z: lapse(valley.z, summit.z, h) };
+export function windAt(valley: XZ, summit: XZ, h: number, out: XZ = { x: 0, z: 0 }): XZ {
+  out.x = lapse(valley.x, summit.x, h); out.z = lapse(valley.z, summit.z, h);
+  return out;
 }
 
 /** The kind a card names for a rate (mm/h) and a snow share (NaN: not known). */

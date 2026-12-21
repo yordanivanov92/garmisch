@@ -3,7 +3,7 @@
  * the JavaScript model it mirrors (and to the behaviour the model is tested for) rather than pinning its text.
  *
  * Only functions whose arguments, locals and result are floats are taken (and float constants, named in consts); a
- * function that uses vectors, integers or out parameters is refused. GLSL's smoothstep, mix, clamp, min, max, pow, abs,
+ * function that uses vectors, integers or out parameters is refused. GLSL's smoothstep, mix, clamp, min, max, pow, abs, exp,
  * fract, sqrt and inversesqrt are provided with their GLSL meaning.
  */
 export function glslFunctions(src: string, names: string[], consts: string[] = []): Record<string, (...a: number[]) => number> {
@@ -33,7 +33,7 @@ export function glslFunctions(src: string, names: string[], consts: string[] = [
     'const smoothstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };',
     'const mix = (a, b, t) => a + (b - a) * t;',
     'const clamp = (x, a, b) => Math.min(b, Math.max(a, x));',
-    'const min = Math.min, max = Math.max, pow = Math.pow, abs = Math.abs;',
+    'const min = Math.min, max = Math.max, pow = Math.pow, abs = Math.abs, exp = Math.exp;',
     'const fract = (x) => x - Math.floor(x), sqrt = Math.sqrt, inversesqrt = (x) => 1 / Math.sqrt(x);',
   ].join('\n');
   // eslint-disable-next-line @typescript-eslint/no-implied-eval

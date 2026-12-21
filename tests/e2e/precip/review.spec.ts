@@ -21,7 +21,7 @@ for (const v of VIEWS) {
     await open(page, { still: '1', sky: '1', quality: 'medium', time: DAY, view: v === 'low' ? 'overview' : v });
     if (v === 'low') {
       await page.evaluate(() => {
-        window.__garmisch.setCamera({ tx: 0, tz: -1500, distance: 14_000, azimuth: 1.9, tilt: (13 * Math.PI) / 180 });
+        window.__garmisch.setCamera({ tx: 0, tz: -500, distance: 13_000, azimuth: 3.56, tilt: (14 * Math.PI) / 180 });
         return window.__garmisch.settle();
       });
     }

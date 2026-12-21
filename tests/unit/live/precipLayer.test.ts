@@ -2,14 +2,16 @@ import { PerspectiveCamera } from 'three';
 import { describe, expect, test, vi } from 'vitest';
 import type { LiveClient } from '../../../src/live/client';
 import type { LiveSnapshot } from '../../../src/live/engine';
-import { airAt, kindOf, snowShareAt, testRain, type PrecipAir } from '../../../src/live/precipCore';
-import { NO_RADAR_TEXT, PrecipLayer, upsampleField, FIELD_SCALE, FIELD_MARGIN, type PrecipHost } from '../../../src/live/precipLayer';
+import { airAt, kindOf, snowShareAt, snowShareRaw, testRain, type PrecipAir } from '../../../src/live/precipCore';
+import { FIELD_MARGIN, FIELD_SCALE, TEXELS_PER_POINT, fieldTexels, shaftPattern, upsampleStrength } from '../../../src/live/precipField';
+import { NO_RADAR_TEXT, PrecipLayer, type PrecipHost } from '../../../src/live/precipLayer';
 import { MM_PER_H, RADAR_BOX, worldToCell, type RadarSeries } from '../../../src/live/radar';
 import { createSampler } from '../../../src/live/sampler';
-import { decodeRate, encodeRate, particleDensity, PRECIP_DRAW, SKY_UNIFORMS, veilStrength } from '../../../src/live/skyGlsl';
+import { encodeRate, particleDensity, PRECIP_DRAW, SHARE_HEIGHTS, shareFromTable, SKY_UNIFORMS, skyGlsl, veilSeen, veilStrength } from '../../../src/live/skyGlsl';
 import type { SkyFrame } from '../../../src/live/skyLayer';
 import { QUALITY } from '../../../src/quality';
 import { lightingFor } from '../../../src/sky/sun';
+import { glslFunctions } from '../glsl';
 
 // The rain and snow layer (src/live/precipLayer.ts, precipCore.ts, the veil in skyGlsl.ts): rain or snow by height from
 // the stations, nothing drawn without radar for the shown time (and the chip says so), the radar field smoothed between
@@ -60,41 +62,89 @@ describe('the veil and particles by rate', () => {
     expect(veilStrength(0.1)).toBeCloseTo(PRECIP_DRAW.visibleStrength, 6);
     expect(veilStrength(5)).toBe(1);
     expect(veilStrength(20)).toBe(1);
-    // through 3 km of air a few per cent at 0.1 mm/h; through 5 km at 5 mm/h, most of the cap
-    const op = (r: number, m: number) => 1 - Math.exp(-veilStrength(r) * PRECIP_DRAW.sigmaRain * m);
-    expect(op(0.1, 3000)).toBeGreaterThan(0.01);
-    expect(op(0.1, 3000)).toBeLessThan(0.08);
-    expect(op(5, 5000)).toBeGreaterThan(0.6);
     let last = 0, lastP = 0;
     for (let r = 0; r <= 8; r += 0.005) {
-      const v = veilStrength(r), p = particleDensity(r);
+      const v = veilStrength(r), p = particleDensity(v);
       expect(v).toBeGreaterThanOrEqual(last - 1e-12);
       expect(p).toBeGreaterThanOrEqual(lastP - 1e-12);
       expect(v - last).toBeLessThan(0.02);
       expect(p - lastP).toBeLessThan(0.03);
       last = v; lastP = p;
     }
-    // the field's encoding keeps light rates apart in a byte, and decodes back
-    for (const r of [0.05, 0.1, 0.5, 1, 5, 30]) expect(decodeRate(encodeRate(r))).toBeCloseTo(r, 6);
+    // changes of a light rate are told in bytes
     expect(Math.round(encodeRate(0.1) * 255)).toBeGreaterThan(Math.round(encodeRate(0.05) * 255));
+  });
+
+  test('light, moderate and heavy stay apart however long the ray; a veil stays under its cap; the shader does the same', () => {
+    // the opacity of even precipitation at rate r (mm/h) through m metres
+    const op = (r: number, m: number) => veilSeen(veilStrength(r) * PRECIP_DRAW.sigma * m, veilStrength(r));
+    for (const m of [3000, 4000, 8000, 20_000]) {
+      const [trace, light, moderate, heavy] = [0.1, 0.4, 1.5, 6].map((r) => op(r, m));
+      console.log(`veil through ${m} m: 0.1 mm/h ${trace.toFixed(3)}, 0.4 ${light.toFixed(3)}, 1.5 ${moderate.toFixed(3)}, 6 ${heavy.toFixed(3)}`);
+      expect(trace).toBeGreaterThan(0.01);
+      expect(trace).toBeLessThan(0.08);
+      expect(light - trace).toBeGreaterThan(0.04);
+      expect(moderate - light).toBeGreaterThan(0.08);
+      expect(heavy - moderate).toBeGreaterThan(0.08);
+      expect(heavy).toBeLessThanOrEqual(0.5);
+    }
+    // moderate snow leaves the map most of its contrast from the overview (rays about 4 km through the wet air)
+    expect(op(1.5, 4000)).toBeLessThan(0.3);
+    // even where the shafts are densest
+    expect(veilSeen(10, PRECIP_DRAW.shaftPeak)).toBeLessThanOrEqual(PRECIP_DRAW.veilCap);
+    const glsl = glslFunctions(skyGlsl, ['precipDensity', 'precipSeen']);
+    for (const st of [0, 0.02, 0.06, 0.3, 0.71, 1, 2.5]) {
+      if (st <= 1) expect(glsl.precipDensity(st)).toBeCloseTo(particleDensity(st), 6);
+      for (const tau of [0.01, 0.3, 2]) expect(glsl.precipSeen(tau, st)).toBeCloseTo(veilSeen(tau, st), 6);
+    }
   });
 });
 
-/** The fine field (encoded rates) of a coarse frame of rates. */
-function fine(rates: Float32Array): { data: Uint8Array; w: number; h: number } {
+describe('the rain and snow line', () => {
+  test('the table of the snow share holds the line within 30 m, whatever the stations say', () => {
+    let worst = 0;
+    const crossing = (share: (h: number) => number): number => {
+      for (let h = 700; h < 2950; h += 1) if (share(h) < 0.5 && share(h + 1) >= 0.5) return h;
+      return NaN;
+    };
+    let n = 0, most = 0;
+    for (let vt = 0; vt <= 9; vt += 0.75) for (let st = -12; st <= -1; st += 1) for (const [vrh, srh] of [[0.75, 0.75], [0.95, 0.95], [0.6, 0.95], [0.95, 0.5]]) {
+      const air: PrecipAir = { valley: { tempC: vt, rh: vrh }, summit: { tempC: st, rh: srh } };
+      const table = SHARE_HEIGHTS.map((h) => snowShareRaw(air, h));
+      const a = crossing((h) => snowShareAt(air, h)), b = crossing((h) => shareFromTable(table, h));
+      if (Number.isFinite(a) && Number.isFinite(b)) { worst = Math.max(worst, Math.abs(a - b)); n++; }
+      for (let h = 700; h < 2950; h += 10) most = Math.max(most, Math.abs(snowShareAt(air, h) - shareFromTable(table, h)));
+    }
+    console.log(`the rain/snow line from the table: at most ${worst} m off over ${n} pairs of stations' air; the share at most ${most.toFixed(3)} off`);
+    expect(n).toBeGreaterThan(300);
+    expect(worst).toBeLessThanOrEqual(30);
+    expect(most).toBeLessThan(0.05);
+  });
+
+  test('the raw share, clamped, is the share', () => {
+    const air: PrecipAir = { valley: { tempC: 5, rh: 0.8 }, summit: { tempC: -4, rh: 0.7 } };
+    for (let h = 500; h < 3200; h += 50) expect(Math.min(Math.max(snowShareRaw(air, h), 0), 1)).toBeCloseTo(snowShareAt(air, h), 9);
+  });
+});
+
+/** The smooth field (the veil's strength) of a coarse frame of rates. */
+function fine(rates: Float32Array): { data: Float32Array; w: number; h: number } {
   const w = (COLS + 2 * FIELD_MARGIN) * FIELD_SCALE, h = (ROWS + 2 * FIELD_MARGIN) * FIELD_SCALE;
-  const data = new Uint8Array(w * h);
-  upsampleField(rates, ROWS, COLS, data);
+  const data = new Float32Array(w * h);
+  upsampleStrength(rates, ROWS, COLS, data);
   return { data, w, h };
 }
+/** The strength at a cell's centre. */
+const atCell = (f: { data: Float32Array; w: number }, col: number, row: number): number =>
+  f.data[Math.round((row + 0.5 + FIELD_MARGIN) * FIELD_SCALE - 0.5) * f.w + Math.round((col + 0.5 + FIELD_MARGIN) * FIELD_SCALE - 0.5)];
 
 describe('the radar field drawn', () => {
   test('a field even across the cells stays even: no cell pattern', () => {
     const { data, w, h } = fine(new Float32Array(ROWS * COLS).fill(2));
-    const want = Math.round(encodeRate(2) * 255);
+    const want = veilStrength(2);
     // away from the box's edge (where it fades out), every texel the same
     const m = (FIELD_MARGIN + 3) * FIELD_SCALE;
-    for (let i = m; i < h - m; i++) for (let j = m; j < w - m; j++) expect(Math.abs(data[i * w + j] - want)).toBeLessThanOrEqual(1);
+    for (let i = m; i < h - m; i++) for (let j = m; j < w - m; j++) expect(data[i * w + j]).toBeCloseTo(want, 3);
   });
 
   test('a staircase of whole wet cells has no straight cell edge: its outline wanders off every cell line', () => {
@@ -102,7 +152,7 @@ describe('the radar field drawn', () => {
     const rates = new Float32Array(ROWS * COLS);
     for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) rates[r * COLS + c] = c > r / 2 + 10 ? 3 : 0;
     const { data, w, h } = fine(rates);
-    const half = Math.round(encodeRate(1.5) * 255);
+    const half = veilStrength(1.5);
     // each fine row: where the outline crosses it (between the texels either side of half), in cell columns
     const S = FIELD_SCALE, M = FIELD_MARGIN;
     const cross: number[] = [];
@@ -110,7 +160,7 @@ describe('the radar field drawn', () => {
       let j = 1;
       while (j < w && data[i * w + j] < half) j++;
       const a = data[i * w + j - 1], b = data[i * w + j];
-      cross.push((j - 1 + (half - a) / Math.max(b - a, 1) + 0.5) / S - 0.5 - M);
+      cross.push((j - 1 + (half - a) / Math.max(b - a, 1e-3) + 0.5) / S - 0.5 - M);
     }
     // a straight edge along a cell line (nearest or bilinear sampling of the staircase draws one) holds its column
     // for a whole cell (S fine rows) or more: none here
@@ -150,15 +200,75 @@ describe('the radar field drawn', () => {
   test('a lone wet cell gives a round patch, not a square', () => {
     const rates = new Float32Array(ROWS * COLS);
     rates[20 * COLS + 17] = 4;
-    const { data, w } = fine(rates);
-    const S = FIELD_SCALE, M = FIELD_MARGIN;
-    const at = (col: number, row: number) => data[Math.round((row + 0.5 + M) * S - 0.5) * w + Math.round((col + 0.5 + M) * S - 0.5)];
-    // how far the patch reaches along a cell line and along the diagonal, to the same level
-    const level = Math.round(encodeRate(0.3) * 255);
-    const reach = (dc: number, dr: number) => { let t = 0; while (at(17 + t * dc, 20 + t * dr) >= level) t += 1 / S; return t * Math.hypot(dc, dr); };
+    const f = fine(rates);
+    const S = FIELD_SCALE;
+    // the strength at (col, row), between the field's points
+    const at = (col: number, row: number) => {
+      const u = (col + 0.5 + FIELD_MARGIN) * S - 0.5, v = (row + 0.5 + FIELD_MARGIN) * S - 0.5, u0 = Math.floor(u), v0 = Math.floor(v);
+      const g = (i: number, j: number) => f.data[i * f.w + j], mix = (a: number, b: number, t: number) => a + (b - a) * t;
+      return mix(mix(g(v0, u0), g(v0, u0 + 1), u - u0), mix(g(v0 + 1, u0), g(v0 + 1, u0 + 1), u - u0), v - v0);
+    };
+    // how far the patch reaches along a cell line and along the diagonal, to the same level (over both ways: the field's
+    // points are moved a little, so the patch is not quite round about the cell's centre)
+    const level = veilStrength(0.3);
+    const one = (dc: number, dr: number) => { let t = 0; while (at(17 + t * dc, 20 + t * dr) >= level) t += 0.02; return t; };
+    const reach = (dc: number, dr: number) => (one(dc, dr) + one(-dc, -dr) + one(dr, -dc) + one(-dr, dc)) / 4;
     const axis = reach(1, 0), diag = reach(Math.SQRT1_2, Math.SQRT1_2);
     expect(axis).toBeGreaterThan(0.5);
     expect(Math.abs(diag - axis) / axis).toBeLessThan(0.25);
+  });
+
+  test('separate showers stay apart, each as strong as measured: a dry cell between two is dry', () => {
+    // two showers of 2 by 2 cells at 5 mm/h with two dry columns between
+    const rates = new Float32Array(ROWS * COLS);
+    for (const c of [12, 13, 16, 17]) for (const r of [20, 21]) rates[r * COLS + c] = 5;
+    const f = fine(rates);
+    const between = Math.max(atCell(f, 14.5, 20.5), atCell(f, 14.5, 20), atCell(f, 14.5, 21));
+    console.log(`two showers: strength ${atCell(f, 12.5, 20.5).toFixed(2)} and ${atCell(f, 16.5, 20.5).toFixed(2)}, between them ${between.toFixed(2)}`);
+    expect(atCell(f, 12.5, 20.5)).toBeGreaterThan(0.9);
+    expect(atCell(f, 16.5, 20.5)).toBeGreaterThan(0.9);
+    expect(between).toBeLessThan(0.2);
+    // over the test showers, the strength at the cells' centres is the radar's own, on average
+    const view = testRain('showers').view.radar as RadarSeries;
+    const cells = Float32Array.from(view.frames[0], (v) => v * MM_PER_H), g = fine(cells);
+    let err = 0, wet = 0;
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (cells[r * COLS + c] > 0) { err += atCell(g, c, r) - veilStrength(cells[r * COLS + c]); wet++; }
+    console.log(`showers: mean strength at ${wet} wet cells off by ${(err / wet).toFixed(3)}`);
+    expect(Math.abs(err / wet)).toBeLessThan(0.08);
+  });
+
+  test('the shafts are the rain of the cell: their mean is its strength, none where it is dry, no seam in the pattern', () => {
+    const shafts = shaftPattern();
+    const size = Math.sqrt(shafts.length);
+    let mean = 0, most = 0, inside = 0, seam = 0;
+    for (let k = 0; k < shafts.length; k++) {
+      mean += shafts[k] / shafts.length; most = Math.max(most, shafts[k]);
+      const x = k % size, y = (k - x) / size;
+      const right = Math.abs(shafts[k] - shafts[y * size + ((x + 1) % size)]), down = Math.abs(shafts[k] - shafts[((y + 1) % size) * size + x]);
+      if (x === size - 1) seam += right / (2 * size); else inside += right / (2 * size * (size - 1));
+      if (y === size - 1) seam += down / (2 * size); else inside += down / (2 * size * (size - 1));
+    }
+    expect(mean).toBeCloseTo(1, 3);
+    expect(most).toBeLessThanOrEqual(PRECIP_DRAW.shaftPeak);
+    // neighbouring texels are alike, across the tile's edges as well: soft shafts
+    expect(inside).toBeLessThan(0.6);
+    expect(seam).toBeLessThan(1.2 * inside);
+    // the texels: the even strength, and the shafts whose mean over a few cells is the same
+    const rates = new Float32Array(ROWS * COLS);
+    for (let r = 10; r < 30; r++) for (let c = 8; c < 26; c++) rates[r * COLS + c] = 2;
+    const f = fine(rates), T = TEXELS_PER_POINT, W = f.w * T, out = new Uint8Array(2 * W * f.h * T);
+    fieldTexels(f.data, f.w, f.h, shafts, out);
+    let shaft = 0, even = 0, dry = 0, n = 0;
+    for (let i = 0; i < f.h * T; i++) for (let j = 0; j < W; j++) {
+      const a = (out[2 * (i * W + j)] / 255) * PRECIP_DRAW.shaftPeak, b = out[2 * (i * W + j) + 1] / 255;
+      if (b === 0) dry = Math.max(dry, a);
+      const col = (j + 0.5) / (T * FIELD_SCALE) - 0.5 - FIELD_MARGIN, row = (i + 0.5) / (T * FIELD_SCALE) - 0.5 - FIELD_MARGIN;
+      if (col > 10 && col < 24 && row > 12 && row < 28) { shaft += a; even += b; n++; }
+    }
+    expect(dry).toBeLessThan(0.01);
+    expect(even / n).toBeCloseTo(veilStrength(2), 2);
+    expect(shaft / even).toBeGreaterThan(0.95);
+    expect(shaft / even).toBeLessThan(1.05);
   });
 });
 
@@ -228,7 +338,7 @@ function setup(snap: LiveSnapshot | null, timeMs: number) {
     onTick: (cb: () => void) => { ticks.push(cb); return () => {}; },
   } as unknown as LiveClient;
   const host = {
-    hf: { heightAt: () => 800, proj: { sizeX: 20_000, sizeZ: 25_000 } }, skyFrame: frame(), requestFrame: vi.fn(),
+    hf: { heightAt: () => 800, proj: { sizeX: 20_000, sizeZ: 25_000 }, meta: { maxElev: 2961 } }, skyFrame: frame(), requestFrame: vi.fn(),
     groundAt: () => 800, liveSky: { light: { sunScale: 1 } },
   } as unknown as PrecipHost & { skyFrame: SkyFrame; requestFrame: ReturnType<typeof vi.fn> };
   const layer = new PrecipLayer(host, client, () => QUALITY.medium);
@@ -291,6 +401,7 @@ describe('the layer', () => {
     // the field's coordinates: a world point lands on its own cell
     const c = worldToCell(4000, 0);
     const u = SKY_UNIFORMS.uPrecipU.value, v = SKY_UNIFORMS.uPrecipV.value;
+    // (in points of the smooth field)
     const w = (COLS + 2 * FIELD_MARGIN) * FIELD_SCALE, h = (ROWS + 2 * FIELD_MARGIN) * FIELD_SCALE;
     expect((u.x * 4000 + u.z) * w).toBeCloseTo((c.col + 0.5 + FIELD_MARGIN) * FIELD_SCALE, 3);
     expect((v.x * 4000 + v.z) * h).toBeCloseTo((c.row + 0.5 + FIELD_MARGIN) * FIELD_SCALE, 3);
