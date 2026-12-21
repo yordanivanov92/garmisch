@@ -36,6 +36,7 @@ import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { CLEAR_WEATHER, SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
 import { createSnowClient, type SnowClient } from './snow/client';
+import { SnowLayer } from './snow/snowLayer';
 import { paintInfo, paintNightShare } from './terrain/paint';
 import { decodeMapTextures } from './terrain/mapTextures';
 import type { MapTextureData } from './terrain/terrainMaterial';
@@ -197,6 +198,8 @@ export class App {
   readonly overlays: Overlays;
   /** The snow worker's frames and status (src/snow/client.ts). */
   readonly snow: SnowClient;
+  /** The snow at the time shown, as the map draws it (src/snow/snowLayer.ts); sampleAt for the card. */
+  readonly snowLayer: SnowLayer;
   /** The live data (src/live/late.ts): fills the overlay hooks once started (main.ts starts it after the first frame). */
   readonly live: LiveClient;
   readonly scene = new Scene();
@@ -367,6 +370,8 @@ export class App {
     this.liveData = opts.liveData ?? false;
     this.debug = opts.debug ?? null;
     this.snow = opts.snow ?? createSnowClient('off', null);
+    const { sizeX, sizeZ } = hf.proj;
+    this.snowLayer = new SnowLayer(this.snow, { x0: -sizeX / 2, z0: -sizeZ / 2, width: sizeX, depth: sizeZ }, () => this.invalidate());
     this.level = opts.quality;
     this.stillMode = opts.still;
     this.time = opts.time;
@@ -633,6 +638,7 @@ export class App {
     // the motion follows the clock again from the time set (a jump the user asked for)
     if (jump) this.motion.reset();
     this.live.setTime(d === null ? null : d.getTime());
+    this.snowLayer.setTime(d === null ? Date.now() : d.getTime());
     this.invalidate();
   }
 
@@ -1093,6 +1099,7 @@ export class App {
     const clockRuns = this.time === null && !this.still;
     const moving = clockRuns && !this.idle();
     const motionMs = clockRuns ? this.motion.at(date.getTime(), moving) : date.getTime();
+    const snowFading = this.snowLayer.update(this.still ? Infinity : dt, date.getTime());
     const sun = sunPosition(date, GARMISCH.lat, GARMISCH.lon);
     const lighting = lightingFor(sun.azimuthRad, sun.elevationRad);
     // The live sky for this frame: its clouds drift on the live motion's clock (held while the map is idle).
@@ -1162,7 +1169,7 @@ export class App {
     const held = ready && (skyHeld || qualityHeld);
     // The lifts keep the loop going only for what they add (they ask for a frame then) and while a lift's cables fade in:
     // not while they wait for their tiles or their fit.
-    const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed || lifts.changing;
+    const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed || lifts.changing || snowFading;
     // The map is in but for the lifts: they may now ask for their terrain tiles.
     if (this.mapDrawn && !trees.pending && this.terrain.isSettled && !houses.pending && this.startup !== 'compiling') {
       this.mapDrawn();
