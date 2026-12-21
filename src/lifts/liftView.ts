@@ -577,7 +577,7 @@ export class LiftView {
     this.endReady = opts.endReady ?? (() => true);
     this.groundAt = opts.groundAt;
     this.meta = opts.meta;
-    this.merge = opts.multiDraw ?? true ? null : 'ordered';
+    this.merge = (opts.multiDraw ?? true) ? null : 'ordered';
     const merged = this.merge !== null;
     this.staticMaterial = createLiftMaterial('static', this.uniforms, merged);
     this.carrierMaterial = createLiftMaterial('carriers', this.uniforms, merged);

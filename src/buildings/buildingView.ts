@@ -780,7 +780,7 @@ export class BuildingView {
     this.still = still;
     this.quality = quality;
     this.loadChunk = opts.loadChunk ?? chunkLoader(undefined, undefined, () => RAW_CACHE[this.quality], (key) => this.neededIn(key));
-    this.merge = opts.multiDraw ?? true ? null : 'paged';
+    this.merge = (opts.multiDraw ?? true) ? null : 'paged';
     const merged = this.merge !== null;
     this.nearMaterial = createBuildingMaterial('near', this.uniforms, merged);
     this.farMaterial = createBuildingMaterial('far', this.uniforms, merged);

@@ -82,7 +82,7 @@ function markCopies(g: BufferGeometry, id: number): BufferGeometry {
 }
 
 export class MergedBatchedMesh extends RowBatchedMesh {
-  /** Slots drawn in the view but left out of the shadow pass (instance ids). */
+  /** Instances drawn in the view but left out of the shadow pass (by a merged mesh; with multi-draw, its user hides them). */
   noShadow: number[] = [];
   private readonly merged: Merged | null = null;
 
