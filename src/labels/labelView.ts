@@ -13,12 +13,13 @@
 import { Vector3, type PerspectiveCamera } from 'three';
 import type { MapFeatures } from '../data/formats';
 import {
-  LABEL_GAP, LABEL_MARGIN, LABEL_MAX, areaOf, labelCandidates, labelLeft, modelledLabels, occludedOn, placeLabels, type LabelCandidate,
+  LABEL_MARGIN, LABEL_MAX, areaOf, labelCandidates, labelLeft, labelTop, modelledLabels, occludedOn, placeLabels, type LabelCandidate,
   type LabelKind, type LabelModels, type PlacedLabel, type ScreenBox,
 } from './labelModel';
+import { webcamMarkerHtml } from './webcamLabels';
 
-/** The controls labels keep clear of: the preset buttons, the round buttons (settings, compass), diagnostics, a card. */
-const OBSTACLES = '#hud .presets, #hud .round, #diag, #card';
+/** The controls labels keep clear of: the preset buttons, the round buttons (settings, compass, layers), the chips, diagnostics, a card. */
+const OBSTACLES = '#hud-chips > *, #hud .presets, #hud .round, #diag, #card, #webcam-card';
 /** How long a label fades, ms (styles.css .label). */
 const FADE_MS = 200;
 /** Labels made and measured ahead per idle moment. */
@@ -33,6 +34,9 @@ export interface LabelViewOptions {
   heightAt: (x: number, z: number) => number;
   /** The drawn models (lifts/liftView.ts): huts' and lifts' labels wait for them (labelModel.ts modelledLabels). */
   models: Readonly<LabelModels>;
+  /** The webcams' markers (webcamLabels.ts webcamCandidates), and whether they start shown: a switch of their own, not
+   *  the names'. Default none. */
+  webcams?: { markers: LabelCandidate[]; on: boolean };
 }
 
 export interface LabelStats {
@@ -57,6 +61,7 @@ export class LabelView {
   /** Place kinds by id (their labels are sized by it). */
   private readonly placeKinds = new Map<string, string>();
   private on: boolean;
+  private webcamsOn: boolean;
   /** The camera and view size of the last placement (16 + 16 + 2 numbers), and whether something else changed since. */
   private readonly key = new Float64Array(34);
   private dirty = true;
@@ -77,7 +82,8 @@ export class LabelView {
     this.heightAt = opts.heightAt;
     this.models = opts.models;
     this.on = opts.on;
-    this.all = features ? labelCandidates(features) : [];
+    this.webcamsOn = opts.webcams?.on ?? false;
+    this.all = [...(features ? labelCandidates(features) : []), ...(opts.webcams?.markers ?? [])];
     this.candidates = [];
     this.st.candidates = this.all.length;
     for (const p of features?.places ?? []) this.placeKinds.set(p.id, p.kind);
@@ -91,6 +97,14 @@ export class LabelView {
 
   get enabled(): boolean {
     return this.on;
+  }
+
+  /** Shows or hides the webcams' markers; placed at once from the last frame's camera. */
+  setWebcams(on: boolean): void {
+    if (on === this.webcamsOn) return;
+    this.webcamsOn = on;
+    this.dirty = true;
+    if (this.camera) this.update(this.camera, this.width, this.height);
   }
 
   /** Shows or hides the labels; placed at once from the last frame's camera. */
@@ -146,10 +160,10 @@ export class LabelView {
    */
   update(camera: PerspectiveCamera, width: number, height: number): void {
     this.camera = camera;
-    const known = `${this.models.hutsKnown} ${this.models.liftsKnown}`;
+    const known = `${this.models.hutsKnown} ${this.models.liftsKnown} ${this.on} ${this.webcamsOn}`;
     if (known !== this.known) {
       this.known = known;
-      this.candidates = modelledLabels(this.all, this.models);
+      this.candidates = modelledLabels(this.all, this.models).filter((c) => (c.kind === 'webcam' ? this.webcamsOn : this.on));
       // Elements made ahead keep the label they show up to date (a hut's label fading out follows its raised anchor).
       for (const c of this.candidates) {
         const it = this.items.get(c.id);
@@ -158,7 +172,7 @@ export class LabelView {
       this.dirty = true;
     }
     // Off, and taken off already: nothing to place until they are turned on (setEnabled places them then).
-    if (!this.on && !this.dirty) return;
+    if (!this.on && !this.webcamsOn && !this.dirty) return;
     // The controls are read before anything here is written: one layout at most.
     this.readObstacles(width, height);
     const k = this.key;
@@ -181,7 +195,7 @@ export class LabelView {
     const eye = camera.position;
     const { width, height } = this;
     let placed: PlacedLabel[] = [];
-    if (this.on) {
+    if (this.on || this.webcamsOn) {
       this.measureNew(eye);
       placed = placeLabels(this.candidates, {
         project: (x, y, z) => this.project(camera, x, y, z),
@@ -228,7 +242,7 @@ export class LabelView {
         const p = this.project(camera, it.c.x, it.c.y, it.c.z);
         const left = this.safe.left + LABEL_MARGIN;
         const right = this.width - this.safe.right - LABEL_MARGIN;
-        if (p.inFront) it.el.style.transform = at(labelLeft(p.x, it.w, left, right), p.y - it.h - LABEL_GAP);
+        if (p.inFront) it.el.style.transform = at(labelLeft(p.x, it.w, left, right), labelTop(it.c.kind, p.y, it.h));
       }
     }
   }
@@ -299,6 +313,8 @@ export class LabelView {
       // The P (or the lot's number, P1) in a badge.
       const cut = c.text.indexOf(' ');
       el.append(span('p', c.text.slice(0, cut)), c.text.slice(cut));
+    } else if (c.kind === 'webcam') {
+      el.innerHTML = webcamMarkerHtml(c.text);
     } else {
       el.textContent = c.text;
     }

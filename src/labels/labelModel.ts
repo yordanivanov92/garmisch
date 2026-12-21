@@ -8,7 +8,7 @@ import { cableY } from '../lifts/cable';
 import { AREA_BOXES } from '../live/areas';
 import type { Area } from '../live/resort';
 
-export type LabelKind = 'peak' | 'place' | 'lift' | 'piste' | 'hut' | 'lake' | 'parking' | 'area';
+export type LabelKind = 'peak' | 'place' | 'lift' | 'piste' | 'hut' | 'lake' | 'parking' | 'area' | 'webcam';
 
 /** A feature that may be labelled: its text, its anchor (world metres), its priority and how far away it is still labelled. */
 export interface LabelCandidate { id: string; kind: LabelKind; text: string; x: number; y: number; z: number; priority: number; maxDistance: number }
@@ -50,6 +50,8 @@ export const LABEL_MARGIN = 8;
 export const LABEL_GAP = 2;
 /** The most labels at once, holding the phone upright and on its side. */
 export const LABEL_MAX = { portrait: 18, landscape: 26 } as const;
+/** The most webcam markers at once; they are not counted among the labels' LABEL_MAX. */
+export const WEBCAM_MAX = 8;
 /** Occlusion: the ray is sampled every stepM and is hidden where it passes more than toleranceM under the ground. */
 export const OCCLUSION = { stepM: 25, toleranceM: 5 } as const;
 /** Anchors other than lifts' and pistes' stand this far over their point, m (at least: huts stand over their roofs). */
@@ -69,6 +71,8 @@ export const LABEL_RULES = {
   // under the lifts (their labels carry the waits), over the pistes and huts the area's anchors stand among: an area's
   // label has many anchors, so it finds room where a single lift or piste label would not
   area: { priority: 52, distance: 40_000 },
+  // the webcams' markers (webcamLabels.ts), under every name: a marker never takes a name's place
+  webcam: { priority: 10, distance: 7_000 },
 } as const;
 
 /**
@@ -317,6 +321,14 @@ export function labelLeft(x: number, w: number, left: number, right: number): nu
 }
 
 /**
+ * A label box's top edge for its anchor at y: a name stands LABEL_GAP over its point; a webcam's marker hangs under it,
+ * clear (LABEL_PAD) of the name standing over the same point (the summit's peak and its cameras).
+ */
+export function labelTop(kind: LabelKind, y: number, h: number): number {
+  return kind === 'webcam' ? y + LABEL_PAD : y - h - LABEL_GAP;
+}
+
+/**
  * Two labels whose texts fold to one (sameText) and whose anchors are at most this far apart, m, are one name shown
  * twice: only the first placed is kept. The farthest such pair in the data is a piste in two pieces 3.3 km apart; peaks
  * of one name differ by their height in the text.
@@ -334,7 +346,8 @@ export function sameText(text: string): string {
  * over it or slid sideways to stay on screen, labelLeft, with the anchor still under it) lies wholly inside the view
  * less the safe-area insets and LABEL_MARGIN, the box padded by LABEL_PAD overlaps
  * no kept label and no obstacle, no kept label within SAME_NAME_M has the same text (sameText), and the terrain does not
- * hide its anchor; at most o.max are kept. The occlusion test, the costly one, comes last.
+ * hide its anchor; at most o.max are kept, and WEBCAM_MAX webcam markers besides (labelTop: they hang under their
+ * anchor). The occlusion test, the costly one, comes last.
  */
 export function placeLabels(c: readonly LabelCandidate[], o: PlaceOptions): PlacedLabel[] {
   const order: { c: LabelCandidate; d: number; shown: number }[] = [];
@@ -351,19 +364,22 @@ export function placeLabels(c: readonly LabelCandidate[], o: PlaceOptions): Plac
   const bottom = o.height - o.safe.bottom - LABEL_MARGIN;
   const out: PlacedLabel[] = [];
   const names: { text: string; x: number; z: number }[] = [];
+  let cams = 0;
   for (const { c: cand } of order) {
-    if (out.length >= o.max) break;
+    const cam = cand.kind === 'webcam';
+    if (cam ? cams >= WEBCAM_MAX : out.length - cams >= o.max) continue;
     const p = o.project(cand.x, cand.y, cand.z);
     if (!p.visible) continue;
     const text = sameText(cand.text);
     if (names.some((n) => n.text === text && Math.hypot(n.x - cand.x, n.z - cand.z) <= SAME_NAME_M)) continue;
     const { w, h } = o.measure(cand.text, cand.kind);
-    const box = { x: labelLeft(p.x, w, left, right), y: p.y - h - LABEL_GAP, w, h };
+    const box = { x: labelLeft(p.x, w, left, right), y: labelTop(cand.kind, p.y, h), w, h };
     if (box.x < left || box.y < top || box.x + w > right || box.y + h > bottom || p.x < box.x || p.x > box.x + w) continue;
     if (o.obstacles.some((b) => overlaps(box, b, LABEL_PAD)) || out.some((b) => overlaps(box, b, LABEL_PAD))) continue;
     if (o.occluded(cand.x, cand.y, cand.z)) continue;
     out.push({ id: cand.id, kind: cand.kind, text: cand.text, ...box });
     names.push({ text, x: cand.x, z: cand.z });
+    if (cam) cams++;
   }
   return out;
 }
