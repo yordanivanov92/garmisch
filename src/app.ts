@@ -577,8 +577,9 @@ export class App {
           post?.compileAll();
           for (const m of this.lifts.castersAt(q)) compileMesh(r, m, this.view, this.scene, null, shadowTarget, 'caster');
         }, apply);
-      } catch {
-        // (a lost context): the switch has been made; the frames make what they need, as they always could
+      } catch (e) {
+        // The switch has been made all the same (compileOffFrame calls done first).
+        this.compileFailed('the quality change', e);
       }
     }, 0);
   }
@@ -958,12 +959,21 @@ export class App {
         }
         try {
           compileOffFrame(r, steps[k], () => run(k + 1));
-        } catch {
-          // (a lost context): the frames make what they need, as they always could
+        } catch (e) {
+          // The warm-up goes on with the next step all the same (compileOffFrame calls done first).
+          this.compileFailed('the warm-up', e);
         }
       }, 0);
     };
     run(0);
+  }
+
+  /**
+   * A compile off the frame (compileOffFrame) that threw: logged, unless the context is lost, when it is expected (the
+   * restore relinks everything anyway). Either way the frames make what they need, as they always could.
+   */
+  private compileFailed(what: string, e: unknown): void {
+    if (!this.renderer.getContext().isContextLost()) console.warn(`Programs for ${what} could not be made ahead of the frames:`, e);
   }
 
   /** The warm-up is due again (and one running stops): a quality change, a restored context. */
