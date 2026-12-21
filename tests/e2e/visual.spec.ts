@@ -97,6 +97,16 @@ test.describe(() => {
 
   // --- The post chain follows the canvas ---
 
+  /** Switches the quality and settles; asserts that no frame linked a program on the way. */
+  async function switchQuality(page: Page, q: 'low' | 'medium' | 'high') {
+    const before = (await page.evaluate(() => window.__garmisch.stats())).frameLinks;
+    await page.evaluate((quality) => { window.__garmisch.setQuality(quality); return window.__garmisch.frame(); }, q);
+    await page.evaluate(() => window.__garmisch.settle());
+    const after = await page.evaluate(() => window.__garmisch.stats());
+    expect(after.frameLinks - before, `programs linked in frames by the switch to ${q}`).toBe(0);
+    return after;
+  }
+
   test('medium quality renders through post; switching to low turns it off, and back on through high; no switch links a program in a frame', async ({ page }) => {
     const gl = watchGl(page);
     await open(page, { still: '1', quality: 'medium', view: 'classic', time: '2026-12-21T12:30:00Z' });
@@ -105,14 +115,7 @@ test.describe(() => {
     expect(await distinctCanvasColours(page)).toBeGreaterThanOrEqual(8);
     // A quality change makes what the new quality draws (the post chain coming back on, the new trees' programs) ready
     // before any frame draws with it: no frame links a program, through medium -> low -> high -> medium.
-    const switchTo = async (q: 'low' | 'medium' | 'high') => {
-      const before = (await page.evaluate(() => window.__garmisch.stats())).frameLinks;
-      await page.evaluate((quality) => { window.__garmisch.setQuality(quality); return window.__garmisch.frame(); }, q);
-      await page.evaluate(() => window.__garmisch.settle());
-      const after = await page.evaluate(() => window.__garmisch.stats());
-      expect(after.frameLinks - before, `programs linked in frames by the switch to ${q}`).toBe(0);
-      return after;
-    };
+    const switchTo = (q: 'low' | 'medium' | 'high') => switchQuality(page, q);
     // Quality low turns it off: the same scene without the three post passes.
     expect((await switchTo('low')).post).toBe(null);
     expect((await switchTo('high')).post).toBe('copy');
@@ -134,6 +137,13 @@ test.describe(() => {
     // The scene goes into the pipeline's own multisampled target instead of the screen; the
     // picture must match the copy path's baseline as closely as the baseline matches itself.
     await expect(page).toHaveScreenshot('classic.png', LOOK);
+    // Low and back: no frame links a program. The scene's target is drawn into as the screen is (an output surface,
+    // pipeline.ts makeSceneTarget), so its programs are the screen's: post going off makes none for the scene, and post
+    // coming back on makes the chain's own again, not a dozen more for the scene that no frame would draw with.
+    expect((await switchQuality(page, 'low')).post).toBe(null);
+    const back = await switchQuality(page, 'medium');
+    expect(back.post).toBe('target');
+    expect(back.programs - s.programs, 'programs added by the way to low and back').toBeLessThan(5);
     expect(consoleErrors(page)).toEqual([]);
     expect(gl).toEqual([]);
   });

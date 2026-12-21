@@ -276,9 +276,10 @@ export class PostPipeline {
 
   /**
    * Compiles every program the chain draws with, for the target each draws into, before its first frame (a quality
-   * that turns it on: App.setQuality): the blur, the combine to the screen, and on the target path the scene for its
-   * render target (a render target's programs differ from the screen's). The path is chosen here as the first frame
-   * would choose it.
+   * that turns it on: App.setQuality): the blur and the combine to the screen. Not the scene, on either path: on the
+   * target path its target is flagged as an output surface (makeSceneTarget), so the scene's programs there are the
+   * screen's, which the frames drawn before already use. (Compiled into any other target, they would be programs of
+   * their own that no frame draws with.) The path is chosen here as the first frame would choose it.
    */
   compileAll(): void {
     const r = this.renderer;
@@ -290,11 +291,6 @@ export class PostPipeline {
     try {
       r.setRenderTarget(null);
       r.compile(this.quad, this.quadCamera);
-      if (this.current === 'target') {
-        // (Any render target: the programs differ by drawing into one, not by which.)
-        r.setRenderTarget(this.blurA);
-        r.compile(this.scene, this.camera);
-      }
     } finally {
       r.setRenderTarget(was);
     }

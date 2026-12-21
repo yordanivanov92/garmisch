@@ -1166,10 +1166,14 @@ export class App {
     }
 
     this.renderer.info.reset();
-    const programs = this.renderer.info.programs?.length ?? 0;
+    // Programs made by this frame: newer than any before it (three numbers them as it makes them). Not the change in
+    // their count, in which programs let go during the frame (a material disposed) would hide as many made.
+    const programs = this.renderer.info.programs;
+    let newest = -1;
+    if (programs) for (let i = 0; i < programs.length; i++) newest = Math.max(newest, programs[i].id);
     if (this.post) this.post.render(this.state.distance, lighting.isNight, this.state.tilt);
     else this.renderer.render(this.scene, this.view);
-    this.frameLinks += (this.renderer.info.programs?.length ?? 0) - programs;
+    if (programs) for (let i = 0; i < programs.length; i++) if (programs[i].id > newest) this.frameLinks++;
     this.lastTreeCalls = this.forest.measured.calls;
     this.renders++;
     if (complete && !this.still && this.warm.due) this.warmUp();
