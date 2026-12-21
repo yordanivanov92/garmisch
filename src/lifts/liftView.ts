@@ -1487,7 +1487,7 @@ export class LiftView {
         }
         const i = this.carrierInstance(used++, variant.id);
         pool.setMatrixAt(i, _m.makeRotationY(yaw).setPosition(x, y, z));
-        pool.setColorAt(i, _c.set(alpha * liftShown, 0, (r.seed + index * 7) % 4096, r.body));
+        pool.setColorAt(i, _c.set(alpha * liftShown, run.presence - 1, (r.seed + index * 7) % 4096, r.body));
         this.owners[i] = { liftId: r.lift.id, index };
       });
       if (inViewCount > seenBefore && input.clockRuns && run.moving(byHours)) moving = true;
