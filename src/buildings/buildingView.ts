@@ -2,7 +2,7 @@
  * The buildings as drawn: every LoD2 building of the map, at two levels (lod.ts), in two BatchedMeshes, the near level
  * and the far level. Each casts its own shadow through a depth material (the far level at medium and high quality only,
  * FAR_CASTS, and only as far as the share left by the fitted ranges allows). So at most four draw calls, two of them in
- * the shadow pass.
+ * the shadow pass; also where the graphics chip lacks WEBGL_multi_draw (mergedBatch.ts).
  *
  * Chunks are fetched as they come within reach of the ranges, decoded and split into 320 m cells in a worker
  * (chunkGeometry.ts, buildingWorker.ts), which packs only the cell levels asked for: those coming within their upload
@@ -44,7 +44,9 @@ import {
 import { CHUNK_SIZE, type BuildingIndex, type MapMeta } from '../data/formats';
 import { fetchBuildingBytes, loadBuildingIndex, parseBuildingChunk } from '../data/load';
 import { QUALITY, type Quality } from '../quality';
-import { RowBatchedMesh, RowUpdates } from '../rowUpdates';
+import { MergedBatchedMesh, type Merge } from '../mergedBatch';
+import { PAGE, pagedTriangles } from '../mergedDraws';
+import { RowUpdates, type RowBatchedMesh } from '../rowUpdates';
 import {
   createBuildingCasterMaterial, createBuildingMaterial, createBuildingStateTexture, createBuildingUniforms, SEED_FAR, SEED_NEAR,
   type BuildingUniforms,
@@ -159,6 +161,8 @@ export function windowLight(sunElevationRad: number): number {
 
 /** Bytes per vertex in the near and far meshes, plus 4 per index. */
 const VERTEX_BYTES = 29;
+/** Merged, more room for indices in each mesh: its slots keep whole pages of them (half a page more each, of about 400). */
+const MERGED_INDICES = 200 * PAGE;
 
 export interface BuildingCapacity {
   near: { vertices: number; indices: number }; far: { vertices: number; indices: number };
@@ -178,13 +182,16 @@ export interface BuildingCapacity {
  * pass draws the same buffers), 4.5 / 5.5 / 7.5 MB of packed cell data on the page (released once uploaded) and 12 /
  * 12 / 16 MB of raw chunk bytes in the worker: 58 / 86 / 129 MB in all. (While the worker decodes a chunk it also
  * holds the chunk decoded, up to 11 MB for the largest, for a moment.)
+ * merged: the meshes merge their draws (no WEBGL_multi_draw: mergedBatch.ts). Then each vertex says whose it is, the slots
+ * keep whole pages of indices, and the indices drawn are a list besides the slots' own, which stay on the page: about
+ * 8 / 13 / 19 MB more.
  */
-export function buildingCapacity(q: Quality): BuildingCapacity {
+export function buildingCapacity(q: Quality, merged = false): BuildingCapacity {
   const { near, far } = CAPACITY[q];
-  const nearIdx = Math.round(near * INDICES_PER_VERTEX);
-  const farIdx = Math.round(far * INDICES_PER_VERTEX);
+  const nearIdx = Math.round(near * INDICES_PER_VERTEX) + (merged ? MERGED_INDICES : 0);
+  const farIdx = Math.round(far * INDICES_PER_VERTEX) + (merged ? MERGED_INDICES : 0);
   // The CPU copies are as large as the graphics chip's. The shadow pass draws the same buffers.
-  const meshBytes = 2 * ((near + far) * VERTEX_BYTES + (nearIdx + farIdx) * 4);
+  const meshBytes = 2 * (near + far) * (VERTEX_BYTES + (merged ? 2 : 0)) + (merged ? 3 : 2) * (nearIdx + farIdx) * 4;
   const dataBytes = DATA_CAP[q] + CONCURRENCY * MAX_LEVEL_BYTES;
   const rawBytes = RAW_CACHE[q];
   return { near: { vertices: near, indices: nearIdx }, far: { vertices: far, indices: farIdx }, meshBytes, dataBytes,
@@ -207,14 +214,18 @@ interface Want { cell: number; level: 'near' | 'far'; d: number; now: boolean; b
 /**
  * A BatchedMesh that casts its own shadow, but leaves some of the slots it draws in the view out of the shadow pass
  * (noShadow: the far cells beyond the far casters' reach). three culls each pass's slots to that pass's camera; this
- * hides the listed ones for the shadow pass only, and shows them again right after it.
+ * hides the listed ones for the shadow pass only, and shows them again right after it. (Without multi-draw the mesh
+ * leaves them out itself: MergedBatchedMesh.)
  */
-class CastingMesh extends RowBatchedMesh {
-  noShadow: number[] = [];
+class CastingMesh extends MergedBatchedMesh {
   private readonly hidden: number[] = [];
 
   override onBeforeShadow(...args: Parameters<BatchedMesh['onBeforeShadow']>): void {
     this.hidden.length = 0;
+    if (this.merge) {
+      super.onBeforeShadow(...args);
+      return;
+    }
     for (const id of this.noShadow) {
       if (!this.getVisibleAt(id)) continue;
       this.hidden.push(id);
@@ -239,6 +250,10 @@ class CastingMesh extends RowBatchedMesh {
    * point, the space above it is free again and the compaction ends. Returns the vertices moved.
    */
   compact(vertices: number): number {
+    return this.withStore(() => this.moveDown(vertices));
+  }
+
+  private moveDown(vertices: number): number {
     const c = this.compaction;
     if (!c) return 0;
     const self = this as unknown as BatchedInternals;
@@ -276,7 +291,10 @@ class CastingMesh extends RowBatchedMesh {
         }
         g.vertexStart = c.vertex;
       }
-      if (moves) moved += g.reservedVertexCount;
+      if (moves) {
+        moved += g.reservedVertexCount;
+        this.rewritten(id);
+      }
       g.start = geometry.index !== null ? g.indexStart : g.vertexStart;
       c.vertex += g.reservedVertexCount;
       if (geometry.index !== null) c.index += g.reservedIndexCount;
@@ -331,7 +349,8 @@ class SlotPool {
       return this.use(s.geometryId, s.vertices, s.indices, sphere);
     }
     const rv = sizeClass(v);
-    const ri = sizeClass(i);
+    // (Without multi-draw, whole pages of indices: the drawn list then has room for every slot, mergedDraws.ts.)
+    const ri = this.mesh.merge ? Math.ceil(sizeClass(i) / PAGE) * PAGE : sizeClass(i);
     const room = () => this.mesh.unusedVertexCount >= rv && this.mesh.unusedIndexCount >= ri;
     if (!room() && this.free.length > 0 && !this.mesh.compaction) {
       // Full but for the free slots' gaps: they are closed over the next frames (compact), within the frames' upload
@@ -501,7 +520,7 @@ export interface BuildingViewOptions {
    * may bring more, or all: what is not wanted is let go on arrival); default: chunkLoader().
    */
   loadChunk?: (key: string, place: ChunkPlace, want?: PackWant | null) => Promise<PackedChunk>;
-  /** Whether WEBGL_multi_draw is there (one draw call per mesh) or not (one per drawn cell level); default true. */
+  /** Whether WEBGL_multi_draw is there; without it the meshes merge their draws (mergedBatch.ts). Default true. */
   multiDraw?: boolean;
   /** Where the lifts' cables end, and how far they are drawn: the buildings there are drawn as far; default none. */
   liftEnds?: readonly LiftEnd[];
@@ -687,7 +706,7 @@ export class BuildingView {
   private still: boolean;
   private quality: Quality;
   private readonly loadChunk: (key: string, place: ChunkPlace, want?: PackWant | null) => Promise<PackedChunk>;
-  private readonly multiDraw: boolean;
+  private readonly merge: Merge;
   private readonly liftEnds: readonly LiftEnd[];
   private readonly stepAll: boolean;
   /** Chunks decoded, and stepped building by building, in the last frame. */
@@ -698,10 +717,10 @@ export class BuildingView {
   private byKey = new Map<string, ChunkState>();
   /** The meshes, once the index is in, at this quality. */
   private pools: { near: SlotPool; far: SlotPool } | null = null;
-  private readonly nearMaterial = createBuildingMaterial('near', this.uniforms);
-  private readonly farMaterial = createBuildingMaterial('far', this.uniforms);
-  private readonly nearCasterMaterial = createBuildingCasterMaterial('near', this.uniforms);
-  private readonly farCasterMaterial = createBuildingCasterMaterial('far', this.uniforms);
+  private readonly nearMaterial: ReturnType<typeof createBuildingMaterial>;
+  private readonly farMaterial: ReturnType<typeof createBuildingMaterial>;
+  private readonly nearCasterMaterial: ReturnType<typeof createBuildingCasterMaterial>;
+  private readonly farCasterMaterial: ReturnType<typeof createBuildingCasterMaterial>;
   /** The ranges moving from and to, how far the move has come, and the ranges drawn now. */
   private from = { near: 0, far: 0 };
   private to = { near: 0, far: 0 };
@@ -761,7 +780,12 @@ export class BuildingView {
     this.still = still;
     this.quality = quality;
     this.loadChunk = opts.loadChunk ?? chunkLoader(undefined, undefined, () => RAW_CACHE[this.quality], (key) => this.neededIn(key));
-    this.multiDraw = opts.multiDraw ?? true;
+    this.merge = opts.multiDraw ?? true ? null : 'paged';
+    const merged = this.merge !== null;
+    this.nearMaterial = createBuildingMaterial('near', this.uniforms, merged);
+    this.farMaterial = createBuildingMaterial('far', this.uniforms, merged);
+    this.nearCasterMaterial = createBuildingCasterMaterial('near', this.uniforms, merged);
+    this.farCasterMaterial = createBuildingCasterMaterial('far', this.uniforms, merged);
     this.liftEnds = opts.liftEnds ?? [];
     this.stepAll = opts.stepAll ?? false;
     this.object.name = 'buildings';
@@ -859,11 +883,11 @@ export class BuildingView {
    */
   private meshes(): { near: SlotPool; far: SlotPool } {
     if (this.pools) return this.pools;
-    const cap = buildingCapacity(this.quality);
+    const cap = buildingCapacity(this.quality, this.merge !== null);
     const instances = this.index!.chunks.length * CELLS * CELLS;
     const make = (name: string, v: number, i: number, material: ReturnType<typeof createBuildingMaterial>,
       depth: ReturnType<typeof createBuildingCasterMaterial>, casts: boolean) => {
-      const m = new CastingMesh(instances, v, i, material, emptyLevel());
+      const m = new CastingMesh(instances, v, i, material, emptyLevel(), this.merge);
       // The buildings' state goes up by the rows that changed, before either mesh's draw.
       m.alsoFlush.push({ rows: this.stateRows, texture: () => this.uniforms.uState.value });
       m.name = name;
@@ -1073,6 +1097,9 @@ export class BuildingView {
     let triangles = 0;
     let shadowTriangles = 0;
     let farShadowTriangles = 0;
+    // Merged, a level's last page of triangles is filled up with ones of no size: drawn, and counted, but no part of the
+    // share (the ranges are the same as with multi-draw).
+    let filled = 0;
     let changing = this.ease < 1;
     const calls = { near: 0, far: 0, nearCaster: 0, farCaster: 0 };
     this.drawn = { near: 0, far: 0, partFaded: 0 };
@@ -1116,12 +1143,14 @@ export class BuildingView {
           if (!l.reaches) continue;
           if (view.intersectsSphere(l.slot!.sphere)) {
             triangles += l.triangles;
+            filled += this.fillOf(l);
             if (isNear) calls.near++;
             else calls.far++;
           }
           if (!shadow?.intersectsSphere(l.slot!.sphere)) continue;
           if (isNear) {
             triangles += l.triangles;
+            filled += this.fillOf(l);
             shadowTriangles += l.triangles;
             calls.nearCaster++;
           } else if (farCasts) candidates.push(cell);
@@ -1155,6 +1184,7 @@ export class BuildingView {
       if (f.cast > 0 && f.casts) this.cast.cells++;
       if (f.cast > 0 && f.reaches && farCasts && shadow?.intersectsSphere(f.slot.sphere)) {
         triangles += f.triangles;
+        filled += this.fillOf(f);
         shadowTriangles += f.triangles;
         farShadowTriangles += f.triangles;
         calls.farCaster++;
@@ -1171,11 +1201,16 @@ export class BuildingView {
       this.pools.near.mesh.visible = this.pools.near.shown > 0;
       this.pools.far.mesh.visible = this.pools.far.shown > 0;
     }
-    const count = (k: number) => (this.multiDraw ? Math.min(k, 1) : k);
+    const count = (k: number) => Math.min(k, 1);
     this.lastCalls = count(calls.near) + count(calls.far) + count(calls.nearCaster) + count(calls.farCaster);
     this.lastShadowTriangles = shadowTriangles;
     this.lastFarShadowTriangles = farShadowTriangles;
-    return { triangles, pending, changing };
+    return { triangles: triangles + filled, pending, changing };
+  }
+
+  /** Triangles of no size a cell level is drawn with besides its own, each time (merged: mergedDraws.ts). */
+  private fillOf(l: LevelState): number {
+    return this.merge ? pagedTriangles(l.triangles) - l.triangles : 0;
   }
 
   /**
@@ -1645,7 +1680,7 @@ export class BuildingView {
         if (cell.far.slot) farHeld++;
       }
     }
-    const cap = buildingCapacity(this.quality);
+    const cap = buildingCapacity(this.quality, this.merge !== null);
     const p = this.pools;
     return {
       near: this.to.near, far: this.to.far, fromNear: this.from.near, fromFar: this.from.far, nowNear: this.now.near,

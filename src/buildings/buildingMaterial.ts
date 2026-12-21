@@ -15,6 +15,7 @@
 import { Color, DataTexture, MeshDepthMaterial, MeshStandardMaterial, NearestFilter, RGBAFormat, UnsignedByteType, Vector3 } from 'three';
 import { KIND_BRIDGE, KIND_WOOD } from './chunkGeometry';
 import { addSky, skyMaterial } from '../live/skyGlsl';
+import { withCopies } from '../mergedBatch';
 
 /** Roof faces whose normal points up more steeply than this (ny) carry snow; steeper ones show their tiles. */
 export const ROOF_SNOW_MIN_NY = 0.42;
@@ -277,8 +278,9 @@ float bGlow = bWallPart > 0.5 && bRock < 0.5 ? buildingWindows(vWall.x, vWall.y,
 const linear = (hex: string) => new Color(hex);
 
 /** The material of one level: 'near' or 'far' (which also draws its share of the hand-over and fades out at its range).
- *  Both levels share one program: the level is a uniform of each material (uBuildingFar). */
-export function createBuildingMaterial(level: 'near' | 'far', u: BuildingUniforms): MeshStandardMaterial {
+ *  Both levels share one program: the level is a uniform of each material (uBuildingFar). merged: for a mesh that merges
+ *  its draws (mergedBatch.ts), as for the casters. */
+export function createBuildingMaterial(level: 'near' | 'far', u: BuildingUniforms, merged = false): MeshStandardMaterial {
   const material = new MeshStandardMaterial({ roughness: 0.92, metalness: 0 });
   const colours = {
     uBuildingFar: { value: level === 'far' ? 1 : 0 },
@@ -305,6 +307,7 @@ vWall.z -= bSkirt;`);
       .replace('#include <color_fragment>', COLOUR)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 totalEmissiveRadiance += uWindowColour * (${f(WINDOW_INTENSITY)} * bGlow);`);
+    if (merged) shader.vertexShader = withCopies(shader.vertexShader);
     addSky(shader);
   };
   material.customProgramCacheKey = () => 'garmisch-building';
@@ -317,7 +320,7 @@ totalEmissiveRadiance += uWindowColour * (${f(WINDOW_INTENSITY)} * bGlow);`);
  * drawn at. It reads position, the building's index, the state texture and the cell's fades: no normals. A far cell's
  * shadow comes and goes with its cell's far shadow fade (instance colour w), each building in its own turn.
  */
-export function createBuildingCasterMaterial(level: 'near' | 'far', u: BuildingUniforms): MeshDepthMaterial {
+export function createBuildingCasterMaterial(level: 'near' | 'far', u: BuildingUniforms, merged = false): MeshDepthMaterial {
   const material = new MeshDepthMaterial();
   // the level as a uniform: both levels' casters share one program
   const own = { uBuildingFar: { value: level === 'far' ? 1 : 0 } };
@@ -332,6 +335,7 @@ vDraw = buildingDraw(uBuildingFar > 0.5, bCell, bId);
 if (uBuildingFar > 0.5 && fract(buildingSeedOf(bId) * ${SEED_CAST.toFixed(7)}) >= bCell.w) vDraw.y = vDraw.x;
 ${SKIRT_WORLD}
 transformed.y -= buildingSkirtAt(bWorld);`);
+    if (merged) shader.vertexShader = withCopies(shader.vertexShader);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${BAYER}\nvarying vec2 vDraw;`)
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${DISCARD}`);

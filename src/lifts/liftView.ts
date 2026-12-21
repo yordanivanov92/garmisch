@@ -2,7 +2,8 @@
  * The lifts as drawn: every lift's cables, pylons and moving carriers, the stations that have no building of their
  * own, and a chalet for each hut or restaurant without one. Five draw calls at most: the cables (one strip mesh, no
  * shadow), the static models (one BatchedMesh: pylons, stations, belts, chalets) and the carriers (one BatchedMesh),
- * each of the two with its shadow-caster pass (the carriers' only at medium and high quality).
+ * each of the two with its shadow-caster pass (the carriers' only at medium and high quality); as many where the
+ * graphics chip lacks WEBGL_multi_draw (mergedBatch.ts).
  *
  * - Cables (liftMaterial.ts cableMaterial): both cables of each lift, round the bull wheels of circulating lifts, as
  *   screen-aligned antialiased ribbons at least MIN_CABLE_PX wide; each lift's fade out between CABLE_FADE's distances.
@@ -56,7 +57,7 @@ import {
 import { CHUNK_SIZE, type BuildingIndex, type Lift, type LiftType, type MapFeatures, type MapMeta, type Poi, type TerrainIndex } from '../data/formats';
 import { fetchBuildingChunk, fetchTerrainTile, loadBuildingIndex, type BuildingChunk } from '../data/load';
 import { FADE_S, MAX_DT_S, type LiftEnd } from '../buildings/buildingView';
-import { RowBatchedMesh } from '../rowUpdates';
+import { MergedBatchedMesh, type Merge } from '../mergedBatch';
 import type { Quality } from '../quality';
 import { RAIL_M, supportAxis } from './cable';
 import { forEachCarrier, funicularPath, HANGER, liftClock, liftsRunning, type CarrierKind } from './carriers';
@@ -112,6 +113,8 @@ const CHUNK_REACH_M = 100;
 const NEIGHBOUR_M = 60;
 /** Carrier instances the pool starts with (it doubles as needed). */
 const POOL_START = 256;
+/** Vertices the carriers' mesh starts with where it merges its draws: each carrier shown has a copy (about 100 of them). */
+const MERGED_CARRIER_VERTICES = 16_384;
 /** A carrier this far outside the view's frustum may still cast its shadow into it: it is drawn (both passes). */
 const CARRIER_SHADOW_REACH_M = 40;
 /** A sink depth that changed less than this is not written again, m. */
@@ -357,6 +360,8 @@ export interface LiftViewOptions {
   loadTile?: (level: number, tx: number, tz: number) => Promise<Uint16Array>;
   /** The terrain's tiles are asked for only once this resolves (the app: after the map's first complete frame). */
   tilesAfter?: Promise<void>;
+  /** Whether WEBGL_multi_draw is there; without it the batched meshes merge their draws (mergedBatch.ts). Default true. */
+  multiDraw?: boolean;
   /** Asks for a frame: a lift has been added to the meshes, or all are in (the loop need not run while they load). */
   requestFrame?: () => void;
   /**
@@ -411,7 +416,7 @@ function geometryOf(m: ModelData): BufferGeometry {
   return g;
 }
 
-/** The layout of the models' geometry, empty (the meshes' buffers are made from it: RowBatchedMesh). */
+/** The layout of the models' geometry, empty (the meshes' buffers are made from it: rowUpdates.ts). */
 const emptyModel = (): BufferGeometry => attributesOf({ position: new Float32Array(0), normal: new Float32Array(0), info: new Float32Array(0),
   uv: new Float32Array(0), triangles: 0, width: 0 });
 
@@ -504,18 +509,20 @@ export class LiftView {
   private readonly features: MapFeatures | null;
   private readonly groundAt: (x: number, z: number) => number;
   private readonly uniforms: LiftUniforms = createLiftUniforms();
-  private readonly staticMaterial = createLiftMaterial('static', this.uniforms);
-  private readonly carrierMaterial = createLiftMaterial('carriers', this.uniforms);
+  /** How the models' and the carriers' meshes are drawn (LiftViewOptions.multiDraw). */
+  private readonly merge: Merge;
+  private readonly staticMaterial: ReturnType<typeof createLiftMaterial>;
+  private readonly carrierMaterial: ReturnType<typeof createLiftMaterial>;
   // One caster each for the models and the carriers: three culls them differently and the carriers have no instance
   // colours at first; one material between them would make each program again, keyed by the lights then (a duplicate).
-  private readonly staticCasterMaterial = createLiftCasterMaterial();
-  private readonly carrierCasterMaterial = createLiftCasterMaterial();
+  private readonly staticCasterMaterial: ReturnType<typeof createLiftCasterMaterial>;
+  private readonly carrierCasterMaterial: ReturnType<typeof createLiftCasterMaterial>;
   private readonly cableMaterial = createCableMaterial();
   private cables: Mesh | null = null;
   private cableTriangles = 0;
-  private statics: RowBatchedMesh | null = null;
+  private statics: MergedBatchedMesh | null = null;
   private items: StaticItem[] = [];
-  private readonly carriers: RowBatchedMesh;
+  private readonly carriers: MergedBatchedMesh;
   /** Carrier variant name → its geometry id and triangles, its model's size across (m) and its bounds (modelBounds). */
   private readonly variants = new Map<string, { id: number; triangles: number; size: number; box: Float32Array }>();
   /** Per pool instance: which lift's carrier it shows this frame (index into the lift's carriers), or null. */
@@ -570,13 +577,19 @@ export class LiftView {
     this.endReady = opts.endReady ?? (() => true);
     this.groundAt = opts.groundAt;
     this.meta = opts.meta;
+    this.merge = opts.multiDraw ?? true ? null : 'ordered';
+    const merged = this.merge !== null;
+    this.staticMaterial = createLiftMaterial('static', this.uniforms, merged);
+    this.carrierMaterial = createLiftMaterial('carriers', this.uniforms, merged);
+    this.staticCasterMaterial = createLiftCasterMaterial(merged);
+    this.carrierCasterMaterial = createLiftCasterMaterial(merged);
     this.object.name = 'lifts';
     this.object.matrixAutoUpdate = false;
 
     // Carriers: every variant's geometry, a pool of instances.
     const models = CARRIER_VARIANTS.map((v) => ({ v, m: carrierModel(v, HANGER[variantKind(v)]) }));
     const vertices = models.reduce((n, { m }) => n + m.position.length / 3, 0);
-    this.carriers = new RowBatchedMesh(POOL_START, vertices, 0, this.carrierMaterial, emptyModel());
+    this.carriers = new MergedBatchedMesh(POOL_START, merged ? MERGED_CARRIER_VERTICES : vertices, 0, this.carrierMaterial, emptyModel(), this.merge);
     this.carriers.name = 'lift-carriers';
     this.carriers.matrixAutoUpdate = false;
     this.carriers.frustumCulled = false;
@@ -1282,7 +1295,7 @@ export class LiftView {
     if (items.length === 0) return;
     let mesh = this.statics;
     if (!mesh) {
-      mesh = new RowBatchedMesh(Math.max(256, items.length), 65536, 0, this.staticMaterial, emptyModel());
+      mesh = new MergedBatchedMesh(Math.max(256, items.length), 65536, 0, this.staticMaterial, emptyModel(), this.merge);
       mesh.name = 'lift-models';
       mesh.matrixAutoUpdate = false;
       mesh.frustumCulled = false;

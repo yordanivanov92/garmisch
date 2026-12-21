@@ -262,6 +262,8 @@ export class App {
   /** Resolves the lifts' wait for the map's first complete frame (then null). */
   private mapDrawn: (() => void) | null = null;
   private readonly gpu: string;
+  /** Extensions that decide how the map draws: many ranges in one call (or mergedBatch.ts), programs made in parallel. */
+  private readonly gpuHas: { multiDraw: boolean; parallelCompile: boolean };
   private level: Quality;
   private time: Date | null;
   private state: CameraState;
@@ -379,6 +381,8 @@ export class App {
     this.renderer.shadowMap.type = PCFShadowMap;
     this.renderer.toneMapping = NeutralToneMapping;
     this.gpu = gpuName(gl);
+    this.gpuHas = { multiDraw: this.renderer.extensions.has('WEBGL_multi_draw'),
+      parallelCompile: this.renderer.extensions.has('KHR_parallel_shader_compile') };
 
     this.sky = new SkyRig(this.scene, QUALITY[this.level].shadowMap,
       { floorY: hf.meta.minElev - BASE_DEPTH, halfX: hf.proj.sizeX / 2, halfZ: hf.proj.sizeZ / 2 });
@@ -393,10 +397,10 @@ export class App {
       { forest: this.forest.tint, paint, landcover, mapTextures, load: (r) => tiles.load(r.level, r.tx, r.tz) });
     // The buildings where the lifts' cables end are drawn as far as the cables.
     this.buildings = new BuildingView(core.meta, this.level, this.still,
-      { multiDraw: this.renderer.extensions.has('WEBGL_multi_draw'), liftEnds: cableEnds(features) });
+      { multiDraw: this.gpuHas.multiDraw, liftEnds: cableEnds(features) });
     this.lifts = new LiftView(features, this.level, { groundAt: (x, z) => hf.heightAt(x, z), meta: core.meta, logic: core.logic, terrain: core.terrain,
       loadTile: tiles.load, tilesAfter: new Promise((r) => { this.mapDrawn = r; }), requestFrame: () => this.invalidate(),
-      endReady: (station) => this.buildings.liftEndReady(station) });
+      endReady: (station) => this.buildings.liftEndReady(station), multiDraw: this.gpuHas.multiDraw });
     // The figures stand on the terrain as drawn, out of the buildings round them, only where the pistes have snow.
     const cell = core.meta.mPerPx, halfW = (core.meta.W * cell) / 2, halfH = (core.meta.H * cell) / 2;
     this.figures = new FigureView(features, this.level, this.still, {
@@ -655,14 +659,15 @@ export class App {
    * every animation frame is drawn (diagnostics shown) or only those something asks for; textures: those held on the
    * graphics chip; programs: the shader programs made so far; frameLinks: those of them made while a frame was drawn.
    */
-  stats(): { triangles: number; calls: number; pixels: number; fps: number; gpu: string; quality: Quality; post: PostPath | null;
+  stats(): { triangles: number; calls: number; pixels: number; fps: number; gpu: string;
+    gpuHas: { multiDraw: boolean; parallelCompile: boolean }; quality: Quality; post: PostPath | null;
     parts: { terrain: number; trees: number; buildings: number; lifts: number; figures: number };
     trees: number; treeCalls: number; renders: number; loop: 'continuous' | 'on demand'; textures: number;
     programs: number; frameLinks: number } {
     const { render } = this.renderer.info;
     const c = this.renderer.domElement;
     return { triangles: render.triangles, calls: render.calls, pixels: c.width * c.height, fps: this.frameTimes.length,
-      gpu: this.gpu, quality: this.quality, post: this.post?.path ?? null,
+      gpu: this.gpu, gpuHas: this.gpuHas, quality: this.quality, post: this.post?.path ?? null,
       parts: { ...this.parts, trees: this.forest.measured.triangles },
       trees: this.lastTrees, treeCalls: this.forest.measured.calls, renders: this.renders, loop: this.continuous ? 'continuous' : 'on demand',
       textures: this.renderer.info.memory.textures, programs: this.renderer.info.programs?.length ?? 0, frameLinks: this.frameLinks };
