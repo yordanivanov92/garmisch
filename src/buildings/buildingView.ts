@@ -12,7 +12,8 @@
  * counts for each frustum it lies in (see inside()), so the near level reaches further where the view looks over few
  * buildings. Slots of cells that leave range are released and reused (best fit by size); when a mesh is full, the
  * slots of cells out of every frustum make room (and, if no slot fits, the free slots are compacted away). Each mesh
- * has a fixed capacity per quality, allocated when the first cell is uploaded, the packed data waiting for its upload is
+ * has a fixed capacity per quality, allocated when the index comes in (and sent to the graphics chip, empty, before
+ * the first approach: App's warm-up), and filled cell by cell over the frames; the packed data waiting for its upload is
  * held within DATA_CAP, and the raw bytes within RAW_CACHE: the memory held is bounded (buildingCapacity).
  *
  * Each building is drawn at one level, by the distance from the eye to its reference point: near within its near
@@ -37,7 +38,7 @@
  * cells from the start, so the rest of the buildings make room for them within the share.
  */
 import {
-  BatchedMesh, BufferAttribute, BufferGeometry, Frustum, Group, Matrix4, Sphere, Vector3, Vector4,
+  BatchedMesh, BufferAttribute, BufferGeometry, Frustum, Group, Matrix4, Mesh, Sphere, Vector3, Vector4,
   type Camera, type OrthographicCamera, type PerspectiveCamera,
 } from 'three';
 import { CHUNK_SIZE, type BuildingIndex, type MapMeta } from '../data/formats';
@@ -126,7 +127,7 @@ export const FAR_CASTS: Record<Quality, boolean> = { low: false, medium: true, h
  * about 199 000 / 420 000 / 760 000 near and 330 000 / 510 000 / 643 000 far vertices at low / medium / high; where a
  * mesh fills, the slots kept ahead of the range make room (tests/unit/buildingView.test.ts checks that no cell finds its
  * mesh full there). Should a mesh still be full, a cell waits for room and the far level stands in. The meshes are
- * allocated at the first cell upload, not before.
+ * allocated when the index comes in (see meshes).
  */
 const CAPACITY: Record<Quality, { near: number; far: number }> = {
   low: { near: 215_000, far: 345_000 },
@@ -173,7 +174,7 @@ export interface BuildingCapacity {
 
 /**
  * The memory the buildings may hold for a quality: at low / medium / high about 41 / 69 / 105 MB of meshes (half on
- * the graphics chip, half the CPU copies three keeps to update slots; allocated at the first cell upload; the shadow
+ * the graphics chip, half the CPU copies three keeps to update slots; allocated when the index comes in; the shadow
  * pass draws the same buffers), 4.5 / 5.5 / 7.5 MB of packed cell data on the page (released once uploaded) and 12 /
  * 12 / 16 MB of raw chunk bytes in the worker: 58 / 86 / 129 MB in all. (While the worker decodes a chunk it also
  * holds the chunk decoded, up to 11 MB for the largest, for a moment.)
@@ -237,8 +238,17 @@ class SlotPool {
   compactions = 0;
   /** Slots freed so far. */
   freed = 0;
+  /** Instances drawn (visible): while none is, the mesh is not drawn at all. */
+  shown = 0;
 
   constructor(readonly mesh: CastingMesh) {}
+
+  /** Shows or hides a slot's instance. */
+  setShown(s: Slot, shown: boolean): void {
+    if (this.mesh.getVisibleAt(s.instanceId) === shown) return;
+    this.mesh.setVisibleAt(s.instanceId, shown);
+    this.shown += shown ? 1 : -1;
+  }
 
   add(g: BufferGeometry, sphere: Sphere): Slot | null {
     const v = g.getAttribute('position').count;
@@ -267,11 +277,14 @@ class SlotPool {
 
   private use(geometryId: number, vertices: number, indices: number, sphere: Sphere): Slot {
     this.used += vertices;
+    // (A new instance is visible.)
+    this.shown++;
     return { geometryId, instanceId: this.mesh.addInstance(geometryId), vertices, indices, sphere };
   }
 
   remove(s: Slot): void {
     this.freed++;
+    if (this.mesh.getVisibleAt(s.instanceId)) this.shown--;
     this.mesh.deleteInstance(s.instanceId);
     this.free.push({ geometryId: s.geometryId, vertices: s.vertices, indices: s.indices });
     this.used -= s.vertices;
@@ -594,7 +607,7 @@ export class BuildingView {
   private indexState: 'loading' | 'ready' | 'failed' = 'loading';
   private chunks: ChunkState[] = [];
   private byKey = new Map<string, ChunkState>();
-  /** The meshes, once the first cell is uploaded at this quality. */
+  /** The meshes, once the index is in, at this quality. */
   private pools: { near: SlotPool; far: SlotPool } | null = null;
   private readonly nearMaterial = createBuildingMaterial('near', this.uniforms);
   private readonly farMaterial = createBuildingMaterial('far', this.uniforms);
@@ -733,6 +746,8 @@ export class BuildingView {
     }
     this.uniforms.uState.value.dispose();
     this.uniforms.uState.value = createBuildingStateTexture(count);
+    // The meshes, at the quality's capacity, now: not in the frame that first uploads a cell.
+    this.meshes();
   }
 
   private disposeMeshes(): void {
@@ -766,6 +781,8 @@ export class BuildingView {
       m.receiveShadow = true;
       m.castShadow = casts;
       m.customDepthMaterial = depth;
+      // Not drawn until it has something to draw (see step).
+      m.visible = false;
       this.object.add(m);
       return new SlotPool(m);
     };
@@ -1047,7 +1064,12 @@ export class BuildingView {
       if (cell.near.slot) this.show(this.pools!.near, cell.near, cell.showNear);
       if (cell.far.slot) this.show(this.pools!.far, cell.far, cell.showFar);
     }
-    if (this.pools) this.pools.far.mesh.noShadow = noShadow;
+    if (this.pools) {
+      this.pools.far.mesh.noShadow = noShadow;
+      // A mesh with nothing to draw is not drawn (nor its programs made, nor its buffers sent, before it has any).
+      this.pools.near.mesh.visible = this.pools.near.shown > 0;
+      this.pools.far.mesh.visible = this.pools.far.shown > 0;
+    }
     const count = (k: number) => (this.multiDraw ? Math.min(k, 1) : k);
     this.lastCalls = count(calls.near) + count(calls.far) + count(calls.nearCaster) + count(calls.farCaster);
     this.lastShadowTriangles = shadowTriangles;
@@ -1195,8 +1217,7 @@ export class BuildingView {
    */
   private show(pool: SlotPool, level: LevelState, shown: boolean): void {
     const slot = level.slot!;
-    const drawn = shown && level.reaches;
-    if (pool.mesh.getVisibleAt(slot.instanceId) !== drawn) pool.mesh.setVisibleAt(slot.instanceId, drawn);
+    pool.setShown(slot, shown && level.reaches);
     level.shown = shown;
     if (!level.colour.equals(_colour)) {
       level.colour.copy(_colour);
@@ -1481,6 +1502,14 @@ export class BuildingView {
     c.refs = null;
     c.cellOf = null;
     c.cellAt = [];
+  }
+
+  /**
+   * The meshes, made with the index (at the quality's capacity), not yet drawn while they hold nothing to draw: their
+   * programs and buffers can be made ready before they are first drawn (App's warm-up). None before the index is in.
+   */
+  get meshesMade(): readonly (Mesh & Pick<RowBatchedMesh, 'instanceTextures'>)[] {
+    return this.pools ? [this.pools.near.mesh, this.pools.far.mesh] : [];
   }
 
   /** Whether, as of the last update, nothing is on its way and nothing fades or eases. */
