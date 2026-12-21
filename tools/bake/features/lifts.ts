@@ -3,6 +3,7 @@
  *
  * Lifts: aerialway ways of a LiftType (other aerialway values, and lifts tagged disused=yes or abandoned=yes, are dropped
  * as unsupported_type) and railway=funicular ways; id lift:w{id}; path = the ground under the OSM line (cut at the map's edge, longest piece), bottom to top.
+ * A lift of which less than MIN_ON_MAP_SHARE lies on the map is a stub at its edge and is dropped as outside_map.
  * Stations: the nearest aerialway=station node within 60 m of a path end, else the nearest closed station way's
  * centroid within 60 m (id station:{osmId}, shared by every lift ending there), else one synthesised at the end
  * (station:lift:w{id}:bottom / :top, "{lift name} bottom/top station"). A station is shared only by lift ends within
@@ -39,6 +40,12 @@ export const DRAG_TYPES: LiftType[] = ['drag_lift', 't-bar', 'j-bar', 'platter']
 export const CLEARANCE_TYPES: LiftType[] = [...CABLE_TYPES, ...DRAG_TYPES];
 /** Each lift of a shared station should end within this distance of it (horizontally). */
 export const SHARED_STATION_M = 15;
+/**
+ * The share of its length a lift cut by the map's edge must have on the map. Under it only a stub would stand at the
+ * edge, a station and a rope to nowhere (the Laber-Bergbahn: 237 of 1873 m); a longer piece shows where the lift runs
+ * (the two chair lifts by Ehrwald: 0.38 and 0.68).
+ */
+export const MIN_ON_MAP_SHARE = 0.25;
 export const CLEARANCE_M = 2;
 export const CLEARANCE_STEP_M = 1;
 export const STATION_EXCLUSION_M = 20;
@@ -183,6 +190,13 @@ export function bakeLifts(aerialways: OsmElement[], nodes: OsmElement[], railway
       continue;
     }
     if (crossesEdge(lines)) clipped.push(id);
+    const fullM = lines.reduce((sum, l) => sum + length2(l), 0);
+    if (length2(piece) < MIN_ON_MAP_SHARE * fullM) {
+      const note = `a stub: ${Math.round(length2(piece))} of ${Math.round(fullM)} m on the map`;
+      if (!isFunicular) drop(account, id, 'outside_map', note);
+      markNodes(false, 'outside_map', `on ${id}, ${note}`);
+      continue;
+    }
     let path = toLine3(piece, terrain);
     if (path[1] > path[path.length - 2]) path = reversed(path);
     const plan = xzOf(path);

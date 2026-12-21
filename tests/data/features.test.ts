@@ -352,6 +352,20 @@ describe('lifts on synthetic input', () => {
     expect(bake.accounts.stations).toMatchObject({ extracted: 2, kept: 2 });
   });
 
+  test('a lift the map\'s edge cuts to a stub is left out, with its stations; one with a good part on the map stays, cut', () => {
+    // From x = B.x eastwards to the map's edge at 10240 and `beyond` metres past it.
+    const inside = 10240 - B.x;
+    const lift = (id: number, z: number, beyond: number) => way(id, { aerialway: 'chair_lift', name: `Lift ${id}` }, [[0, z], [inside + beyond, z]]);
+    const top = node(0, 500, { aerialway: 'station', name: 'Laber' }, 211);
+    const bake = bakeLifts([lift(311, 500, 3.5 * inside), lift(312, 900, 2.5 * inside)], [top], [], slope);
+    expect(bake.lifts.map((l) => l.id)).toEqual(['lift:w312']);
+    expect(bake.stations.flatMap((s) => s.liftIds)).toEqual(['lift:w312', 'lift:w312']);
+    expect(bake.accounts.aerialways).toMatchObject({ extracted: 2, kept: 1 });
+    expect(bake.accounts.aerialways.dropped).toEqual([{ id: 'w311', reason: 'outside_map', note: expect.stringMatching(/^a stub: \d+ of \d+ m on the map$/) }]);
+    expect(bake.accounts.stations.dropped).toEqual([{ id: 'n211', reason: 'unsupported_type', note: 'at no end of a kept lift' }]);
+    expect(bake.clipped).toEqual(['w311', 'w312']);
+  });
+
   test('OSM pylons in path order with their height tag; a cable over a ridge gets a clearance stand-in', () => {
     const ridge = { heightAt: (x: number) => 1000 + Math.max(0, 80 - Math.abs(x - (B.x + 500)) * 0.4) + 0.1 * (x - B.x) };
     const pylon = node(250, 0, { aerialway: 'pylon', height: '30' }, 401);
@@ -542,6 +556,14 @@ describe('baked features', () => {
       expect(l.path[1], l.id).toBeLessThanOrEqual(l.path.at(-2)!);
     }
     for (const s of f.stations) for (const id of s.liftIds) expect(f.lifts.find((l) => l.id === id)!.stationIds, s.id).toContain(s.id);
+  });
+
+  test('no lift is a stub at the map\'s edge: the Laber-Bergbahn is left out, the two by Ehrwald stay', () => {
+    const f = features();
+    const names = f.lifts.map((l) => l.name);
+    expect(names).not.toContain('Laber-Bergbahn');
+    expect(f.stations.filter((s) => /Laber/.test(s.name))).toEqual([]);
+    expect(names).toEqual(expect.arrayContaining(['Sonnenhangbahn Sunracer', 'Wettersteinbahn']));
   });
 
   // Ruling (fix round 1, part 2): a station is shared only when every lift end assigned to it lies within 15 m of it
