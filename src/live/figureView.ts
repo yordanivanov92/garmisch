@@ -284,6 +284,12 @@ export function snowCoverAt(frames: readonly SnowFrame[], meta: MapMeta, x: numb
 
 const _m = new Matrix4();
 const _frustum = new Frustum();
+
+/** Whether a matrix's elements equal the view kept (no closure: this runs every frame). */
+function sameView(e: ArrayLike<number>, kept: Float64Array): boolean {
+  for (let i = 0; i < 16; i++) if (e[i] !== kept[i]) return false;
+  return true;
+}
 const _sphere = new Sphere();
 const _scale = new Vector3();
 const _p: XYZ = { x: 0, y: 0, z: 0 };
@@ -321,6 +327,11 @@ export class FigureView {
   private weights: Record<string, number> | null = null;
   /** The view the weights are of (the camera's projection times its inverse world matrix). */
   private readonly viewOf = new Float64Array(16).fill(NaN);
+  /**
+   * The view as of the last frame, for weights taken later: with no busyness nothing is planned, so the weights are not
+   * taken while the view moves (they are taken, from this view, once busyness comes: setBusyness).
+   */
+  private readonly lastView = { frustum: new Frustum(), eye: new Vector3(), queueSeenM: 0, stale: false };
   /** The ground under the last figure placed (for the stats' sample). */
   private lastY = 0;
   /** The counts' fades' clock at the last frame, s (FigureInput.nowS). */
@@ -428,6 +439,8 @@ export class FigureView {
    *  whether the plan changed (a frame is wanted). */
   setBusyness(b: Busyness | null): boolean {
     this.busyness = b;
+    // The weights were not taken while there was no busyness: taken now, from the view as of the last frame.
+    if (b && this.lastView.stale) this.takeWeights(this.lastView.eye, this.lastView.queueSeenM, this.lastView.frustum, false);
     return this.plan();
   }
 
@@ -635,7 +648,7 @@ export class FigureView {
    * times life size, SEEN_CSS_PX tall there). The plan's weights: nothing is planned, nor a frame asked for, for figures
    * too small to see. Ids with none are left out.
    */
-  private viewWeights(eye: { x: number; y: number; z: number }, queueSeenM: number): Record<string, number> {
+  private viewWeights(eye: { x: number; y: number; z: number }, queueSeenM: number, frustum: Frustum): Record<string, number> {
     const out: Record<string, number> = {};
     for (const [id, pts] of this.reach) {
       // a queue (a lift's station) only as far as its people can be seen; skiers to FADE_M[1] (they stay larger)
@@ -643,16 +656,32 @@ export class FigureView {
       let sum = 0, total = 0;
       for (let k = 0; k < pts.length; k += 4) {
         total += pts[k + 3];
-        const d = Math.hypot(pts[k] - eye.x, pts[k + 1] - eye.y, pts[k + 2] - eye.z);
-        if (d >= seen) continue;
+        const dx = pts[k] - eye.x, dy = pts[k + 1] - eye.y, dz = pts[k + 2] - eye.z;
+        if (dx * dx + dy * dy + dz * dz >= seen * seen) continue;
         _sphere.center.set(pts[k], pts[k + 1], pts[k + 2]);
         _sphere.radius = REACH_MARGIN_M + pts[k + 3] / 2;
-        if (!_frustum.intersectsSphere(_sphere)) continue;
+        if (!frustum.intersectsSphere(_sphere)) continue;
         sum += pts[k + 3];
       }
       if (sum > 0 && total > 0) out[id] = Math.round((sum / total) / WEIGHT_STEP) * WEIGHT_STEP || WEIGHT_STEP;
     }
     return out;
+  }
+
+  /**
+   * Takes the weights for a view (viewWeights): they replace the plan's where they moved by more than WEIGHT_STEP, and
+   * then (unless `plan` is false: the caller plans) the plan follows them.
+   */
+  private takeWeights(eye: { x: number; y: number; z: number }, queueSeenM: number, frustum: Frustum, plan = true): void {
+    this.lastView.stale = false;
+    const w = this.viewWeights(eye, queueSeenM, frustum);
+    const old = this.weights;
+    const moved = !old || Object.keys(w).length !== Object.keys(old).length
+      || Object.entries(w).some(([id, x]) => Math.abs(x - (old[id] ?? 0)) > WEIGHT_STEP);
+    if (moved) {
+      this.weights = w;
+      if (plan) this.plan();
+    }
   }
 
   /**
@@ -676,17 +705,18 @@ export class FigureView {
     this.lastEye = { x: camera.position.x, z: camera.position.z };
     _frustum.setFromProjectionMatrix(_m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     // the view moved: what is in reach again, and the plan over it (counts that change fade, COUNT_RAMP_S)
-    if (_m.elements.some((v, i) => v !== this.viewOf[i])) {
+    if (!sameView(_m.elements, this.viewOf)) {
       this.viewOf.set(_m.elements);
       // a queue's people (at most QUEUE_MAX_K times life size) are seen while at least SEEN_CSS_PX tall
       const queueSeenM = (QUEUE_MAX_K * FIGURE_H * input.pxPerRad) / (SEEN_CSS_PX * input.pixelRatio);
-      const w = this.viewWeights(camera.position, queueSeenM);
-      const old = this.weights;
-      const moved = !old || Object.keys(w).length !== Object.keys(old).length
-        || Object.entries(w).some(([id, x]) => Math.abs(x - (old[id] ?? 0)) > WEIGHT_STEP);
-      if (moved) {
-        this.weights = w;
-        this.plan();
+      // With no busyness nothing is planned: the weights wait for it (setBusyness takes them from this view).
+      if (this.busyness) this.takeWeights(camera.position, queueSeenM, _frustum);
+      else {
+        const lv = this.lastView;
+        lv.frustum.copy(_frustum);
+        lv.eye.copy(camera.position);
+        lv.queueSeenM = queueSeenM;
+        lv.stale = true;
       }
     }
     for (const ramps of [this.pisteRamps, this.queueRamps]) {

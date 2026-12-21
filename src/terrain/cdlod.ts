@@ -527,11 +527,12 @@ export function vertexMorph(node: NodeSel, x: number, z: number, eye: { x: numbe
   const te = (node.x0 + node.size - x) / w;
   const ts = (node.z0 + node.size - z) / w;
   const tw = (x - node.x0) / w;
-  const [en, ee, es, ew] = node.edgeMorph;
-  const [cne, cse, csw, cnw] = node.cornerMorph;
-  m = Math.max(m, en * clamp01(1 - tn), ee * clamp01(1 - te), es * clamp01(1 - ts), ew * clamp01(1 - tw),
-    cne * clamp01(1 - Math.max(te, tn)), cse * clamp01(1 - Math.max(te, ts)), csw * clamp01(1 - Math.max(tw, ts)),
-    cnw * clamp01(1 - Math.max(tw, tn)));
+  // (Indexed, not destructured: this runs tens of thousands of times a frame, and a destructuring allocates.)
+  const e = node.edgeMorph;
+  const k = node.cornerMorph;
+  m = Math.max(m, e[0] * clamp01(1 - tn), e[1] * clamp01(1 - te), e[2] * clamp01(1 - ts), e[3] * clamp01(1 - tw),
+    k[0] * clamp01(1 - Math.max(te, tn)), k[1] * clamp01(1 - Math.max(te, ts)), k[2] * clamp01(1 - Math.max(tw, ts)),
+    k[3] * clamp01(1 - Math.max(tw, tn)));
   m = Math.max(m, clamp01(1 - (now - node.bornAt) / FADE_SECONDS));
   return m;
 }

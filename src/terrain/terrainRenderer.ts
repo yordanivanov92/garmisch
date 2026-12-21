@@ -409,6 +409,9 @@ export class TerrainRenderer {
   private buildingFar: number | null = null;
   private eye = { x: 0, y: 0, z: 0 };
   private now = 0;
+  /** The ranges of the last update (lodRanges), and the tile getter heightAt reads with: made once, not per query. */
+  private ranges: number[] = [];
+  private readonly tileOf = (r: TileRef): Uint16Array | null => this.cache.get(r);
   private settled = false;
   private waiters: (() => void)[] = [];
   private readonly mapTextures: { normal: { dispose(): void }; cover: { dispose(): void } };
@@ -574,6 +577,7 @@ export class TerrainRenderer {
     this.uniforms.uNow.value = now;
 
     const ranges = lodRanges(this.lodD0);
+    this.ranges = ranges;
     this.mainAttrs = this.layout(this.mainMesh, this.mainAttrs, plan.drawn, QUALITY[this.quality].terrainGrid, ranges);
     this.casterAttrs = this.layout(this.casterMesh, this.casterAttrs, plan.casters, SHADOW_GRID, ranges);
     this.casterMesh.visible = shadowCamera !== null && plan.casters.length > 0;
@@ -735,8 +739,7 @@ export class TerrainRenderer {
   /** Height in metres of the surface drawn at world (x, z) as of the last update (NaN before the first or off the map). */
   heightAt(x: number, z: number): number {
     if (!this.plan) return NaN;
-    return renderedHeightAt(this.plan.main, x, z, this.eye, lodRanges(this.lodD0),
-      QUALITY[this.quality].terrainGrid, this.now, (r) => this.cache.get(r));
+    return renderedHeightAt(this.plan.main, x, z, this.eye, this.ranges, QUALITY[this.quality].terrainGrid, this.now, this.tileOf);
   }
 
   dispose(): void {

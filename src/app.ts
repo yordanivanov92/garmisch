@@ -294,6 +294,8 @@ export class App {
   private readonly skySwitch: SkySwitch;
   /** Programs linked while frames were drawn (for tests: a frame that links one waits for it). */
   private frameLinks = 0;
+  /** The terrain's height as drawn (one function for every frame's parts, not one made per frame). */
+  private readonly drawnHeightAt = (x: number, z: number): number => this.terrain.heightAt(x, z);
 
   /**
    * Creates the app inside host: checks for WebGL 2, loads the map data and builds the scene.
@@ -969,13 +971,13 @@ export class App {
     const lifts = this.lifts.update(this.view, this.sky.shadowCamera, {
       timeMs: motionMs, wallMs: date.getTime(), clockRuns: moving, windows: windowLight(sun.elevationRad),
       pxPerRad: size.y / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), width: size.x, height: size.y,
-      heightAt: (x, z) => this.terrain.heightAt(x, z), dt: this.still ? Infinity : dt, jumped: this.buildings.jumped,
+      heightAt: this.drawnHeightAt, dt: this.still ? Infinity : dt, jumped: this.buildings.jumped,
     });
     // The busyness figures, on the terrain as drawn this frame; moving while the clock runs and the map is in use.
     const figs = this.figures.update(this.view, {
       timeMs: date.getTime(), motionMs, clockRuns: moving, paused: clockRuns && !moving, nowS: performance.now() / 1000,
       pxPerRad: size.y / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), pixelRatio: this.renderer.getPixelRatio(),
-      heightAt: (x, z) => this.terrain.heightAt(x, z),
+      heightAt: this.drawnHeightAt,
     });
     // The ring round a picked hut or station, on the terrain as drawn this frame.
     this.ring.update(this.pickRing(this.renderer.getSize(this.cssSize).y), (x, z) => hf.heightAt(x, z),

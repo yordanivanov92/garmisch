@@ -505,7 +505,9 @@ export class LiftView {
    * radius, m), its carriers' variants and body colour.
    */
   private readonly reach: { id: string; lift: Lift; fits: StationFit[]; cx: number; cy: number; cz: number; r: number; body: number;
-    seed: number; variant: Partial<Record<CarrierKind, string>>; ready: boolean }[] = [];
+    seed: number; variant: Partial<Record<CarrierKind, string>>; ready: boolean;
+    /** The size across of its biggest carrier (its variants'), m; −1 until first needed. */
+    biggest: number }[] = [];
   /** Every lift is fitted and placed (or none can be). */
   private done = false;
   /** The huts' tops as drawn, by poi id, once they are placed (hutsPlaced). */
@@ -585,7 +587,7 @@ export class LiftView {
       for (const k of kinds) variant[k] = carrierVariant(k, lift.occupancy, lift.type);
       const seed = seedOf(lift.id);
       this.reach.push({ id: lift.id, lift, fits: [], cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, cz: (z0 + z1) / 2,
-        r: Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + 10, body: seed % BODY_COLOURS.length, seed, variant, ready: false });
+        r: Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + 10, body: seed % BODY_COLOURS.length, seed, variant, ready: false, biggest: -1 });
     }
     for (const poi of features.pois) this.huts.set(poi.id, { poi, instance: null });
     const patches = this.patches(opts);
@@ -1370,10 +1372,13 @@ export class LiftView {
     for (const r of this.reach) {
       if (!r.ready) continue;
       // The farthest any of its carriers is drawn: where its biggest is FADE.carrier[0] pixels across.
-      let biggest = 0;
-      for (const v of Object.values(r.variant)) biggest = Math.max(biggest, this.variants.get(v!)!.size);
-      const farthest = (biggest / FADE.carrier[0]) * input.pxPerRad;
-      const dc = Math.hypot(eye.x - r.cx, eye.y - r.cy, eye.z - r.cz);
+      if (r.biggest < 0) {
+        r.biggest = 0;
+        for (const v of Object.values(r.variant)) r.biggest = Math.max(r.biggest, this.variants.get(v!)!.size);
+      }
+      const farthest = (r.biggest / FADE.carrier[0]) * input.pxPerRad;
+      const ex = eye.x - r.cx, ey = eye.y - r.cy, ez = eye.z - r.cz;
+      const dc = Math.sqrt(ex * ex + ey * ey + ez * ez);
       if (dc - r.r > farthest) continue;
       _s.center.set(r.cx, r.cy, r.cz);
       _s.radius = r.r + CARRIER_SHADOW_REACH_M;
@@ -1389,7 +1394,8 @@ export class LiftView {
           const g = this.groundAt(x, z);
           if (Number.isFinite(g)) y = g + RAIL_M;
         }
-        const d = Math.max(1, Math.hypot(eye.x - x, eye.y - y, eye.z - z));
+        const cx = eye.x - x, cy = eye.y - y, cz = eye.z - z;
+        const d = Math.max(1, Math.sqrt(cx * cx + cy * cy + cz * cz));
         const alpha = smooth(FADE.carrier[0], FADE.carrier[1], (variant.size / d) * input.pxPerRad);
         if (alpha <= 0) return;
         _s.center.set(x, y, z);

@@ -58,14 +58,23 @@ export interface Box { minX: number; maxX: number; minY: number; maxY: number; m
 
 /** Nearest and farthest distance from the eye to a box. */
 export function boxReach(b: Box, eye: Eye): { dMin: number; dMax: number } {
-  const near = (v: number, lo: number, hi: number) => (v < lo ? lo - v : v > hi ? v - hi : 0);
-  const far = (v: number, lo: number, hi: number) => Math.max(v - lo, hi - v);
-  const dy = eye.y === undefined ? 0 : near(eye.y, b.minY, b.maxY);
-  const fy = eye.y === undefined ? 0 : far(eye.y, b.minY, b.maxY);
-  return {
-    dMin: Math.hypot(near(eye.x, b.minX, b.maxX), dy, near(eye.z, b.minZ, b.maxZ)),
-    dMax: Math.hypot(far(eye.x, b.minX, b.maxX), fy, far(eye.z, b.minZ, b.maxZ)),
-  };
+  return boxReachInto(b, eye, { dMin: 0, dMax: 0 });
+}
+
+const nearOf = (v: number, lo: number, hi: number) => (v < lo ? lo - v : v > hi ? v - hi : 0);
+const farOf = (v: number, lo: number, hi: number) => (v - lo > hi - v ? v - lo : hi - v);
+
+/** boxReach, written into `out` (no allocation: the view takes every chunk's and cell's every frame); returns out. */
+export function boxReachInto<T extends { dMin: number; dMax: number }>(b: Box, eye: Eye, out: T): T {
+  const dy = eye.y === undefined ? 0 : nearOf(eye.y, b.minY, b.maxY);
+  const fy = eye.y === undefined ? 0 : farOf(eye.y, b.minY, b.maxY);
+  const nx = nearOf(eye.x, b.minX, b.maxX);
+  const nz = nearOf(eye.z, b.minZ, b.maxZ);
+  const fx = farOf(eye.x, b.minX, b.maxX);
+  const fz = farOf(eye.z, b.minZ, b.maxZ);
+  out.dMin = Math.sqrt(nx * nx + dy * dy + nz * nz);
+  out.dMax = Math.sqrt(fx * fx + fy * fy + fz * fz);
+  return out;
 }
 
 /** A chunk's box before it is loaded: its square grown by OVERHANG_M, between its lowest and highest vertex. */
@@ -107,11 +116,20 @@ export function chooseBuildingLods(index: BuildingIndex, eye: Eye, near: number,
   const out: BuildingLodChoice[] = [];
   for (const r of chunkReaches(index, eye, corner)) {
     const n = nearOpacity(r.dMin, near);
-    // Far opacity rises with distance up to FADE_FROM·far and falls beyond: its largest value over the chunk.
-    const f = farOpacity(Math.min(Math.max(FADE_FROM * far, r.dMin), r.dMax), near, far);
+    const f = farOpacityOver(r, near, far);
     if (n > 0 || f > 0) out.push({ key: r.key, near: n, far: f });
   }
   return out;
+}
+
+/** The far opacity a chunk at these distances needs: it rises with distance up to FADE_FROM·far and falls beyond, so its largest value over the chunk. */
+function farOpacityOver(r: { dMin: number; dMax: number }, near: number, far: number): number {
+  return farOpacity(Math.min(Math.max(FADE_FROM * far, r.dMin), r.dMax), near, far);
+}
+
+/** Whether chooseBuildingLods picks a chunk at these distances (its box's, boxReach), without making the list. */
+export function choosesChunk(r: { dMin: number; dMax: number }, near: number, far: number): boolean {
+  return nearOpacity(r.dMin, near) > 0 || farOpacityOver(r, near, far) > 0;
 }
 
 /**
@@ -129,6 +147,21 @@ export function expectedTriangles(near: LodItem[], far: LodItem[], nearRange: nu
 }
 
 export interface FittedRanges { near: number; far: number; triangles: number }
+
+/** fitBuildingRanges' events: k, and the change there of the near and far levels' ramping cost per metre; their order. */
+let evK = new Float64Array(1024);
+let evN = new Float64Array(1024);
+let evF = new Float64Array(1024);
+let evOrder = new Uint32Array(1024);
+function growEvents(): void {
+  const grow = <T extends Float64Array | Uint32Array>(a: T, make: (n: number) => T): T => { const b = make(2 * a.length); b.set(a); return b; };
+  evK = grow(evK, (n) => new Float64Array(n));
+  evN = grow(evN, (n) => new Float64Array(n));
+  evF = grow(evF, (n) => new Float64Array(n));
+  evOrder = new Uint32Array(2 * evOrder.length);
+}
+/** By k, then in the order added (as a stable sort of the events would take them). */
+const byEventK = (a: number, b: number): number => evK[a] - evK[b] || a - b;
 
 /**
  * In the fit, an item's cost comes in over the last RAMP_M before a range reaches it: the cost of the ranges then
@@ -183,36 +216,49 @@ export function fitBuildingRanges(near: LodItem[], far: LodItem[], nearRange: nu
   // d(raw range)/dk of each level, on each side of FAR_FIRST_K.
   const slopeN = (k: number) => (k < FAR_FIRST_K ? 0 : (n0 + RAMP_M) / (1 - FAR_FIRST_K));
   const slopeF = (k: number) => (k < FAR_FIRST_K ? (farFirst + RAMP_M) / FAR_FIRST_K : (farRange - farFirst) / (1 - FAR_FIRST_K));
-  // Where the ramping cost per metre of each range changes.
-  type Event = { k: number; near: number; far: number };
-  const events: Event[] = [{ k: FAR_FIRST_K, near: 0, far: 0 }, { k: 1, near: 0, far: 0 }];
+  // Where the ramping cost per metre of each range changes: the events, in scratch arrays (this runs every frame, over
+  // every cell), taken in order of k (in the order they were added where k is equal).
+  let count = 0;
+  const event = (k: number, dn: number, df: number) => {
+    if (count === evK.length) growEvents();
+    evK[count] = k;
+    evN[count] = dn;
+    evF[count] = df;
+    count++;
+  };
+  event(FAR_FIRST_K, 0, 0);
+  event(1, 0, 0);
   const add = (items: LodItem[], nearLevel: boolean) => {
-    for (const r of items) {
+    for (let i = 0; i < items.length; i++) {
+      const r = items[i];
       if (r.triangles <= 0) continue;
       const per = r.triangles / RAMP_M;
       const k0 = nearLevel ? kNear(r.dMin - RAMP_M, n0) : kFar(r.dMin - RAMP_M, farRange);
       if (k0 === null) continue;
       const k1 = nearLevel ? kNear(r.dMin, n0) : kFar(r.dMin, farRange);
-      events.push({ k: k0, near: nearLevel ? per : 0, far: nearLevel ? 0 : per });
-      if (k1 !== null) events.push({ k: k1, near: nearLevel ? -per : 0, far: nearLevel ? 0 : -per });
+      event(k0, nearLevel ? per : 0, nearLevel ? 0 : per);
+      if (k1 !== null) event(k1, nearLevel ? -per : 0, nearLevel ? 0 : -per);
     }
   };
   add(near, true);
   add(far, false);
-  events.sort((a, b) => a.k - b.k);
+  const order = evOrder.subarray(0, count);
+  for (let i = 0; i < count; i++) order[i] = i;
+  order.sort(byEventK);
   let cost = 0;
   let rampN = 0;
   let rampF = 0;
   let k = 0;
   let stop = 1;
-  for (const e of events) {
+  for (let i = 0; i < count; i++) {
+    const e = order[i];
     const slope = rampN * slopeN(k) + rampF * slopeF(k);
-    const next = cost + slope * (e.k - k);
+    const next = cost + slope * (evK[e] - k);
     if (next > budget) { stop = k + (budget - cost) / slope; break; }
     cost = next;
-    k = e.k;
-    rampN += e.near;
-    rampF += e.far;
+    k = evK[e];
+    rampN += evN[e];
+    rampF += evF[e];
   }
   const r = rangesAt(stop, n0, farRange);
   return { near: r.near, far: r.far, triangles: expectedTriangles(near, far, r.near, r.far) };
