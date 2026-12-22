@@ -13,6 +13,7 @@
 import type { Lift, MapFeatures } from '../data/formats';
 import type { LiftInfo } from './busyness';
 import { AREA_BOXES } from './areas';
+import { stationCarParks } from './carParks';
 import { AREAS, normaliseName, type Area, type MapName } from './resort';
 
 export { AREA_BOXES } from './areas';
@@ -52,6 +53,9 @@ export interface MapNames {
   lifts: LiftInfo[];
   /** Every piste, with its area or none (''), its length and difficulty as the map has them, for skiersPerPiste. */
   pistes: { id: string; area: Area | ''; lengthM: number; difficulty: string }[];
+  /** The page's car parks that stand for the map's lots at a station (carParks.ts), by normalised page name: matched by
+   *  it where no lot has the page's name. */
+  stationCarParks?: Record<string, { ids: string[]; area: Area }>;
 }
 
 /**
@@ -121,5 +125,5 @@ export function mapNames(features: MapFeatures): MapNames {
     pistes.push({ id: p.id, area, lengthM: p.lengthM, difficulty: p.difficulty });
   }
   for (const c of features.carParks) names.push({ id: c.id, kind: 'parking', name: c.name ?? '', ref: '', area: areaAt(c.x, c.z) });
-  return { names, lifts, pistes };
+  return { names, lifts, pistes, stationCarParks: stationCarParks(features) };
 }

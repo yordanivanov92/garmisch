@@ -162,7 +162,13 @@ body.settings-open #hud > * { pointer-events: none; }
   text-shadow: none;
   box-shadow: 0 0 0 1.5px #fff;
   vertical-align: 0;
+  transition: background-color 200ms;
 }
+/* The resort's status (live/statusLayer.ts), while the car parks are on, by colour and by shape, in the same box: room
+   (the square sign), full or not available (round, as signs that forbid), not known (outlined, empty). */
+.label-parking[data-status='free'] .p { background: #1d7d46; }
+.label-parking[data-status='full'] .p { background: #c3282d; border-radius: 8px; }
+.label-parking[data-status='unknown'] .p { background: #fff; color: #56606b; box-shadow: 0 0 0 1.5px #69727d; }
 
 /* ---- Tap card (src/ui/card.ts): above the preset views, bottom-centre upright, bottom-right on its side ---- */
 
@@ -212,8 +218,10 @@ body.settings-open #hud > * { pointer-events: none; }
   line-height: 20px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
+#card-credit { margin: 10px 0 0; font-size: 12px; line-height: 16px; color: var(--ink-soft); }
+#card-credit:empty { display: none; }
 #card .icon-button { flex: none; margin: 0; }
 body.settings-open #card { opacity: 0; pointer-events: none; }
 @media (orientation: landscape) {

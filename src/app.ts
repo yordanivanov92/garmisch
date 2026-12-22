@@ -26,6 +26,8 @@ import type { TestRain } from './live/precipCore';
 import { SkyLayer, type SkyFrame } from './live/skyLayer';
 import { isSkyCompiled, setSkyCompiled, skyUniformsDraw } from './live/skyGlsl';
 import { SkySwitch } from './live/skySwitch';
+import { StatusLayer, type ParkingMark } from './live/statusLayer';
+import { closedText } from './live/statusText';
 import type { Overlays } from './overlays/hooks';
 import { createOverlays } from './overlays/overlays';
 import { cardFor, paintIdsOf, pickAt, type PickHit } from './pick/pick';
@@ -218,6 +220,8 @@ export class App {
   private readonly precipLayer: PrecipLayer;
   /** The height of the map block's floor (the table under it), m. */
   readonly floorY: number;
+  /** The resort's status on the map: lifts, pistes, car parks (live/statusLayer.ts). */
+  readonly status: StatusLayer;
   private readonly labelView: LabelView | null;
   private readonly ring = new RingView();
   /** Triangles of the last frame's parts, both passes. */
@@ -354,7 +358,10 @@ export class App {
     const live: LiveContext = { overlays: this.overlays, meta: core.meta, heightAt: (x, z) => hf.heightAt(x, z) };
     this.live = opts.live ? opts.live(live, features) : lateLive('off', live);
     this.live.onHooksChanged(() => this.hooksChanged());
-    this.live.onTick(() => this.showBusyness());
+    this.live.onTick(() => {
+      this.status.update();
+      this.showLabelTexts();
+    });
     // each piste (by its label point) and lift (by its upper station) in a ski area: its figures, for the area's card
     const inArea = (x: number, z: number) => AREA_LABELS.find((a) => AREA_BOXES[a.area].some((b) => x >= b.x0 && x <= b.x1 && z >= b.z0 && z <= b.z1));
     for (const p of features?.pistes ?? []) { const a = inArea(p.label[0], p.label[2]); if (a) this.areaOfId.set(p.id, a.id); }
@@ -420,6 +427,7 @@ export class App {
     this.scene.add(this.skyLayer.object);
     this.precipLayer = new PrecipLayer(this, this.live, () => QUALITY[this.level]);
     this.scene.add(this.precipLayer.object);
+    this.status = new StatusLayer(this, this.live);
     this.skySwitch = new SkySwitch({ renderer: this.renderer, scene: this.scene, camera: this.view,
       sceneTarget: () => this.post?.sceneDrawTarget ?? null, requestFrame: () => this.invalidate() });
     // The labels come from the features; the huts' and lifts' wait until those are placed (only drawn lifts are labelled).
@@ -681,7 +689,7 @@ export class App {
   }
 
   /** The terrain as drawn: its statistics, the height it draws at a point, and when it has settled. */
-  get terrainView(): Pick<TerrainRenderer, 'stats' | 'heightAt' | 'whenSettled' | 'lodScale' | 'streetReachScale'> {
+  get terrainView(): Pick<TerrainRenderer, 'setClosed' | 'stats' | 'heightAt' | 'whenSettled' | 'lodScale' | 'streetReachScale'> {
     return this.terrain;
   }
 
@@ -696,7 +704,7 @@ export class App {
   }
 
   /** The lifts as drawn: their statistics, their per-lift and per-hut instances, and their scene object. */
-  get liftView(): Pick<LiftView, 'stats' | 'lifts' | 'huts' | 'carrierOwner' | 'object'> {
+  get liftView(): Pick<LiftView, 'setShown' | 'stats' | 'lifts' | 'huts' | 'carrierOwner' | 'object'> {
     return this.lifts;
   }
 
@@ -728,12 +736,21 @@ export class App {
   /**
    * The card of what a tap picked (pick.ts cardFor): a ski area's says its busyness (areaCard); a lift's adds the
    * estimated wait at its lower station ("~N min queue": the estimate's own minutes, whatever the queue drawn holds;
-   * nothing when unknown, closed or under 5 minutes).
+   * nothing when unknown, closed or under 5 minutes). A lift's, a piste's and a car park's begin with the resort's status
+   * (a station's gives its lifts') and end with its age and credit (statusLayer.ts card), while the status is on.
    */
-  cardOf(hit: PickHit): { title: string; sub: string; facts: string[] } | null {
+  cardOf(hit: PickHit): { title: string; sub: string; facts: string[]; credit?: string } | null {
     if (hit.kind === 'area') return this.areaCard(hit.id);
     if (!this.features) return null;
-    const card = cardFor(hit, this.features);
+    const card: { title: string; sub: string; facts: string[]; credit?: string } = cardFor(hit, this.features);
+    if (hit.kind === 'carPark') card.title = this.status.parkingName(hit.id) ?? card.title;
+    const status = this.status.card(hit.kind, hit.id);
+    if (status) {
+      // a station's facts are its lifts' names: with each one's status
+      if (hit.kind === 'station') card.facts = status.facts;
+      else card.facts.unshift(...status.facts);
+      if (status.credit) card.credit = status.credit;
+    }
     const wait = hit.kind === 'lift' ? queueWaitText(this.liftWait(hit.id)) : null;
     if (wait) card.facts.push(wait);
     return card;
@@ -741,14 +758,24 @@ export class App {
 
   /**
    * The labels carry the busyness (live/busyText.ts): each area's level, each lift's estimated wait ("· ~N min" from 5
-   * minutes; none while busyness is off). A text that is unchanged is not set again.
+   * minutes; none while busyness is off); and a closed lift's or piste's says so. A text that is unchanged is not set
+   * again.
    */
-  private showBusyness(): void {
+  private showLabelTexts(): void {
     if (!this.labelView) return;
     const est = this.live.busyness();
-    for (const a of AREA_LABELS) this.labelView.setText(a.id, areaLabelText(a.name, est ? est[a.area] : null));
+    const texts: [string, string][] = AREA_LABELS.map((a) => [a.id, areaLabelText(a.name, est ? est[a.area] : null)]);
     const hook = this.overlays.busyness.get();
-    for (const l of this.features?.lifts ?? []) this.labelView.setText(l.id, liftLabelText(l.name, this.liftWait(l.id, hook)));
+    for (const l of this.features?.lifts ?? []) {
+      texts.push([l.id, closedText(liftLabelText(l.name, this.liftWait(l.id, hook)), this.status.shown('lift', l.id))]);
+    }
+    for (const p of this.features?.pistes ?? []) texts.push([p.id, closedText(p.name, this.status.shown('piste', p.id))]);
+    this.labelView.setTexts(texts);
+  }
+
+  /** The car-park labels' badges (statusLayer.ts). */
+  setParkingMarks(marks: ReadonlyMap<string, ParkingMark>): void {
+    this.labelView?.setMarks(marks);
   }
 
   /** Whether the name labels are shown. */
@@ -814,7 +841,7 @@ export class App {
   private pickRing(cssHeight: number): { x: number; z: number; r: number } | null {
     const hit = this.picked;
     const f = this.features;
-    const p = hit && f ? (hit.kind === 'poi' ? f.pois : hit.kind === 'station' ? f.stations : []).find((q) => q.id === hit.id) : undefined;
+    const p = hit && f ? (hit.kind === 'poi' ? f.pois : hit.kind === 'station' ? f.stations : hit.kind === 'carPark' ? f.carParks : []).find((q) => q.id === hit.id) : undefined;
     if (!p) return null;
     const metresPerPx = (this.view.position.distanceTo(new Vector3(p.x, p.y, p.z)) * 2 * Math.tan((FOV_DEG * Math.PI) / 360)) / cssHeight;
     const at = this.lifts.footprintOf(p.id) ?? { x: p.x, z: p.z, r: 0 };
@@ -872,11 +899,12 @@ export class App {
   /**
    * A live hook was set to a value that differs from the one before by more than a layer could show (see
    * LiveClient.onHooksChanged): the figures take the busyness, and a frame shows it when their plan changed. (Weather
-   * and car parks are not drawn yet: no frame for them.) The labels' waits follow the hook too (showBusyness). Tests that
+   * is not drawn from its hook, and the car parks' labels follow the status: no frame for them.) The labels' waits follow the
+   * hook too (showLabelTexts). Tests that
    * set a hook themselves call it too.
    */
   hooksChanged(): void {
-    this.showBusyness();
+    this.showLabelTexts();
     if (this.figures.setBusyness(this.overlays.busyness.get())) this.invalidate();
   }
 
@@ -1125,6 +1153,8 @@ export class App {
       target, distance: this.state.distance, cameraPosition: this.view.position, domeRadius,
       minY: hf.meta.minElev, maxY: hf.meta.maxElev,
     }, skyHeld ? CLEAR_WEATHER : this.skyLayer.light);
+    // The closed pistes' paint, on its way to grey or back.
+    const painting = this.status.step(this.still ? Infinity : dt);
     const ground = this.terrain.update(this.view, this.sky.shadowCamera, performance.now() / 1000, paintNightShare(sun.elevationRad));
     const houses = this.buildings.update(this.view, this.sky.shadowCamera, windowLight(sun.elevationRad), dt, this.state.distance);
     // The streets end before the buildings do, at the range the buildings are drawn to this frame.
@@ -1170,7 +1200,7 @@ export class App {
     const held = ready && (skyHeld || qualityHeld);
     // The lifts keep the loop going only for what they add (they ask for a frame then) and while a lift's cables fade in:
     // not while they wait for their tiles or their fit.
-    const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed || lifts.changing;
+    const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed || lifts.changing || painting;
     // The map is in but for the lifts: they may now ask for their terrain tiles.
     if (this.mapDrawn && !trees.pending && this.terrain.isSettled && !houses.pending && this.startup !== 'compiling') {
       this.mapDrawn();

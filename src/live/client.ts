@@ -27,20 +27,21 @@ import { wetBulbAt } from '../snow/point';
 import type { HttpDeps } from '../net/http';
 import { serveNativeRelay, type RelayPort } from '../net/nativeRelay';
 import type { Busyness, CarParkStatus, Overlays, WeatherCell, WeatherState } from '../overlays/hooks';
-import { busyInputs, busyness, openCounts, rowValueAt, shownBusyness, withinHours, type AreaContext, type BusyHold } from './busy';
+import { busyInputs, busyness, openCounts, rowValueAt, shownBusyness, type AreaContext, type BusyHold } from './busy';
 import { B, LIFT_STATUS, estimate, liftCapacityPerHour, liftStatusFrom, queueMinutes, skiersPerPiste, type BusyEstimate } from './busyness';
 import { berlinParts } from './calendar';
 import {
   applyAnswer, due, emptyLive, inLiveClock, isNight, isValidTime, liveNow, reject, snapshot, snapshotAt, sourceUrl, started,
   type LiveSnapshot, type LiveState, type ShowOptions, type SourceId,
 } from './engine';
-import { FULL_PISTE_PER_KM, shownStatus } from './figures';
+import { FULL_PISTE_PER_KM } from './figures';
 import { utmToWorld } from './geo';
 import type { MapNames } from './names';
 import { restoreLive, saveLive } from './persist';
 import { precipKind } from './radar';
 import { AREAS, matchToMap, normaliseName, type Area, type MapName, type State, type StatusItem } from './resort';
 import { createSampler, type LiveSampler } from './sampler';
+import { areaLifts, shownIn, type StatusAt } from './shown';
 import type { SkyInputs, SkyRow } from './sky';
 import type { LiveStore } from './store';
 import type { FromWorker, LiveResult, ToWorker } from './worker';
@@ -109,6 +110,10 @@ export interface LiveClient {
    *  first tick. */
   busyness(): Record<Area, BusyEstimate> | null;
   matches(): LiveMatches;
+  /** The lift, piste and car-park status for the time shown (shown.ts reads it), as of the last tick: today's page
+   *  carried to another minute of today, no items on another day; null while the status is switched off or before the
+   *  first tick. */
+  status(): StatusAt | null;
   /** The time the layers are shown for, in the engine's clock: null follows the clock. */
   setTime(tMs: number | null): void;
   time(): number;
@@ -134,7 +139,12 @@ const SAVE_EVERY_MS = 10 * SECOND;
 export const SAVE_MAX_BYTES = 200_000;
 
 const clamp01 = (v: number): number => (v > 1 ? 1 : v > 0 ? v : 0);
-const isOpen = (s: State | undefined): boolean => s === 'open' || s === 'limited';
+/** The same calendar day in Germany. */
+const sameDay = (a: number, b: number): boolean => {
+  if (!isValidTime(a) || !isValidTime(b)) return false;
+  const p = berlinParts(a), q = berlinParts(b);
+  return p.y === q.y && p.m === q.m && p.d === q.d;
+};
 
 /**
  * saveLive's text, if it is at most SAVE_MAX_BYTES; else the state without its radar (the largest part and the
@@ -160,6 +170,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
   /** A car park's area by its normalised name, from the map (one listed under two areas counts for its own). */
   const carParkAreas: Record<string, Area> = {};
   for (const n of names.names) if (n.kind === 'parking' && n.area) carParkAreas[normaliseName(n.name)] = n.area;
+  for (const [name, c] of Object.entries(names.stationCarParks ?? {})) carParkAreas[name] ??= c.area;
 
   let state: LiveState = emptyLive();
   let snap: LiveSnapshot | null = null;
@@ -180,11 +191,15 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
   const holdRevision: Record<Area, number> = { zugspitze: -1, 'garmisch-classic': -1, wank: -1 };
   let estimates: Record<Area, BusyEstimate> | null = null;
   const shownCache = new WeakMap<BusyHold, BusyEstimate>();
-  /** At a picked time (setTime): its estimates and the status matched then (shownAt), and what they were worked out for. */
-  let atTime: { key: string; minuteMs: number; estimates: Record<Area, BusyEstimate>; matched: Matched } | null = null;
+  /** At a picked time (setTime): its estimates (shownAt), and what they were worked out for. */
+  let atTime: { key: string; minuteMs: number; estimates: Record<Area, BusyEstimate> } | null = null;
   /** The estimates are those of a picked time other than the present minute (atTime). */
   let showingAt = false;
   let matched: Matched = noMatches();
+  /** The status for the time shown (statusNow). */
+  let status: StatusAt | null = null;
+  /** What statusNow needs of the shown minute t and the present one (minutes since the epoch), worked out once each. */
+  let statusMinute: { t: number; now: number; today: boolean; at: Pick<StatusAt, 'minutes' | 'present' | 'night'> } | null = null;
   let matchedFrom: { status: StatusItem[] | null; parking: StatusItem[] | null } = { status: null, parking: null };
   const liftsOf = Object.fromEntries(AREAS.map((a) => [a, names.lifts.filter((l) => l.area === a)])) as Record<Area, MapNames['lifts']>;
   const pistesOf = Object.fromEntries(AREAS.map((a) => [a, names.pistes.filter((p) => p.area === a)])) as Record<Area, MapNames['pistes']>;
@@ -266,9 +281,10 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
     snap = snapshot(state, now, show);
     if (snap.status !== matchedFrom.status || snap.parking !== matchedFrom.parking) {
       // matched again only when the items change (snapshot passes the items held on while they are fresh)
-      matched = matchAll(snap, names.names, carParkAreas);
+      matched = matchAll(snap, names, carParkAreas);
       matchedFrom = { status: snap.status, parking: snap.parking };
     }
+    status = statusNow(snap, settings);
     if (settings.busyness) {
       for (const area of AREAS) {
         const ctx: AreaContext = { area, freshSnowCm: deps.freshSnowCm?.(area) ?? NaN, carParkAreas };
@@ -292,8 +308,23 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
     for (const cb of [...listeners]) guard('an onTick listener', cb);
   };
 
+  /** The status for the time shown: the page as it is now, read at that minute of today; at a time on another day, no
+   *  items (the page says nothing of then). Null while switched off. */
+  const statusNow = (s: LiveSnapshot, settings: LiveSettings): StatusAt | null => {
+    if (!settings.status) return null;
+    const t = Math.floor((shownTime ?? s.nowMs) / MIN), now = Math.floor(s.nowMs / MIN);
+    if (statusMinute?.t !== t || statusMinute.now !== now) {
+      const present = t === now;
+      statusMinute = { t, now, today: present || sameDay(t * MIN, now * MIN), at: { minutes: berlinParts(t * MIN).minutes, present, night: isNight(t * MIN) } };
+    }
+    const { today, at } = statusMinute;
+    const m = today ? matched : NO_MATCHES;
+    return { ...at, facilities: s.ages.facilities, parking: s.ages.parking, lifts: m.liftItems, pistes: m.pisteItems, carParks: m.carParkItems,
+      carParksOn: settings.carParks, ...areaLifts(today ? s.status ?? [] : [], s.ages.facilities.state, at) };
+  };
+
   /**
-   * The estimates and the matched status at a picked minute tMs (the engine's clock) other than the present one, worked
+   * The estimates at a picked minute tMs (the engine's clock) other than the present one, worked
    * out again only when the minute, the state, the status switch, the present minute or a level shown now changes:
    * - status switched off: the core's estimate for that minute (made without the status, as now);
    * - at night (Germany): closed, from the clock, as the core has it;
@@ -305,7 +336,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
    *   none then either (unknown);
    * - another day: the estimate without the lift status (calendar, forecast, usual season), uncertain, "lift status
    *   not known for that day".
-   * The status matched for the figures: today's page carried, otherwise none (every piste and lift unknown).
+   * The figures are drawn with the status of the same minute (statusNow): today's page carried, otherwise none.
    */
   const shownAt = (tMs: number, deviceNowMs: number, show: ShowOptions): NonNullable<typeof atTime> => {
     const minuteMs = Math.floor(tMs / MIN) * MIN;
@@ -313,14 +344,12 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
     const levelsNow = AREAS.map((a) => holds[a]?.level).join();
     const key = `${minuteMs} ${state.revision} ${show.statusEnabled} ${Math.floor(c.nowMs / MIN)} ${levelsNow}`;
     if (atTime?.key === key) return atTime;
-    const day = (t: number): number => { const p = berlinParts(t); return p.y * 10_000 + p.m * 100 + p.d; };
-    const today = isValidTime(minuteMs) && isValidTime(c.nowMs) && day(minuteMs) === day(c.nowMs);
+    const today = sameDay(minuteMs, c.nowMs);
     const atSnap = snapshotAt(c.state, minuteMs, show);
     const nowSnap = snapshotAt(c.state, c.nowMs, show);
     const page = nowSnap.lastStatus;
     const pageClock = page ? berlinParts(c.nowMs - page.ageMs).minutes : 0;
     const from = liftStatusFrom(`${String(Math.floor(pageClock / 60)).padStart(2, '0')}:${String(pageClock % 60).padStart(2, '0')}`);
-    let carried = false;
     const ests = {} as Record<Area, BusyEstimate>;
     for (const area of AREAS) {
       const ctx: AreaContext = { area, freshSnowCm: deps.freshSnowCm?.(area) ?? NaN, carParkAreas };
@@ -337,7 +366,6 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
         if (holds[area]?.level === null || holds[area] === null || now.liftSource === 'none' || !counts || counts.liftsTotal === 0) {
           e = estimate({ ...at, liftSource: 'none' });
         } else {
-          carried = true;
           const pistes = counts.pistesTotal > 0 ? { pistesOpen: counts.pistesOpen, pistesTotal: counts.pistesTotal } : {};
           e = { ...estimate({ ...at, liftsOpen: counts.liftsOpen, liftsTotal: counts.liftsTotal, ...pistes, liftSource: 'page' }),
             uncertain: true, uncertainWhy: from };
@@ -345,7 +373,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
       }
       ests[area] = e;
     }
-    atTime = { key, minuteMs, estimates: ests, matched: carried ? matched : noMatches() };
+    atTime = { key, minuteMs, estimates: ests };
     return atTime;
   };
 
@@ -420,7 +448,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
     const o = deps.overlays;
     const w = settings.clouds || settings.precipitation ? weather(settings, s, time()) : null;
     let any = put('the weather hook', o.weather, last.weather, w, sameWeather, (v) => { last.weather = v; });
-    const b = settings.busyness ? busyHook(s, settings) : null;
+    const b = settings.busyness ? busyHook(s) : null;
     any = put('the busyness hook', o.busyness, last.busyness, b, sameBusyness, (v) => { last.busyness = v; }) || any;
     const c = settings.carParks && settings.status ? carParkHook(s) : null;
     any = put('the car-park hook', o.carParks, last.carParks, c, sameRecord, (v) => { last.carParks = v; }) || any;
@@ -507,20 +535,19 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
    * FULL_PISTE_PER_KM), each lift's queue (queueMinutes, as a share of the longest queue shown, on every section the
    * map draws) and the people waiting at its lower station (minutes × the lift's capacity). The estimates shown
    * (`estimates`: held, following the clock; at a picked time, those for it), with the status of the same time: a
-   * piste or lift the status shows closed (shownStatus) has none; one it does not name, or all while the status is
-   * switched off, count as open. Null while no area has a level.
+   * piste or lift shown closed (shown.ts, as the map draws it) has none; one the status does not name, or all while it
+   * is switched off, count as open. Null while no area has a level.
    */
-  const busyHook = (s: LiveSnapshot, settings: LiveSettings): Busyness | null => {
+  const busyHook = (s: LiveSnapshot): Busyness | null => {
     if (!estimates) return null;
     const at = showingAt ? atTime : null;
-    const status = at ? at.matched : matched;
     const pistes: Record<string, number> = {}, lifts: Record<string, number> = {}, queues: Record<string, number> = {};
     let any = false;
     for (const area of AREAS) {
       const est = estimates[area];
       if (est.level === null) continue;
       any = true;
-      const infos = liftsOf[area].map((l) => ({ ...l, open: shownStatus(settings.status ? status.liftEntries : null, l.id) !== 'closed' }));
+      const infos = liftsOf[area].map((l) => ({ ...l, open: shownIn(status, 'lift', l.id) !== 'closed' }));
       const minutes = queueMinutes(infos, est);
       for (const l of infos) {
         const sections = nameById.get(l.id)?.sections ?? [l.id];
@@ -530,7 +557,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
         queues[sections[0]] = (m * liftCapacityPerHour(l.type)) / 60;
       }
       const ps = pistesOf[area]
-        .map((p) => ({ id: p.id, lengthM: p.lengthM, difficulty: p.difficulty, open: shownStatus(settings.status ? status.pistes : null, p.id) !== 'closed' }));
+        .map((p) => ({ id: p.id, lengthM: p.lengthM, difficulty: p.difficulty, open: shownIn(status, 'piste', p.id) !== 'closed' }));
       const figures = skiersPerPiste(ps, est);
       for (const p of ps) {
         const km = p.lengthM / 1000;
@@ -541,19 +568,17 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
   };
 
   /**
-   * Each matched car park: 'free' when the page says it has room; 'occupied' when it says full while a lift of its
-   * area runs (open, within its hours): outside them the page's "full" means "not available"; else 'unknown'. Null
-   * unless both the parking page and the lift status are fresh: the car parks carry no time of their own (hooks.ts),
-   * and "full" is read by the lifts. For the time now, whatever time is shown.
+   * Each matched car park as it is shown (shown.ts): 'free' when the page says it has room, 'occupied' when it says
+   * full, both only at the present and while a lift of its area runs (outside the lifts' hours "full" means "not
+   * available"); else 'unknown'. Null unless both the parking page and the lift status are fresh: the car parks carry no
+   * time of their own (hooks.ts), and "full" is read by the lifts.
    */
   const carParkHook = (s: LiveSnapshot): Record<string, CarParkStatus> | null => {
     if (!s.parking || !s.status || s.ages.parking.state !== 'fresh' || s.ages.facilities.state !== 'fresh') return null;
-    const minutes = berlinParts(s.nowMs).minutes;
-    const runs = (area: Area): boolean => (s.status ?? []).some((it) => it.area === area && it.group === 'lifts' && isOpen(it.state)
-      && withinHours(it.hours, minutes));
     const out: Record<string, CarParkStatus> = {};
-    for (const [id, it] of matched.carParkItems) {
-      out[id] = isOpen(it.state) ? 'free' : it.state === 'closed' && runs(it.area) ? 'occupied' : 'unknown';
+    for (const id of matched.carParkItems.keys()) {
+      const shown = shownIn(status, 'carPark', id);
+      out[id] = shown === 'closed' ? 'occupied' : shown === 'unknown' ? 'unknown' : 'free';
     }
     return out;
   };
@@ -565,6 +590,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
     sampler: () => renderSampler,
     busyness: () => estimates,
     matches: () => matched,
+    status: () => status,
     setTime(tMs) {
       shownTime = tMs === null || !isValidTime(tMs) ? null : tMs;
       if (running && shown) guard('the tick', refresh);
@@ -646,21 +672,21 @@ function rowsSpan(inp: SkyInputs): { fromMs: number; toMs: number } {
 // ---------------------------------------------------------------- matching
 
 interface Matched extends LiveMatches {
-  /** Lift name entry id (a lift's lowest section, or a lift the map has no geometry for) -> state. */
-  liftEntries: Map<string, State>;
-  /** Car park id -> its item. */
-  carParkItems: Map<string, StatusItem>;
+  /** Map feature -> its item: every section of a lift, and a lift the map has no geometry for by its name entry. */
+  liftItems: Map<string, StatusItem>; pisteItems: Map<string, StatusItem>; carParkItems: Map<string, StatusItem>;
 }
 
 const noMatches = (): Matched => ({
-  lifts: new Map(), pistes: new Map(), carParks: new Map(), unmatched: [], liftEntries: new Map(), carParkItems: new Map(),
+  lifts: new Map(), pistes: new Map(), carParks: new Map(), unmatched: [], liftItems: new Map(), pisteItems: new Map(), carParkItems: new Map(),
 });
+const NO_MATCHES: Readonly<Matched> = Object.freeze(noMatches());
 
 /**
  * The snapshot's status and parking items on the map's features (matchToMap). A car park the page lists under two
  * areas is taken once, from the area the map puts it in (else from the first), as the busyness counts it.
  */
-function matchAll(s: LiveSnapshot, map: MapName[], carParkAreas: Record<string, Area>): Matched {
+function matchAll(s: LiveSnapshot, names: MapNames, carParkAreas: Record<string, Area>): Matched {
+  const map: MapName[] = names.names;
   const out = noMatches();
   if (!s.status && !s.parking) return out;
   const parking: StatusItem[] = [];
@@ -676,11 +702,17 @@ function matchAll(s: LiveSnapshot, map: MapName[], carParkAreas: Record<string, 
   for (const m of matchToMap(items, map)) {
     const it = items[m.item];
     const n = m.id === null ? undefined : byId.get(m.id);
-    if (!n) { out.unmatched.push(it); continue; }
+    if (!n) {
+      // a car park of the page that stands for the map's lots at a station (carParks.ts)
+      const lots = it.group === 'parking' ? names.stationCarParks?.[normaliseName(it.name)] : undefined;
+      if (!lots) { out.unmatched.push(it); continue; }
+      for (const id of lots.ids) { out.carParks.set(id, it.state); out.carParkItems.set(id, { ...it, area: lots.area }); }
+      continue;
+    }
     if (n.kind === 'lift') {
-      out.liftEntries.set(n.id, it.state);
-      for (const id of n.sections ?? [n.id]) out.lifts.set(id, it.state);
-    } else if (n.kind === 'piste') out.pistes.set(n.id, it.state);
+      out.liftItems.set(n.id, it);
+      for (const id of n.sections ?? [n.id]) { out.lifts.set(id, it.state); out.liftItems.set(id, it); }
+    } else if (n.kind === 'piste') { out.pistes.set(n.id, it.state); out.pisteItems.set(n.id, it); }
     else { out.carParks.set(n.id, it.state); out.carParkItems.set(n.id, it); }
   }
   return out;

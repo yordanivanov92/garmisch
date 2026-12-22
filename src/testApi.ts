@@ -88,7 +88,7 @@ export interface TestApi {
   /** What a tap at client point (clientX, clientY) would pick (opening nothing). */
   pick(clientX: number, clientY: number): PickHit | null;
   /** The card shown: its title, subtitle and facts; null when none is open. */
-  card(): { title: string; sub: string; facts: string[] } | null;
+  card(): { title: string; sub: string; facts: string[]; credit?: string } | null;
   /** The busyness figures: planned, drawn in the last frame (in all, by piste, by lift), triangles, whether they move. */
   figureStats(): ReturnType<App['figureView']['stats']>;
   /**

@@ -24,11 +24,13 @@ export interface TapCard {
 }
 
 /** The card's texts as shown, or null while it is closed. */
-export function shownCard(): { title: string; sub: string; facts: string[] } | null {
+export function shownCard(): { title: string; sub: string; facts: string[]; credit?: string } | null {
   const el = document.getElementById('card');
   if (!el || el.hidden) return null;
   const text = (id: string) => document.getElementById(id)?.textContent ?? '';
-  return { title: text('card-title'), sub: text('card-sub'), facts: [...el.querySelectorAll('#card-facts li')].map((li) => li.textContent ?? '') };
+  const credit = text('card-credit');
+  return { title: text('card-title'), sub: text('card-sub'), facts: [...el.querySelectorAll('#card-facts li')].map((li) => li.textContent ?? ''),
+    ...(credit ? { credit } : {}) };
 }
 
 export function createCard(app: App): TapCard {
@@ -43,6 +45,7 @@ export function createCard(app: App): TapCard {
       <h2 id="card-title"></h2>
       <p class="card-kind"><span class="card-dot" aria-hidden="true"></span><span id="card-sub"></span></p>
       <ul id="card-facts"></ul>
+      <p id="card-credit"></p>
     </div>
     <button id="card-close" class="icon-button" type="button" aria-label="Close">${CLOSE}</button>`;
   document.body.appendChild(card);
@@ -69,7 +72,7 @@ export function createCard(app: App): TapCard {
   let stopUpdates: (() => void) | null = null;
 
   /** Writes a card's texts. */
-  const write = (t: { title: string; sub: string; facts: string[] }) => {
+  const write = (t: { title: string; sub: string; facts: string[]; credit?: string }) => {
     $('#card-title').textContent = t.title;
     $('#card-sub').textContent = t.sub;
     $('#card-facts').replaceChildren(...t.facts.map((fact) => {
@@ -77,6 +80,7 @@ export function createCard(app: App): TapCard {
       li.textContent = fact;
       return li;
     }));
+    $('#card-credit').textContent = t.credit ?? '';
   };
 
   const show = (hit: PickHit) => {
@@ -84,11 +88,11 @@ export function createCard(app: App): TapCard {
     pressed = false;
     stopUpdates?.();
     stopUpdates = null;
-    // a ski area's card says its busyness, a lift's its estimated wait, from the live data; they follow it while open
+    // a ski area's card says its busyness, a lift's its estimated wait and its status (a piste's, a station's and a car park's too), from the live data; they follow it while open
     // (the next minute, the time moved): written again when its texts change
     const first = app.cardOf(hit);
     if (!first) return;
-    if (hit.kind === 'area' || hit.kind === 'lift') {
+    if (hit.kind === 'area' || hit.kind === 'lift' || hit.kind === 'piste' || hit.kind === 'station' || hit.kind === 'carPark') {
       let last = JSON.stringify(first);
       stopUpdates = app.live.onTick(() => {
         const now = app.cardOf(hit);

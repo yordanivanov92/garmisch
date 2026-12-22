@@ -2,11 +2,11 @@
  * What a tap on the map picks, and the card that says what it is. No DOM and no camera here: the context projects,
  * casts the tap's ray and reads the drawn paint (app.ts), and ui/card.ts shows the card.
  *
- * Order: a label's text under the tap (it names a piste, a lift, a hut or a ski area); then the pois and stations on screen within
+ * Order: a label's text under the tap (it names a piste, a lift, a hut, a car park or a ski area); then the pois and stations on screen within
  * PICK_RADIUS_PX.point, the nearest; then the lifts whose drawn cable passes within PICK_RADIUS_PX.lift, the nearest;
  * then the ground the tap's ray meets on the logic grid: the snow paint drawn there, else the nearest piste or
- * cross-country track within GROUND_SEARCH_M. Roads, railways, streets and car parks are never picked: a tap there is
- * empty ground. Something the terrain hides from the eye is not picked; a lift is picked only once it is drawn (it has
+ * cross-country track within GROUND_SEARCH_M. Roads, railways, streets and car parks on the ground are never picked: a
+ * tap there is empty ground (a car park is picked by its label). Something the terrain hides from the eye is not picked; a lift is picked only once it is drawn (it has
  * a line in the context's cables) and while its cable is drawn at least half opaque, and a station only for a lift that
  * is drawn.
  */
@@ -18,7 +18,7 @@ import { AREA_LABELS, areaOf, occludedOn } from '../labels/labelModel';
 import { areaCardText } from '../live/busyText';
 import { CABLE } from '../lifts/liftView';
 
-export type PickHit = { kind: 'piste' | 'lift' | 'poi' | 'station' | 'nordic' | 'area'; id: string };
+export type PickHit = { kind: 'piste' | 'lift' | 'poi' | 'station' | 'nordic' | 'area' | 'carPark'; id: string };
 export const PICK_RADIUS_PX = { point: 28, lift: 20 };
 export const GROUND_SEARCH_M = 8;
 
@@ -60,6 +60,7 @@ export function pickAt(px: number, py: number, ctx: PickContext): PickHit | null
     if (l.kind === 'piste' && f.pistes.some((p) => p.id === l.id)) return { kind: 'piste', id: l.id };
     if (l.kind === 'hut' && f.pois.some((p) => p.id === l.id)) return { kind: 'poi', id: l.id };
     if (l.kind === 'lift' && ctx.cables.has(l.id)) return { kind: 'lift', id: l.id };
+    if (l.kind === 'parking' && f.carParks.some((p) => p.id === l.id)) return { kind: 'carPark', id: l.id };
     if (l.kind === 'area' && AREA_LABELS.some((a) => a.id === areaOf(l.id))) return { kind: 'area', id: areaOf(l.id) };
   }
 
@@ -286,6 +287,8 @@ export function cardFor(hit: PickHit, f: MapFeatures): { title: string; sub: str
       const t = f.nordic.find((q) => q.id === hit.id)!;
       return { title: t.name ?? 'Cross-country track', sub: `Cross-country track${STYLE[t.style]}`, facts: [length(t.lengthM)] };
     }
+    case 'carPark':
+      return { title: f.carParks.find((q) => q.id === hit.id)?.name ?? 'Car park', sub: 'Car park', facts: [] };
     case 'area':
       // without the live data's estimate (the app's card gives it: App.areaCard)
       return areaCardText(AREA_LABELS.find((a) => a.id === hit.id)?.name ?? hit.id, null);

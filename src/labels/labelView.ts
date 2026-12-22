@@ -50,6 +50,8 @@ export class LabelView {
   private candidates: LabelCandidate[];
   private readonly all: LabelCandidate[];
   private known = '';
+  private ids: Map<string, LabelCandidate[]> | null = null;
+  private marks: ReadonlyMap<string, string> = new Map();
   /** Labels' elements and sizes, made the first time a label comes within its distance. */
   private readonly items = new Map<string, Shown>();
   /** Their sizes by kind and text (what placeLabels measures by), CSS px. */
@@ -102,33 +104,59 @@ export class LabelView {
   }
 
   /**
-   * Changes a label's text (an area's busyness): measured again at once and placed again from the last frame's camera;
-   * nothing for an id without a label or with this text already.
+   * Changes labels' texts (an area's busyness, a lift's wait, a closed piste): those that change are measured again at
+   * once, together, and all placed again once from the last frame's camera; nothing for an id without a label or with
+   * its text already.
    */
-  setText(id: string, text: string): void {
-    // an area's label stands at any of several points (labelModel areaOf): all of them
-    const mine = (l: LabelCandidate) => l.id === id || (l.kind === 'area' && areaOf(l.id) === id);
-    const all = this.all.filter(mine);
-    if (all.length === 0 || all.every((c) => c.text === text)) return;
-    for (const c of all) c.text = text;
-    for (const l of this.candidates) if (mine(l)) l.text = text;
+  setTexts(texts: Iterable<readonly [id: string, text: string]>): void {
     const read: Shown[] = [];
-    for (const c of all) {
-      const it = this.items.get(c.id);
-      if (!it) continue;
-      it.c = this.candidates.find((l) => l.id === c.id) ?? c;
-      it.el.textContent = text;
-      read.push(it);
+    let changed = false;
+    for (const [id, text] of texts) {
+      for (const c of this.byId().get(id) ?? []) {
+        if (c.text === text) continue;
+        changed = true;
+        c.text = text;
+        const it = this.items.get(c.id);
+        if (!it) continue;
+        it.c.text = text;
+        it.el.textContent = text;
+        read.push(it);
+      }
     }
+    if (!changed) return;
+    // the labels to place are the same objects, but for the huts' (modelledLabels), whose texts do not change
     // written first, then read: the page lays them out once
     for (const it of read) {
       const r = it.el.getBoundingClientRect();
       it.w = r.width;
       it.h = r.height;
-      this.sizes.set(sizeKey(it.c.kind, text), { w: it.w, h: it.h });
+      this.sizes.set(sizeKey(it.c.kind, it.c.text), { w: it.w, h: it.h });
     }
     this.dirty = true;
     if (this.camera) this.update(this.camera, this.width, this.height);
+  }
+
+  /** The labels by id; an area's label stands at any of several points (labelModel areaOf): all of them by its id. */
+  private byId(): Map<string, LabelCandidate[]> {
+    if (this.ids) return this.ids;
+    this.ids = new Map();
+    for (const c of this.all) {
+      const id = c.kind === 'area' ? areaOf(c.id) : c.id;
+      this.ids.set(id, [...(this.ids.get(id) ?? []), c]);
+    }
+    return this.ids;
+  }
+
+  /** The car-park labels' badges by label id (styles.css .label-parking); those left out as they always are. */
+  setMarks(marks: ReadonlyMap<string, string>): void {
+    this.marks = marks;
+    for (const it of this.items.values()) if (it.c.kind === 'parking') this.mark(it.el, it.c.id);
+  }
+
+  private mark(el: HTMLElement, id: string): void {
+    const m = this.marks.get(id);
+    if (m === undefined) delete el.dataset.status;
+    else el.dataset.status = m;
   }
 
   /** The labels shown, as placed (CSS px boxes). */
@@ -299,6 +327,7 @@ export class LabelView {
       // The P (or the lot's number, P1) in a badge.
       const cut = c.text.indexOf(' ');
       el.append(span('p', c.text.slice(0, cut)), c.text.slice(cut));
+      this.mark(el, c.id);
     } else {
       el.textContent = c.text;
     }

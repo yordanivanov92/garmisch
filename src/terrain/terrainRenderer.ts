@@ -33,7 +33,7 @@ import {
   selectNodes, SurfaceStamps, type NodeSel, type Selection, type TileRef,
 } from './cdlod';
 import { CDLOD_INSTANCE_ATTRIBUTES } from './cdlodShader';
-import { drawnSnowId, FREERIDE_MAX_SEGMENTS, PAINT_INSTANCE_ATTRIBUTES, freerideDashLines, paintInfo, streetReach } from './paint';
+import { drawnSnowId, FREERIDE_MAX_SEGMENTS, PAINT_INSTANCE_ATTRIBUTES, freerideDashLines, paintInfo, streetReach, withClosedStep } from './paint';
 import {
   buildMapTextures, createTerrainDepthMaterial, createTerrainMaterial, makeMapTextures, type CdlodUniforms, type ForestTint,
   type MapTextureData, type PaintUniforms,
@@ -740,6 +740,17 @@ export class TerrainRenderer {
     for (const id of this.highlighted) data[4 * id + 3] = 0;
     for (const id of ids) data[4 * id + 3] = 255;
     this.highlighted = ids;
+    this.paintInfoTexture.needsUpdate = true;
+  }
+
+  /**
+   * Draws pistes (their snow paint ids) as closed by `step` of PISTE_CLOSED_STEPS (paint.ts withClosedStep; 0: open).
+   * Drawn from the next frame on (the caller asks for it).
+   */
+  setClosed(paintIds: readonly number[], step: number): void {
+    if (!this.paintFeatures) return;
+    const data = this.paintInfoData;
+    for (const id of paintIds) if (id > 0 && 4 * id + 2 < data.length) data[4 * id + 2] = withClosedStep(data[4 * id + 2], step);
     this.paintInfoTexture.needsUpdate = true;
   }
 

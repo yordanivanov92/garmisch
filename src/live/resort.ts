@@ -30,7 +30,7 @@
 
 export const FACILITIES_URL = 'https://zugspitze.de/anlagen';
 export const PARKING_URL = 'https://zugspitze.de/parken';
-export const STATUS_CREDIT = 'Lift, piste and parking status: zugspitze.de (Bayerische Zugspitzbahn)';
+export { STATUS_CREDIT } from './statusText';
 /** Longest page scanned, in UTF-16 units. The real pages are about 270 000; anything this long is not one of them
  *  (and the scan of a page this long holds at most a few tens of MB on a phone). */
 export const MAX_PAGE_CHARS = 1_000_000;

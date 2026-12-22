@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import type { MapFeatures } from '../../../src/data/formats';
 import {
-  QUEUE, pisteLine, pisteLines, planFigures, queueEntrance, queueFigureAt, queueIdentity, queueSpot, shownStatus, skierAt,
+  QUEUE, pisteLine, pisteLines, planFigures, queueEntrance, queueFigureAt, queueIdentity, queueSpot, skierAt,
   type PisteLine, type XYZ,
 } from '../../../src/live/figures';
 import type { Busyness } from '../../../src/overlays/hooks';
@@ -299,14 +299,6 @@ describe('a queue whose length changes', () => {
         }
       }
     }
-  });
-});
-
-describe('shownStatus', () => {
-  test('closed only where the status says so; unknown and switched off are not closed', () => {
-    const states = new Map([['a', 'open'], ['b', 'closed'], ['c', 'limited'], ['d', 'unknown']] as const);
-    expect(['a', 'b', 'c', 'd', 'e'].map((id) => shownStatus(states, id))).toEqual(['open', 'closed', 'open', 'unknown', 'unknown']);
-    expect(shownStatus(null, 'b')).toBe('unknown');
   });
 });
 

@@ -22,6 +22,9 @@
  *   ground is higher, the foot is buried, which hides nothing but a little of its base. The drawn ground is read again
  *   only where it may have changed since it was last read (a tile in, a change of level, a fade, the morph as the eye
  *   moves: TerrainRenderer.surfaceToken).
+ * - Status (setShown; liftRun.ts): a closed lift stands and its cables are drawn at half strength (aCable.w, with how
+ *   far they are shown), a limited one runs at half speed; changes ease. A lift of no known status is drawn as if there
+ *   were none.
  * - Carriers (carriers.ts): placed at the lifts' clock (liftClock: they move from 08:00 to 17:00 local time, and stand
  *   where 17:00 left them otherwise), from a pool of instances handed out each frame to the carriers worth drawing.
  *
@@ -61,6 +64,8 @@ import { MergedBatchedMesh, type Merge } from '../mergedBatch';
 import type { Quality } from '../quality';
 import { RAIL_M, supportAxis } from './cable';
 import { forEachCarrier, funicularPath, HANGER, liftClock, liftsRunning, type CarrierKind } from './carriers';
+import { LiftRun, type RunFrame } from './liftRun';
+import type { Shown } from '../live/shown';
 import { BODY_COLOURS, createCableMaterial, createLiftCasterMaterial, createLiftMaterial, createLiftUniforms, type LiftUniforms } from './liftMaterial';
 import {
   beltModel, CARRIER_VARIANTS, carrierModel, carrierVariant, chaletFootprint, chaletModel, modelBounds, pylonModel, pylonStyle,
@@ -339,6 +344,8 @@ export interface LiftStats {
   heldCarriers: number;
   /** The lifts' clock at the frame's time, s. */
   clock: number;
+  /** Per lift of a known status (setShown), and per lift still on its way back from one: how it runs (liftRun.ts). */
+  runs: Record<string, { shown: Shown; speed: number; presence: number; cable: number; time: number }>;
 }
 
 export interface LiftViewOptions {
@@ -491,7 +498,16 @@ export class LiftView {
    * fade, to its end), m; and spheres round its cables' line in pieces (x, y, z, r each; the first round all of it), to
    * tell whether it is on screen.
    */
-  private readonly cableEnds = new Map<string, { stations: [string, string]; reach: number; spheres: Float32Array }>();
+  private readonly cableEnds = new Map<string, { stations: [string, string]; reach: number; spheres: Float32Array;
+    /** Its strength as last written to the strip mesh (aCable.w: how far it is shown, by its status' strength). */ strength: number }>();
+  /** Per lift: how it runs by its status (liftRun.ts); those whose status is not unknown, or still easing. */
+  private readonly runs = new Map<string, LiftRun>();
+  private readonly statusRuns = new Map<string, LiftRun>();
+  private readonly runFrame: RunFrame = { clock: 0, dClock: 0, dMotion: 0, runs: false, dt: 0, visible: false };
+  /** The lifts' clock and the motion time of the last frame (NaN before the first), s. */
+  private lastClock = NaN;
+  private lastMotionS = NaN;
+  private pickedLift: string | null = null;
   /** The lifts with cables on screen in the last frame: drawn (shown above 0), in the view and within their reach. */
   private readonly seen = new Set<string>();
   /**
@@ -569,7 +585,7 @@ export class LiftView {
   private readonly requestFrame: () => void;
   private readonly last: LiftStats = { models: 0, modelsDrawn: 0, carriers: 0, carriersInView: 0, triangles: 0, cableTriangles: 0,
     shadowTriangles: 0, chalets: [], stations: [], crowded: [], fits: [], clipped: [], unfit: [], build: this.lists.build,
-    pending: true, animating: false, held: [], fading: [], heldCarriers: 0, clock: 0 };
+    pending: true, animating: false, held: [], fading: [], heldCarriers: 0, clock: 0, runs: {} };
 
   constructor(features: MapFeatures | null, quality: Quality, opts: LiftViewOptions) {
     this.features = features;
@@ -611,6 +627,7 @@ export class LiftView {
     this.lists.build.of = features.lifts.length;
     for (const lift of features.lifts) {
       this.lifts.set(lift.id, { lift, pylons: [], stations: [null, null], belt: null, track: [] });
+      this.runs.set(lift.id, new LiftRun(lift));
       const kinds = new Set<CarrierKind>();
       forEachCarrier(lift, 0, (_i, _x, _y, _z, _yaw, k) => kinds.add(k));
       if (kinds.size === 0) continue;
@@ -646,7 +663,21 @@ export class LiftView {
   }
 
   stats(): LiftStats {
-    return this.last;
+    const st = this.last;
+    st.runs = {};
+    for (const [id, r] of this.statusRuns) {
+      st.runs[id] = { shown: r.shown, speed: r.speed, presence: r.presence, cable: r.cable, time: r.time(this.lastClock) };
+    }
+    return st;
+  }
+
+  /** What the resort's status shows a lift as (live/statusLayer.ts); drawn so from the next frame on (the caller asks
+   *  for it), easing there. */
+  setShown(liftId: string, shown: Shown): void {
+    const r = this.runs.get(liftId);
+    if (!r) return;
+    r.set(shown);
+    this.statusRuns.set(liftId, r);
   }
 
   /**
@@ -682,9 +713,10 @@ export class LiftView {
 
   /**
    * Draws a lift's cables in the pick colour (liftMaterial.ts), or none (null); from the next frame on. Its cables are
-   * drawn so only as far as they are shown: a held lift's not at all.
+   * drawn so only as far as they are shown: a held lift's not at all. A closed lift's are at full strength meanwhile.
    */
   highlight(liftId: string | null): void {
+    this.pickedLift = liftId;
     const [a, b] = (liftId !== null ? this.cableRanges.get(liftId) : undefined) ?? [0, 0];
     (this.cableMaterial.uniforms.uPicked.value as Vector2).set(a, b);
   }
@@ -1014,7 +1046,7 @@ export class LiftView {
     this.appendCables(strips);
     this.cableRanges.set(shown.id, [first, this.cableBuffers?.vertices ?? first]);
     if ((this.cableBuffers?.vertices ?? first) > first) {
-      this.cableEnds.set(shown.id, { stations: shown.stationIds, reach: CABLE[shown.type].fade[1], spheres: lineSpheres(strips.line) });
+      this.cableEnds.set(shown.id, { stations: shown.stationIds, reach: CABLE[shown.type].fade[1], spheres: lineSpheres(strips.line), strength: 1 });
       this.shownOf.set(shown.id, 1);
       this.fresh.add(shown.id);
     }
@@ -1061,14 +1093,15 @@ export class LiftView {
    * first frame held (no frame shows the lift ahead of the building); let go, they go up to 1 by step (dt over FADE_S)
    * a frame, as the buildings fade in. A lift placed since the last frame and not held is shown at once. On screen:
    * drawn, a piece of its cables in the view (view, eye) within its reach. Returns whether any is still fading in (the
-   * next frame differs).
+   * next frame differs). Written with it: the cable's strength by the lift's status (liftRun.ts).
    */
   private holdCables(step: number, jumped: boolean, view: Frustum, eye: Vector3): boolean {
     const buf = this.cableBuffers;
     if (!buf) return false;
     const cable = buf.geometry.getAttribute('aCable') as BufferAttribute;
     let changing = false;
-    for (const [id, { stations, reach, spheres }] of this.cableEnds) {
+    for (const [id, ends] of this.cableEnds) {
+      const { stations, reach, spheres } = ends;
       const due = !this.endReady(stations[0]) || !this.endReady(stations[1]);
       const visible = this.shownOf.get(id)! > 0 && onScreen(spheres, reach, view, eye);
       const hold = due && (jumped || this.held.has(id) || this.fresh.has(id) || !this.seen.has(id) || !visible);
@@ -1082,10 +1115,12 @@ export class LiftView {
       else this.fading.delete(id);
       if (now > 0 && visible) this.seen.add(id);
       else this.seen.delete(id);
-      if (now === was) continue;
-      this.shownOf.set(id, now);
+      if (now !== was) this.shownOf.set(id, now);
+      const strength = now * (id === this.pickedLift ? 1 : this.runs.get(id)!.cable);
+      if (strength === ends.strength) continue;
+      ends.strength = strength;
       const [a, b] = this.cableRanges.get(id)!;
-      for (let v = a; v < b; v++) buf.cable[4 * v + 3] = now;
+      for (let v = a; v < b; v++) buf.cable[4 * v + 3] = strength;
       cable.addUpdateRange(4 * a, 4 * (b - a));
       cable.needsUpdate = true;
     }
@@ -1366,7 +1401,9 @@ export class LiftView {
     const shadowCarriers = shadow !== null && this.carriers.castShadow;
     let triangles = this.cables ? this.cableTriangles : 0;
     let shadowTriangles = 0;
-    const changing = this.holdCables(input.dt === Infinity ? 1 : Math.min(MAX_DT_S, Math.max(0, input.dt)) / FADE_S,
+    const clock = liftClock(input.timeMs);
+    const easing = this.stepRuns(clock, input);
+    const holding = this.holdCables(input.dt === Infinity ? 1 : Math.min(MAX_DT_S, Math.max(0, input.dt)) / FADE_S,
       input.jumped, view, eye);
 
     // Static models: fade, sink to the drawn ground.
@@ -1402,9 +1439,10 @@ export class LiftView {
       }
     }
 
-    // Carriers: at the lifts' clock, those big enough on screen, in or near the view.
-    const clock = liftClock(input.timeMs);
-    const moving = input.clockRuns && liftsRunning(input.wallMs ?? input.timeMs);
+    // Carriers: each lift's at its own time (the lifts' clock, by its status: liftRun.ts), those big enough on screen, in
+    // or near the view.
+    const byHours = liftsRunning(input.wallMs ?? input.timeMs);
+    let moving = false;
     let used = 0;
     let inViewCount = 0;
     let heldCarriers = 0;
@@ -1424,9 +1462,13 @@ export class LiftView {
       _s.center.set(r.cx, r.cy, r.cz);
       _s.radius = r.r + CARRIER_SHADOW_REACH_M;
       if (!view.intersectsSphere(_s)) continue;
-      // Its carriers are shown as far as its cables are: held back with them, faded in with them.
-      const liftShown = this.shownOf.get(r.id) ?? 1;
-      forEachCarrier(r.lift, clock, (index, x, y, z, yaw, kind) => {
+      // Its carriers are shown as far as its cables are: held back with them, faded in with them; and none while it is
+      // closed and its line is empty.
+      const run = this.runs.get(r.id)!;
+      if (run.presence <= 0) continue;
+      const liftShown = (this.shownOf.get(r.id) ?? 1) * run.presence;
+      const seenBefore = inViewCount;
+      forEachCarrier(r.lift, run.time(clock), (index, x, y, z, yaw, kind) => {
         const variant = this.variants.get(r.variant[kind]!)!;
         // While it overlaps a station's building: not drawn.
         if (hiddenBy(r.fits, x, y, z, yaw, variant.box)) return;
@@ -1458,9 +1500,10 @@ export class LiftView {
         }
         const i = this.carrierInstance(used++, variant.id);
         pool.setMatrixAt(i, _m.makeRotationY(yaw).setPosition(x, y, z));
-        pool.setColorAt(i, _c.set(alpha * liftShown, 0, (r.seed + index * 7) % 4096, r.body));
+        pool.setColorAt(i, _c.set(alpha * liftShown, run.presence - 1, (r.seed + index * 7) % 4096, r.body));
         this.owners[i] = { liftId: r.lift.id, index };
       });
+      if (inViewCount > seenBefore && input.clockRuns && run.moving(byHours)) moving = true;
     }
     for (let i = used; i < this.poolShown.length; i++) {
       if (this.poolShown[i]) {
@@ -1471,7 +1514,8 @@ export class LiftView {
     }
 
     const pending = !this.done;
-    const animating = moving && inViewCount > 0;
+    const animating = moving;
+    const changing = holding || easing;
     // Written in place: nothing is allocated per frame.
     const st = this.last;
     st.models = this.items.length;
@@ -1501,6 +1545,30 @@ export class LiftView {
     frame.changing = this.object.visible && changing;
     this.news = false;
     return frame;
+  }
+
+  /**
+   * Moves each lift on by its status (liftRun.ts), before anything of it is drawn; whether one on screen is still fading
+   * (the next frame differs even while the motion is held). A funicular (cars, no cables) counts as on screen.
+   */
+  private stepRuns(clock: number, input: LiftInput): boolean {
+    const f = this.runFrame;
+    const motionS = input.timeMs / 1000;
+    f.clock = clock;
+    f.dClock = Number.isNaN(this.lastClock) ? 0 : clock - this.lastClock;
+    f.dMotion = Number.isNaN(this.lastMotionS) ? 0 : motionS - this.lastMotionS;
+    f.runs = input.clockRuns;
+    f.dt = input.dt === Infinity ? Infinity : Math.min(MAX_DT_S, Math.max(0, input.dt));
+    this.lastClock = clock;
+    this.lastMotionS = motionS;
+    let easing = false;
+    for (const [id, r] of this.runs) {
+      f.visible = this.seen.has(id) || (r.type === 'funicular' && this.done);
+      r.step(f);
+      if (r.changing) easing = true;
+      else if (r.shown === 'unknown') this.statusRuns.delete(id);
+    }
+    return easing;
   }
 
   /**

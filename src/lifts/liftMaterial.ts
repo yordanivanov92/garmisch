@@ -11,7 +11,8 @@
  * cuts the lattice the same way, at the shadow map's own scale.
  *
  * Per instance (the BatchedMesh's instance colour, written by liftView.ts): x its opacity (it fades out as it gets too
- * small to see), y its sink depth (its foot's vertices go down this far, so it reaches the ground as drawn), z its seed
+ * small to see), y its sink depth (its foot's vertices go down this far, so it reaches the ground as drawn; a carrier, which has no
+ * such vertices: how far it has faded from a closed lift's line, 0 to −1, for its shadow), z its seed
  * (0..4095: which windows are lit), w its body colour (an index into BODY_COLOURS).
  *
  * Cables (cableMaterial) are screen-aligned ribbons: each vertex of a cable's strip is pushed across the cable on screen
@@ -261,7 +262,10 @@ export function createLiftCasterMaterial(merged = false): MeshDepthMaterial {
 vLUv = aUv;
 vLPattern = aInfo.w;
 #ifdef USE_BATCHING_COLOR
-transformed.y -= aInfo.y * getBatchingColor(getIndirectIndex(gl_DrawID)).y;
+float lSink = getBatchingColor(getIndirectIndex(gl_DrawID)).y;
+transformed.y -= aInfo.y * lSink;
+// A closed lift's carrier fading away (liftView.ts: y is its presence less 1): its shadow shrinks away with it.
+transformed *= 1.0 + min(lSink, 0.0);
 #endif`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\nvarying vec4 vLUv;\nvarying float vLPattern;\n${LATTICE_GLSL}`)

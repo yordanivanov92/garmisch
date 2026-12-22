@@ -12,11 +12,9 @@
  *   turns, round again from the top; it fades in over the first metres of the run and out over the last.
  * - queueEntrance, queueSpot, queueFigureAt: a tidy snake of spots before a lower station, and its people shuffling
  *   forward one spot at a time.
- * - shownStatus: whether a piste or lift is shown open, closed or unknown, from the matched resort status.
  */
 import type { MapFeatures } from '../data/formats';
 import type { Busyness } from '../overlays/hooks';
-import type { State } from './resort';
 
 export interface XYZ { x: number; y: number; z: number }
 
@@ -602,16 +600,4 @@ export function queueFigureAt(spots: ArrayLike<number>, n: number, k: number, tS
 /** Who stands at place k of a queue at tSec (queueFigureAt): a number that moves forward with the person. */
 export function queueIdentity(k: number, tSec: number, periodS: number): number {
   return k + Math.floor(tSec / periodS);
-}
-
-// ---------------------------------------------------------------- status
-
-/**
- * Whether a piste or lift (its map id) is shown open, closed or unknown: from the matched resort status (LiveMatches
- * `pistes` or `lifts`), null when the status is switched off. 'limited' is open; an id the status does not name is
- * unknown. The figures take unknown as open: only 'closed' takes them off.
- */
-export function shownStatus(states: ReadonlyMap<string, State> | null, id: string): 'open' | 'closed' | 'unknown' {
-  const s = states?.get(id);
-  return s === 'open' || s === 'limited' ? 'open' : s === 'closed' ? 'closed' : 'unknown';
 }

@@ -6,12 +6,14 @@ import {
 } from '../../../src/live/client';
 import { LIVE, LIVE_VERSION, NOTICES, applyAnswer, emptyLive, parseAnswer, type LiveState, type SourceId } from '../../../src/live/engine';
 import { restoreLive, saveLive } from '../../../src/live/persist';
+import { shownIn } from '../../../src/live/shown';
 import { LIFT_STATUS, liftStatusFrom } from '../../../src/live/busyness';
 import { RADAR_BOX, type RadarSeries } from '../../../src/live/radar';
 import { STATUS_CREDIT, type StatusItem } from '../../../src/live/resort';
 import { memoryLiveStore, type LiveStore } from '../../../src/live/store';
 import type { LiveResult } from '../../../src/live/worker';
 import type { Busyness, CarParkStatus, Overlays, WeatherCell, WeatherState } from '../../../src/overlays/hooks';
+import type { MapNames } from '../../../src/live/names';
 import { HOUR, MIN, NAMES, cellWorld, radarBody, rainCell, squareAt, stationBody } from './answers';
 import { makeResortHtml, type GroupSpec } from './makeResortHtml';
 
@@ -97,6 +99,7 @@ function checkBusyness(b: Busyness | null): void {
 
 function harness(opts: {
   t?: number; store?: LiveStore; reply?: (id: SourceId, t: number) => Reply; settings?: Partial<LiveSettings>;
+  names?: MapNames;
   /** Run before a hook records a call (to make one throw, as a hook does on a value it refuses). */
   before?: { weather?: (s: WeatherState | null) => void; busyness?: (b: Busyness | null) => void; carParks?: (s: Record<string, CarParkStatus> | null) => void };
 } = {}) {
@@ -143,7 +146,7 @@ function harness(opts: {
       write: (text) => { writes.push({ at: clock.t, bytes: new TextEncoder().encode(text).length }); return store.write(text); },
     },
     now: () => clock.t,
-    names: NAMES,
+    names: opts.names ?? NAMES,
     overlays: hooks,
     settings: () => settings,
     visible: () => env.visible,
@@ -700,11 +703,11 @@ describe('live client rulings', () => {
 
     h.client.dispose();
 
-    // after the lifts' hours (16:45 in Germany), a closed car park is not taken for a full one
+    // after the lifts' hours (16:45 in Germany), a closed car park is not taken for a full one, and a free one says nothing
     const late = harness({ t: Date.UTC(2026, 11, 5, 15, 45) });
     await late.start();
     await late.advance(SECOND);
-    expect(lastOf(late.calls.carParks)).toEqual({ 'carpark:kreuzeck': 'unknown', 'carpark:hausberg': 'free' });
+    expect(lastOf(late.calls.carParks)).toEqual({ 'carpark:kreuzeck': 'unknown', 'carpark:hausberg': 'unknown' });
     late.client.dispose();
   });
 
@@ -777,7 +780,7 @@ describe('live client rulings', () => {
       // tried again each second; accepted once the hook takes it
       refuse = false;
       await h.advance(SECOND);
-      expect(lastOf(h.calls.carParks)).toEqual({ 'carpark:kreuzeck': 'unknown', 'carpark:hausberg': 'free' });
+      expect(lastOf(h.calls.carParks)).toEqual({ 'carpark:kreuzeck': 'unknown', 'carpark:hausberg': 'unknown' });
       h.client.dispose();
     } finally {
       warn.mockRestore();
@@ -914,3 +917,123 @@ function noisyFrames(n: number): Uint16Array[] {
   const next = () => { a = (a * 1103515245 + 12345) >>> 0; return a >>> 16; };
   return Array.from({ length: n }, () => Uint16Array.from({ length: RADAR_BOX.rows * RADAR_BOX.cols }, () => next() % 30));
 }
+
+describe('the status for the time shown', () => {
+  const closedLater: GroupSpec[] = LIFTS.map((g) => (g.group !== 'slopes' ? g : { ...g, rows: [
+    { name: 'Kandahar (1)', type: 'Piste', state: 'closed' }, { name: 'Horn (2)', type: 'Piste', state: 'open', time: '08:30 – 12:00 Uhr' }] }));
+
+  test('now as the page has it, and the figures by the same: a piste shown closed has none', async () => {
+    const h = harness({ reply: (id, t) => ({ body: id === 'facilities' ? makeResortHtml(closedLater) : goodBody(id, t) }) });
+    expect(h.client.status()).toBeNull();
+    await h.start();
+    await h.advance(SECOND);
+    const s = h.client.status()!;
+    expect([s.present, s.night, s.minutes, s.facilities.state]).toEqual([true, false, 10 * 60 + 1, 'fresh']);
+    // every section of a lift
+    expect(['lift:hausberg', 'lift:hausberg-top', 'lift:alpspitz', 'nomap:zahnradbahn'].map((id) => shownIn(s, 'lift', id))).toEqual(['open', 'open', 'closed', 'unknown']);
+    expect([shownIn(s, 'piste', 'piste:kandahar'), shownIn(s, 'piste', 'piste:horn')]).toEqual(['closed', 'open']);
+    let b = lastOf(h.calls.busyness)!;
+    expect(b.pistes['piste:kandahar']).toBe(0);
+    expect(b.pistes['piste:horn']).toBeGreaterThan(0);
+
+    // later today, past the Horn's hours: closed by them, on the map and in the figures alike
+    h.client.setTime(Date.UTC(2026, 11, 5, 11, 30));
+    const later = h.client.status()!;
+    expect(later.present).toBe(false);
+    expect([shownIn(later, 'piste', 'piste:kandahar'), shownIn(later, 'piste', 'piste:horn'), shownIn(later, 'lift', 'lift:kreuzeck')]).toEqual(['closed', 'closed', 'open']);
+    b = lastOf(h.calls.busyness)!;
+    expect([b.pistes['piste:kandahar'], b.pistes['piste:horn']]).toEqual([0, 0]);
+    // the car parks are for now only
+    expect(lastOf(h.calls.carParks)).toEqual({ 'carpark:kreuzeck': 'unknown', 'carpark:hausberg': 'unknown' });
+
+    // tomorrow: the page says nothing of it
+    h.client.setTime(T + 24 * HOUR);
+    expect(['lift:kreuzeck', 'lift:alpspitz'].map((id) => shownIn(h.client.status(), 'lift', id))).toEqual(['unknown', 'unknown']);
+    expect(shownIn(h.client.status(), 'piste', 'piste:kandahar')).toBe('unknown');
+    h.client.setTime(null);
+    expect(shownIn(h.client.status(), 'lift', 'lift:alpspitz')).toBe('closed');
+
+    // switched off: nothing, at the next tick
+    h.settings.status = false;
+    await h.advance(SECOND);
+    expect(h.client.status()).toBeNull();
+    h.client.dispose();
+  });
+
+  test('a piste without hours is open while the area\'s lifts run, and closed after them, though the page leaves it open', async () => {
+    const noHours: GroupSpec[] = LIFTS.map((g) => (g.group !== 'slopes' ? g : { ...g, rows: [{ name: 'Kandahar (1)', type: 'Piste', state: 'open' }] }));
+    // 11:00, 16:29, 18:00 and 23:00 in Germany
+    for (const [hour, min, want] of [[10, 0, 'open'], [15, 29, 'open'], [17, 0, 'closed'], [22, 0, 'closed']] as const) {
+      const h = harness({ t: Date.UTC(2026, 11, 5, hour, min), settings: { clouds: false, precipitation: false },
+        reply: (id, t) => ({ body: id === 'facilities' ? makeResortHtml(noHours) : goodBody(id, t) }) });
+      await h.start();
+      await h.advance(SECOND);
+      expect([h.client.status()!.facilities.state, shownIn(h.client.status(), 'piste', 'piste:kandahar')], `${hour}:${min} UTC`).toEqual(['fresh', want]);
+      if (want === 'open') {
+        // moved to this evening
+        h.client.setTime(Date.UTC(2026, 11, 5, 17, 0));
+        expect(shownIn(h.client.status(), 'piste', 'piste:kandahar')).toBe('closed');
+      }
+      h.client.dispose();
+    }
+  });
+
+  test('the Zugspitze\'s pistes without hours close with its lifts, though its railway (a route where the hours would be) reads open: the same live and picked', async () => {
+    const zugspitze: GroupSpec[] = [
+      { area: 'zugspitze', group: 'lifts', rows: [
+        { name: 'Seilbahn Zugspitze', type: 'Pendelbahn', state: 'open', time: '08:30 – 16:45 Uhr' },
+        { name: 'Zahnradbahn', type: 'Zahnradbahn', state: 'open', time: 'Tal – Berg' },
+        { name: 'Zahnradbahn-Talstrecke', type: 'Zahnradbahn', state: 'open', time: 'Ort A – Ort B' },
+        { name: 'Gletscherbahn', type: 'Pendelbahn', state: 'open', time: '08:40 – 16:20 Uhr' },
+        { name: 'Sonnenkar (6er-Sesselbahn)', type: '6er Sesselbahn', state: 'open', time: '09:00 – 16:00 Uhr' },
+        { name: 'Skilift Weißes Tal', type: 'Schlepplift', state: 'closed' }] },
+      { area: 'zugspitze', group: 'slopes', rows: [{ name: 'Sonnenkar', type: 'Piste', state: 'open' }] },
+    ];
+    const names: MapNames = { ...NAMES, names: [...NAMES.names, { id: 'piste:sonnenkar', kind: 'piste', name: 'Sonnenkar', ref: '', area: 'zugspitze' }] };
+    const start = async (hour: number, min: number) => {
+      const h = harness({ t: Date.UTC(2026, 11, 5, hour - 1, min), names, settings: { clouds: false, precipitation: false },
+        reply: (id, t) => ({ body: id === 'facilities' ? makeResortHtml(zugspitze) : goodBody(id, t) }) });
+      await h.start();
+      await h.advance(SECOND);
+      expect(h.client.status()!.facilities.state).toBe('fresh');
+      return h;
+    };
+    const shown = (h: Awaited<ReturnType<typeof start>>) => shownIn(h.client.status(), 'piste', 'piste:sonnenkar');
+    // local time in Germany
+    const times = [[12, 0, 'open'], [16, 44, 'open'], [16, 45, 'closed'], [18, 0, 'closed'], [19, 59, 'closed'], [20, 0, 'closed'], [7, 0, 'closed']] as const;
+    const noon = await start(12, 0), evening = await start(18, 0);
+    for (const [hour, min, want] of times) {
+      const live = await start(hour, min);
+      expect(shown(live), `live ${hour}:${min}`).toBe(want);
+      live.client.dispose();
+      for (const h of [noon, evening]) {
+        h.client.setTime(Date.UTC(2026, 11, 5, hour - 1, min));
+        expect(shown(h), `picked ${hour}:${min}`).toBe(want);
+      }
+    }
+    noon.client.dispose();
+    evening.client.dispose();
+  });
+
+  test('a refused page makes everything unknown at once; an old one too', async () => {
+    let page: 'good' | 'broken' | 'down' = 'good';
+    const h = harness({ settings: { clouds: false, precipitation: false, busyness: false }, reply: (id, t) => (id === 'facilities' && page === 'down' ? { fail: 'offline' }
+      : { body: id === 'facilities' && page === 'broken' ? '<!DOCTYPE html><html><body>Neue Seite</body></html>' : goodBody(id, t) }) });
+    await h.start();
+    await h.advance(SECOND);
+    const alp = () => shownIn(h.client.status(), 'lift', 'lift:alpspitz');
+    expect([alp(), shownIn(h.client.status(), 'carPark', 'carpark:hausberg')]).toEqual(['closed', 'open']);
+    page = 'broken';
+    await h.advance(16 * MIN);
+    expect([alp(), shownIn(h.client.status(), 'carPark', 'carpark:hausberg')]).toEqual(['unknown', 'unknown']);
+    page = 'good';
+    await h.advance(16 * MIN);
+    expect(alp()).toBe('closed');
+    page = 'down';
+    await h.advance(28 * MIN);
+    expect(alp()).toBe('closed');
+    await h.advance(20 * MIN);
+    expect(alp()).toBe('unknown');
+    h.client.dispose();
+  }, 30_000);
+});
