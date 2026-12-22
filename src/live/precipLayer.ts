@@ -417,12 +417,12 @@ export class PrecipLayer {
     this.app.requestFrame();
   }
 
-  /** What the last frame drew: whether the veil is on, its top, the particles' box width, whether there is
+  /** What the last frame drew: whether the veil is on, the share of it all that its switch leaves (0 to 1), its top, the particles' box width, whether there is
    *  precipitation in it, particles drawn (instances), the snow share at the target, and the lowest and highest of
    *  the particles' ground grid (m). */
-  stats(): { on: boolean; topM: number; boxM: number; wet: boolean; particles: number; snowAtTarget: number; groundM: number[];
+  stats(): { on: boolean; share: number; topM: number; boxM: number; wet: boolean; particles: number; snowAtTarget: number; groundM: number[];
     drift: number[]; fall: number[]; motionMs: number | null } {
-    return { ...this.last, groundM: [...this.last.groundM], drift: [...this.drift], fall: [...this.fall], motionMs: this.motionAt };
+    return { ...this.last, share: this.last.on ? 1 - this.uniforms.uPrecipOn.value.w : 0, groundM: [...this.last.groundM], drift: [...this.drift], fall: [...this.fall], motionMs: this.motionAt };
   }
 
   private load(): Promise<void> {

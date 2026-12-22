@@ -25,14 +25,14 @@ function picture(w = 640, h = 360): Buffer {
   return PNG.sync.write(png);
 }
 
-/** Answers foto-webcam.eu from here (or fails it); returns the addresses asked for. */
-async function serveWebcams(page: Page, body: Buffer | null = picture()): Promise<string[]> {
-  const asked: string[] = [];
+/** Answers foto-webcam.eu from here (while `up`; else it fails); `asked` are the addresses asked for. */
+async function serveWebcams(page: Page): Promise<{ asked: string[]; up: boolean }> {
+  const body = picture(), site = { asked: [] as string[], up: true };
   await page.route((u) => u.hostname.endsWith('foto-webcam.eu'), (route) => {
-    asked.push(route.request().url());
-    return body ? route.fulfill({ status: 200, contentType: 'image/png', body }) : route.abort();
+    site.asked.push(route.request().url());
+    return site.up ? route.fulfill({ status: 200, contentType: 'image/png', body }) : route.abort();
   });
-  return asked;
+  return site;
 }
 
 const snapshotIn = (page: Page) => page.waitForFunction(() => window.__garmisch.live().snapshot()?.status != null);
@@ -68,7 +68,7 @@ async function expectApart(page: Page, sel: string[]): Promise<void> {
 
 test('the layers sheet, the live chip and panel and a webcam\'s card: their words, one open at a time, Back closes each, the switches are remembered', async ({ page }) => {
   await cheapRaster(page);
-  const asked = await serveWebcams(page);
+  const site = await serveWebcams(page), asked = site.asked;
   await open(page, { still: '1', quality: 'low', live: 'fixture', labels: 'on', time: NOON });
   await snapshotIn(page);
 
@@ -111,14 +111,27 @@ test('the layers sheet, the live chip and panel and a webcam\'s card: their word
     const marker = page.locator('#labels .label-webcam.on').first();
     await expect(marker).toBeVisible();
     expect(asked).toEqual([]);
+    site.up = false;
     await tapMarker(page, 'webcam:kreuzeck');
     const card = page.locator('#webcam-card');
     await expect(card).toBeVisible();
+    // one that does not come is asked for again by a tap in its place
+    const retry = card.locator('#webcam-retry');
+    await expect(retry).toHaveText('The picture cannot be loaded now. Tap to try again.');
+    expect((await retry.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expectApart(page, ['#webcam-card', '#live-chip', '#hud .round', '#hud .presets']);
+    site.up = true;
+    await retry.click();
     await expect(card.locator('#webcam-title')).toHaveText('Kreuzeck');
     await expect(card.locator('#webcam-sub')).toHaveText('Webcam · 1,630 m · looks west');
     const img = card.locator('img');
     await expect(img).toBeVisible();
-    expect(asked).toEqual(['https://www.foto-webcam.eu/webcam/kreuzeck/current/640.jpg']);
+    await expect(retry).toBeHidden();
+    await expect(img).toHaveAttribute('alt', 'Picture of the webcam Kreuzeck');
+    await expect(card.locator('#webcam-loaded')).toHaveText(/^Loaded (\d+ \w+, )?\d\d:\d\d · time of the picture: see the camera's page$/);
+    // (the time step, and nothing else, in the address)
+    expect(asked).toHaveLength(2);
+    for (const u of asked) expect(u).toMatch(/^https:\/\/www\.foto-webcam\.eu\/webcam\/kreuzeck\/current\/640\.jpg\?t=\d+$/);
     // whole and in its own shape
     const shape = await img.evaluate((e: HTMLImageElement) => ({ natural: e.naturalWidth / e.naturalHeight, shown: e.clientWidth / e.clientHeight }));
     expect(shape.shown).toBeCloseTo(shape.natural, 1);
@@ -141,6 +154,7 @@ test('the layers sheet, the live chip and panel and a webcam\'s card: their word
     await look(page, SUMMIT);
     await tapMarker(page, 'webcam:zugspitze-sued');
     await expect(page.locator('#webcam-place')).toHaveText('1 of 5');
+    await expect(page.locator('#webcam-card img')).toBeVisible();
     await expectApart(page, ['#webcam-card', '#live-chip', '#hud .round', '#hud .presets']);
     await page.locator('#webcam-prev').click();
     await expect(page.locator('#webcam-title')).toHaveText('Zugspitze Nord');
@@ -254,7 +268,6 @@ test('clouds switched off and on in the live loop: they thin out and come back o
   });
   const on = await flip();
   const off = await flip();
-  console.log(`clouds on: ${on.light.map((v) => v.toFixed(3)).join(' ')} | off: ${off.light.map((v) => v.toFixed(3)).join(' ')}`);
   for (const r of [on, off]) {
     expect(r.links).toBe(0);
     expect(r.rested).toBe(true);
@@ -269,6 +282,53 @@ test('clouds switched off and on in the live loop: they thin out and come back o
   expect(consoleErrors(page)).toEqual([]);
 });
 
+test('rain switched off and on in the live loop: it eases off and comes back over frames, no frame links a program, and then the map rests', { tag: ASPECT_FREE }, async ({ page }) => {
+  await cheapRaster(page);
+  await open(page, { still: 'open', quality: 'low', live: 'fixture', labels: 'off' });
+  await snapshotIn(page);
+  await page.evaluate(() => window.__garmisch.warmed());
+  // rain everywhere, in the place of the fixture's (hours old, so none)
+  await page.evaluate(() => {
+    const live = window.__garmisch.live(), s = live.sampler();
+    const wet: typeof s = { precipAt: () => ({ rateMmH: 6, forecast: false, available: true }), cloudsAt: (a, t) => s.cloudsAt(a, t), precipFrame: (_a, _t, out) => { out.fill(6); return true; } };
+    live.sampler = () => wet;
+  });
+  // near enough for the particles, all motion held still
+  await page.evaluate(() => window.__garmisch.holdStill());
+  await look(page, KREUZECK);
+  const flip = () => page.evaluate(async () => {
+    const g = window.__garmisch;
+    await g.holdStill();
+    const links = g.stats().frameLinks;
+    const share = [g.precipStats().share];
+    const input = document.querySelector<HTMLInputElement>('#layer-precipitation')!;
+    input.click();
+    // off, until the map rests; on, until all of it is back (falling rain goes on asking for frames)
+    let still = 0, renders = g.stats().renders;
+    for (const end = performance.now() + 60_000; still < 20 && performance.now() < end && !(input.checked && share.at(-1) === 1);) {
+      await new Promise((r) => requestAnimationFrame(r));
+      const now = g.stats().renders;
+      still = now === renders && share.length > 1 ? still + 1 : 0;
+      if (now !== renders) share.push(g.precipStats().share);
+      renders = now;
+    }
+    return { share, links: g.stats().frameLinks - links, rested: still >= 20 };
+  });
+  await page.waitForFunction(() => window.__garmisch.precipStats().share === 1 && window.__garmisch.precipStats().particles > 0);
+  const off = await flip();
+  const on = await flip();
+  for (const r of [off, on]) {
+    expect(r.links).toBe(0);
+    // more than one step between the two states
+    expect(new Set(r.share.map((v) => v.toFixed(3))).size, r.share.join(' ')).toBeGreaterThanOrEqual(3);
+  }
+  expect(off.rested).toBe(true);
+  expect([off.share[0], off.share.at(-1), on.share[0], on.share.at(-1)]).toEqual([1, 0, 0, 1]);
+  for (let i = 1; i < off.share.length; i++) expect(off.share[i]).toBeLessThanOrEqual(off.share[i - 1]);
+  for (let i = 1; i < on.share.length; i++) expect(on.share[i]).toBeGreaterThanOrEqual(on.share[i - 1]);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
 // Pictures of every screen, on request: LIVEUI_SHOTS=<dir> npx playwright test liveUi -g pictures --trace off
 const SHOTS = process.env.LIVEUI_SHOTS;
 if (SHOTS) {
@@ -280,7 +340,7 @@ if (SHOTS) {
         await page.waitForTimeout(400);
         await page.screenshot({ path: `${SHOTS}/${info.project.name}-${when}-${name}.png` });
       };
-      await serveWebcams(page);
+      const site = await serveWebcams(page);
       await open(page, { still: '1', quality: 'medium', live: 'fixture', labels: 'on', time, view: 'classic' });
       await snapshotIn(page);
       await shot('classic');
@@ -294,7 +354,7 @@ if (SHOTS) {
       // the longest texts the panel can have
       await page.evaluate(() => {
         const live = window.__garmisch.live(), snap = live.snapshot()!;
-        const ages = Object.fromEntries(Object.entries(snap.ages).map(([k, a]) => [k, { ...a, state: 'stale' as const, ageMs: 59 * 60_000 }])) as typeof snap.ages;
+        const ages = Object.fromEntries(Object.entries(snap.ages).map(([k, a]) => [k, { ...a, ageMs: 59 * 60_000, now: (k === 'radar' ? 'clock' : k === 'cloud-base' ? 'old' : k === 'facilities' ? 'old' : k === 'parking' ? 'refused' : 'unavailable') as typeof a.now }])) as typeof snap.ages;
         live.snapshot = () => ({ ...snap, ages, notices: ["Device clock differs from the data's time", 'Rain radar is 44 minutes old', 'Weather report is 11 hours old'] });
         const names = ['Zahnradbahn-Talstrecke', 'Bodenlift Hausberg Kinderland Übungsgelände Nord', 'Winterwanderweg Kreuzeck – Hochalm – Osterfelderkopf', 'Parkplatz Kreuzeck-/Alpspitzbahn'];
         live.matches = () => ({ lifts: new Map(), pistes: new Map(), carParks: new Map(), unmatched: names.map((name, i) =>
@@ -318,10 +378,9 @@ if (SHOTS) {
       await expect(page.locator('#webcam-card img')).toBeVisible();
       await shot('webcam');
       await back(page);
-      await page.unrouteAll();
-      await serveWebcams(page, null);
+      site.up = false;
       await tapMarker(page, 'webcam:kreuzeck');
-      await expect(page.locator('#webcam-wait')).toHaveText('The picture cannot be loaded now.');
+      await expect(page.locator('#webcam-retry')).toBeVisible();
       await shot('webcam-failed');
       await back(page);
       await page.locator('#open-settings').click();
