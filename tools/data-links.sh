@@ -9,6 +9,8 @@
 # the byte. Everything is checked before anything is touched. Removed from public/data: links (never what they lead to)
 # and untracked map data. A tracked file, or anything that is not map data, stops it. Run it again whenever you like.
 set -euo pipefail
+# Set in a git hook, for one: they would have git answer for another checkout.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 
 fail() { echo "REFUSED: $*" >&2; exit 1; }
 usage() { echo "Usage: bash tools/data-links.sh [--copy] <worktree> <data dir>" >&2; exit 2; }
@@ -27,6 +29,9 @@ tree="$(realpath -e -- "$1" 2>/dev/null)" || fail "$1 is no worktree"
 [[ "$(git -C "$tree" rev-parse --show-toplevel 2>/dev/null)" == "$tree" ]] || fail "$1 is not the top of a git worktree"
 dest="$tree/public/data"
 for d in "$tree/public" "$dest"; do [[ ! -L "$d" ]] || fail "$d is a link"; done
+left=""
+[[ ! -d "$tree/public" ]] || left="$(find "$tree/public" -maxdepth 1 -name '.data-new.*' | paste -sd' ')"
+[[ -z "$left" ]] || fail "a --copy was cut off, or is running now. If none is running, delete $left"
 data="$(realpath -e -- "$2" 2>/dev/null)" && [[ -d "$data" ]] || fail "no folder $2"
 [[ "$data/" != "$dest/"* && "$dest/" != "$data/"* ]] || fail "one of $data and $dest lies inside the other"
 
@@ -64,7 +69,8 @@ remove=()
 mkdir -p -- "$dest"
 cd "$dest"
 while IFS= read -r -d '' e; do
-  if [[ -n "$(git -C "$tree" ls-files -- ":(literal)public/data/$e")" ]]; then
+  tracked="$(git -C "$tree" ls-files -- ":(literal)public/data/$e")" || fail "git cannot say whether public/data/$e is tracked"
+  if [[ -n "$tracked" ]]; then
     for name in "${entries[@]}"; do [[ "$name" != "$e" ]] || fail "public/data/$e holds tracked files"; done
     continue
   fi
@@ -95,12 +101,13 @@ for e in "${remove[@]}"; do
     rm -rf -- "$e"
   fi
 done
+# -T: an entry back in the way (a second run) is never entered, only refused.
 for e in "${entries[@]}"; do
   if (( copy )); then
-    mv -- "$new/$e" "$e"
+    mv -T -- "$new/$e" "$e"
     echo "  copied            $e"
   else
-    ln -s -- "$data/$e" "$e"
+    ln -sT -- "$data/$e" "$e"
     echo "  linked            $e -> $data/$e"
   fi
 done

@@ -20,8 +20,9 @@ let data: string;
 
 const put = (path: string, text: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
 const git = (at: string, ...args: string[]) => execFileSync('git', ['-C', at, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { stdio: 'pipe' });
-const run = (...args: string[]) => {
-  const r = spawnSync('bash', [join(work, 'tool/tools/data-links.sh'), ...args], { encoding: 'utf8' });
+const run = (...args: string[]) => runWith({}, ...args);
+const runWith = (env: Record<string, string>, ...args: string[]) => {
+  const r = spawnSync('bash', [join(work, 'tool/tools/data-links.sh'), ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
   return { ok: r.status === 0, said: r.stdout + r.stderr };
 };
 /** Every path under dir, links not followed, with what it is. */
@@ -142,4 +143,49 @@ test('refused: not a worktree, a linked public/data, the data folder inside it, 
   expect(r.ok).toBe(false);
   expect(r.said).toMatch(/link/);
   expect(state(real)).toEqual(['height.bin = old']);
+});
+
+test.each([['linked', [] as string[]], ['copied', ['--copy']]])('nothing is written inside a linked folder still in the way when the entries are %s', (_how, mode) => {
+  // As with a second run at the same time, which links the entry again after this one took it away: an rm that leaves it.
+  symlinkSync(join(shared, 'terrain'), join(data, 'terrain'));
+  const real = execFileSync('bash', ['-c', 'type -P rm'], { encoding: 'utf8' }).trim();
+  put(join(work, 'bin/rm'), `#!/bin/sh\nfor a; do :; done\n[ "$a" = terrain ] || exec ${real} "$@"\n`);
+  execFileSync('chmod', ['+x', join(work, 'bin/rm')]);
+  const before = state(shared);
+  const r = runWith({ PATH: `${join(work, 'bin')}:${process.env.PATH}` }, ...mode, tree, shared);
+  expect(state(shared)).toEqual(before);
+  expect(r.ok, r.said).toBe(false);
+});
+
+test('a tracked file is seen whatever git\'s variables say, and refused when git cannot tell', () => {
+  put(join(data, 'map.json'), 'tracked');
+  git(tree, 'add', '-f', 'public/data/map.json');
+  git(work, 'init', '-q', join(work, 'other'));
+  const before = state(data);
+  const envs: Record<string, string>[] = [{ GIT_DIR: join(work, 'other/.git'), GIT_WORK_TREE: tree }, { GIT_INDEX_FILE: join(work, 'no-index') }];
+  for (const env of envs) {
+    const r = runWith(env, tree, shared);
+    expect(r.ok, r.said).toBe(false);
+    expect(r.said).toMatch(/holds tracked files/);
+    expect(state(data)).toEqual(before);
+  }
+  writeFileSync(join(tree, '.git/index'), 'broken');
+  const r = run(tree, shared);
+  expect(r.ok, r.said).toBe(false);
+  expect(r.said).toMatch(/git cannot say/);
+  expect(state(data)).toEqual(before);
+});
+
+test('refused: the folder a killed --copy left in public, which a build would pack', () => {
+  put(join(tree, 'public/.data-new.abc123/terrain/logic.bin'), 'half');
+  refused(/\.data-new\.abc123/);
+  refused(/\.data-new\.abc123/, '--copy', tree, shared);
+  expect(existsSync(join(tree, 'public/.data-new.abc123/terrain/logic.bin'))).toBe(true);
+});
+
+test('a worktree without a public folder gets one', () => {
+  rmSync(join(tree, 'public'), { recursive: true });
+  const r = run(tree, shared);
+  expect(r.ok, r.said).toBe(true);
+  expect(state(data)).toEqual(linked().filter((l) => !l.startsWith('NOTICE.md')));
 });
