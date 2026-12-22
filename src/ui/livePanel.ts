@@ -58,7 +58,7 @@ export function createLivePanel(app: App, settings: LayerSettings, opts: { open:
     shown = key;
     fill('live-notices', t.notices.map((n) => el('li', n)));
     fill('live-parts', parts.map((p) => el('li', p.text, p.tone)));
-    const none = t.failed ? 'It could not be started. Open the app again to try once more.' : !t.any ? 'No live data yet.' : parts.length === 0 ? 'Every layer with live data is switched off.' : '';
+    const none = t.failed && t.notices.length > 0 ? 'It could not be started. Open the app again to try once more.' : !t.any && !t.failed ? 'No live data yet.' : parts.length === 0 ? 'Every layer with live data is switched off.' : '';
     $('live-none').textContent = none;
     $('live-none').hidden = none === '';
     fill('live-unmatched', t.unmatched.map((u) => {
