@@ -10,6 +10,7 @@ import {
   SphereGeometry, Vector2, Vector3, type OrthographicCamera, type Scene,
 } from 'three';
 import { SKY_DEFINE, SKY_UNIFORMS, skyGlsl, skyMaterial } from '../live/skyGlsl';
+import { FILTER_TEXELS, fitShadowFilter, type ShadowFilter } from './shadowFilter';
 import type { LightingParams } from './sun';
 
 /** Haze density per metre for FogExp2: about a third of the way to the haze colour 25 km out. */
@@ -18,8 +19,6 @@ const HAZE_DENSITY = 2.5e-5;
 const SHADOW_SPAN_PER_DISTANCE = 1.25;
 const MIN_SHADOW_HALF = 800;
 const MAX_SHADOW_HALF = 17_000;
-/** Softness of the shadow edge, in shadow-map texels. */
-const SHADOW_RADIUS = 3;
 /**
  * The bounce light: sunlight thrown back by the snow the sun lights, onto faces turned away from
  * the sun. It comes from opposite the sun's azimuth, BOUNCE_ELEVATION_DEG above the horizon, at
@@ -170,10 +169,12 @@ export class SkyRig {
   readonly dome: Mesh<SphereGeometry, ShaderMaterial>;
   /** The table the map block stands on, if the rig was given its footprint. */
   readonly table: Mesh<BufferGeometry, ShaderMaterial> | null = null;
+  /** How far casters' shadows are softened (shadowFilter.ts); taken up by the next update. */
+  shadowFilter: ShadowFilter = 'off';
 
   constructor(scene: Scene, shadowMapSize: number, footprint: TableFootprint | null = null) {
     this.sun.castShadow = true;
-    this.sun.shadow.radius = SHADOW_RADIUS;
+    this.sun.shadow.radius = FILTER_TEXELS;
     this.setShadowMapSize(shadowMapSize);
     scene.add(this.sun, this.sun.target, this.bounce, this.bounce.target, this.hemi);
     scene.fog = this.fog;
@@ -262,6 +263,7 @@ export class SkyRig {
     cam.near = 0;
     cam.far = above + below;
     cam.updateProjectionMatrix();
+    fitShadowFilter(this.shadowFilter, half, cam.far, this.sun.shadow.mapSize.x);
     // Against acne: push the lookup along the surface normal and 2 m towards the light. 1.5 texels
     // serve the sun; the fixed moon from the south-east grazes the long north-west slopes and the
     // gullies the sun never lights, which streak unless the push is doubled.

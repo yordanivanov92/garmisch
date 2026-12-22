@@ -32,6 +32,7 @@
  * stations' wet-bulb split (precipCore.ts snowShareAt).
  */
 import { DataTexture, RedFormat, UnsignedByteType, Vector3, Vector4, Color, type IUniform, type Material, type Texture } from 'three';
+import { SHADOW_UNIFORMS } from '../sky/shadowFilter';
 import { P, SUMMIT, VALLEY } from '../snow/params';
 
 /** Every number of the sky's drawing. "Brief" marks a value the task brief gives. */
@@ -510,7 +511,7 @@ export function skyUniformsDraw(u: SkyUniforms = SKY_UNIFORMS): boolean {
 export function addSky(shader: { uniforms: Record<string, IUniform>; vertexShader: string; fragmentShader: string;
   defines?: Record<string, unknown> }): void {
   if (shader.defines?.[SKY_DEFINE] === undefined) throw new Error('addSky: the material does not carry LIVE_SKY (skyMaterial)');
-  Object.assign(shader.uniforms, SKY_UNIFORMS);
+  Object.assign(shader.uniforms, SKY_UNIFORMS, SHADOW_UNIFORMS);
   const own = shader.vertexShader.includes('#include <project_vertex>');
   if (own) {
     shader.vertexShader = `#if ${SKY_DEFINE}\n${VIEW_VARYING}\n#endif\n${shader.vertexShader}`

@@ -382,6 +382,7 @@ export class App {
 
     this.sky = new SkyRig(this.scene, QUALITY[this.level].shadowMap,
       { floorY: hf.meta.minElev - BASE_DEPTH, halfX: hf.proj.sizeX / 2, halfZ: hf.proj.sizeZ / 2 });
+    this.sky.shadowFilter = QUALITY[this.level].shadowFilter;
     // The baked trees, and the terrain's tint of forest ground where they are not drawn (the two share the forest's
     // fade). The trees load with the first frame, which waits for them: the tree index, the tree assets (loaded,
     // uploaded and compiled) and the chunks in view (ForestView.update's pending).
@@ -605,6 +606,7 @@ export class App {
     this.lifts.setQuality(q);
     this.figures.setQuality(q);
     this.sky.setShadowMapSize(QUALITY[q].shadowMap);
+    this.sky.shadowFilter = QUALITY[q].shadowFilter;
     this.setPost(QUALITY[q].post, post);
     this.resize();
     this.invalidate();
