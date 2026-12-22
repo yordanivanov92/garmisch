@@ -195,7 +195,9 @@ test('snow everywhere: flakes, white veil, budget holds', async ({ page }, info)
   console.log(`snow-all: mean brightness ${(lum0 / n / 3).toFixed(1)} -> ${(lum1 / n / 3).toFixed(1)}, colour ${(sat0 / n).toFixed(1)} -> ${(sat1 / n).toFixed(1)}; `
     + `calls ${s0.calls} -> ${s1.calls}, triangles ${s0.triangles} -> ${s1.triangles}; ${JSON.stringify(st)}`);
   expect(lum1).toBeGreaterThan(lum0);
-  expect(sat1).toBeLessThan(0.7 * sat0);
+  // (a little: moderate snow keeps the map's colours readable, and leaves room for heavy snow)
+  expect(sat1).toBeLessThan(0.92 * sat0);
+  expect(sat1).toBeGreaterThan(0.6 * sat0);
   // at most 2 draw calls more, and the medium budget holds
   expect(s1.calls - s0.calls).toBeGreaterThan(0);
   expect(s1.calls - s0.calls).toBeLessThanOrEqual(2);

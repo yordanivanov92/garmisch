@@ -191,7 +191,7 @@ test('without rows the sky is not known: its grey light comes and goes over some
   layer.dispose();
 });
 
-/** The rain layer once its core is in, with the field's highest value as drawn (0: no rain drawn). */
+/** The rain layer once its core is in, with the field's highest strength as drawn, without its shafts (0: no rain drawn). */
 async function rain() {
   const all = setup();
   const layer = new PrecipLayer(all.host, all.client, () => QUALITY.medium);
@@ -199,7 +199,11 @@ async function rain() {
   await layer.loaded();
   const peak = () => {
     layer.update();
-    return SKY_UNIFORMS.uPrecipOn.value.x === 0 ? 0 : Math.max(...((SKY_UNIFORMS.uPrecipField.value as DataTexture).image.data as Uint8Array));
+    if (SKY_UNIFORMS.uPrecipOn.value.x === 0) return 0;
+    const field = (SKY_UNIFORMS.uPrecipField.value as DataTexture).image.data as Uint8Array;
+    let most = 0;
+    for (let k = 1; k < field.length; k += 2) most = Math.max(most, field[k]);
+    return most;
   };
   all.show(T0, 0);
   const whole = peak();

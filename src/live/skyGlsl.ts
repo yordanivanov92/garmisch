@@ -24,11 +24,10 @@
  * Rain and snow (src/live/precipLayer.ts fills their uniforms; uPrecipOn.x 0 = none, and the colour is unchanged):
  *   vec3 precipVeil(vec3 colour, vec3 worldPos, vec3 eye)
  *                                      the air between the eye and the surface, below the veil's top (the cloud base),
- *                                      veiled where the radar field has precipitation: grey and streaked downwards for
- *                                      rain, white and softer for snow, by the rate and the ray's length through the wet
- *                                      air. Seen from far away this gives showers their shafts.
- * Its field (precipFieldGlsl, shared with the near particles) is the radar's rates at the shown time, smoothed between
- * cell centres (precipLayer.ts upsampleField) and encoded (encodeRate); the snow share by height is a table of the
+ *                                      veiled where the radar field has precipitation, by its strength and the ray's
+ *                                      length through the wet air: grey shafts for rain, a white, nearly even veil for snow.
+ * Its field (precipFieldGlsl, shared with the near particles) is the veil's strength at the radar's rates at the shown
+ * time, smoothed between cell centres, even and drawn as shafts (precipLayer.ts); the snow share by height is a table of the
  * stations' wet-bulb split (precipCore.ts snowShareAt).
  */
 import { DataTexture, RedFormat, UnsignedByteType, Vector3, Vector4, Color, type IUniform, type Material, type Texture } from 'three';
@@ -99,28 +98,39 @@ export const SKY_LAYERS = SKY_DRAW.layers;
 
 /** Every number of the rain and snow's drawing. "Brief" marks a value the task brief gives. */
 export const PRECIP_DRAW = Object.freeze({
-  /** The field's encoding of a rate r (mm/h), 0..1: ln(1 + r / encR0) / ln(1 + encRMax / encR0), so light rates keep
-   *  their steps in a byte. */
+  /** The encoding of a rate r (mm/h), 0..1, in which changes of the radar are told: ln(1 + r / encR0) /
+   *  ln(1 + encRMax / encR0), so light rates keep their steps in a byte. */
   encR0: 0.02, encRMax: 100,
   /** The veil is just visible at visibleMmH and heavy at heavyMmH (brief); below noneMmH it fades to none. */
   visibleMmH: 0.1, heavyMmH: 5, noneMmH: 0.03,
   /** The veil's strength at visibleMmH, of its strength at heavyMmH (and above). */
   visibleStrength: 0.06,
-  /** Extinction at full strength (1/m): heavy rain takes most of the cap through 5 km of it (a far mountain), less
-   *  nearer; snow hides more at the same rate. */
-  sigmaRain: 1 / 5000, sigmaSnow: 1.6 / 5000,
-  /** Most opacity a veil takes (softly reached, as the clouds' cap): the map stays readable in heavy snow. */
-  veilCap: 0.5,
-  /** The veil thins out over this much height below its top (m), and is gone this much above it. */
-  topSoftM: 300, topAboveM: 60,
-  /** Samples along each ray, evenly spaced (a fixed number: a count that changed with the ray's length would show
-   *  as bands). */
-  steps: 10,
-  /** The veil's streaks: their noise period (m) across the fall, and how deep they go for rain and for snow (seen from
-   *  the side; looking straight down they vanish). Fall speeds (m/s) slant them with the wind. */
-  streakM: 2400, streakRain: 0.6, streakSnow: 0.25, fallRain: 6, fallSnow: 1.2,
-  /** Particles: the share of them shown at visibleMmH (all at heavyMmH). */
-  particlesAtVisible: 0.15,
+  /** Extinction at full strength (1/m). */
+  sigma: 1 / 5000,
+  /** The most opacity a veil takes, softly reached with the ray's length: capLight for the faintest precipitation, rising
+   *  with the strength's square towards veilCap, so that light, moderate and heavy stay apart however long the ray, and the
+   *  map readable in heavy snow. It levels out into veilCap where the square is capAt (heavy rain's densest shafts), so no
+   *  shaft is cut off at one grey. A shaft counts as at most shaftMost times the strength. */
+  capLight: 0.05, veilCap: 0.5, capAt: 1.6, shaftMost: 1.4,
+  /** The veil thins out over this much height towards topAboveM above its top (m): no flat upper edge. */
+  topSoftM: 1000, topAboveM: 60,
+  /** The veil is summed over upright slabs of the air, slabM thick and fixed in the world, across whichever of the x and
+   *  z axes the ray runs along more; both are taken and blended where the two differ by less than turnBand (of the ray's
+   *  length over ground), so nothing jumps as the view turns. At most slabs of them, and the rest of a longer ray in
+   *  restSteps even steps. Usually 5 to 10 lookups of the field a fragment, 15 at most (twice that in the band). */
+  slabM: 800, slabs: 12, restSteps: 3, turnBand: 0.1,
+  /** The shafts (precipLayer.ts makes them): fallSlantMost limits their slant with the wind (m per m of height; the field
+   *  is the radar's where the shaft is slantFromM high), rainShafts and snowShafts how deep they go (of the field's own);
+   *  looking down along them they vanish, and within shaftNearM of the eye they fade (a smear across the picture). Behind
+   *  shaftDeepM of the rain's air (from the first to the second) only shaftDeep of them is left: far rain is one behind the
+   *  other, and shafts at full depth there stood as hard grey plates against the sky. */
+  rainShafts: 1, snowShafts: 0.2, fallSlantMost: 0.35, slantFromM: 1500, shaftNearM: 2500, shaftDeepM: [2500, 8000], shaftDeep: 0.3,
+  /** The shafts' share of the field's first channel: a shaft is at most this many times its surroundings' mean. */
+  shaftPeak: 3,
+  /** Fall speeds (m/s). */
+  fallRain: 6, fallSnow: 1.2,
+  /** Particles: the share of them shown at visibleMmH (all at heavyMmH), rising with the strength to this power. */
+  particlesAtVisible: 0.1, particlesPower: 1.4,
   /** The snow share's table: this many heights evenly from the stations' lapse range's foot to its top (snow/weather.ts
    *  lapse: P.lapseExtendM beyond either station, held beyond). */
   shareRows: 8,
@@ -128,7 +138,7 @@ export const PRECIP_DRAW = Object.freeze({
 });
 
 const ENC_K = Math.log(1 + PRECIP_DRAW.encRMax / PRECIP_DRAW.encR0);
-/** A rate (mm/h) encoded 0..1 for the field (PRECIP_DRAW.encR0). */
+/** A rate (mm/h) encoded 0..1 (PRECIP_DRAW.encR0). */
 export function encodeRate(r: number): number {
   return r > 0 ? Math.min(Math.log(1 + r / PRECIP_DRAW.encR0) / ENC_K, 1) : 0;
 }
@@ -137,27 +147,33 @@ export function decodeRate(e: number): number {
   return PRECIP_DRAW.encR0 * (Math.exp(e * ENC_K) - 1);
 }
 /** The veil's strength for a rate (mm/h), 0..1: none below noneMmH, visibleStrength at visibleMmH, 1 from heavyMmH,
- *  logarithmic between (as precipStrength). */
+ *  logarithmic between. The field holds it, so the shader takes no logarithm. */
 export function veilStrength(r: number): number {
   const D = PRECIP_DRAW;
   const t = Math.min(Math.max(Math.log(r / D.visibleMmH) / Math.log(D.heavyMmH / D.visibleMmH), 0), 1);
   return smoothstep(D.noneMmH, D.visibleMmH, r) * (D.visibleStrength + (1 - D.visibleStrength) * t);
 }
-/** The share of the particles shown for a rate (mm/h), 0..1 (as precipDensity). */
-export function particleDensity(r: number): number {
+/** The share of the particles shown for a veil's strength (veilStrength), 0..1 (as precipDensity). */
+export function particleDensity(strength: number): number {
+  const D = PRECIP_DRAW, v = D.visibleStrength;
+  return D.particlesAtVisible * Math.min(strength / v, 1) + (1 - D.particlesAtVisible) * Math.max((strength - v) / (1 - v), 0) ** D.particlesPower;
+}
+/** The opacity of a veil of optical depth tau whose mean strength is st (as precipSeen). */
+export function veilSeen(tau: number, st: number): number {
   const D = PRECIP_DRAW;
-  const t = Math.min(Math.max(Math.log(r / D.visibleMmH) / Math.log(D.heavyMmH / D.visibleMmH), 0), 1);
-  return smoothstep(D.noneMmH, D.visibleMmH, r) * (D.particlesAtVisible + (1 - D.particlesAtVisible) * t);
+  const low = Math.max(1 - (st * st) / D.capAt, 0), cap = D.veilCap + (D.capLight - D.veilCap) * low * low;
+  return cap * (1 - Math.exp(-tau / cap));
 }
 /** The heights (m) of the snow share's table. */
 export const SHARE_HEIGHTS: readonly number[] = Array.from({ length: PRECIP_DRAW.shareRows },
   (_, k) => PRECIP_DRAW.shareFromM + ((PRECIP_DRAW.shareToM - PRECIP_DRAW.shareFromM) * k) / (PRECIP_DRAW.shareRows - 1));
-/** The snow share at height y from the table (as precipSnow). */
+/** The snow share at height y from the table (as precipSnow). The table holds the wet-bulb split unclamped
+ *  (precipCore.ts snowShareRaw), which is close to straight between its heights; the share is clamped after it. */
 export function shareFromTable(table: ArrayLike<number>, y: number): number {
   const D = PRECIP_DRAW;
   const f = Math.min(Math.max(((y - D.shareFromM) / (D.shareToM - D.shareFromM)) * (D.shareRows - 1), 0), D.shareRows - 1);
   const k = Math.min(Math.floor(f), D.shareRows - 2);
-  return table[k] + (table[k + 1] - table[k]) * (f - k);
+  return Math.min(Math.max(table[k] + (table[k + 1] - table[k]) * (f - k), 0), 1);
 }
 
 const f = (v: number): string => (Number.isInteger(v) ? v.toFixed(1) : String(v));
@@ -180,16 +196,18 @@ export interface SkyUniforms {
   uSkyTargetY: IUniform<number>;
   /** The fog's colour (as the haze's: linear). */
   uSkyFogColour: IUniform<Color>;
-  /** Rain and snow: the field (encoded rates, smoothed between cell centres; outside it none). */
+  /** Rain and snow: the field, smoothed between cell centres (outside it none): the veil's strength drawn as shafts, over
+   *  shaftPeak, and even. */
   uPrecipField: IUniform<Texture>;
   /** The field's texture coordinates from world (x, z): u = U.x x + U.y z + U.z, v likewise. */
   uPrecipU: IUniform<Vector3>; uPrecipV: IUniform<Vector3>;
-  /** The snow share at SHARE_HEIGHTS. */
+  /** The snow share at SHARE_HEIGHTS, unclamped (shareFromTable). */
   uPrecipShare: IUniform<number[]>;
   /** On (1) or not (0), the veil's top (m), a test mode (1: the veil drawn magenta at its opacity; 2: no veil, the
    *  particles magenta), unused. */
   uPrecipOn: IUniform<Vector4>;
-  /** The veil's colours (as the fog's: linear), for rain and for snow; the wind (m/s, x and z) that slants its streaks. */
+  /** The veil's colours (as the fog's: linear), for rain and for snow; how far the shafts lean (m per m of height, x and
+   *  z: the wind over the fall). */
   uPrecipRain: IUniform<Color>; uPrecipSnow: IUniform<Color>; uPrecipWind: IUniform<Vector3>;
 }
 
@@ -227,10 +245,8 @@ export const SKY_UNIFORMS: SkyUniforms = {
 
 /**
  * The radar field and its snow share as GLSL, for the veil (in skyGlsl) and the near particles (precipLayer.ts):
- *   float precipE(vec2 xz)        the encoded rate at world (x, z) (0 outside the radar's box)
- *   float precipRateOf(float e)   its rate (mm/h)
- *   float precipStrength(float r) the veil's strength (veilStrength)
- *   float precipDensity(float r)  the particles' share (particleDensity)
+ *   vec2 precipField(vec2 xz)     the veil's strength at world (x, z), as shafts and even (0 outside the radar's box)
+ *   float precipDensity(float s)  the particles' share at an even strength s (particleDensity)
  *   float precipSnow(float y)     the snow share at height y (shareFromTable)
  */
 export const precipFieldGlsl = /* glsl */ `
@@ -240,24 +256,17 @@ uniform vec3 uPrecipV;
 uniform float uPrecipShare[${PRECIP_DRAW.shareRows}];
 uniform vec4 uPrecipOn;
 
-float precipE(vec2 xz) {
-  return texture2D(uPrecipField, vec2(dot(uPrecipU.xy, xz) + uPrecipU.z, dot(uPrecipV.xy, xz) + uPrecipV.z)).r;
+vec2 precipField(vec2 xz) {
+  return texture2D(uPrecipField, vec2(dot(uPrecipU.xy, xz) + uPrecipU.z, dot(uPrecipV.xy, xz) + uPrecipV.z)).rg * vec2(${f(PRECIP_DRAW.shaftPeak)}, 1.0);
 }
-float precipRateOf(float e) {
-  return ${f(PRECIP_DRAW.encR0)} * (exp(e * ${f(ENC_K)}) - 1.0);
-}
-float precipStrength(float r) {
-  float t = clamp(log(max(r, 1e-6) / ${f(PRECIP_DRAW.visibleMmH)}) * ${f(1 / Math.log(PRECIP_DRAW.heavyMmH / PRECIP_DRAW.visibleMmH))}, 0.0, 1.0);
-  return smoothstep(${f(PRECIP_DRAW.noneMmH)}, ${f(PRECIP_DRAW.visibleMmH)}, r) * mix(${f(PRECIP_DRAW.visibleStrength)}, 1.0, t);
-}
-float precipDensity(float r) {
-  float t = clamp(log(max(r, 1e-6) / ${f(PRECIP_DRAW.visibleMmH)}) * ${f(1 / Math.log(PRECIP_DRAW.heavyMmH / PRECIP_DRAW.visibleMmH))}, 0.0, 1.0);
-  return smoothstep(${f(PRECIP_DRAW.noneMmH)}, ${f(PRECIP_DRAW.visibleMmH)}, r) * mix(${f(PRECIP_DRAW.particlesAtVisible)}, 1.0, t);
+float precipDensity(float s) {
+  return ${f(PRECIP_DRAW.particlesAtVisible)} * min(s * ${f(1 / PRECIP_DRAW.visibleStrength)}, 1.0)
+    + ${f(1 - PRECIP_DRAW.particlesAtVisible)} * pow(max((s - ${f(PRECIP_DRAW.visibleStrength)}) * ${f(1 / (1 - PRECIP_DRAW.visibleStrength))}, 0.0), ${f(PRECIP_DRAW.particlesPower)});
 }
 float precipSnow(float y) {
   float f = clamp((y - ${f(PRECIP_DRAW.shareFromM)}) * ${f((PRECIP_DRAW.shareRows - 1) / (PRECIP_DRAW.shareToM - PRECIP_DRAW.shareFromM))}, 0.0, ${f(PRECIP_DRAW.shareRows - 1)});
   int k = int(min(floor(f), ${f(PRECIP_DRAW.shareRows - 2)}));
-  return mix(uPrecipShare[k], uPrecipShare[k + 1], f - float(k));
+  return clamp(mix(uPrecipShare[k], uPrecipShare[k + 1], f - float(k)), 0.0, 1.0);
 }
 `;
 
@@ -393,46 +402,88 @@ vec3 slabFog(vec3 colour, vec3 p, vec3 eye) {
   return colour;
 }
 
+// The opacity of a veil of optical depth tau whose mean strength is st: capped by the strength, softly.
+float precipSeen(float tau, float st) {
+  float low = max(1.0 - st * st * ${f(1 / PRECIP_DRAW.capAt)}, 0.0);
+  float cap = mix(${f(PRECIP_DRAW.veilCap)}, ${f(PRECIP_DRAW.capLight)}, low * low);
+  return cap * (1.0 - exp(-tau / cap));
+}
+
+// One stretch of a ray through the rain's air: l metres of it, read at q (shaft: how
+// far the shafts show). Adds to sum its optical depth, and that times its strength and its snow share.
+void precipAdd(inout vec3 sum, vec3 q, float l, float shaft, float hi) {
+  // the field, leaning with the wind over the height fallen
+  vec2 e = precipField(q.xz + uPrecipWind.xy * (q.y - ${f(PRECIP_DRAW.slantFromM)}));
+  if (e.y <= 0.0) return;
+  float s = precipSnow(q.y);
+  float st = mix(e.y, e.x, shaft * mix(${f(PRECIP_DRAW.rainShafts)}, ${f(PRECIP_DRAW.snowShafts)}, s));
+  sum += st * (1.0 - smoothstep(hi - ${f(PRECIP_DRAW.topSoftM)}, hi, q.y)) * l * ${f(PRECIP_DRAW.sigma)} * vec3(1.0, min(st, ${f(PRECIP_DRAW.shaftMost)}), s);
+}
+
+// The sums of precipAdd along the ray eye + t dir from t0 to t1, over the world's slabs across the axis n (x or z). In each
+// slab the ray's stretch is read on the slab's middle plane as far as the ray is seen from the side: every ray through
+// the slab then crosses a shaft at the same place across, so it runs straight down however the relief behind it goes,
+// and it stays where it is as the eye moves. Looking down, it is read where it is.
+vec3 precipSlabs(vec3 eye, vec3 dir, float t0, float t1, vec2 n, float side, float hi) {
+  vec3 sum = vec3(0.0);
+  float from = t0;
+  float at = dot(eye.xz, n), along = dot(dir.xz, n);
+  float way = along < 0.0 ? -1.0 : 1.0;
+  along = way * max(abs(along), 1e-4);
+  float slab = floor((at + along * t0) * ${f(1 / PRECIP_DRAW.slabM)});
+  // the ray leaves the slab at end
+  float end = ((slab + 0.5 + 0.5 * way) * ${f(PRECIP_DRAW.slabM)} - at) / along;
+  // a fixed length of the ray, not a number of slabs: what is left for the rest steps then changes evenly from ray to ray
+  float far = min(t1, t0 + ${f((PRECIP_DRAW.slabs - 1) * PRECIP_DRAW.slabM)} / abs(along));
+  for (int k = 0; k < ${PRECIP_DRAW.slabs}; k++) {
+    float b = min(end, far), t = 0.5 * (t0 + b);
+    vec3 q = eye + dir * t;
+    q.xz += n * (((slab + 0.5) * ${f(PRECIP_DRAW.slabM)} - dot(q.xz, n)) * side);
+    precipAdd(sum, q, max(b - t0, 0.0), side * smoothstep(0.0, ${f(PRECIP_DRAW.shaftNearM)}, t)
+      * (1.0 - ${f(1 - PRECIP_DRAW.shaftDeep)} * smoothstep(${f(PRECIP_DRAW.shaftDeepM[0])}, ${f(PRECIP_DRAW.shaftDeepM[1])}, t - from)), hi);
+    t0 = b;
+    if (end >= far) break;
+    end += ${f(PRECIP_DRAW.slabM)} / abs(along);
+    slab += way;
+  }
+  if (t0 >= t1) return sum;
+  float l = (t1 - t0) * ${f(1 / PRECIP_DRAW.restSteps)};
+  for (int k = 0; k < ${PRECIP_DRAW.restSteps}; k++) precipAdd(sum, eye + dir * (t0 + (float(k) + 0.5) * l), l, 0.0, hi);
+  return sum;
+}
+
 // Rain and snow: p fades into the veil's colour by the precipitation the ray eye -> p passes through below the veil's
-// top, sampled at evenly spaced points (a fixed number, so nothing bands): grey and streaked downwards for rain, white
-// and softer for snow, by the rate and the length through the wet air; softly capped.
+// top: grey shafts for rain, a white veil for snow, by the strength and the length through the wet air. Each slab counts
+// by the ray's length in it, so nothing bands where the ray enters the rain's air or ends.
 vec3 precipVeil(vec3 colour, vec3 p, vec3 eye) {
   if (uPrecipOn.x < 0.5 || uPrecipOn.z > 1.5) return colour;
-  float top = uPrecipOn.y;
-  float hi = top + ${f(PRECIP_DRAW.topAboveM)};
-  vec3 a = eye, b = p;
-  if (a.y >= hi && b.y >= hi) return colour;
-  if (a.y > hi) a = mix(a, b, (a.y - hi) / (a.y - b.y));
-  if (b.y > hi) b = mix(b, a, (b.y - hi) / (b.y - a.y));
-  vec3 d = b - a;
-  float len = length(d);
-  if (len < 1.0) return colour;
-  float ds = len / ${f(PRECIP_DRAW.steps)};
-  // streaks show from the side only
-  float side = 1.0 - abs(d.y) / len;
-  float tau = 0.0;
-  vec3 col = vec3(0.0);
-  for (int k = 0; k < ${PRECIP_DRAW.steps}; k++) {
-    vec3 q = a + d * ((float(k) + 0.5) / ${f(PRECIP_DRAW.steps)});
-    float e = precipE(q.xz);
-    if (e <= 0.0) continue;
-    float st = precipStrength(precipRateOf(e)) * (1.0 - smoothstep(top - ${f(PRECIP_DRAW.topSoftM)}, hi, q.y));
-    if (st <= 0.0) continue;
-    float s = precipSnow(q.y);
-    float depth = side * mix(${f(PRECIP_DRAW.streakRain)}, ${f(PRECIP_DRAW.streakSnow)}, s);
-    if (depth > 0.02) {
-      // falling streaks: the noise across the fall, slanted by the wind over the height fallen
-      vec2 at = q.xz - uPrecipWind.xy * ((hi - q.y) * mix(${f(1 / PRECIP_DRAW.fallRain)}, ${f(1 / PRECIP_DRAW.fallSnow)}, s));
-      st *= mix(1.0, 0.3 + 1.4 * texture2D(uSkyNoise, at * ${f(1 / PRECIP_DRAW.streakM)}).r, depth);
-    }
-    float sigma = st * mix(${f(PRECIP_DRAW.sigmaRain)}, ${f(PRECIP_DRAW.sigmaSnow)}, s) * ds;
-    tau += sigma;
-    col += sigma * mix(uPrecipRain, uPrecipSnow, s);
+  float hi = uPrecipOn.y + ${f(PRECIP_DRAW.topAboveM)};
+  vec3 dir = p - eye;
+  float t1 = length(dir), t0 = 0.0;
+  if (t1 < 1.0) return colour;
+  dir /= t1;
+  // the ray's part below hi
+  if (eye.y > hi) {
+    if (p.y >= hi) return colour;
+    t0 = (hi - eye.y) / dir.y;
+  } else if (p.y > hi) t1 = (hi - eye.y) / dir.y;
+  // and inside the radar's box: the far steps then share the rain that is there, and none falls off its edge
+  vec2 at = vec2(dot(uPrecipU.xy, eye.xz) + uPrecipU.z, dot(uPrecipV.xy, eye.xz) + uPrecipV.z);
+  vec2 go = vec2(dot(uPrecipU.xy, dir.xz), dot(uPrecipV.xy, dir.xz));
+  vec2 leave = mix(at, 1.0 - at, step(0.0, go)) / max(abs(go), 1e-9);
+  t1 = min(t1, min(leave.x, leave.y));
+  if (t1 <= t0) return colour;
+  // shafts show from the side only
+  float side = smoothstep(0.05, 0.3, 1.0 - abs(dir.y));
+  float turn = smoothstep(${f(-PRECIP_DRAW.turnBand)}, ${f(PRECIP_DRAW.turnBand)}, (abs(dir.x) - abs(dir.z)) / max(length(dir.xz), 1e-4));
+  vec3 sum = vec3(0.0);
+  // (a loop, not two calls: the drivers copy each call's code into every program)
+  for (int k = 0; k < 2; k++) {
+    float x = float(1 - k), share = mix(1.0 - turn, turn, x);
+    if (share > 0.0) sum += share * precipSlabs(eye, dir, t0, t1, vec2(x, 1.0 - x), side, hi);
   }
-  if (tau <= 0.0) return colour;
-  float op = 1.0 - exp(-tau);
-  float seen = ${f(PRECIP_DRAW.veilCap)} * (1.0 - pow(max(1.0 - op, 0.0), ${f(1 / PRECIP_DRAW.veilCap)}));
-  return mix(colour, uPrecipOn.z > 0.5 ? vec3(1.0, 0.0, 1.0) : col / tau, seen);
+  if (sum.x <= 0.0) return colour;
+  return mix(colour, uPrecipOn.z > 0.5 ? vec3(1.0, 0.0, 1.0) : mix(uPrecipRain, uPrecipSnow, sum.z / sum.x), precipSeen(sum.x, sum.y / sum.x));
 }
 `;
 

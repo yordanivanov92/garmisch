@@ -8,6 +8,7 @@
  * the radar's split of a rate by it (radar.ts precipKind); never a fixed snow line. Pure: time and data are arguments.
  */
 import { wetBulbAt } from '../snow/point';
+import { P } from '../snow/params';
 import { lapse, rhFromDewPoint } from '../snow/weather';
 import { rowValueAt } from './busy';
 import { NOTICES, type LiveSnapshot, type XZ } from './engine';
@@ -54,9 +55,19 @@ export function snowShareAt(air: PrecipAir, h: number): number {
   return precipKind(1, tw).snow;
 }
 
+/**
+ * snowShareAt before its clamp to 0..1: straight in the wet-bulb temperature, which bends little with height, so a coarse
+ * table of it, clamped after interpolating, holds the rain/snow line (skyGlsl.ts shareFromTable).
+ */
+export function snowShareRaw(air: PrecipAir, h: number): number {
+  const tw = wetBulbAt(lapse(air.valley.tempC, air.summit.tempC, h), lapse(air.valley.rh, air.summit.rh, h), h);
+  return (P.rainAllTw - tw) / (P.rainAllTw - P.snowAllTw);
+}
+
 /** The wind (m/s, world x and z) at height h (m), between the stations' as the snow model lapses its weather. */
-export function windAt(valley: XZ, summit: XZ, h: number): XZ {
-  return { x: lapse(valley.x, summit.x, h), z: lapse(valley.z, summit.z, h) };
+export function windAt(valley: XZ, summit: XZ, h: number, out: XZ = { x: 0, z: 0 }): XZ {
+  out.x = lapse(valley.x, summit.x, h); out.z = lapse(valley.z, summit.z, h);
+  return out;
 }
 
 /** The kind a card names for a rate (mm/h) and a snow share (NaN: not known). */
@@ -77,7 +88,7 @@ export function noRadarNote(snap: Pick<LiveSnapshot, 'ages' | 'notices'>, availa
 
 // ---------------------------------------------------------------------------------------------------- test rains
 
-export type TestRain = 'none' | 'rain-east' | 'snow-all' | 'mixed-by-height';
+export type TestRain = 'none' | 'rain-east' | 'rain-steady' | 'showers' | 'snow-light' | 'snow-all' | 'snow-heavy' | 'mixed-by-height';
 
 /** A fixed precipitation for tests and pictures: a radar view, the stations' air, the winds and the veil's top. */
 export interface TestRainData {
@@ -104,22 +115,39 @@ function fixedSeries(rates: Float32Array): RadarSeries {
   return { timesMs: new Float64Array([-8.64e15, 8.64e15]), frames: [f, f], analysisMs: 8.64e15, motion: new Float32Array(2), maxRate: Math.max(...rates) };
 }
 
+/** The showers of the 'showers' test rain: centre (radar column, row), radius (cells) and the rate at the centre (mm/h),
+ *  each falling off to dry cells between it and the next (one near the classic view's target, one beyond Farchant's). */
+const SHOWERS: readonly (readonly [number, number, number, number])[] = [
+  [14.6, 24.4, 1.7, 5], [15.6, 18.2, 1.6, 8], [8.6, 21.2, 1.9, 3], [22.4, 23.6, 1.5, 4], [21.0, 13.4, 1.8, 6],
+  [9.0, 14.6, 1.5, 2], [19.6, 29.4, 2.0, 3], [25.6, 13.0, 1.5, 3],
+];
+/** The rate (mm/h) of 'showers' at a cell. */
+function showerRate(col: number, row: number): number {
+  let r = 0;
+  for (const [c0, r0, size, peak] of SHOWERS) r = Math.max(r, peak * Math.exp(-1.2 * (((col - c0) ** 2 + (row - r0) ** 2) / size ** 2)));
+  return r >= 0.15 ? r : 0;
+}
+
 /**
  * The test rains, on the real map and the fixture map alike (both centred on world (0, 0)):
  *   none             measured dry everywhere;
  *   rain-east        3 mm/h in every radar cell whose centre lies east of a front near x = 0 (so the edge is a staircase
  *                    of whole cells: the worst case for squares), warm enough for rain up to the summits;
- *   snow-all         1.5 mm/h everywhere, cold enough for snow down to the valley;
+ *   rain-steady      2 mm/h everywhere, as warm;
+ *   showers          separate showers of 2 to 5 cells across with dry cells between them (SHOWERS), as warm;
+ *   snow-all         1.5 mm/h everywhere (moderate), cold enough for snow down to the valley;
+ *   snow-light, snow-heavy   the same at 0.4 and 6 mm/h;
  *   mixed-by-height  2 mm/h everywhere, +4 °C in the valley and −2 °C at the summit: rain below, snow above.
  */
 export function testRain(kind: TestRain): TestRainData {
   const { rows, cols } = RADAR_BOX;
+  const even: Partial<Record<TestRain, number>> = { none: 0, 'rain-steady': 2, 'snow-light': 0.4, 'snow-all': 1.5, 'snow-heavy': 6, 'mixed-by-height': 2 };
   const rates = new Float32Array(rows * cols);
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const w = cellToWorld(c, r);
-      rates[r * cols + c] = kind === 'none' ? 0 : kind === 'rain-east' ? (w.x > 300 * Math.sin(w.z / 2900) ? 3 : 0)
-        : kind === 'snow-all' ? 1.5 : 2;
+      rates[r * cols + c] = kind === 'rain-east' ? (w.x > 300 * Math.sin(w.z / 2900) ? 3 : 0)
+        : kind === 'showers' ? showerRate(c, r) : even[kind] ?? 0;
     }
   }
   const air = (vt: number, vrh: number, st: number, srh: number): PrecipAir =>
@@ -129,8 +157,12 @@ export function testRain(kind: TestRain): TestRainData {
   switch (kind) {
     case 'none':
     case 'rain-east':
+    case 'rain-steady':
+    case 'showers':
       return { view, air: air(9, 0.85, 3, 0.9), windValley: { x: 1.5, z: 0.5 }, windSummit: { x: 7, z: 2 }, topM: 2600 };
+    case 'snow-light':
     case 'snow-all':
+    case 'snow-heavy':
       return { view, air: air(-3, 0.9, -11, 0.9), windValley: { x: 1, z: 0.5 }, windSummit: { x: 6, z: 3 }, topM: 3400 };
     case 'mixed-by-height':
       return { view, air: air(4, 0.75, -2, 0.75), windValley: { x: 2, z: 1 }, windSummit: { x: 8, z: 2 }, topM: 3400 };
