@@ -98,3 +98,21 @@ test('the client is there before the baked start is loaded; once it is, the star
   expect(seen).toEqual(['none', 'baked']);
   client.dispose();
 });
+
+test('loaded resolves with the first whole set of frames, or once there will be none', async () => {
+  vi.stubGlobal('location', { href: 'http://localhost/' });
+  const w = fakeWorker();
+  const client = createSnowClient('baked', start, { worker: () => w.worker, native: null });
+  let done = false;
+  void client.loaded!.then(() => { done = true; });
+  w.emit({ type: 'frame', set: 1, frame: start.frame });
+  await Promise.resolve();
+  expect(done).toBe(false);
+  w.emit({ type: 'frames', set: 1, view: { phase: 'baked' } });
+  await client.loaded;
+  client.dispose();
+  const gone = createSnowClient('baked', start, { worker: () => fakeWorker().worker, native: null });
+  gone.dispose();
+  await gone.loaded;
+  await loadSnowClient('off').loaded;
+});

@@ -157,6 +157,23 @@ test('snow that comes after the first frame fades in from the covered map: no ju
   expect(layer.sampleAt(0, 0)!.sweMm).toBe(0);
 });
 
+test('a fade of a whole map\'s frames is made over several frames, the map as it was meanwhile', () => {
+  const c = fakeClient();
+  const layer = new SnowLayer(c.client, RECT, () => {});
+  layer.update(0.016, T0);
+  const big = { at: T0, w: 512, h: 640, rgba: new Uint8Array(512 * 640 * 4) };
+  c.set([big]);
+  const deep = layer.uniforms.uSnowA.value;
+  let made = 0;
+  while (layer.uniforms.uSnowA.value === deep) {
+    expect(layer.update(0.016, T0)).toBe(true);
+    made++;
+  }
+  expect(made).toBe(10);
+  expect(coverShare(drawn(layer), 1)).toBe(1);
+  expect(layer.uniforms.uSnowMix.value).toBe(0);
+});
+
 test('a new set of frames fades over; one that shows the same does not', () => {
   const render = vi.fn();
   const c = fakeClient([frame(T0, 50)]);

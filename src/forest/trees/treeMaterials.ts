@@ -55,6 +55,7 @@ import {
 import { frameWeightsGlsl, TREE_BLEND_COVER_GLSL } from './frames';
 import { FRAME_PX, type StripLayout } from './textureMemory';
 import { addSky, skyMaterial } from '../../live/skyGlsl';
+import { snowGlsl, SNOW_UNIFORMS } from '../../snow/snowGlsl';
 
 /** Coverage at which a needle card or impostor pixel is opaque (alpha to coverage softens the edge on MSAA). */
 export const TREE_ALPHA_CUT = 0.5;
@@ -187,6 +188,18 @@ float treeSnowOffset() {
 }
 `;
 
+/**
+ * The snow offset as the snow frames have it: uTreeSnow and the tree's own offset, by how much of the new snow there lies on
+ * branches (treeSnow, cover.ts), read where the tree stands. 0 new snow: a green tree. After INSTANCE_GLSL.
+ */
+const TREE_SNOW_GLSL = /* glsl */ `
+${snowGlsl}
+uniform float uTreeSnow;
+float treeSnowHere() {
+  return (uTreeSnow + treeSnowOffset()) * treeSnow(snowAt(treeWorld()[3].xz).z) - uTreeSnow;
+}
+`;
+
 /** Moves this tree's shadow lookups towards the light by its bounding radius (see the header). */
 const SHADOW_LOOKUP_GLSL = (radius: string) => /* glsl */ `
 #include <worldpos_vertex>
@@ -246,10 +259,11 @@ export function createTreeMeshMaterial(uniforms: TreeUniforms, tex: TreeMeshText
   });
   const own = { uTreeNeedleMask: { value: tex.needleMask }, uTreeBarkTex: { value: tex.bark }, uTreeSphere: { value: new Vector2(sphere.centreY, sphere.radius) } };
   m.onBeforeCompile = (shader) => {
-    applyHook(shader, hook, uniforms, own);
+    applyHook(shader, hook, uniforms, { ...own, ...SNOW_UNIFORMS });
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
 ${INSTANCE_GLSL}
+${TREE_SNOW_GLSL}
 attribute vec3 treeVertex;
 uniform vec2 uTreeSphere;
 varying vec3 vTreeObjPos;
@@ -265,7 +279,7 @@ vTreeObjPos = position;
 vTreeObjNormal = normal;
 vTreeVertex = treeVertex;
 vTreeUv = uv;
-vTreeSnowOffset = treeSnowOffset();
+vTreeSnowOffset = treeSnowHere();
 vTreeWindow = treeInstance.yz;
 // Not drawn at all: no fragments.
 if (treeInstance.y >= treeInstance.z) transformed = vec3(0.0);
@@ -571,10 +585,11 @@ if (isOrthographic) {
   gl_FragDepth = clamp(0.5 + 0.5 * treeClipZw.x / treeClipZw.y, 0.0, 1.0);
 }`;
   m.onBeforeCompile = (shader) => {
-    applyHook(shader, hook, uniforms, own);
+    applyHook(shader, hook, uniforms, { ...own, ...SNOW_UNIFORMS });
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
 ${INSTANCE_GLSL}
+${TREE_SNOW_GLSL}
 ${v.pars}
 varying mat3 vTreeToView;
 varying float vTreeSnowOffset;
@@ -591,7 +606,7 @@ vec3 objectNormal = treeCardDir;
 if (treeInstance.y >= treeInstance.z) transformed = vec3(0.0);
 // treeW holds the model matrix already.
 vTreeToView = mat3(viewMatrix) * transpose(inverse(mat3(treeW)));
-vTreeSnowOffset = treeSnowOffset();
+vTreeSnowOffset = treeSnowHere();
 vTreeWindow = treeInstance.yz;
 ${hook.vertex}`)
       .replace('#include <color_vertex>', SHADE_VERTEX_GLSL)

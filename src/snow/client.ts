@@ -25,6 +25,9 @@ export interface SnowClient {
   view(): SnowView | null;
   /** The frames to show, ascending in time; none when the snow is off. */
   frames(): readonly SnowFrame[];
+  /** Resolves once the first whole set of frames is in, or there will be none (off, failed, disposed). For tests: pictures
+   *  wait for it, the map does not. */
+  readonly loaded?: Promise<void>;
   /** Calls cb on new frames or a new view; returns a function that stops the calls. */
   onChange(cb: () => void): () => void;
   /** A round now (live mode only); the 30 min schedule restarts from it. */
@@ -78,7 +81,7 @@ function notifier(listeners: Set<() => void>): () => void {
 function offClient(): SnowClient {
   return {
     view: () => null, frames: () => [], onChange: () => () => {}, refresh: () => {},
-    depthAt: () => Promise.resolve(null), dispose: () => {},
+    depthAt: () => Promise.resolve(null), dispose: () => {}, loaded: Promise.resolve(),
   };
 }
 
@@ -98,6 +101,8 @@ export function createSnowClient(mode: SnowMode, start: SnowStart | null, opts: 
   let depthSeq = 0;
   let disposed = false;
   const changed = notifier(listeners);
+  let setLoaded = () => {};
+  const loaded = new Promise<void>((resolve) => { setLoaded = resolve; });
 
   // live: rounds on a timer that runs only while the page is visible
   let timer = 0;
@@ -123,6 +128,7 @@ export function createSnowClient(mode: SnowMode, start: SnowStart | null, opts: 
   const stop = () => {
     if (disposed) return;
     disposed = true;
+    setLoaded();
     if (mode === 'live') {
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisibility);
@@ -157,6 +163,7 @@ export function createSnowClient(mode: SnowMode, start: SnowStart | null, opts: 
         incoming = null;
         view = msg.view;
         changed();
+        setLoaded();
         break;
       case 'depth':
         depths.get(msg.id)?.(msg.depth);
@@ -184,6 +191,7 @@ export function createSnowClient(mode: SnowMode, start: SnowStart | null, opts: 
   return {
     view: () => view,
     frames: () => frames,
+    loaded,
     onChange: (cb) => {
       listeners.add(cb);
       return () => { listeners.delete(cb); };
@@ -265,6 +273,7 @@ function lateClient(ready: Promise<SnowClient>): SnowClient {
   return {
     view: () => inner?.view() ?? null,
     frames: () => inner?.frames() ?? [],
+    loaded: ready.then((client) => client.loaded),
     onChange: (cb) => {
       listeners.add(cb);
       return () => { listeners.delete(cb); };

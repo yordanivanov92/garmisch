@@ -25,6 +25,7 @@ import { DARK_BUILDINGS, ROOF_SNOW_COLOUR, ROOF_SNOW_MIN_NY, WALL_COLOURS, WINDO
 import { CHALET_PITCH, PART, PATTERN } from './models';
 import { PICK_COLOURS } from '../terrain/paint';
 import { addSky, skyMaterial } from '../live/skyGlsl';
+import { snowGlsl, SNOW_UNIFORMS } from '../snow/snowGlsl';
 
 /**
  * Colours per part, chosen by how they render after tone mapping against snow, forest and sky: steel mid grey (it
@@ -84,6 +85,12 @@ vNy = normal.y;`;
 
 const SINK = /* glsl */ `
 #include <begin_vertex>
+// The snow on it by the snow frames where it stands (as on the roofs).
+#ifdef USE_BATCHING
+vInfo.z *= roofSnow(snowAt((modelMatrix * batchingMatrix * vec4(transformed, 1.0)).xz).x);
+#else
+vInfo.z *= roofSnow(snowAt((modelMatrix * vec4(transformed, 1.0)).xz).x);
+#endif
 transformed.y -= aInfo.y * vInst.y;`;
 
 /**
@@ -206,7 +213,7 @@ if (lPattern > ${f(PATTERN.lattice - 0.5)} && lPattern < ${f(PATTERN.lattice + 0
   lGlass = liftGlass(vUv);
   lBase = mix(lBase, uParts[${PART.glass}], lGlass);
 }
-if (vInfo.z > 0.5 && vNy > uSnowMinNy) lBase = uSnowColour;
+if (vNy > uSnowMinNy) lBase = mix(lBase, uSnowColour, vInfo.z);
 diffuseColor.rgb = lBase;
 diffuseColor.a *= lAlpha;
 if (diffuseColor.a < 0.02) discard;`;
@@ -226,9 +233,9 @@ export function createLiftMaterial(kind: 'static' | 'carriers', u: LiftUniforms)
     uWindowColour: { value: new Color(WINDOW_COLOUR) },
   };
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, u, colours);
+    Object.assign(shader.uniforms, u, colours, SNOW_UNIFORMS);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${VERTEX_PARS}`)
+      .replace('#include <common>', `#include <common>\n${VERTEX_PARS}\n${snowGlsl}`)
       .replace('#include <color_vertex>', VERTEX_COLOUR)
       .replace('#include <begin_vertex>', SINK);
     shader.fragmentShader = shader.fragmentShader
