@@ -35,7 +35,7 @@ describe.skipIf(!real)('the real map', () => {
     // attribution.json: the bake's release step writes it; until then the app shows its built-in credits (ui.spec).
     if (existsSync(`${BASE}attribution.json`)) {
       const a = await loadAttribution(BASE, readFileFetcher);
-      expect(a.lines.map((l) => l.id).sort()).toEqual(['bvv', 'copernicus', 'osm']);
+      expect(a.lines.map((l) => l.id).sort()).toEqual(['bvv', 'copernicus', 'dwd', 'osm']);
     }
 
     // 30 terrain tiles and 30 masks, at every level, picked by a seed.

@@ -736,7 +736,8 @@ test('the first picture does not wait for chunks fetched only for a lift\'s end 
       expect(v.liftEndReady(e.station), `${name}: ${e.station} ready once settled`).toBe(true);
     }
     const later = new Set(withEnds.all.filter((k) => !withEnds.asked.has(k) && !without.asked.has(k)));
-    expect(later.size, `${name}: lift-end chunks fetched after the first picture`).toBeGreaterThan(0);
+    // On its side the classic view holds or already needs every lift end's chunk in reach (the Laber-Bergbahn's was the last out of it).
+    if (name !== 'classic on its side') expect(later.size, `${name}: lift-end chunks fetched after the first picture`).toBeGreaterThan(0);
     console.log(`${name}: ${extra.length} lift-end chunks fetched before the first picture, all in view; ${later.size} after it`);
     v.dispose();
     without.v.dispose();
