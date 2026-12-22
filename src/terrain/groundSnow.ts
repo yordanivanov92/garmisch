@@ -9,9 +9,10 @@
  *
  * Thin snow is patchy, not see-through. Its water content is held against a threshold that noise moves from place to
  * place (cover.ts): close up the edge of a patch is crisp and ragged, by noise of about 300 m, 80 m, 19 m and 3 m; where a pixel
- * spans a noise's patches, that noise gives way to its mean and the edge widens by as much, until from afar the share itself is
- * drawn, a smooth blend. So the ground is as white from afar as its patches close up. Hollows (little open sky) hold the
- * snow longer, bumps that face the sun and steep faces lose it sooner. No noise is made where it cannot matter: on bare ground, and on snow from hi · 1.5 thresholds on.
+ * spans a noise's patches, that noise gives way to its mean and the edge widens by GROUND_SNOW.far of what it moved. (By all of
+ * it, the ground would be exactly as white from afar as its patches close up; but thin snow in a far valley was then a
+ * brown smudge, not patches.) Hollows (little open sky) hold the snow longer, bumps that face the sun and steep faces lose it
+ * sooner. No noise is made where it cannot matter: on bare ground, and on snow from hi · 1.5 thresholds on.
  *
  * The frames' cells are 40 m wide. They are read a few metres down the slope as drawn (GROUND_SNOW.shiftM), so that the lines
  * between them follow the relief; with the noise no step of the grid shows.
@@ -21,19 +22,19 @@ import { FRAME_MAX } from '../snow/frames';
 
 export const GROUND_SNOW = Object.freeze({
   /**
-   * The noises that move the threshold: the size of their patches (m), their part of it (its whole range is 1) and the turn
-   * of their lattice (cosine, sine: each its own, so no direction shows).
+   * The noises that move the threshold: the size of their patches (m), their part of it (its whole range is 1), the turn
+   * of their lattice (cosine, sine: each its own, so no direction shows), and the share of a patch a pixel spans over which
+   * the noise gives way to its mean. The 19 m one only tears the larger ones' edges, and holds on longer; the 80 m patches go
+   * at 10 to 23 m a pixel, before they speckle a whole valley in the overview, and the smallest before they shimmer.
    */
   noises: [
-    { m: 310, part: 0.35, turn: [0.8, 0.6] }, { m: 83, part: 0.5, turn: [0.28, 0.96] },
-    { m: 19, part: 0.45, turn: [-0.6, 0.8] }, { m: 3.4, part: 0.4, turn: [0.96, -0.28] },
+    { m: 310, part: 0.35, turn: [0.8, 0.6], fade: [0.12, 0.28] }, { m: 83, part: 0.5, turn: [0.28, 0.96], fade: [0.12, 0.28] },
+    { m: 19, part: 0.45, turn: [-0.6, 0.8], fade: [0.15, 0.38] }, { m: 3.4, part: 0.4, turn: [0.96, -0.28], fade: [0.12, 0.28] },
   ],
   /** Each noise is read this much of its size aside where the larger ones are high, so its patches are drawn out and torn. */
   warp: 1.6,
-  /** The share of a noise's patch a pixel spans over which the noise gives way to its mean. */
-  fade: [0.07, 0.21],
-  /** The patchy band's width (of COVER's) close up; the noises given up widen it to the whole. */
-  crisp: 0.1,
+  /** The patchy band's width (of COVER's) close up; the noises given up widen it, by this share of what they moved. */
+  crisp: 0.1, far: 0.3,
   /** How far the threshold falls from open ground to the deepest hollow, and rises on ground facing the sun and on
    *  steep faces. */
   hollow: 0.9, sunny: 0.3, steep: 0.2,
@@ -65,10 +66,10 @@ const vec = (c: readonly number[]) => `vec3(${c.map(f).join(', ')})`;
 const BAND = [COVER.thresholdMm * 0.5 * COVER.lo, COVER.thresholdMm * 1.5 * COVER.hi] as const;
 const PARTS = G.noises.reduce((a, n) => a + n.part, 0);
 /** One noise's turn: how much of it is left at this pixel, its part of the threshold, and of the edge's width. */
-const noiseStep = ({ m, part, turn }: (typeof G.noises)[number]) => `
-  keep = 1.0 - smoothstep(${f(G.fade[0] * m)}, ${f(G.fade[1] * m)}, pixel);
+const noiseStep = ({ m, part, turn, fade }: (typeof G.noises)[number]) => `
+  keep = 1.0 - smoothstep(${f(fade[0] * m)}, ${f(fade[1] * m)}, pixel);
   if (keep > 0.0) noise += ${f(part)} * keep * snowNoise(mat2(${f(turn[0])}, ${f(turn[1])}, ${f(-turn[1])}, ${f(turn[0])}) * xz / ${f(m)} + ${f(m)} + ${f(G.warp)} * (noise - 0.5) * vec2(1.0, -0.6));
-  soft += ${f(((1 - G.crisp) * part) / PARTS)} * (1.0 - keep) + ${f(part / m)} * keep * pixel;`;
+  soft += ${f((G.far * (1 - G.crisp) * part) / PARTS)} * (1.0 - keep) + ${f(part / m)} * keep * pixel;`;
 
 /** After snowGlsl and the terrain's noise (terrainNoise, terrainFbm). */
 export const GROUND_SNOW_GLSL = /* glsl */ `
