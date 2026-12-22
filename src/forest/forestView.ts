@@ -25,6 +25,12 @@
  *      came in) lowers the farthest chunks' limits, faded the same way; a chunk coming into view takes the limit there
  *      is room for at once (it showed nothing). Only past the calls, or what no fade can wait for, is a chunk cut at
  *      once (`cut`, none in the tests' flights).
+ *   6. while the camera moves the room jumps, as large chunks come into the view or the shadow pass and leave it, and the
+ *      far forest must not go out and in with it (steady.ts): the reach comes in at once but goes out only once it could
+ *      have for REACH_HOLD_S, and slower; a chunk taken up stays while it fits with KEEP_SPARE and some of CALL_SPARE to
+ *      spare; and one left to the tint for want of room is taken up again only once it is much nearer (RETAKE_NEARER), or
+ *      has come into view anew, or all is at rest. With the camera at rest FADE_S and the reach there, none of this counts:
+ *      the trees are those that fit, however the view was reached (but for GOAL_STICKY).
  * Near trees are the last to give way (2), and they never give way by distance.
  *
  * The stand-in. Under a chunk taken up, within the reach, the tint stands in for the trees not drawn (arriving, thinned,
@@ -98,6 +104,7 @@ import {
 } from './chunkPrep';
 import type { ChunkJob } from './chunkWorker';
 import { CARD_BYTES, cardContext, createCards, releaseInstanced, type CardBuffers, type CardPart } from './cardStore';
+import { KEEP_CALLS, KEEP_SPARE, REACH_OUT_SHARE, ReachHold, RETAKE_NEARER, StillClock } from './steady';
 import { chooseChunks, chunkShare, FADE_S, FadeLag, FULL_SHARE_DISTANCE, takeOf, treeOpacity } from './thinning';
 import {
   fadeWindow, LEVEL_FAR, LEVEL_MESH, LEVEL_MIDDLE, LEVEL_NEAR, planFloorPx, planTreeLevels, stepTreeFade, treeLevelOf,
@@ -529,6 +536,8 @@ interface Chunk {
   want: number;
   /** Whether it is taken up (fading in, or drawn) or left to the tint (fading out); how far it has arrived; once whole. */
   goal: boolean; arrived: number; whole: boolean;
+  /** Left to the tint for want of room in this motion of the camera: how far off it was then (m); else 0 (what gives way, 6). */
+  letGoAt: number;
   /** How far it is taken up for the stand-in (ForestTint.arrival's A; UPTAKE_S). */
   uptake: number;
   /**
@@ -649,6 +658,10 @@ export class ForestView {
   private coverRows = 0;
   private arrivalDirty = false;
   private readonly lag = new FadeLag();
+  /** What keeps the forest steady in motion (what gives way, 6): the camera's rest, the reach held, and whether all is at rest. */
+  private readonly stillClock = new StillClock();
+  private readonly hold = new ReachHold();
+  private resting = true;
   private reach: number;
   private reachWant = 0;
   private reachTarget = 0;
@@ -927,7 +940,9 @@ export class ForestView {
     _frustum.setFromProjectionMatrix(_m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const pending = this.choose(focal, shadow !== null);
     const limits = this.limits(input);
-    const reachMoving = this.fitReach(limits, dt);
+    const cameraRests = this.stillClock.step(dt, camera, focal) || !this.showing;
+    const reachMoving = this.fitReach(limits, dt, cameraRests);
+    this.resting = cameraRests && !reachMoving;
     // (While no tree shows there is nothing to fade from: the lag starts from now.)
     const lagging = this.lag.step(this.showing ? dt : Infinity, [_eye.x, _eye.y, _eye.z, this.reach]);
     const then = this.lag.then;
@@ -954,7 +969,7 @@ export class ForestView {
     const frame = this.count();
     frame.pending = pending || this.indexState === 'loading' || this.assetState === 'loading' || this.assetState === 'preparing'
       || this.assetState === 'idle';
-    frame.changing = lagging || reachMoving || cardsMoving || planChanging || reserveMoving || this.assetState === 'leaving'
+    frame.changing = lagging || !this.resting || cardsMoving || planChanging || reserveMoving || this.assetState === 'leaving'
       || this.assetState === 'loading' || this.assetState === 'preparing' || this.loading > 0;
     frame.mustDraw = mustDraw;
     this.lastFrame = frame;
@@ -1091,7 +1106,7 @@ export class ForestView {
       key: p.key, tx, tz, id: tz * this.chunkCols + tx, count: n, trees: p.trees, cells, maxH, box,
       sphere: box.getBoundingSphere(new Sphere()),
       ...ForestView.records(p.trees, n), cards: null, mesh: null, written: 0, short: false, need: 0, drawn: 0,
-      want: 0, goal: false, arrived: 0, whole: false, uptake: 0, limitGoal: 1, limitNow: 1, limitVel: 0, limitThen: 1, shownNow: 1, shownThen: 1, kept: false, was: null,
+      want: 0, goal: false, arrived: 0, whole: false, letGoAt: 0, uptake: 0, limitGoal: 1, limitNow: 1, limitVel: 0, limitThen: 1, shownNow: 1, shownThen: 1, kept: false, was: null,
       inView: false, inShadow: false, seen: 0, dNow: Infinity, dThen: Infinity,
     };
   }
@@ -1267,8 +1282,8 @@ export class ForestView {
   }
 
   /** The limits the reach and the chunk goal aim for: in the live loop, TREE_SPARE under the cap and the room. */
-  private static spared(l: { calls: number; trees: number; triangles: number }, dt: number) {
-    const k = dt === Infinity ? 1 : 1 - TREE_SPARE;
+  private static spared(l: { calls: number; trees: number; triangles: number }, dt: number, spare = TREE_SPARE) {
+    const k = dt === Infinity ? 1 : 1 - spare;
     return { calls: l.calls, trees: l.trees * k, triangles: l.triangles * k };
   }
 
@@ -1282,10 +1297,10 @@ export class ForestView {
    * what the screen asks for, if less), at which the chunks that the calls allow, nearest first, fit the cap and the
    * room with what they draw now; if even NEAR_REACH_M does not, the chunks farther than NEAR_FULL_M are left to the
    * tint, and if those within it do not fit alone either, all are thinned evenly to the largest share of their trees at
-   * which they fit (evenLimit). Then the reach moves towards it by at most REACH_RATE (at once in still mode only). Returns
-   * whether it is still moving.
+   * which they fit (evenLimit). Then the reach moves towards it by at most REACH_RATE (at once in still mode only); while the
+   * camera moves (not cameraRests), out only as 6 says. Returns whether it is still moving, or held in.
    */
-  private fitReach(full: { calls: number; trees: number; triangles: number }, dt: number): boolean {
+  private fitReach(full: { calls: number; trees: number; triangles: number }, dt: number, cameraRests: boolean): boolean {
     const limits = ForestView.spared(full, dt);
     const fits = (reach: number, within: number, share = 1) => {
       let calls = 0;
@@ -1321,15 +1336,19 @@ export class ForestView {
         if (!fits(least, NEAR_FULL_M)) share = search(0, 1, (l) => fits(least, Infinity, l));
       }
     }
+    // (In motion it goes out only once it could have for a while: what gives way, 6.)
+    const affordable = target;
+    target = this.hold.step(dt, affordable, cameraRests || dt === Infinity);
     this.reachTarget = target;
     this.evenLimit = share;
     this.showing = this.loaded.some((c) => c.drawn > 0);
     if (dt === Infinity || this.frameNo === 1) this.reach = target;
     else {
       const k = Math.exp(REACH_RATE * dt);
-      this.reach = Math.min(Math.max(target, this.reach / k), this.reach * k);
+      const out = cameraRests ? k : Math.exp(REACH_OUT_SHARE * REACH_RATE * dt);
+      this.reach = Math.min(Math.max(target, this.reach / k), this.reach * out);
     }
-    return this.reach !== target;
+    return this.reach !== affordable;
   }
 
   /** The most the plan's meshes, pruned meshes and near cards may take. */
@@ -1389,20 +1408,40 @@ export class ForestView {
     let calls = 0;
     let trees = 0;
     let triangles = 0;
+    // Whether those taken up already may stay, and whether more may be taken up.
     let open = ready;
+    let openNew = ready;
     const goalCalls = limits.calls - Math.min(CALL_SPARE, Math.floor(limits.calls / 4));
     const aim = ForestView.spared(limits, dt);
+    const stay = ForestView.spared(limits, dt, KEEP_SPARE);
     for (const c of goalOrder) {
       // (What it needs now, or at the reach fitReach aims for if more: the reach may still be on its way there.)
       const n = capped(c, Math.max(c.need, takeOf(c.count, chunkShare(c.dNow, this.reachTarget))));
       const passes = ForestView.passes(c);
+      // In motion (what gives way, 6) one taken up already may use more than one to be taken up, and one let go stays so.
+      const keeps = c.goal && !this.resting;
+      const entersView = c.arrived === 0 && c.inView && !c.was?.inView;
+      if (this.resting || entersView || c.dNow < Math.max(NEAR_FULL_M, RETAKE_NEARER * c.letGoAt)) c.letGoAt = 0;
+      const most = keeps ? stay : aim;
       // (Those within NEAR_FULL_M fit by the reach and the even limit: fitReach sets them so.)
-      if (open && (calls + passes > goalCalls || (c.dNow >= NEAR_FULL_M && ((c.inView && trees + n > aim.trees)
-        || triangles + n * IMPOSTOR_TRIANGLES * passes > aim.triangles)))) open = false;
-      c.goal = open;
-      if (open) { calls += passes; if (c.inView) trees += n; triangles += n * IMPOSTOR_TRIANGLES * passes; }
+      const fits = calls + passes <= goalCalls + (keeps ? KEEP_CALLS : 0) && (c.dNow < NEAR_FULL_M
+        || ((!c.inView || trees + n <= most.trees) && triangles + n * IMPOSTOR_TRIANGLES * passes <= most.triangles));
+      // (Not one the reach is about to leave out.)
+      c.goal = fits && (keeps ? open : openNew && c.letGoAt === 0 && chunkShare(c.dNow, this.reachTarget) > 0);
+      if (!c.goal) {
+        // Nearest first: none farther is taken up either, and where one already up gives way, all farther do.
+        openNew = false;
+        if (keeps) { open = false; c.letGoAt = c.dNow; }
+      } else {
+        calls += passes;
+        if (c.inView) trees += n;
+        triangles += n * IMPOSTOR_TRIANGLES * passes;
+      }
     }
-    for (const c of this.loaded) if (c.need === 0) c.goal = false;
+    for (const c of this.loaded) {
+      if (c.need === 0) c.goal = false;
+      if (!c.inView && !c.inShadow) c.letGoAt = 0;
+    }
 
     let moving = this.writeCards(dt, ready, capped);
 
