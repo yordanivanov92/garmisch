@@ -2,10 +2,13 @@
  * How one lift's motion follows its status (live/shown.ts): how fast it runs, how present its carriers are and how
  * strong its cable is drawn, so that a change never jumps and the picture comes to rest.
  *
- * - Its own time: the lifts' clock (carriers.ts liftClock, by the motion time) plus an offset that grows while it runs
- *   slower, so its carriers stay on their path: it eases to a stop, to half speed (limited) and back to speed over
- *   RUN_RAMP_S for the whole of its speed, and goes on from where it stood. A lift of no known status runs exactly by
- *   the lifts' clock; one the page shows open runs whenever the motion does, also outside the usual hours.
+ * - Its own time: the lifts' clock (carriers.ts liftClock, by the motion time) plus an offset, which falls back by the
+ *   time it stands or loses to a lower speed, so its carriers stay on their path and go on from where they stood. A change
+ *   of speed eases, RUN_RAMP_S from standing to full speed and in proportion for less (to half speed, limited: half of
+ *   that). A lift of no known status runs exactly by the lifts' clock; one the page shows open runs whenever the motion
+ *   does, also outside the usual hours.
+ * - A change is taken from the frame that first shows it: the time since the frame before went by as it was then. So a
+ *   lift that stood takes none of a rest (no frame is drawn while nothing moves, however long) and sets off from a stand.
  * - Closed, by what the lift is (clears):
  *     'line'     gondolas, combined lifts and chairlifts of four seats and more: their carriers come off the rope and
  *                are parked in the stations, so the line empties: they fade away over RUN_FADE_S while it slows.
@@ -61,6 +64,8 @@ const toward = (v: number, to: number, step: number): number => (v < to ? Math.m
 
 export class LiftRun {
   shown: Shown = 'unknown';
+  /** As of the last frame. */
+  private before: Shown = 'unknown';
   /** How much of its carriers is drawn, and its cable's strength, 0..1. */
   presence = 1;
   cable = 1;
@@ -104,21 +109,26 @@ export class LiftRun {
     const target = closed ? 0 : this.shown === 'limited' ? LIMITED_SPEED : 1;
     const jump = f.dMotion < 0 || f.dMotion > JUMP_S;
     const atOnce = !f.visible || f.dt === Infinity;
-    if (atOnce || jump || !f.runs) this.speed = target;
+    const by = this.before;
+    this.before = this.shown;
     // Known open (or slowing down from it) it runs by the motion time where the lifts' clock stands (outside their hours).
-    const d = f.dClock !== 0 || this.shown === 'unknown' ? f.dClock : f.dMotion;
+    const d = f.dClock !== 0 || by === 'unknown' ? f.dClock : f.dMotion;
     let went: number;
-    if (this.speed === target) went = target * d;
-    else {
+    if (by !== this.shown) {
+      // the change came after that time, which may be a long rest (0 for a lift that stood): it eases from the next frame on
+      went = this.speed * d;
+      if (atOnce || !f.runs) this.speed = target;
+    } else {
+      if (atOnce || jump || !f.runs) this.speed = target;
       const s0 = this.speed;
       const ramp = Math.min(d, Math.abs(target - s0) * RUN_RAMP_S);
-      this.speed = toward(s0, target, ramp / RUN_RAMP_S);
-      went = ((s0 + this.speed) / 2) * ramp + target * (d - ramp);
-    }
-    // Two cars at their stations stand: they do not set off while the lift slows down.
-    if (closed && this.clears === 'stations' && this.away(f.clock) === 0) {
-      this.speed = 0;
-      went = 0;
+      this.speed = s0 === target ? target : toward(s0, target, ramp / RUN_RAMP_S);
+      went = s0 === target ? target * d : ((s0 + this.speed) / 2) * ramp + target * (d - ramp);
+      // Two cars at their stations stand: they do not set off while the lift slows down.
+      if (closed && this.clears === 'stations' && this.away(f.clock - f.dClock) === 0) {
+        this.speed = 0;
+        went = 0;
+      }
     }
     this.offset += went - f.dClock;
     if (f.dMotion !== 0 || !f.runs) this.stood = went === 0;

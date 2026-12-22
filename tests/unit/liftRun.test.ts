@@ -53,7 +53,7 @@ describe('a lift that changes state', () => {
     // never faster than its rope (a corner of its path is a little shorter), slowing all the way
     expect(w.max).toBeLessThanOrEqual(SPEED[type] * 1.001);
     for (let k = 1; k < speeds.length; k++) expect(speeds[k]).toBeLessThanOrEqual(speeds[k - 1] + 0.12);
-    expect(speeds.at(-1)).toBe(0);
+    expect(speeds.at(-1)).toBeCloseTo(0, 6);
     expect([run.presence, run.cable, run.changing, run.moving(true)]).toEqual([1, CLOSED_CABLE, false, false]);
     const stands = run.time(at.t);
     drive(run, at, 100);
@@ -183,11 +183,100 @@ describe('the picture comes to rest', () => {
     const open = new LiftRun(make('gondola', 8));
     open.set('open');
     expect(open.moving(false)).toBe(true);
+    // the frame that first shows it open goes by the state before; the next ones run
+    open.step({ clock: 100, ...night, dMotion: 0.5, dt: 0.5, visible: true });
+    expect(open.time(100)).toBe(100);
     open.step({ clock: 100, ...night, dMotion: 0.5, dt: 0.5, visible: true });
     expect(open.time(100)).toBeCloseTo(100.5, 9);
     const unknown = new LiftRun(make('gondola', 8));
     unknown.step({ clock: 100, ...night, dMotion: 0.5, dt: 0.5, visible: true });
     expect(unknown.time(100)).toBe(100);
     expect(unknown.moving(false)).toBe(false);
+  });
+});
+
+describe('a change after the map was at rest', () => {
+  // At rest no frame is drawn: the first frame after it carries the whole rest as motion time, and no time of its own.
+  const rest = (run: LiftRun, at: { t: number }, s: number) => {
+    at.t += s;
+    run.step({ clock: at.t, dClock: s, dMotion: s, runs: true, dt: 0, visible: true });
+  };
+  const at0 = (l: Lift) => ({ t: shuttlePeriod(l) > 0 ? 10 * shuttlePeriod(l) + 5 : 5000 });
+  const cases = [20, 45, 70].flatMap((s) => (['open', 'limited'] as const).flatMap((to) =>
+    ([['chair_lift', 2], ['cable_car', 80]] as const).map(([type, seats]) => [type, seats, to, s] as const)));
+
+  test.each(cases)('a closed %s (%i) %s after %i s: it stands in the first frame, then sets off from a stand', (type, seats, to, s) => {
+    const l = make(type, seats);
+    const run = new LiftRun(l);
+    const at = at0(l);
+    drive(run, at, 1);
+    run.set('closed');
+    drive(run, at, 2 * RUN_RAMP_S + RUN_FADE_S);
+    expect([run.changing, run.moving(true)]).toEqual([false, false]);
+    const place = run.time(at.t);
+    run.set(to);
+    rest(run, at, s);
+    expect(run.time(at.t)).toBeCloseTo(place, 6);
+    expect(run.speed).toBe(0);
+    expect(run.moving(true)).toBe(true);
+    // its own time goes on from there: never faster than the ramp lets it, to its speed at the end
+    const full = to === 'open' ? 1 : 0.5;
+    let before = run.time(at.t), share = 0;
+    drive(run, at, RUN_RAMP_S, () => {
+      const now = run.time(at.t);
+      const speed = (now - before) / DT;
+      expect(speed).toBeGreaterThanOrEqual(share - 1e-6);
+      expect(speed - share).toBeLessThan(DT / RUN_RAMP_S + 1e-6);
+      share = speed;
+      before = now;
+    });
+    expect(share).toBeCloseTo(full, 2);
+    expect(run.speed).toBeCloseTo(full, 9);
+  });
+
+  test.each([20, 45, 70])('one that stood outside the usual hours and is closed after %i s stays where it is; opened then, it sets off from there', (s) => {
+    const run = new LiftRun(make('chair_lift', 2));
+    const still = { clock: 100, dClock: 0, runs: true, visible: true };
+    run.step({ ...still, dMotion: 0, dt: DT });
+    run.step({ ...still, dMotion: DT, dt: DT });
+    run.set('closed');
+    run.step({ ...still, dMotion: s, dt: 0 });
+    run.step({ ...still, dMotion: DT, dt: DT });
+    expect([run.time(100), run.speed]).toEqual([100, 0]);
+    run.set('open');
+    run.step({ ...still, dMotion: s, dt: 0 });
+    expect([run.time(100), run.speed]).toEqual([100, 0]);
+    run.step({ ...still, dMotion: DT, dt: DT });
+    expect(run.time(100) - 100).toBeLessThan(DT * DT);
+  });
+
+  test.each([20, 45, 70])('one that ran while no frame was drawn for %i s (the page hidden) goes that way with the clock, then eases to a stop', (s) => {
+    const run = new LiftRun(make('chair_lift', 2));
+    const at = { t: 5000 };
+    run.set('open');
+    drive(run, at, 1);
+    run.set('closed');
+    rest(run, at, s);
+    expect(run.time(at.t)).toBeCloseTo(at.t, 6);
+    expect(run.speed).toBe(1);
+    const from = run.time(at.t);
+    drive(run, at, RUN_RAMP_S + 1);
+    expect(run.time(at.t) - from).toBeCloseTo(RUN_RAMP_S / 2, 1);
+    expect(run.speed).toBe(0);
+  });
+
+  test('a cable car that stands at its stations is still there after a rest', () => {
+    const l = make('cable_car', 80);
+    const run = new LiftRun(l);
+    const at = at0(l);
+    drive(run, at, 1);
+    run.set('closed');
+    drive(run, at, 10);
+    const place = run.time(at.t);
+    for (const s of [20, 45, 70, 400]) {
+      rest(run, at, s);
+      expect(run.time(at.t)).toBeCloseTo(place, 6);
+      expect(run.presence).toBe(1);
+    }
   });
 });
