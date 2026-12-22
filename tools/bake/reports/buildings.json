@@ -1205,7 +1205,7 @@
     ]
   },
   "size": {
-    "bytes": 34310943,
+    "bytes": 34310897,
     "chunks": 169,
     "biggest": [
       {
@@ -1343,9 +1343,9 @@
     "overhangM": 114.2
   },
   "features": {
-    "stations": 89,
+    "stations": 87,
     "pois": 71,
-    "matched": 90,
+    "matched": 89,
     "unmatchedStationsAndHuts": [
       {
         "id": "poi:n1396763486",
@@ -1444,13 +1444,6 @@
         "kind": "station",
         "x": -10240,
         "z": 7586
-      },
-      {
-        "id": "station:lift:w176076149:bottom",
-        "name": "Laber-Bergbahn bottom station",
-        "kind": "station",
-        "x": 1707,
-        "z": -12800
       },
       {
         "id": "station:lift:w256613608:bottom",
@@ -1924,7 +1917,7 @@
     "buildings/8_7.bin": "32b097b443e67284c324fc3abb9e128b51fbe5d1edca7badf6d0ca7576d3b089",
     "buildings/8_8.bin": "9febb792a8c46f9807e3dde2e34e2d3af0488d5addedeb3a9d983d207f75b3f9",
     "buildings/8_9.bin": "6fd64d2e2cf366c36ddeed9146fee4ff0c4ebc3c2cbb21787c1b7b2377dc5462",
-    "buildings/9_0.bin": "1a8f28dcd156172f58029afd40cf87253794a5fbf72951028f42cc9fece474c1",
+    "buildings/9_0.bin": "f711b2505f249d814040c6dcf4a6b1b124f2de69514ece7288b6fa0acbc6e61b",
     "buildings/9_1.bin": "4099c65439823980e0afbad4a314224115aba3e5bb4ab730363518504354d0b8",
     "buildings/9_10.bin": "a04bbf87fe37ed2007726d622d4b9e95617f083edb865c91cc96d22035f77185",
     "buildings/9_11.bin": "abb70f06e4323087e7fea9ea3c0355855f4cdcc256f82791be5adb3ce8fe7cab",
@@ -1939,6 +1932,6 @@
     "buildings/9_7.bin": "e25b78a875244fac804f435e108a1acd9d9e70c46b39e747b24e7b51df6330a1",
     "buildings/9_8.bin": "ac7351ce2c54bf20874c487dabc993e4bd8e3f21a365729d2f12a09399783cb3",
     "buildings/9_9.bin": "8f0674c18330d6804a4882bc766cfffbf628ff45fb009f6ad5149e5c80bd4b5e",
-    "buildings/index.json": "1accafee05a979b09c8011002d0c66f1e8e84f2bda657a9e06a4eb1dd916f19c"
+    "buildings/index.json": "d4dd7d449b8e09c4fb3c1a2748cf981d3b03df8ec5ecd89675822c1906b5acd2"
   }
 }

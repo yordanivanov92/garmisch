@@ -2,7 +2,7 @@
   "builtAt": "2026-12-05T06:13:27.175Z",
   "computedUntil": "2026-12-05T05:00:00.000Z",
   "seasonStart": "2026-10-01T00:00:00.000Z",
-  "runSeconds": 20.3,
+  "runSeconds": 16.1,
   "grid": {
     "w": 512,
     "h": 640,
@@ -20,17 +20,17 @@
     }
   },
   "files": {
-    "grid.zl": 5065519,
+    "grid.zl": 5065525,
     "start.json": 543,
-    "start/current.zl": 4250085,
-    "start/snap-1796104800000-84040bca.zl": 4226957,
-    "start/snap-1796191200000-6b2f97f7.zl": 4251581,
-    "start/snap-1796277600000-7d27dbae.zl": 4235469,
-    "start/snap-1796364000000-6f8460c8.zl": 4222977,
+    "start/current.zl": 4250083,
+    "start/snap-1796104800000-03723aee.zl": 4226957,
+    "start/snap-1796191200000-5d99436f.zl": 4251580,
+    "start/snap-1796277600000-81242d11.zl": 4235446,
+    "start/snap-1796364000000-21fef21c.zl": 4222966,
     "start/rows.json.gz": 42436,
     "start/frame.bin": 1310720
   },
-  "totalBytes": 27606287,
+  "totalBytes": 27606256,
   "status": {
     "observedUntil": "2026-12-05T05:00:00.000Z",
     "lastReadingAt": "2026-12-05T05:00:00.000Z",
@@ -118,7 +118,7 @@
       "meanSweMm": 68.6,
       "meanDepthCm": 30.7,
       "coveredShare": 1,
-      "northDepthCm": 33,
+      "northDepthCm": 32.9,
       "southDepthCm": 28.5
     },
     {

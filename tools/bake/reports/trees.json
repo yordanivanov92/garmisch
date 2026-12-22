@@ -16,8 +16,28 @@
     "liftMarginM": 12,
     "stationMarginM": 6,
     "modelClearingM": {
-      "poi": 9,
-      "station": 11
+      "poi": {
+        "alpine_hut": 15.6,
+        "wilderness_hut": 11,
+        "restaurant": 17,
+        "cafe": 12.9,
+        "bar": 12.9,
+        "biergarten": 12.9,
+        "fast_food": 12.9
+      },
+      "station": {
+        "cable_car": 14.6,
+        "gondola": 14.9,
+        "mixed_lift": 14.9,
+        "chair_lift": 13.9,
+        "drag_lift": 10.7,
+        "t-bar": 10.7,
+        "j-bar": 10.7,
+        "platter": 10.7,
+        "rope_tow": 9.9,
+        "magic_carpet": 7.1,
+        "funicular": 12.6
+      }
     },
     "edgeFade": {
       "startM": 1,
@@ -62,7 +82,7 @@
     }
   },
   "forestPolygons": 714,
-  "total": 4014340,
+  "total": 4014380,
   "chunks": 292,
   "candidates": 8694224,
   "candidatesPerHa": 165.8,
@@ -74,16 +94,17 @@
     "snow": 15571,
     "infrastructure": 18003,
     "building": 1586,
-    "lift": 5554,
+    "lift": 5460,
     "station": 0,
     "treeline": 40191,
-    "slope": 536392
+    "slope": 536412
   },
-  "thinnedByProbability": 593726,
+  "thinnedByProbability": 593758,
   "droppedInForestZeroCells": 231,
-  "modelSites": 70,
+  "modelSites": 69,
   "clearedAtModels": {
-    "poi:w220074651": 5
+    "poi:w220074651": 6,
+    "station:n650746782": 1
   },
   "heightFlooredTo10m": 405,
   "heightHistogramM": {
@@ -91,36 +112,36 @@
     "11": 4516,
     "12": 9904,
     "13": 19543,
-    "14": 321783,
-    "15": 336803,
-    "16": 337721,
-    "17": 336519,
-    "18": 336712,
-    "19": 336323,
-    "20": 333297,
-    "21": 333153,
-    "22": 328799,
-    "23": 325568,
-    "24": 321575,
-    "25": 314599,
+    "14": 321784,
+    "15": 336807,
+    "16": 337725,
+    "17": 336524,
+    "18": 336717,
+    "19": 336324,
+    "20": 333299,
+    "21": 333157,
+    "22": 328805,
+    "23": 325570,
+    "24": 321579,
+    "25": 314601,
     "26": 15546
   },
   "landcover": {
-    "forestCells": 2981226,
-    "forestHa": 24228.7,
+    "forestCells": 2981253,
+    "forestHa": 24228.9,
     "meanForest": 117.8,
     "builtUpCells": 156250
   },
   "bytes": {
-    "trees": 32121728,
-    "landcover": 2092219
+    "trees": 32122048,
+    "landcover": 2092232
   },
   "images": {
-    "forest-overview.png": "f6a6de4f63dd7a53a0a580af6a5bf34a660ae2e9d9065c7ddb891c030b5b78e9"
+    "forest-overview.png": "20901dda077f7784df4a9efd0c9ba3599d8ee6efdfc957f8302cfaad7936b197"
   },
   "sha256": {
-    "landcover.zl": "cd11a31aa457c135150370d61c905d8def378fe293394a9da89aecf8d0730569",
-    "trees/index.json": "1d95d66290644dd4d8e595dfad638a0d4b31731a79f04ef96c15e7bd1f7082c6",
+    "landcover.zl": "8a7e8e9f14d54460d11d4efa3fbe2376717d8e46f7acb19a3fde5fe6a9c579b6",
+    "trees/index.json": "c18dca6a666d079ff9081936639d46705c1e32f903a1aa1fdf5bdf4198b0df06",
     "trees/0_0.bin": "bb0a1e9013f60aec4652493b22b326cae06abea16958eb791c977a9e43d225f7",
     "trees/0_1.bin": "4563bdb19e51197bf66c2043aad0fa1333310f227b8d64f2f31b3b1a99f7ad96",
     "trees/0_10.bin": "9cc62c30cb24a1db80a299f15a2cfdf7f64b5b0b31b6ec4cc52fa9b606687209",
@@ -280,7 +301,7 @@
     "trees/2_12.bin": "8c94cc8295a6fc318f7315a6781acdd3caa630706594f73cbd59903ad1db9794",
     "trees/2_13.bin": "837780d437d1ef973aaa12fdb2e28854e6f0646abb6b9bc2fde6611b024847c4",
     "trees/2_17.bin": "e28519cda259894ded411a79912edc0f4d0e881f874f836fe43b10ce1d9315ac",
-    "trees/2_18.bin": "8e47837603747b61e0fbffcdc70184ba6563c16514fd8c8c7736c627ee023827",
+    "trees/2_18.bin": "167359b2ed7b63766c15d43346dc17dc5d6df0540fd650e32e9a49feb12f4fb6",
     "trees/2_19.bin": "156a6e1d11e1ddc7236278f26e947bdc4141aaa0f8f4ee36b55753fdc280c669",
     "trees/2_2.bin": "6a4c58e6545fb6f1808f7acdf10950e647333646f7d5bdec36dd62402759150c",
     "trees/2_3.bin": "48106ae4559798ff2b3078c4ec5a85c21d2659e81c69385f4a95dd7ab6123625",
@@ -326,7 +347,7 @@
     "trees/5_0.bin": "be3558b74b309846f2e1450928b8ac18089ed14f34552d68cc84b91301af2667",
     "trees/5_1.bin": "24f7539765d590e5c62840aa6ba712dee7e73ab2345adcf267a66125f9b67259",
     "trees/5_10.bin": "69029944b9d82a0acea8af23cce797a9769f9c665f4b28a43ec8e90322a20043",
-    "trees/5_11.bin": "b6dd861635e2585146483643d3120b4039f80e58102cbfa963d4d9d60e670daf",
+    "trees/5_11.bin": "5c1c97fad33ca5b4ffb2a66556fb61846e04dd511b1ad226372a2859994caf13",
     "trees/5_12.bin": "bc97e2b889aba8f48e3805bb9efd8db8b570a966aee11c9b2650ce1927151637",
     "trees/5_15.bin": "ba879bb060996d629946637cb4a01eafab4ba11d54d08c5baf55cae676c13a11",
     "trees/5_16.bin": "c8ee881dff13d8d588e99571febaf404367a50adb9e9bb688680e4f92392caaa",
@@ -395,7 +416,7 @@
     "trees/8_7.bin": "6ca98793ea7ea9f1ab11af036b9ed2fedd08089a6c512cc850d0387333c58d05",
     "trees/8_8.bin": "e984741ee41016aef6ac5a8c98fe003d7add83c6c39ff21aa918aa025e686cd9",
     "trees/8_9.bin": "3ed16c4f3d55d07df66982eedade556a5637c2cc8647b7c3b31b30bcdec4bb19",
-    "trees/9_0.bin": "85017dab6ecaac63d3989fdc35d7531cadd4c981977263b1a7d13dd8c90b0b65",
+    "trees/9_0.bin": "7597371c30e49356b0738e016222ab0bf83e66678cddeed8563051a0ae19465a",
     "trees/9_1.bin": "bf00d312f8def7aef2ec4330e81edc158f279b3b9b4243eeb61e763a4a2724c7",
     "trees/9_10.bin": "609e217e2638beae30fbba5024e102e6c547d6a9936c37a628dcf4dbfd6d0554",
     "trees/9_11.bin": "bdd27f5da51ad098328cbeb4858f616799b404cc3f70460498bfd5937fed48d6",

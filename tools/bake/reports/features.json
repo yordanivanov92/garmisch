@@ -24,9 +24,9 @@
     "pistes": 93,
     "segments": 216,
     "nordic": 301,
-    "lifts": 45,
-    "stations": 89,
-    "supports": 385,
+    "lifts": 44,
+    "stations": 87,
+    "supports": 383,
     "standIns": 84,
     "pois": 71,
     "peaks": 232,
@@ -199,7 +199,7 @@
     },
     "aerialways": {
       "extracted": 61,
-      "kept": 45,
+      "kept": 44,
       "dropped": [
         {
           "id": "w26179811",
@@ -219,6 +219,11 @@
           "id": "w38499263",
           "reason": "unsupported_type",
           "note": "aerialway=goods"
+        },
+        {
+          "id": "w176076149",
+          "reason": "outside_map",
+          "note": "a stub: 237 of 1873 m on the map"
         },
         {
           "id": "w437095082",
@@ -421,7 +426,7 @@
     },
     "stations": {
       "extracted": 97,
-      "kept": 71,
+      "kept": 70,
       "dropped": [
         {
           "id": "n286687147",
@@ -510,6 +515,11 @@
         },
         {
           "id": "w36575866",
+          "reason": "unsupported_type",
+          "note": "at no end of a kept lift"
+        },
+        {
+          "id": "w51038810",
           "reason": "unsupported_type",
           "note": "at no end of a kept lift"
         },
@@ -20802,8 +20812,8 @@
   "unresolvedClearance": [],
   "clearanceByType": {
     "cable_car": {
-      "minM": 3.6,
-      "liftId": "lift:w176076149"
+      "minM": 11.9,
+      "liftId": "lift:w837978514"
     },
     "gondola": {
       "minM": 4.1,
@@ -24319,27 +24329,6 @@
       "standIns": 13
     },
     {
-      "id": "lift:w176076149",
-      "name": "Laber-Bergbahn",
-      "ref": null,
-      "type": "cable_car",
-      "lengthM": 294.8,
-      "riseM": 175,
-      "bottom": {
-        "id": "station:lift:w176076149:bottom",
-        "name": "Laber-Bergbahn bottom station",
-        "y": 1497.6
-      },
-      "top": {
-        "id": "station:w51038810",
-        "name": "Laber-Bergbahn",
-        "y": 1672.6
-      },
-      "supports": 2,
-      "osmPylons": 0,
-      "standIns": 0
-    },
-    {
       "id": "lift:w202429911",
       "name": "Kreuzwankl Ski Express",
       "ref": null,
@@ -24740,6 +24729,6 @@
     }
   ],
   "sha256": {
-    "features.json": "d26694e63605a241d69cd9491dce3804366ff130f6591ecdeba2128c4ec8fae9"
+    "features.json": "95170195afbc71f1fc53a626b02dfd702571a35ad5ad9e43b2de51e7a96cf29e"
   }
 }
