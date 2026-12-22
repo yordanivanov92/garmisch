@@ -16,6 +16,8 @@ test.describe.configure({ mode: 'parallel' });
 /** Literal copy of the whole-frame budgets in the global constraints; shadow pass included. */
 const BUDGET = { low: { triangles: 420_000, calls: 70 }, medium: { triangles: 1_050_000, calls: 105 }, high: { triangles: 2_100_000, calls: 150 } } as const;
 type Quality = keyof typeof BUDGET;
+/** Literal copy of the draw calls a quality plans for its trees (quality.ts treeCalls). */
+const TREE_CALLS = { low: 24, medium: 44, high: 64 } as const;
 const DEG = Math.PI / 180;
 /** Where to put the pictures compared, to look at (none by default). */
 const OUT = process.env.PICTURES_DIR;
@@ -154,7 +156,7 @@ function flights(): Record<string, CameraState[]> {
 test.describe('flights without multi-draw, on a phone (2.625)', { tag: FULL }, () => {
   test.use({ deviceScaleFactor: 2.625 });
   for (const q of ['low', 'medium', 'high'] as Quality[]) {
-    test(`${q}: every frame within the budget, the trees drawn, no program linked in a frame`, async ({ page }, info) => {
+    test(`${q}: every frame within the budget, the trees left their draw calls, no program linked in a frame`, async ({ page }, info) => {
       test.skip(info.project.name !== 'portrait', 'the phone held upright');
       test.setTimeout(1_200_000);
       await hideMultiDraw(page);
@@ -164,6 +166,8 @@ test.describe('flights without multi-draw, on a phone (2.625)', { tag: FULL }, (
       await page.evaluate(() => window.__garmisch.warmed());
       const links = (await stats(page)).frameLinks;
       for (const [name, states] of Object.entries(flights())) {
+        // Its tiles loaded first, so that the frames flown are full ones.
+        for (const s of [states[states.length - 1], states[states.length >> 1], states[0]]) await look(page, s);
         const frames = await page.evaluate(async (path) => {
           const g = window.__garmisch;
           const out = [];
@@ -171,20 +175,25 @@ test.describe('flights without multi-draw, on a phone (2.625)', { tag: FULL }, (
             g.setCamera(s);
             await new Promise((r) => requestAnimationFrame(r));
             const { calls, triangles, trees, treeCalls } = g.stats();
-            out.push({ calls, triangles, trees, treeCalls, distance: s.distance });
+            out.push({ calls, triangles, trees, treeCalls });
           }
           await g.settle();
           const { calls, triangles, trees, treeCalls } = g.stats();
-          out.push({ calls, triangles, trees, treeCalls, distance: path[path.length - 1].distance });
+          out.push({ calls, triangles, trees, treeCalls });
           return out;
         }, states);
-        const near = frames.filter((f, k) => f.distance <= 3000 && k > 4);
-        const most = { calls: Math.max(...frames.map((f) => f.calls)), triangles: Math.max(...frames.map((f) => f.triangles)) };
-        console.log(`no multi-draw, ${q}, ${name}: ${frames.length} frames, at most ${most.calls} calls and ${most.triangles} triangles; `
-          + `trees ${Math.min(...near.map((f) => f.trees))} to ${Math.max(...near.map((f) => f.trees))} in ${near.length} frames nearer than 3 km, in up to ${Math.max(...near.map((f) => f.treeCalls))} calls`);
+        const most = { calls: Math.max(...frames.map((f) => f.calls)), triangles: Math.max(...frames.map((f) => f.triangles)),
+          others: Math.max(...frames.map((f) => f.calls - f.treeCalls)) };
+        const end = frames[frames.length - 1];
+        console.log(`no multi-draw, ${q}, ${name}: ${frames.length} frames, at most ${most.calls} calls (${most.others} but for the trees) and ${most.triangles} triangles; `
+          + `up to ${Math.max(...frames.map((f) => f.trees))} trees, ${end.trees} at the end`);
         expect.soft(most.calls, `${q}, ${name}: draw calls`).toBeLessThanOrEqual(BUDGET[q].calls);
         expect.soft(most.triangles, `${q}, ${name}: triangles`).toBeLessThanOrEqual(BUDGET[q].triangles);
-        expect.soft(near.filter((f) => f.trees === 0).length, `${q}, ${name}: frames without a tree`).toBe(0);
+        // The trees may take three quarters of the calls less what all else took (app.ts treeRoom). That leaves them their
+        // whole plan in every frame, so the calls never cost a tree. (A frame may have no tree with multi-draw too, while
+        // the forest's tiles or levels are on their way: hence the room, and the trees of the settled frame.)
+        expect.soft(Math.floor(0.75 * BUDGET[q].calls) - most.others, `${q}, ${name}: draw calls left to the trees`).toBeGreaterThanOrEqual(TREE_CALLS[q]);
+        expect.soft(end.trees, `${q}, ${name}: trees at the end`).toBeGreaterThan(1000);
       }
       expect((await stats(page)).frameLinks, 'programs linked in frames').toBe(links);
     });
