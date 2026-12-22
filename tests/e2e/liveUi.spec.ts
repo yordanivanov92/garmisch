@@ -188,7 +188,8 @@ test('the layers sheet, the live chip and panel and a webcam\'s card: their word
     await page.locator('#open-layers').click();
     for (const k of LAYERS) await expect(page.locator(`#layer-${k}`)).toBeChecked({ checked: !['status', 'carParks', 'webcams'].includes(k) });
   });
-  expect(consoleErrors(page)).toEqual([]);
+  // (the browser's own line for the one picture that was made to fail)
+  expect(consoleErrors(page)).toEqual(['Failed to load resource: net::ERR_FAILED']);
 });
 
 const RESORT: GroupSpec[] = [
@@ -374,14 +375,14 @@ if (SHOTS) {
       await back(page);
       await look(page, KREUZECK);
       await shot('kreuzeck');
-      await tapMarker(page, 'webcam:kreuzeck');
-      await expect(page.locator('#webcam-card img')).toBeVisible();
-      await shot('webcam');
-      await back(page);
       site.up = false;
       await tapMarker(page, 'webcam:kreuzeck');
       await expect(page.locator('#webcam-retry')).toBeVisible();
       await shot('webcam-failed');
+      site.up = true;
+      await page.locator('#webcam-retry').click();
+      await expect(page.locator('#webcam-card img')).toBeVisible();
+      await shot('webcam');
       await back(page);
       await page.locator('#open-settings').click();
       await shot('settings');
