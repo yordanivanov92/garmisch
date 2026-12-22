@@ -6,7 +6,7 @@
 import type { App } from '../app';
 import { loadAttribution } from '../data/load';
 import type { Quality } from '../quality';
-import { creditLines } from './attribution';
+import { credits, type Credit } from './attribution';
 
 const ZONE = 'Europe/Berlin';
 const MINUTES_PER_DAY = 1440;
@@ -217,18 +217,29 @@ export function createSettings(app: App, opts: { time: Date | null; diag: boolea
   app.live.onTick(showNote);
 
   // Attribution: the lines of attribution.json, a built-in line for each required credit it does not give (all of
-  // them until it is in, or if it cannot be loaded), and the weather credit.
+  // them until it is in, or if it cannot be loaded), and the weather credit. A line with an address is a link that opens
+  // outside the app (in the APK Capacitor hands every address but the app's own to the phone's browser).
   const attribution = $('#attribution');
-  const showAttribution = (lines: string[]) => attribution.replaceChildren(...lines.map((text) => {
+  const showAttribution = (shown: Credit[]) => attribution.replaceChildren(...shown.map(({ text, url }) => {
     const line = document.createElement('p');
-    line.textContent = text;
+    if (url === null) {
+      line.textContent = text;
+    } else {
+      const link = document.createElement('a');
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.textContent = text;
+      line.className = 'source';
+      line.append(link);
+    }
     return line;
   }));
-  showAttribution(creditLines(null).lines);
+  showAttribution(credits(null).shown);
   loadAttribution().then((a) => {
-    const credits = creditLines(a);
-    showAttribution(credits.lines);
-    if (credits.builtIn.length > 0) console.info(`attribution.json gives no line for ${credits.builtIn.join(', ')}: showing the built-in ones`);
+    const { shown, builtIn } = credits(a);
+    showAttribution(shown);
+    if (builtIn.length > 0) console.info(`attribution.json gives no line for ${builtIn.join(', ')}: showing the built-in ones`);
   }, (e: unknown) => console.info(`Showing the built-in credit lines: ${(e as Error).message}`));
 
   // Labels.

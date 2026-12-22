@@ -362,6 +362,10 @@ body.settings-open #card { opacity: 0; pointer-events: none; }
 .attribution { margin: 24px 0 0; font-size: 12px; line-height: 16px; color: var(--ink-soft); overflow-wrap: anywhere; }
 .attribution .group-title { margin-bottom: 4px; }
 .attribution p { margin: 0 0 6px; }
+/* A credit that leads to its source: the whole line, underlined, with the 6 px between lines shared by the two beside
+   them, and never lower than a finger. */
+.attribution .source { margin: -3px 0 3px; }
+.attribution .source a { display: flex; align-items: center; box-sizing: border-box; min-height: 44px; padding: 3px 0; color: inherit; text-decoration: underline; }
 .attribution ul { margin: 0 0 6px; padding-left: 16px; }
 .attribution li { margin: 0 0 2px; }
 

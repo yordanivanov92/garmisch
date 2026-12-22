@@ -314,12 +314,15 @@ test('hooks draw nothing yet', async ({ map: page }) => {
 });
 
 const TREE_MODEL_CREDIT = 'Tree models: Quaternius (CC0)';
-const WEATHER_CREDIT = 'Weather and snow data: Deutscher Wetterdienst (DWD), CC BY 4.0, via Bright Sky';
+const WEATHER_CREDIT = 'Weather and snow measurements: Deutscher Wetterdienst (DWD), CC BY 4.0, via Bright Sky and opendata.dwd.de. '
+  + 'Clouds, rain areas and snow cover are modelled from them.';
 const BUILT_IN_CREDITS = {
-  bvv: 'Terrain and buildings: Bayerische Vermessungsverwaltung – www.geodaten.bayern.de (CC BY 4.0)',
-  osm: 'Map data: © OpenStreetMap contributors (ODbL)',
+  bvv: 'Terrain and 3D buildings: Bayerische Vermessungsverwaltung – www.geodaten.bayern.de, licence CC BY 4.0. '
+    + 'Resampled, merged and simplified for this map.',
+  osm: 'Pistes, lifts, huts, forest, water and roads: © OpenStreetMap contributors, ODbL.',
   copernicus: 'Terrain outside Bavaria produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space '
-    + 'GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.',
+    + 'GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved. The organisations in charge of '
+    + 'the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30.',
 };
 
 test('attribution', async ({ map: page }) => {
@@ -333,6 +336,24 @@ test('attribution', async ({ map: page }) => {
   await expect(page.locator('#settings .credits p').last()).toHaveText(WEATHER_CREDIT);
   // The first version's Mapzen credits are gone.
   await expect(page.locator('#settings')).not.toContainText('Mapzen');
+  // Each source's line is a link that opens outside the app, as large as a finger; the tree models' has no address.
+  const links = page.locator('#attribution a');
+  expect(await links.evaluateAll((as) => (as as HTMLAnchorElement[]).map((a) => [a.textContent, a.getAttribute('href'), a.target, a.rel])))
+    .toEqual([...attribution.lines.map((l) => [l.text, l.url, '_blank', 'noopener']), [WEATHER_CREDIT, 'https://www.dwd.de', '_blank', 'noopener']]);
+  for (const box of await links.evaluateAll((as) => as.map((a) => a.getBoundingClientRect().toJSON() as DOMRect))) {
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.width).toBeGreaterThanOrEqual(44);
+  }
+  // A tap opens the source in a window of its own; the map stays.
+  await page.context().route('https://www.openstreetmap.org/**', (r) => r.fulfill({ contentType: 'text/html', body: 'source' }));
+  const here = page.url();
+  const opened = page.context().waitForEvent('page');
+  await links.nth(1).click();
+  const other = await opened;
+  await other.waitForURL('https://www.openstreetmap.org/copyright');
+  await other.close();
+  expect(page.url()).toBe(here);
+  await page.context().unroute('https://www.openstreetmap.org/**');
 });
 
 const brokenFiles: { name: string; body: string; contentType: string; want: string[] }[] = [
