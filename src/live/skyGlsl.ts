@@ -428,16 +428,19 @@ vec3 precipSlabs(vec3 eye, vec3 dir, float t0, float t1, vec2 n, float side, flo
   float slab = floor((at + along * t0) * ${f(1 / PRECIP_DRAW.slabM)});
   // the ray leaves the slab at end
   float end = ((slab + 0.5 + 0.5 * way) * ${f(PRECIP_DRAW.slabM)} - at) / along;
+  // a fixed length of the ray, not a number of slabs: what is left for the rest steps then changes evenly from ray to ray
+  float far = min(t1, t0 + ${f((PRECIP_DRAW.slabs - 1) * PRECIP_DRAW.slabM)} / abs(along));
   for (int k = 0; k < ${PRECIP_DRAW.slabs}; k++) {
-    float b = min(end, t1), t = 0.5 * (t0 + b);
+    float b = min(end, far), t = 0.5 * (t0 + b);
     vec3 q = eye + dir * t;
     q.xz += n * (((slab + 0.5) * ${f(PRECIP_DRAW.slabM)} - dot(q.xz, n)) * side);
     precipAdd(sum, q, max(b - t0, 0.0), side * smoothstep(0.0, ${f(PRECIP_DRAW.shaftNearM)}, t), hi);
     t0 = b;
-    if (end >= t1) return sum;
+    if (end >= far) break;
     end += ${f(PRECIP_DRAW.slabM)} / abs(along);
     slab += way;
   }
+  if (t0 >= t1) return sum;
   float l = (t1 - t0) * ${f(1 / PRECIP_DRAW.restSteps)};
   for (int k = 0; k < ${PRECIP_DRAW.restSteps}; k++) precipAdd(sum, eye + dir * (t0 + (float(k) + 0.5) * l), l, 0.0, hi);
   return sum;
@@ -458,6 +461,12 @@ vec3 precipVeil(vec3 colour, vec3 p, vec3 eye) {
     if (p.y >= hi) return colour;
     t0 = (hi - eye.y) / dir.y;
   } else if (p.y > hi) t1 = (hi - eye.y) / dir.y;
+  // and inside the radar's box: the far steps then share the rain that is there, and none falls off its edge
+  vec2 at = vec2(dot(uPrecipU.xy, eye.xz) + uPrecipU.z, dot(uPrecipV.xy, eye.xz) + uPrecipV.z);
+  vec2 go = vec2(dot(uPrecipU.xy, dir.xz), dot(uPrecipV.xy, dir.xz));
+  vec2 leave = mix(at, 1.0 - at, step(0.0, go)) / max(abs(go), 1e-9);
+  t1 = min(t1, min(leave.x, leave.y));
+  if (t1 <= t0) return colour;
   // shafts show from the side only
   float side = smoothstep(0.05, 0.3, 1.0 - abs(dir.y));
   float turn = smoothstep(${f(-PRECIP_DRAW.turnBand)}, ${f(PRECIP_DRAW.turnBand)}, (abs(dir.x) - abs(dir.z)) / max(length(dir.xz), 1e-4));
