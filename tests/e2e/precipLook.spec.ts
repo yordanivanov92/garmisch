@@ -31,6 +31,25 @@ function opacity(dry: PNG, wet: PNG, box?: { x: number; y: number; r: number }):
   return n > 0 ? sum / n : NaN;
 }
 
+/** The veil against the sky (the picture's rows over the ridge, where the dry picture is bright all the way up): its most
+ *  opacity and its steepest step from one row to the next, over 9 pixels side by side. */
+function steepest(dry: PNG, wet: PNG): { most: number; step: number } {
+  let most = 0, step = 0;
+  const at = (x: number, y: number) => 4 * (y * dry.width + x) + 1;
+  for (let x0 = 0; x0 + 9 <= dry.width - 70; x0 += 9) {
+    let last = 0;
+    for (let y = 0; y < dry.height / 2; y++) {
+      let o = 0, sky = true;
+      for (let x = x0; x < x0 + 9; x++) { const g = dry.data[at(x, y)]; if (g < 190) sky = false; o += (1 - wet.data[at(x, y)] / Math.max(g, 1)) / 9; }
+      if (!sky) break;
+      if (y > 0) step = Math.max(step, Math.abs(o - last));
+      most = Math.max(most, o);
+      last = o;
+    }
+  }
+  return { most, step };
+}
+
 /** World (x, z) of a radar cell (worldToCell the other way: it is affine). */
 function cellWorld(col: number, row: number): { x: number; z: number } {
   const o = worldToCell(0, 0), ex = worldToCell(1, 0), ez = worldToCell(0, 1);
@@ -76,9 +95,23 @@ test('from afar: showers where the radar has them with dry air between, streaks 
     const p = await page.evaluate(([x, z]) => window.__garmisch.project(x, window.__garmisch.heightAt(x, z), z), [w.x, w.z]);
     return opacity(dry, wet, { x: p.x, y: p.y, r: 8 });
   };
-  const centres = [await at(14.6, 24.4), await at(15.6, 18.2)], between = [await at(18.8, 20.6), await at(12.2, 16.9)];
-  console.log(`showers from above: veil ${centres.map((v) => v.toFixed(3)).join(', ')} over their centres, ${between.map((v) => v.toFixed(3)).join(', ')} between`);
-  for (const v of centres) expect(v).toBeGreaterThan(0.12);
-  for (const v of between) expect(v).toBeLessThan(0.04);
+  // (the first over the valley; the second over ground at 1900 m, with little rain left between it and the cloud to look
+  // down through)
+  const valley = await at(15.6, 18.2), mountain = await at(14.6, 24.4), between = [await at(18.8, 20.6), await at(12.2, 16.9)];
+  console.log(`showers from above: veil ${valley.toFixed(3)} over the valley's, ${mountain.toFixed(3)} over the mountain's, ${between.map((v) => v.toFixed(3)).join(', ')} between`);
+  expect(valley).toBeGreaterThan(0.12);
+  expect(mountain).toBeGreaterThan(0.02);
+  for (const v of between) expect(v).toBeLessThan(0.015);
+  // low across the valley, over the far rain's top: it thins out into the sky, with no hard edge along it (steps there
+  // are where the veil's far steps jump from one ray to the next)
+  await rain(page, 'none');
+  await page.evaluate((c) => { window.__garmisch.setCamera(c); return window.__garmisch.settle(); }, { tx: 0, tz: -500, distance: 13_000, azimuth: 3.56, tilt: 14 * DEG });
+  const lowDry = await shot(page);
+  await rain(page, 'rain-steady');
+  const edge = steepest(lowDry, await shot(page));
+  console.log(`low view, the far rain against the sky: opacity ${edge.most.toFixed(3)} at most, ${edge.step.toFixed(3)} the steepest step between rows`);
+  expect(edge.most).toBeGreaterThan(0.1);
+  // (0.018; 0.071 when they jumped)
+  expect(edge.step).toBeLessThan(0.04);
   expect(consoleErrors(page)).toEqual([]);
 });
