@@ -429,9 +429,9 @@ describe('the forest', () => {
       console.log(`${q}: at most ${(most / 1e6).toFixed(1)} MB of cards (bound ${CARD_BYTES[q] / 1e6} MB), up to ${drawn} trees drawn`);
       // The forest's own count is the same.
       expect(f.stats().cardBytes, q).toBe(cardMemory(f));
-      // Exercised: the bound was reached (cards let go), and trees were drawn.
-      // (At high the pan makes about 50 of the 64 MB of cards: the bound is not reached there.)
-      expect(most, q).toBeGreaterThan(0.75 * CARD_BYTES[q]);
+      // Exercised: at low and medium the pan fills the cards to the bound (cards are let go); at high it makes about 50 of
+      // the 64 MB, so there only that it comes near. And trees were drawn.
+      expect(most, q).toBeGreaterThan({ low: 0.95, medium: 0.95, high: 0.75 }[q] * CARD_BYTES[q]);
       expect(drawn, q).toBeGreaterThan(0.3 * QUALITY[q].treeCap);
       f.dispose();
     }
