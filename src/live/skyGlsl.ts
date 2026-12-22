@@ -108,9 +108,10 @@ export const PRECIP_DRAW = Object.freeze({
   /** Extinction at full strength (1/m). */
   sigma: 1 / 5000,
   /** The most opacity a veil takes, softly reached with the ray's length: capLight for the faintest precipitation, rising
-   *  with the strength (to the power capPower) to veilCap at full strength, so that light, moderate and heavy stay apart
-   *  however long the ray, and the map readable in heavy snow. A shaft counts as at most shaftMost times the strength. */
-  capLight: 0.05, veilCap: 0.5, capPower: 2, shaftMost: 1.4,
+   *  with the strength's square towards veilCap, so that light, moderate and heavy stay apart however long the ray, and the
+   *  map readable in heavy snow. It levels out into veilCap where the square is capAt (heavy rain's densest shafts), so no
+   *  shaft is cut off at one grey. A shaft counts as at most shaftMost times the strength. */
+  capLight: 0.05, veilCap: 0.5, capAt: 1.6, shaftMost: 1.4,
   /** The veil thins out over this much height towards topAboveM above its top (m): no flat upper edge. */
   topSoftM: 1000, topAboveM: 60,
   /** The veil is summed over upright slabs of the air, slabM thick and fixed in the world, across whichever of the x and
@@ -120,8 +121,10 @@ export const PRECIP_DRAW = Object.freeze({
   slabM: 800, slabs: 12, restSteps: 3, turnBand: 0.1,
   /** The shafts (precipLayer.ts makes them): fallSlantMost limits their slant with the wind (m per m of height; the field
    *  is the radar's where the shaft is slantFromM high), rainShafts and snowShafts how deep they go (of the field's own);
-   *  looking down along them they vanish, and within shaftNearM of the eye they fade (a smear across the picture). */
-  rainShafts: 1, snowShafts: 0.2, fallSlantMost: 0.35, slantFromM: 1500, shaftNearM: 2500,
+   *  looking down along them they vanish, and within shaftNearM of the eye they fade (a smear across the picture). Behind
+   *  shaftDeepM of the rain's air (from the first to the second) only shaftDeep of them is left: far rain is one behind the
+   *  other, and shafts at full depth there stood as hard grey plates against the sky. */
+  rainShafts: 1, snowShafts: 0.2, fallSlantMost: 0.35, slantFromM: 1500, shaftNearM: 2500, shaftDeepM: [2500, 8000], shaftDeep: 0.3,
   /** The shafts' share of the field's first channel: a shaft is at most this many times its surroundings' mean. */
   shaftPeak: 3,
   /** Fall speeds (m/s). */
@@ -158,8 +161,8 @@ export function particleDensity(strength: number): number {
 /** The opacity of a veil of optical depth tau whose mean strength is st (as precipSeen). */
 export function veilSeen(tau: number, st: number): number {
   const D = PRECIP_DRAW;
-  const cap = D.capLight + (D.veilCap - D.capLight) * Math.min(st, D.shaftMost) ** D.capPower;
-  return Math.min(cap * (1 - Math.exp(-tau / cap)), D.veilCap);
+  const low = Math.max(1 - (st * st) / D.capAt, 0), cap = D.veilCap + (D.capLight - D.veilCap) * low * low;
+  return cap * (1 - Math.exp(-tau / cap));
 }
 /** The heights (m) of the snow share's table. */
 export const SHARE_HEIGHTS: readonly number[] = Array.from({ length: PRECIP_DRAW.shareRows },
@@ -401,8 +404,9 @@ vec3 slabFog(vec3 colour, vec3 p, vec3 eye) {
 
 // The opacity of a veil of optical depth tau whose mean strength is st: capped by the strength, softly.
 float precipSeen(float tau, float st) {
-  float cap = ${f(PRECIP_DRAW.capLight)} + ${f(PRECIP_DRAW.veilCap - PRECIP_DRAW.capLight)} * pow(min(st, ${f(PRECIP_DRAW.shaftMost)}), ${f(PRECIP_DRAW.capPower)});
-  return min(cap * (1.0 - exp(-tau / cap)), ${f(PRECIP_DRAW.veilCap)});
+  float low = max(1.0 - st * st * ${f(1 / PRECIP_DRAW.capAt)}, 0.0);
+  float cap = mix(${f(PRECIP_DRAW.veilCap)}, ${f(PRECIP_DRAW.capLight)}, low * low);
+  return cap * (1.0 - exp(-tau / cap));
 }
 
 // One stretch of a ray through the rain's air: l metres of it, read at q (shaft: how
@@ -422,6 +426,7 @@ void precipAdd(inout vec3 sum, vec3 q, float l, float shaft, float hi) {
 // and it stays where it is as the eye moves. Looking down, it is read where it is.
 vec3 precipSlabs(vec3 eye, vec3 dir, float t0, float t1, vec2 n, float side, float hi) {
   vec3 sum = vec3(0.0);
+  float from = t0;
   float at = dot(eye.xz, n), along = dot(dir.xz, n);
   float way = along < 0.0 ? -1.0 : 1.0;
   along = way * max(abs(along), 1e-4);
@@ -434,7 +439,8 @@ vec3 precipSlabs(vec3 eye, vec3 dir, float t0, float t1, vec2 n, float side, flo
     float b = min(end, far), t = 0.5 * (t0 + b);
     vec3 q = eye + dir * t;
     q.xz += n * (((slab + 0.5) * ${f(PRECIP_DRAW.slabM)} - dot(q.xz, n)) * side);
-    precipAdd(sum, q, max(b - t0, 0.0), side * smoothstep(0.0, ${f(PRECIP_DRAW.shaftNearM)}, t), hi);
+    precipAdd(sum, q, max(b - t0, 0.0), side * smoothstep(0.0, ${f(PRECIP_DRAW.shaftNearM)}, t)
+      * (1.0 - ${f(1 - PRECIP_DRAW.shaftDeep)} * smoothstep(${f(PRECIP_DRAW.shaftDeepM[0])}, ${f(PRECIP_DRAW.shaftDeepM[1])}, t - from)), hi);
     t0 = b;
     if (end >= far) break;
     end += ${f(PRECIP_DRAW.slabM)} / abs(along);
