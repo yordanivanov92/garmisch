@@ -929,7 +929,9 @@ export function snapshotAt(state: LiveState, nowMs: number, options: ShowOptions
   if (stations.some((id) => stands(id, 'unavailable'))) gone.push(NOTICES.weatherUnavailable);
   else if (stations.some((id) => stands(id, 'clock'))) clock = true;
   else if (stations.some((id) => stands(id, 'old'))) {
-    old.push(`Weather report is ${Math.floor(Math.max(ages['weather-valley'].ageMs, ages['weather-summit'].ageMs) / HOUR)} hours old`);
+    // (of the old ones: a station that has not answered yet has no age)
+    const ageMs = Math.max(...stations.filter((id) => stands(id, 'old')).map((id) => ages[id].ageMs));
+    old.push(`Weather report is ${Math.floor(ageMs / HOUR)} hours old`);
   }
   for (const [id, what, none] of [['facilities', 'Lift status', NOTICES.liftsUnavailable], ['parking', 'Parking status', NOTICES.parkingUnavailable]] as const) {
     if (stands(id, 'unavailable') || stands(id, 'refused')) gone.push(none);
