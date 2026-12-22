@@ -423,6 +423,8 @@ body.settings-open #card { opacity: 0; pointer-events: none; }
   left: calc(16px + var(--inset-left));
   box-sizing: border-box;
   max-width: min(320px, calc(100% - 96px - var(--inset-left) - var(--inset-right)));
+  max-height: calc(100% - 32px - var(--inset-top) - var(--inset-bottom) - var(--chips-height, 0px));
+  overflow: hidden;
   padding: 8px 12px;
   border-radius: 12px;
   font-size: 12px;

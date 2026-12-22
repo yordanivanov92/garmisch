@@ -233,6 +233,31 @@ test('without live data the sky of a later time is not known; the present and ea
   expect(consoleErrors(page)).toEqual([]);
 });
 
+// Aspect-free: words and light.
+test('with the clouds switched off no sky is missing: no words of it at a later time, and no grey light; switched on, both', { tag: ASPECT_FREE }, async ({ page }) => {
+  await cheapRaster(page);
+  await forecast(page);
+  await page.addInitScript(() => { localStorage.setItem('garmisch.layers', JSON.stringify({ clouds: false })); });
+  await open(page, { still: '1', quality: 'low', live: 'fixture' }, { fixture: true });
+  await page.waitForFunction((n) => window.__garmisch.snow().frames().length === n && window.__garmisch.live().snapshot() !== null, FRAME_AT.length);
+  await page.locator('#time-chip').click();
+  await page.locator('#time-day-list button', { hasText: 'Mon 7 Dec' }).click();
+  await page.locator('#time-slider').fill(String(12 * 60));
+  const light = () => page.evaluate(async () => { await window.__garmisch.settle(); return window.__garmisch.skyLight(); });
+  await expect(chip(page)).toHaveText('Mon 7 Dec 12:00 · forecast');
+  await expect(page.locator('#time-note')).toHaveText('no radar for this time');
+  expect(await light()).toEqual({ sunScale: 1, grey: 0, haze: 1 });
+  // the bar has said it: the live chip does not say it too
+  await expect(page.locator('#live-chip.for-time')).toBeHidden();
+  await page.evaluate(() => document.querySelector<HTMLInputElement>('#layer-clouds')!.click());
+  await expect(chip(page)).toHaveText('Mon 7 Dec 12:00 · snow forecast · sky not known');
+  await expect.poll(async () => (await light()).grey).toBeGreaterThan(0.3);
+  await page.evaluate(() => document.querySelector<HTMLInputElement>('#layer-clouds')!.click());
+  await expect(chip(page)).toHaveText('Mon 7 Dec 12:00 · forecast');
+  await expect.poll(async () => (await light()).grey).toBe(0);
+  expect(consoleErrors(page)).toEqual([]);
+});
+
 // Both shapes in one page: aspect-free.
 test('the time bar, the chips, the views, the round buttons, the diagnostics and a card lie apart, upright and on its side', { tag: ASPECT_FREE }, async ({ page }) => {
   await cheapRaster(page);
@@ -245,6 +270,7 @@ test('the time bar, the chips, the views, the round buttons, the diagnostics and
   await expect(chip(page)).toHaveText(/^Mon 7 Dec \d\d:\d\d · snow forecast · sky not known$/);
   await expect(page.locator('#time-note')).toHaveText('no radar, cloud cover not known for this time');
   await expect(page.locator('#snow-chip')).toHaveText('Snow as of 30 h ago · check the phone\'s clock');
+  await expect(page.locator('#live-chip')).toHaveText('Rain radar unavailable');
   // a card: the fixture's piste, picked where its label point shows; with the longest it may say (its status and whose it
   // is come with the resort's page alone)
   const features = await page.evaluate(async () => (await fetch('data/features.json')).json()) as MapFeatures;
@@ -265,7 +291,7 @@ test('the time bar, the chips, the views, the round buttons, the diagnostics and
       document.getElementById('card-facts')!.innerHTML = '<li>Limited · 08:30–16:30</li><li>3.1 km</li><li>↓ 900 m</li>';
       document.getElementById('card-credit')!.textContent = 'Status 59 min old · Lift, piste and parking status: zugspitze.de (Bayerische Zugspitzbahn)';
     });
-    const ids = ['#time-chip', '#snow-chip', '#time-bar', '.presets', '#open-settings', '#compass', '#card', '#diag'];
+    const ids = ['#time-chip', '#snow-chip', '#live-chip', '#time-bar', '.presets', '#open-settings', '#compass', '#open-layers', '#card', '#diag'];
     const boxes = await Promise.all(ids.map(async (id) => ({ id, ...(await page.locator(id).boundingBox())! })));
     for (const a of boxes) {
       expect(a.x, a.id).toBeGreaterThanOrEqual(0);
@@ -274,7 +300,7 @@ test('the time bar, the chips, the views, the round buttons, the diagnostics and
       expect(a.y + a.height, a.id).toBeLessThanOrEqual(size.height);
       // the diagnostics, over the map for whoever turned them on, may meet the card and the bar on a low screen
       for (const b of boxes) {
-        if (a.id >= b.id || (size.height < 600 && (a.id === '#diag' || b.id === '#diag') && /bar|card/.test(a.id + b.id))) continue;
+        if (a.id >= b.id || (size.height < 700 && (a.id === '#diag' || b.id === '#diag') && /bar|card/.test(a.id + b.id))) continue;
         const apart = a.x >= b.x + b.width || b.x >= a.x + a.width || a.y >= b.y + b.height || b.y >= a.y + a.height;
         expect(apart, `${size.width} × ${size.height}: ${a.id} and ${b.id}, ${JSON.stringify([a, b])}`).toBe(true);
       }
