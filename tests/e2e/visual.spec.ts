@@ -159,6 +159,9 @@ test.describe(() => {
   }
 
   test('turning the phone: the post chain follows the canvas, sharp and filling it, never black in between', { tag: FULL }, async ({ page, browser }, info) => {
+    // Three cold pages and a turn there and back: about 1.5 min alone, 2.0 to 2.5 with four workers running, and once over
+    // the 3 min limit under more load than that.
+    test.slow();
     const gl = watchGl(page);
     const params = { still: '1', quality: 'medium', view: 'classic', time: '2026-12-21T12:30:00Z' };
     await open(page, params);
