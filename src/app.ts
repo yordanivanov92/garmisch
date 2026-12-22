@@ -372,7 +372,7 @@ export class App {
     this.snow = opts.snow ?? createSnowClient('off', null);
     const { sizeX, sizeZ } = hf.proj;
     this.snowLayer = new SnowLayer(this.snow, { x0: -sizeX / 2, z0: -sizeZ / 2, width: sizeX, depth: sizeZ },
-      () => this.invalidate(), SNOW_UNIFORMS);
+      () => this.invalidate(), SNOW_UNIFORMS, (work) => { setTimeout(work, 0); });
     this.level = opts.quality;
     this.stillMode = opts.still;
     this.time = opts.time;

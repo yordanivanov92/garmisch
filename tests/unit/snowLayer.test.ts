@@ -2,9 +2,12 @@ import type { DataTexture } from 'three';
 import { ClampToEdgeWrapping, LinearFilter, NoColorSpace, RGBAFormat, UnsignedByteType } from 'three';
 import { expect, test, vi } from 'vitest';
 import type { SnowClient } from '../../src/snow/client';
-import { coverShare } from '../../src/snow/cover';
+import { COVER, coverShare } from '../../src/snow/cover';
 import { decodeValue, encodeValue, FRAME_MAX, type SnowFrame } from '../../src/snow/frames';
-import { FADE_S, SnowLayer } from '../../src/snow/snowLayer';
+import { snowGlsl } from '../../src/snow/snowGlsl';
+import { CHANNEL_FULL, FADE_S, SnowLayer } from '../../src/snow/snowLayer';
+import { GROUND_SNOW } from '../../src/terrain/groundSnow';
+import { glslFunctions } from './glsl';
 
 const HOUR = 3_600_000;
 const T0 = Date.UTC(2026, 11, 5, 9);
@@ -123,10 +126,12 @@ test('a frame that follows the clock moves the mix without asking for another', 
   expect(render).not.toHaveBeenCalled();
 });
 
+/** What the shaders read from a code (snowGlsl.ts snowQuantity). */
+const read = (code: number, max: number) => glslFunctions(snowGlsl, ['snowQuantity']).snowQuantity(code / 255, max);
 /** The natural water content the shader reads from the two textures, first cell. */
 const drawn = (layer: SnowLayer) => {
   const u = layer.uniforms;
-  const [a, b] = [codes(u.uSnowA.value)[0], codes(u.uSnowB.value)[0]].map((c) => decodeValue(c, FRAME_MAX.sweMm));
+  const [a, b] = [codes(u.uSnowA.value)[0], codes(u.uSnowB.value)[0]].map((c) => read(c, FRAME_MAX.sweMm));
   return a + (b - a) * u.uSnowMix.value;
 };
 
@@ -220,7 +225,7 @@ test('sampleAt reads between cell centres, and nothing outside the grid', () => 
   expect(layer.sampleAt(-60, 0)!.sweMm).toBe(0);
   near(layer.sampleAt(20, 0)!.sweMm, 80);
   // half way between the centres at x = -20 and x = 20: as the texture's filter has it (in codes)
-  expect(layer.sampleAt(0, 0)!.sweMm).toBeCloseTo(decodeValue(encodeValue(80, FRAME_MAX.sweMm) / 2, FRAME_MAX.sweMm), 5);
+  expect(layer.sampleAt(0, 0)!.sweMm).toBeCloseTo(read(encodeValue(80, FRAME_MAX.sweMm) / 2, FRAME_MAX.sweMm), 3);
   expect(layer.sampleAt(-80, -100)).not.toBeNull();
   expect(layer.sampleAt(-81, 0)).toBeNull();
   expect(layer.sampleAt(0, 101)).toBeNull();
@@ -267,4 +272,157 @@ test('dispose lets go of the client and the textures', () => {
   expect(c.listeners.size).toBe(0);
   expect(codes(layer.uniforms.uSnowA.value)).toEqual([255, 255, 255, 255]);
   expect(render).not.toHaveBeenCalled();
+});
+
+/** How many textures the next drawn frame sends: call once a frame. */
+function sender(layer: SnowLayer): () => number {
+  const seen = new Map<unknown, number>();
+  return () => {
+    let n = 0;
+    for (const t of new Set([layer.uniforms.uSnowA.value, layer.uniforms.uSnowB.value])) {
+      const v = tex(t).source.version;
+      if (tex(t).image.width > 1 && seen.get(t) !== v) n++;
+      seen.set(t, v);
+    }
+    return n;
+  };
+}
+
+test('of two new textures one goes up a drawn frame: at the first fade, at its end, and at a jump of the time', () => {
+  const c = fakeClient();
+  const layer = new SnowLayer(c.client, RECT, () => {});
+  const sent = sender(layer);
+  layer.update(0.016, T0 + 3 * HOUR);
+  sent();
+  c.set([0, 6, 12, 18].map((h) => frame(T0 + h * HOUR, h)));
+  let all = 0;
+  let last = drawn(layer);
+  const run = (t: number, step: number) => {
+    let n = 0;
+    for (let more = true; more; n++) {
+      more = layer.update(0.016, t);
+      const now = sent();
+      expect(now).toBeLessThanOrEqual(1);
+      all += now;
+      expect(Math.abs(coverShare(drawn(layer), 1) - coverShare(last, 1))).toBeLessThan(step);
+      last = drawn(layer);
+    }
+    return n;
+  };
+  run(T0 + 3 * HOUR, 0.06);
+  // the fade's two pictures, then the frames of 0 h and 6 h
+  expect(all).toBe(4);
+  near(drawn(layer), 3);
+  layer.setTime(T0 + 15 * HOUR);
+  expect(run(T0 + 15 * HOUR, 1)).toBe(2);
+  expect(all).toBe(6);
+  near(drawn(layer), 15);
+  expect(sent()).toBe(0);
+  // still mode: whole at once
+  layer.setTime(T0 + 3 * HOUR);
+  expect(layer.update(Infinity, T0 + 3 * HOUR)).toBe(false);
+  near(drawn(layer), 3);
+});
+
+test('the fade\'s pictures are made off the frames: no frame is drawn for them, and one is asked for once they are whole', () => {
+  const render = vi.fn();
+  const work: (() => void)[] = [];
+  const c = fakeClient();
+  const layer = new SnowLayer(c.client, RECT, render, undefined, (w) => work.push(w));
+  layer.update(0.016, T0);
+  const big = { at: T0, w: 512, h: 640, rgba: new Uint8Array(512 * 640 * 4) };
+  c.set([big]);
+  let goes = 0;
+  while (work.length > 0) {
+    expect(render).not.toHaveBeenCalled();
+    // a frame drawn for something else meanwhile: the map as it was, and no other frame wanted
+    expect(layer.update(0.016, T0)).toBe(false);
+    expect(codes(layer.uniforms.uSnowA.value)).toHaveLength(4);
+    work.shift()!();
+    goes++;
+  }
+  expect(goes).toBe(10);
+  expect(render).toHaveBeenCalledTimes(1);
+  expect(layer.update(0.016, T0)).toBe(true);
+  expect(coverShare(drawn(layer), 1)).toBe(1);
+  while (layer.update(0.1, T0)) { /* fades */ }
+  expect(tex(layer.uniforms.uSnowA.value).image.data).toBe(big.rgba);
+  // a jump of the time or another set while they are made: the work left over does nothing
+  c.set([frame(T0, 9)]);
+  layer.setTestField('bare');
+  render.mockClear();
+  while (work.length > 0) work.shift()!();
+  expect(render).not.toHaveBeenCalled();
+});
+
+test('a round that changes nothing drawn asks for no frame and sends nothing', () => {
+  const render = vi.fn();
+  const work: (() => void)[] = [];
+  const set = (deep = 100) => [frame(T0, 5, 5, 0, 20), frame(T0 + 6 * HOUR, deep, deep, 0, 400)];
+  const c = fakeClient(set());
+  const layer = new SnowLayer(c.client, RECT, render, undefined, (w) => work.push(w));
+  const sent = sender(layer);
+  layer.update(0.016, T0 + 3 * HOUR);
+  expect(sent()).toBe(2);
+  render.mockClear();
+  // the same bytes in new arrays
+  c.set(set());
+  while (work.length > 0) work.shift()!();
+  expect(render).not.toHaveBeenCalled();
+  expect(layer.update(0.016, T0 + 3 * HOUR)).toBe(false);
+  expect(sent()).toBe(0);
+  // on in time: still nothing to send
+  layer.setTime(T0 + 4 * HOUR);
+  expect(sent()).toBe(0);
+  // snow so deep that more of it draws the same
+  layer.setTime(T0 + 9 * HOUR);
+  layer.update(0.016, T0 + 9 * HOUR);
+  sent();
+  render.mockClear();
+  c.set(set(300));
+  while (work.length > 0) work.shift()!();
+  expect(render).not.toHaveBeenCalled();
+  near(layer.sampleAt(0, 0)!.sweMm, 300);
+});
+
+test('only "no frames" is no model: eight metres of snow are the model\'s', () => {
+  const c = fakeClient();
+  const layer = new SnowLayer(c.client, RECT, () => {});
+  const model = () => layer.uniforms.uSnowModel.value;
+  expect(model()).toBe(0);
+  layer.update(0.016, T0);
+  c.set([frame(T0, 2000, 2000, 1000, 9000)]);
+  // it comes in with the fade, evenly
+  let last = 0;
+  while (layer.update(0.1, T0)) {
+    expect(model()).toBeGreaterThanOrEqual(last);
+    expect(model() - last).toBeLessThan(0.1);
+    last = model();
+  }
+  expect(last).toBeGreaterThan(0.9);
+  expect(model()).toBe(1);
+  layer.setTestField('none');
+  expect(model()).toBe(0);
+  expect(layer.sampleAt(0, 0)).toBeNull();
+  layer.setTestField(null);
+  expect(model()).toBe(1);
+  expect(snowGlsl).toContain('if (uSnowModel <= 0.0) return vec4(');
+});
+
+test('sampleAt reads a code as the shaders do', () => {
+  for (const mm of [1, 5, 8, 20, 60, 400]) {
+    const layer = new SnowLayer(fakeClient([frame(T0, mm)]).client, RECT, () => {});
+    layer.setTime(T0);
+    expect(layer.sampleAt(0, 0)!.sweMm).toBeCloseTo(read(encodeValue(mm, FRAME_MAX.sweMm), FRAME_MAX.sweMm), 2);
+  }
+});
+
+test('nothing drawn still changes with the quantity where a fade starts from: no step at its end', () => {
+  // the tones of old snow (groundSnow.ts) and the roofs' and trees' snow are whole at CHANNEL_FULL or before
+  const [swe, piste, fresh] = CHANNEL_FULL;
+  expect(GROUND_SNOW.thinMm[1]).toBeLessThanOrEqual(swe);
+  expect(GROUND_SNOW.thinMm[1]).toBeLessThanOrEqual(piste);
+  expect(GROUND_SNOW.newMm[1]).toBeLessThanOrEqual(fresh);
+  expect(COVER.roofFullMm).toBeLessThanOrEqual(swe);
+  expect(COVER.freshOnTreesFullMm).toBeLessThanOrEqual(fresh);
 });

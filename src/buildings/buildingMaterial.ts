@@ -317,7 +317,7 @@ float bSkirt = buildingSkirtAt(bWorld);
 // The roof's snow by the snow frames where the building stands, and what a bare one is of (METAL_FROM_M, by its lowest vertex).
 vec4 bSnow = snowAt(bWorld.xz);
 vBuilding.w *= roofSnow(bSnow.x * (1.0 + ${f(ROOF_SNOW_SPREAD)} * (vBuilding.x / 2047.5 - 1.0)));
-vMetal = snowModelled(bSnow) * (bWorld.y - vWall.z >= ${f(METAL_FROM_M)} ? 1.0 : mix(${f(METAL_IN_VALLEY[0])}, ${f(METAL_IN_VALLEY[1])}, fract(vBuilding.x * 0.6180)));
+vMetal = uSnowModel * (bWorld.y - vWall.z >= ${f(METAL_FROM_M)} ? 1.0 : mix(${f(METAL_IN_VALLEY[0])}, ${f(METAL_IN_VALLEY[1])}, fract(vBuilding.x * 0.6180)));
 transformed.y -= bSkirt;
 vWall.z -= bSkirt;`);
     shader.fragmentShader = shader.fragmentShader

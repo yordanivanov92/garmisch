@@ -38,8 +38,9 @@ export const GROUND_SNOW = Object.freeze({
    *  steep faces. */
   hollow: 0.9, sunny: 0.3, steep: 0.2,
   shiftM: 12,
-  /** Snow that is not new (none in 48 h) is this much of new snow's colour; from thin to thick over thinMm. */
-  oldTone: [0.965, 0.957, 0.945], thinTone: [0.93, 0.925, 0.92], thinMm: [15, 90],
+  /** Snow that is not new (none in 48 h) is this much of new snow's colour; from thin to thick over thinMm (at most
+   *  COVER.deepMm: a fade starts from there, snowLayer.ts CHANNEL_FULL). */
+  oldTone: [0.965, 0.957, 0.945], thinTone: [0.93, 0.925, 0.92], thinMm: [15, COVER.deepMm],
   /** New snow (mm) from which the ground shows its whole brightness. */
   newMm: [4, 20],
 } as const);
@@ -110,7 +111,7 @@ void terrainSnow(vec3 n, float open) {
   float pixel = max(0.5 * len, abs(px.x * pz.y - px.y * pz.x) / len);
   terrainPixel = pixel;
   terrainSnowNow = snowAt(xz + ${f(G.shiftM)} * n.xz);
-  terrainModelled = snowModelled(terrainSnowNow);
+  terrainModelled = uSnowModel;
   if (min(terrainSnowNow.x, terrainSnowNow.y) >= ${f(COVER.deepMm)}) return;
   // Each noise as far as a pixel is small against its patches; the edge no thinner than a pixel, and wider by what the
   // noises given up would have spread it.

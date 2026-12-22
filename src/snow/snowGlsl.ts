@@ -2,10 +2,10 @@
  * The snow frames in the shaders: one include for every material that shows snow (terrain and its paint, trees, buildings,
  * lifts), over one set of uniforms they all share (SNOW_UNIFORMS; app.ts gives them to the SnowLayer, which fills them).
  * Until it does, and without frames, everything reads as deep snow: the map as drawn without the snow model.
+ * uSnowModel alone says whether there is a model (0: none, and no frame is read); no quantity in a frame stands for that.
  *
  *   vec4 snowAt(vec2 xz)       natural water content, piste water content, new snow of the last 48 h, natural depth (mm) at
- *                              world (x, z): two texture reads (one while the mix is 0). Works in the vertex stage too.
- *   float snowModelled(vec4 s) 0 where s is "no frames" (the depth's full scale, 8 m), 1 where it is the model's.
+ *                              world (x, z): two texture reads (one while the mix is 0, none without a model). Works in the vertex stage too.
  *   float coverShare(float sweMm, float noise), treeSnow(freshMm), roofSnow(sweMm)
  *                              the drawing rule, cover.ts line for line.
  *   float coverDrawn(float sweMm, float noise, float soft)
@@ -31,6 +31,7 @@ export const snowGlsl = /* glsl */ `
 uniform sampler2D uSnowA;
 uniform sampler2D uSnowB;
 uniform float uSnowMix;
+uniform float uSnowModel; // how far the snow model draws: 0 without frames, 1 with them
 uniform vec4 uSnowRect;
 
 // The quantity code / 255 stands for (its middle: codes are rounded up), for a channel of full scale top.
@@ -43,12 +44,12 @@ vec4 snowDecode(vec4 c) {
   return v * v * vec4(${f(FRAME_MAX.sweMm)}, ${f(FRAME_MAX.sweMm)}, ${f(FRAME_MAX.freshMm)}, ${f(FRAME_MAX.depthMm)});
 }
 vec4 snowAt(vec2 xz) {
+  if (uSnowModel <= 0.0) return vec4(${f(FRAME_MAX.sweMm)}, ${f(FRAME_MAX.sweMm)}, ${f(FRAME_MAX.freshMm)}, ${f(FRAME_MAX.depthMm)});
   vec2 uv = (xz - uSnowRect.xy) * uSnowRect.zw;
   vec4 a = snowDecode(textureLod(uSnowA, uv, 0.0));
   if (uSnowMix <= 0.0) return a;
   return mix(a, snowDecode(textureLod(uSnowB, uv, 0.0)), uSnowMix);
 }
-float snowModelled(vec4 s) { return 1.0 - smoothstep(${f(0.75 * FRAME_MAX.depthMm)}, ${f(0.98 * FRAME_MAX.depthMm)}, s.w); }
 
 float coverDrawn(float sweMm, float noise, float soft) {
   float T = ${f(COVER.thresholdMm)} * (0.5 + clamp(noise, 0.0, 1.0));
