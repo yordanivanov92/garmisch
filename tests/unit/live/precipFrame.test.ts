@@ -129,14 +129,15 @@ test('a frame of falling rain leaves next to no garbage', async () => {
   look(start);
   layer.setTestRain('mixed-by-height');
   await layer.loaded();
-  for (let k = 0; k < 600; k++) { frame.motionMs += 16; layer.update(); }
+  for (let k = 0; k < 6000; k++) { frame.motionMs += 16; layer.update(); }
   expect(layer.object.visible).toBe(true);
   const box = u.uBox.value, drift = u.uDrift.value, steps = 240;
   heights();
   const still = await allocated(() => { for (let k = 0; k < steps; k++) { frame.motionMs += 16; frame.wallMs += 16; layer.update(); } });
   console.log(`falling rain, the camera still: ${(still / steps).toFixed(0)} bytes a frame, ${heights()} heights read`);
-  // (numbers the engine boxes until it has compiled the code; objects and arrays made anew every frame came to @OLD@)
-  expect(still / steps).toBeLessThan(4000);
+  // (after a long warm-up, as the engine boxes numbers until it has compiled the code: 1400 to 1700 bytes; with objects
+  // and arrays made anew every frame 3400 to 4000)
+  expect(still / steps).toBeLessThan(2500);
   // a slow pan: heights are read only when the eye or the box has moved enough
   let read = 0;
   for (let k = 0; k < steps; k++) { frame.motionMs += 16; look({ ...start, tx: start.tx + 4 * k }); layer.update(); read += heights(); }
