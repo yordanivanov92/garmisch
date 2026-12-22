@@ -13,7 +13,8 @@
  * hand them to the page with a frame between them (Chrome does, under load); applied half-moved, a tilt would pinch and
  * turn about a moved midpoint, and the halves would not cancel. So a frame holds back the moves of the latest touch
  * event if they came since the last frame, and the next frame (or a later event, a finger landing or lifting) applies
- * them: one frame late at most. A finger held still sends no moves, so nothing waits for it.
+ * them: one frame late at most. A finger held still sends no moves, so nothing waits for it. The event's touchmove
+ * cannot tell when its moves are all in: where Chrome splits them, each half comes with a touchmove of its own.
  *
  * A flight started while fingers are on the map (a preset tapped with another finger) wins: from
  * then on that gesture's movement is ignored, during the flight and after it has landed, until
