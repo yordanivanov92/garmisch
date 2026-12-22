@@ -349,6 +349,11 @@ const MARKER_RING_PX = 20;
  *  it comes back at another place: names brushing past it make it neither blink nor wander about its point. */
 export const MARKER_HOLD_MS = 1000;
 export const MARKER_ELSEWHERE_MS = 3000;
+/** After this long away it is as one not seen before, ms: what it did is forgotten. */
+const MARKER_FORGET_MS = 6000;
+/** When the labels are to be placed again after a marker went, ms, should the camera rest by then: a map at rest shows
+ *  what one just opened does. */
+export const MARKER_LOOKS_MS: readonly number[] = [MARKER_HOLD_MS, MARKER_ELSEWHERE_MS, MARKER_FORGET_MS];
 /** The room, CSS px, that a marker shown needs round it to stay, and one that comes back to come. */
 const MARKER_STAY_PAD = 0;
 const MARKER_BACK_PAD = 12;
@@ -406,15 +411,17 @@ function roomRound(a: ScreenBox, boxes: readonly ScreenBox[], most: number): num
  * The place (markerSpot) of a marker whose point appears at p, its box in MARKER; -1 for none. One that is shown stays
  * where it stands or goes, as a name does: it never hops to another place. One that went comes back after
  * MARKER_HOLD_MS where it stood, or after MARKER_ELSEWHERE_MS where it has the most room, the nearer the better: the
- * place it can keep longest. One not seen before takes the first place that is free (LABEL_PAD).
+ * place it can keep longest. One not seen before, or not for MARKER_FORGET_MS, takes the first place that is free
+ * (LABEL_PAD).
  */
 function placeMarker(p: { x: number; y: number }, m: MarkerMemory | undefined, o: PlaceOptions, out: readonly ScreenBox[],
   left: number, top: number, right: number, bottom: number): number {
   const b = MARKER;
-  const seen = m !== undefined && (m.on || m.offAt > -Infinity) ? m : null;
-  if (seen && !seen.on && (o.nowMs ?? Infinity) - seen.offAt < MARKER_HOLD_MS) return -1;
+  const away = m && !m.on ? (o.nowMs ?? Infinity) - m.offAt : 0;
+  const seen = m && away < MARKER_FORGET_MS ? m : null;
+  if (seen && !seen.on && away < MARKER_HOLD_MS) return -1;
   const pad = !seen ? LABEL_PAD : seen.on ? MARKER_STAY_PAD : MARKER_BACK_PAD;
-  const last = seen && (seen.on || (o.nowMs ?? Infinity) - seen.offAt < MARKER_ELSEWHERE_MS) ? 0 : MARKER_SPOTS;
+  const last = seen && (seen.on || away < MARKER_ELSEWHERE_MS) ? 0 : MARKER_SPOTS;
   let best = -1, bestScore = -Infinity, x = 0, y = 0;
   // (-1: where it stood)
   for (let k = seen ? -1 : 0; k < last; k++) {
