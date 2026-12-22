@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { WEBCAMS, type Webcam } from '../../src/live/webcams';
-import { createWebcamPictures } from '../../src/ui/webcamPicture';
+import { PICTURE_LIMIT_MS, createWebcamPictures } from '../../src/ui/webcamPicture';
 import { pictureLoaded } from '../../src/ui/liveText';
 
 // When a webcam's picture is asked for (src/ui/webcamPicture.ts), with a clock, a timer and answers of the test's own.
@@ -34,6 +34,8 @@ function setup() {
       now += ms;
       for (const [id, t] of [...timers]) if (t.at <= now) { timers.delete(id); t.cb(); }
     },
+    /** Time passes with the timers held up. */
+    sleep(ms: number) { now += ms; },
     hide(v: boolean) { hidden = v; p.visibilityChanged(); },
   };
 }
@@ -134,6 +136,45 @@ describe('a webcam\'s picture', () => {
     s.p.retry();
     s.hide(false);
     expect(s.asked).toHaveLength(3);
+  });
+
+  test('a request that hangs is ended after a while as one that failed: the retry on a first one, the old picture on a later one', () => {
+    const s = setup();
+    s.p.show(WANK);
+    s.pass(PICTURE_LIMIT_MS - 1);
+    expect(s.p.state()).toMatchObject({ picture: null, loading: true });
+    s.pass(1);
+    expect(s.p.state()).toMatchObject({ picture: null, loading: false, failed: true });
+    expect(s.asked[0].cancelled).toBe(true);
+    s.p.retry();
+    expect(s.asked).toHaveLength(2);
+    // the first one's late answer is no longer wanted
+    s.asked[0].answer();
+    expect(s.p.state()).toMatchObject({ picture: null, loading: true });
+    s.asked[1].answer();
+    // the limit went with the answer: only the interval's timer is left
+    expect(s.timers.size).toBe(1);
+    const loadedMs = s.p.state().loadedMs;
+    s.pass(WANK.intervalMin * MIN);
+    expect(s.asked).toHaveLength(3);
+    s.pass(PICTURE_LIMIT_MS);
+    expect(s.p.state()).toMatchObject({ picture: 'wank #2', loadedMs, loading: false, failed: true });
+    // and the next interval asks again
+    s.pass(WANK.intervalMin * MIN);
+    expect(s.asked).toHaveLength(4);
+    s.p.close();
+    expect(s.timers.size).toBe(0);
+  });
+
+  test('a request that hung while the page slept (its timers too) is given up when the page is seen again', () => {
+    const s = setup();
+    s.p.show(WANK);
+    s.hide(true);
+    s.sleep(5 * MIN);
+    s.hide(false);
+    expect(s.asked[0].cancelled).toBe(true);
+    expect(s.asked).toHaveLength(2);
+    expect(s.p.state()).toMatchObject({ loading: true });
   });
 
   test('one that does not come is asked for again by a tap; a newer one that does not come leaves the old one and its time', () => {

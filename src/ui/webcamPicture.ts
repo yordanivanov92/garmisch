@@ -4,10 +4,14 @@
  *
  * A picture is asked for when its camera is shown, again once the camera's interval has passed while it stays shown, and
  * when the page is seen again after that; never while the page is hidden, and one at a time. The picture shown stays
- * until the next one is in. An address holds the time step it was asked in (webcams.ts webcamImageUrl), so a copy the
+ * until the next one is in. One that has not come after PICTURE_LIMIT_MS is given up, or it would stand in the way of
+ * every later one. An address holds the time step it was asked in (webcams.ts webcamImageUrl), so a copy the
  * phone still has is used again within a step, never after it; the time told is then the time that copy was loaded.
  */
 import { webcamImageUrl, webcamStep, type Webcam } from '../live/webcams';
+
+/** A request without an answer for this long is ended, as one that failed, ms. */
+export const PICTURE_LIMIT_MS = 20_000;
 
 export interface PictureDeps<P> {
   /** Asks for a picture; `done` once with whether it came (never after `cancel`). */
@@ -39,7 +43,8 @@ export function createWebcamPictures<P>(d: PictureDeps<P>): WebcamPictures<P> {
   let picture: P | null = null;
   let loadedMs = NaN;
   let failed = false;
-  let asked: { cancel: () => void } | null = null;
+  /** The request on its way: since when, the timer of its limit, and how to end it (answered or not). */
+  let asked: { atMs: number; limit: number; cancel: () => void; end: (ok: boolean) => void } | null = null;
   /** The last try's step, the time the next one's interval counts from (the picture's, or a failed try's), its timer. */
   let step = NaN;
   let sinceMs = NaN;
@@ -48,7 +53,10 @@ export function createWebcamPictures<P>(d: PictureDeps<P>): WebcamPictures<P> {
   const loads = new Map<string, { step: number; atMs: number }>();
 
   const stop = () => {
-    asked?.cancel();
+    if (asked) {
+      asked.cancel();
+      d.clearTimer(asked.limit);
+    }
     asked = null;
     if (timer !== null) d.clearTimer(timer);
     timer = null;
@@ -58,12 +66,18 @@ export function createWebcamPictures<P>(d: PictureDeps<P>): WebcamPictures<P> {
     if (timer !== null) d.clearTimer(timer);
     timer = d.hidden() ? null : d.setTimer(() => { timer = null; if (!d.hidden()) ask(); }, Math.max(0, sinceMs + cam!.intervalMin * 60_000 - d.now()));
   };
+  const giveUp = () => {
+    const a = asked;
+    a?.cancel();
+    a?.end(false);
+  };
   const ask = () => {
     if (asked || !cam) return;
     const of = cam;
     const at = (step = webcamStep(of, d.now()));
-    const r = d.request(of, webcamImageUrl(of.id, 640, at), (ok) => {
-      if (asked !== mine) return;   // another camera's, or closed
+    const end = (ok: boolean) => {
+      if (asked !== mine) return;   // another camera's, or closed, or given up
+      d.clearTimer(mine.limit);
       asked = null;
       failed = !ok;
       if (ok) {
@@ -75,8 +89,10 @@ export function createWebcamPictures<P>(d: PictureDeps<P>): WebcamPictures<P> {
       sinceMs = ok ? loadedMs : d.now();
       later();
       d.changed();
-    });
-    const mine = (asked = { cancel: r.cancel });
+    };
+    const r = d.request(of, webcamImageUrl(of.id, 640, at), end);
+    const mine = { atMs: d.now(), limit: d.setTimer(() => giveUp(), PICTURE_LIMIT_MS), cancel: r.cancel, end };
+    asked = mine;
     d.changed();
   };
   const close = () => {
@@ -97,7 +113,11 @@ export function createWebcamPictures<P>(d: PictureDeps<P>): WebcamPictures<P> {
       if (d.hidden()) {
         if (timer !== null) d.clearTimer(timer);
         timer = null;
-      } else if (!asked) {
+        return;
+      }
+      // (the phone may have slept, and its timers with it)
+      if (asked && d.now() - asked.atMs >= PICTURE_LIMIT_MS) giveUp();
+      if (!asked) {
         if (failed || webcamStep(cam, d.now()) !== step) ask();
         else later();
       }
