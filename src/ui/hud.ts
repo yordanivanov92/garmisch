@@ -1,5 +1,6 @@
 /**
- * The on-screen controls over the map: the three preset views, the compass and the settings button.
+ * The on-screen controls over the map: the three preset views, the compass and the settings button; and the row the
+ * chips stand in (#hud-chips: the time, ui/timeBar.ts, first).
  */
 import type { App } from '../app';
 import { flyTo, isMoving } from '../camera/flyTo';
@@ -45,6 +46,7 @@ export function createHud(app: App, opts: { openSettings: () => void }): void {
   const hud = document.createElement('div');
   hud.id = 'hud';
   hud.innerHTML = `
+    <div id="hud-chips"></div>
     <div class="hud-corner">
       <button id="open-settings" class="round" type="button" aria-label="Settings" aria-haspopup="dialog">${GEAR}</button>
       <button id="compass" class="round" type="button" aria-label="Turn north up">${NEEDLE}</button>

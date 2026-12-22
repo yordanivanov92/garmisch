@@ -10,7 +10,7 @@ import { KANDAHAR, NOON, openView, PRESET_NAMES } from './views';
 // cable car, and a flight between the three areas that stays within every cache's cap.
 
 const f = JSON.parse(readFileSync('public/data/features.json', 'utf8')) as MapFeatures;
-const CONTROLS = ['#go-classic', '#go-zugspitze', '#go-farchant', '#compass', '#open-settings'];
+const CONTROLS = ['#go-classic', '#go-zugspitze', '#go-farchant', '#compass', '#open-settings', '#time-chip'];
 /** Labels are drawn at whole device pixels: their boxes on the page may lie this far from where they were placed. */
 const SNAP = 0.5;
 type Rect = { text: string; x: number; y: number; w: number; h: number };

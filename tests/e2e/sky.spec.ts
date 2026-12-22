@@ -26,9 +26,12 @@ const KANDAHAR = { x: 536.5, z: -184.2 };
 
 type Cam = { tx: number; tz: number; distance: number; azimuth: number; tilt: number };
 
-/** The canvas, with the controls over it masked (magenta: no green, so never read as cloud; see opacity). */
+/** The canvas, with the controls over it masked (magenta: no green, so never read as cloud; see opacity) and the chips
+ *  hidden: they lie over sky and ridges that are read. */
 async function shot(page: Page): Promise<PNG> {
-  return PNG.sync.read(await page.locator('canvas').screenshot({ mask: [page.locator('.hud-corner'), page.locator('nav.presets')] }));
+  return PNG.sync.read(await page.locator('canvas').screenshot({
+    style: '#hud-chips { visibility: hidden; }', mask: [page.locator('.hud-corner'), page.locator('nav.presets')],
+  }));
 }
 
 /** The masked controls, and MASK_MARGIN px round them (their shadows): unknown. */

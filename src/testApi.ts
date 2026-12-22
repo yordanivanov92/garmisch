@@ -36,6 +36,10 @@ export interface TestApi {
   setQuality(q: Quality): void;
   /** Fixes the time of day to an ISO instant; null follows the clock. */
   setTime(iso: string | null): void;
+  /** The time shown, as an ISO instant; null while it follows the clock. */
+  shownTime(): string | null;
+  /** The snow at world (x, z) at the time shown (SnowLayer.sampleAt). */
+  snowShown(x: number, z: number): ReturnType<App['snowLayer']['sampleAt']>;
   stats(): ReturnType<App['stats']>;
   frame(): Promise<void>;
   /** Draws frames until the terrain (later: every view) has nothing pending and no fade running, and the lifts are in. */
@@ -165,6 +169,8 @@ export function createTestApi(appReady: Promise<App>): TestApi {
       if (d && Number.isNaN(d.getTime())) throw new Error(`Not an ISO instant: ${iso}`);
       need().setTime(d);
     },
+    shownTime: () => need().shownTime?.toISOString() ?? null,
+    snowShown: (x, z) => need().snowLayer.sampleAt(x, z),
     stats: () => need().stats(),
     frame: () => need().frame(),
     settle: async () => {

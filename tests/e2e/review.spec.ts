@@ -1252,10 +1252,10 @@ test.describe('4b-4', () => {
         + `note "${await page.evaluate(() => window.__garmisch.precipNote())}"`);
       await page.screenshot({ path: `${dir}/fixture-weather-${v}-${info.project.name}.png` });
       if (v !== 'classic') return;
-      await page.locator('#open-settings').click();
+      await page.locator('#time-chip').click();
       await page.waitForFunction(() => document.getElementById('time-note')?.textContent !== '');
       await page.waitForTimeout(500);
-      await page.screenshot({ path: `${dir}/fixture-weather-settings-${info.project.name}.png` });
+      await page.screenshot({ path: `${dir}/fixture-weather-time-${info.project.name}.png` });
     });
   }
   test('review screenshot 4b-4 particles', async ({ page }, info) => {

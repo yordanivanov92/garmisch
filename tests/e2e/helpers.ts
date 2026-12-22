@@ -178,7 +178,7 @@ function mapState() {
  */
 function watchTestHandle(): void {
   const READ = new Set(['ready', 'getCamera', 'moving', 'aspect', 'stats', 'frame', 'settle', 'terrainStats',
-    'forestStats', 'liftStats', 'heightAt', 'project', 'overlays', 'labels', 'labelStats', 'pick', 'card']);
+    'forestStats', 'liftStats', 'heightAt', 'project', 'overlays', 'labels', 'labelStats', 'pick', 'card', 'shownTime', 'snowShown']);
   const RESTORED = new Set(['setCamera', 'flyTo', 'setQuality', 'setTime', 'forestReach', 'forestProbe', 'setLabels',
     'showBuildings', 'showLifts', 'setTerrainLodScale', 'setStreetReachScale']);
   // The live layers' members (stage 4B): the reset restores none of them. Their switches (the test skies and rains and
