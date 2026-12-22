@@ -150,21 +150,25 @@
 @media (orientation: portrait) {
   #time-chip.long #time-chip-text > :first-child { display: block; }
 }
+@media (orientation: landscape) {
+  /* (the row is shorter beside a card: styles.css) */
+  body.card-open #time-chip.long #time-chip-text > :first-child { display: block; }
+}
 /* While it plays, the chip keeps one width whatever the date: the name labels keep clear of it and would move with it. */
 #time-chip.playing > span { width: 268px; max-width: 100%; }
 
 @media (orientation: portrait) {
-  body.time-open #card { bottom: calc(16px + 48px + 12px + var(--time-bar-height) + 12px + var(--inset-bottom)); }
+  body.time-open { --card-bottom: calc(16px + 48px + 12px + var(--time-bar-height) + 12px + var(--inset-bottom)); }
 }
 @media (orientation: landscape) {
   #time-bar {
-    /* beside the tap card, which stands beside the round buttons (styles.css #card) and is a little narrower now where
-       the view is narrow */
-    right: calc(16px + 48px + 8px + min(340px, 50% - 80px - var(--inset-right)) + 12px + var(--inset-right));
+    /* beside the tap card, which stands beside the round buttons (styles.css #card) */
+    right: calc(16px + 48px + 8px + var(--card-width) + 12px + var(--inset-right));
     bottom: calc(16px + var(--inset-bottom));
     margin: 0;
   }
-  body.time-open #card { max-width: calc(50% - 80px - var(--inset-right)); }
+  /* (a little narrower where the view is narrow: room for the bar) */
+  body.time-open { --card-width: min(340px, 50% - 80px - var(--inset-right)); }
   body.time-open .presets { left: auto; right: calc(16px + var(--inset-right)); transform: none; }
 }
 

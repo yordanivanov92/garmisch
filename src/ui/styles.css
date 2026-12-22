@@ -210,13 +210,20 @@ body.settings-open #hud > *, body.settings-open #hud-chips > * { pointer-events:
 
 /* ---- Tap card (src/ui/card.ts): above the preset views, bottom-centre upright, bottom-right on its side ---- */
 
+/* Where the tap card stands, and how wide it is on its side (timeBar.css changes both while the time bar is open). */
+:root {
+  --card-bottom: calc(16px + 48px + 12px + var(--inset-bottom));
+  --card-width: min(340px, 50% - 24px - var(--inset-right));
+}
 #card {
   position: fixed;
   z-index: 1;
   left: calc(16px + var(--inset-left));
   right: calc(16px + var(--inset-right));
-  bottom: calc(16px + 48px + 12px + var(--inset-bottom));
+  bottom: var(--card-bottom);
   max-width: 400px;
+  /* Up to the chips: a taller card's texts scroll. */
+  max-height: calc(100% - var(--card-bottom) - 18px - var(--inset-top) - var(--chips-height, 0px));
   margin: 0 auto;
   box-sizing: border-box;
   display: flex;
@@ -234,7 +241,8 @@ body.settings-open #hud > *, body.settings-open #hud-chips > * { pointer-events:
 }
 /* Opacity only: the labels keep clear of the card's box as it will stay. */
 @keyframes card-in { from { opacity: 0; } }
-.card-text { flex: 1; min-width: 0; padding-top: 4px; }
+/* (the 2 px at its left: the dot's edge) */
+.card-text { flex: 1; align-self: stretch; min-width: 0; margin-left: -2px; padding: 4px 0 0 2px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 #card-title {
   margin: 0;
   font-size: 18px;
@@ -267,8 +275,12 @@ body.settings-open #hud > *, body.settings-open #hud-chips > * { pointer-events:
 #card .icon-button { flex: none; margin: 0; }
 body.settings-open #card { opacity: 0; pointer-events: none; }
 @media (orientation: landscape) {
-  /* Beside the settings button and the compass: the tallest card reaches up past them. */
-  #card { left: auto; right: calc(16px + 48px + 8px + var(--inset-right)); width: 340px; max-width: calc(50% - 24px - var(--inset-right)); margin: 0; }
+  /* Beside the settings button and the compass, and the chips end beside it: the tallest card reaches up past them. */
+  #card {
+    left: auto; right: calc(16px + 48px + 8px + var(--inset-right)); width: var(--card-width); margin: 0;
+    max-height: calc(100% - var(--card-bottom) - 16px - var(--inset-top));
+  }
+  body.card-open #hud-chips { right: calc(16px + 48px + 8px + var(--card-width) + 12px + var(--inset-right)); }
 }
 
 /* ---- Settings sheet ---- */

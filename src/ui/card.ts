@@ -117,6 +117,7 @@ export function createCard(app: App): TapCard {
     write(first);
     $('.card-dot').style.background = dot;
     card.hidden = false;
+    document.body.classList.add('card-open'); // (on its side the chips make room: styles.css)
     open = true;
     return true;
   };
@@ -144,6 +145,7 @@ export function createCard(app: App): TapCard {
     stopUpdates();
     if (!open) return;
     card.hidden = true;
+    document.body.classList.remove('card-open');
     open = false;
     app.select(null);
   };

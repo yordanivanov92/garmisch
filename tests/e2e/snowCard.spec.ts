@@ -91,7 +91,7 @@ async function layout(page: Page, inset: { top: number; right: number; bottom: n
       const r = el?.getBoundingClientRect();
       return r && r.width > 0 && r.height > 0 ? { sel, x: r.left, y: r.top, r: r.right, b: r.bottom, el: el! } : null;
     };
-    const boxes = ['#snow-chip', '#open-settings', '#compass', '#card', '.presets', '#diag'].map(box).filter((b) => b !== null);
+    const boxes = ['#time-chip', '#snow-chip', '#open-settings', '#compass', '#card', '.presets', '#diag'].map(box).filter((b) => b !== null);
     for (const b of boxes) {
       if (b.x < inset.left || b.y < inset.top || b.r > innerWidth - inset.right || b.b > innerHeight - inset.bottom) {
         wrong.push(`${b.sel} outside the safe area: ${b.x},${b.y} to ${b.r},${b.b}`);
@@ -101,11 +101,12 @@ async function layout(page: Page, inset: { top: number; right: number; bottom: n
     for (const a of boxes) for (const b of boxes) {
       if (a.sel < b.sel && a.x < b.r - 0.5 && b.x < a.r - 0.5 && a.y < b.b - 0.5 && b.y < a.b - 0.5) wrong.push(`${a.sel} over ${b.sel}`);
     }
-    // texts within the card and the chip
+    // texts within the card and the chip (a card taller than its room scrolls: every text can be brought into it)
     for (const [outer, inner] of [['#card', '#card h2, #card li, #card p, #card-close'], ['#snow-chip', '#snow-chip span']]) {
       const o = box(outer);
       if (!o) continue;
       for (const el of document.querySelectorAll<HTMLElement>(inner)) {
+        if (el.closest('.card-text')) el.scrollIntoView({ block: 'nearest' });
         const r = el.getBoundingClientRect();
         if (r.width === 0) continue;
         if (r.left < o.x - 0.5 || r.right > o.r + 0.5 || r.top < o.y - 0.5 || r.bottom > o.b + 0.5) wrong.push(`"${el.textContent}" sticks out of ${outer}`);
@@ -255,13 +256,14 @@ test('the longest texts fit: no control, chip or card lies over another, nothing
     const text = (sel: string, t: string) => { const el = document.querySelector<HTMLElement>(sel)!; el.textContent = t; el.hidden = false; };
     text('#card-title', 'Verbindungsweg Kreuzeck – Hausberg, untere Umfahrung');
     text('#card-sub', 'Black piste · ungroomed');
-    document.getElementById('card-facts')!.innerHTML = '<li>12.3 km</li><li>↓ 1,234 m</li>';
+    document.getElementById('card-facts')!.innerHTML = '<li>Limited · 08:30–16:30</li><li>12.3 km</li><li>↓ 1,234 m</li>';
     text('#card-snow', 'On the piste: about 400 cm, packed');
+    text('#card-credit', 'Status 59 min old · Lift, piste and parking status: zugspitze.de (Bayerische Zugspitzbahn)');
   });
   await problems('a piste\'s card');
   await page.evaluate(() => {
     document.getElementById('card-title')!.textContent = 'Hotel Restaurant Café Hausberg';
-    document.getElementById('card-facts')!.innerHTML = '<li>12.3 km</li><li>↑ 1,234 m</li><li>2,000 people/h</li><li>8.3 min</li><li>~45 min queue</li>';
+    document.getElementById('card-facts')!.innerHTML = '<li>Limited · 08:30–16:30</li><li>12.3 km</li><li>↑ 1,234 m</li><li>2,000 people/h</li><li>8.3 min</li><li>~45 min queue</li>';
   });
   await problems('a lift\'s card');
 });

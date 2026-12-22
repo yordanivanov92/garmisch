@@ -18,9 +18,10 @@ const FRAME_AT = [NOW, ...Array.from({ length: 9 }, (_, k) => Date.UTC(2026, 11,
 
 declare global { interface Window { nextRound: () => void } }
 
-/** Before the page loads: the clock from NOW on, and the snow worker's stand-in. */
-async function forecast(page: Page, now = NOW, at = FRAME_AT): Promise<void> {
-  await page.addInitScript(({ now, at }) => {
+/** Before the page loads: the clock from NOW on, and the snow worker's stand-in; `old`: its state is 30 h old, the phone's
+ *  clock in doubt (the snow chip's longest words). */
+async function forecast(page: Page, old = false, now = NOW, at = FRAME_AT): Promise<void> {
+  await page.addInitScript(({ old, now, at }) => {
     const Real = Date;
     const offset = now - Real.now();
     window.Date = class extends Real {
@@ -43,14 +44,14 @@ async function forecast(page: Page, now = NOW, at = FRAME_AT): Promise<void> {
         const round = () => {
           set++;
           at.forEach((t, k) => send({ type: 'frame', set, frame: { at: t, w, h, rgba: new Uint8Array(w * h * 4).fill(100 * (set - 1) + 20 + 10 * k) } }));
-          send({ type: 'frames', set, view: { phase: 'current', computedUntil: now, observedUntil: now, lastSuccessMs: now, clockDiffers: false,
+          send({ type: 'frames', set, view: { phase: old ? 'offline' : 'current', computedUntil: old ? now - 30 * 3_600_000 : now, observedUntil: now, lastSuccessMs: now, clockDiffers: old,
             clockOffsetMs: 0, provisional: [], stations: [], lastReadingAt: now, frames: at.map((t) => ({ at: t })) } });
         };
         window.nextRound = round;
         setTimeout(round, 0);
       }
     } as typeof Worker;
-  }, { now, at });
+  }, { old, now, at });
 }
 
 const chip = (page: Page) => page.locator('#time-chip-text');
@@ -233,20 +234,22 @@ test('without live data the sky of a later time is not known; the present and ea
 });
 
 // Both shapes in one page: aspect-free.
-test('the time bar, the chip, the views, the round buttons, the diagnostics and a card lie apart, upright and on its side', { tag: ASPECT_FREE }, async ({ page }) => {
+test('the time bar, the chips, the views, the round buttons, the diagnostics and a card lie apart, upright and on its side', { tag: ASPECT_FREE }, async ({ page }) => {
   await cheapRaster(page);
-  await forecast(page);
-  await open(page, { still: '1', quality: 'low', diag: '1', live: 'fixture' }, { fixture: true });
+  await forecast(page, true);
+  await open(page, { still: '1', quality: 'low', diag: '1', live: 'fixture' }, { fixture: true, snowChip: true });
   await page.waitForFunction((n) => window.__garmisch.snow().frames().length === n, FRAME_AT.length);
   await page.locator('#time-chip').click();
   await page.locator('#time-day-list button', { hasText: 'Mon 7 Dec' }).click();
   // the longest words of all
   await expect(chip(page)).toHaveText(/^Mon 7 Dec \d\d:\d\d · snow forecast · sky not known$/);
   await expect(page.locator('#time-note')).toHaveText('no radar, cloud cover not known for this time');
-  // a card: the fixture's piste, picked where its label point shows
+  await expect(page.locator('#snow-chip')).toHaveText('Snow as of 30 h ago · check the phone\'s clock');
+  // a card: the fixture's piste, picked where its label point shows; with the longest it may say (its status and whose it
+  // is come with the resort's page alone)
   const features = await page.evaluate(async () => (await fetch('data/features.json')).json()) as MapFeatures;
   const [px, , pz] = features.pistes[0].label;
-  for (const size of [{ width: 412, height: 915 }, { width: 915, height: 412 }, { width: 360, height: 640 }, { width: 640, height: 360 }]) {
+  for (const size of [{ width: 412, height: 915 }, { width: 915, height: 412 }, { width: 800, height: 360 }, { width: 360, height: 640 }, { width: 640, height: 360 }]) {
     await page.setViewportSize(size);
     const p = await page.evaluate(async ([x, z]) => {
       const g = window.__garmisch;
@@ -257,7 +260,12 @@ test('the time bar, the chip, the views, the round buttons, the diagnostics and 
     // (on its side the middle of the view is clear of the bar and the card; upright too)
     await page.mouse.click(p.x, p.y);
     await expect(page.locator('#card'), `${size.width} × ${size.height}`).toBeVisible();
-    const ids = ['#time-chip', '#time-bar', '.presets', '#open-settings', '#compass', '#card', '#diag'];
+    await expect(page.locator('#card-snow')).toHaveText(/^Forecast: /);
+    await page.evaluate(() => {
+      document.getElementById('card-facts')!.innerHTML = '<li>Limited · 08:30–16:30</li><li>3.1 km</li><li>↓ 900 m</li>';
+      document.getElementById('card-credit')!.textContent = 'Status 59 min old · Lift, piste and parking status: zugspitze.de (Bayerische Zugspitzbahn)';
+    });
+    const ids = ['#time-chip', '#snow-chip', '#time-bar', '.presets', '#open-settings', '#compass', '#card', '#diag'];
     const boxes = await Promise.all(ids.map(async (id) => ({ id, ...(await page.locator(id).boundingBox())! })));
     for (const a of boxes) {
       expect(a.x, a.id).toBeGreaterThanOrEqual(0);
@@ -271,7 +279,7 @@ test('the time bar, the chip, the views, the round buttons, the diagnostics and 
         expect(apart, `${size.width} × ${size.height}: ${a.id} and ${b.id}, ${JSON.stringify([a, b])}`).toBe(true);
       }
     }
-    for (const id of ['#time-chip', '#time-play', '#close-time', '#time-slider', '#time-now', '#time-day-list button']) {
+    for (const id of ['#time-chip', '#snow-chip', '#time-play', '#close-time', '#time-slider', '#time-now', '#time-day-list button']) {
       const box = (await page.locator(id).first().boundingBox())!;
       expect(box.width, id).toBeGreaterThanOrEqual(44);
       expect(box.height, id).toBeGreaterThanOrEqual(44);
