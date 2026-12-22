@@ -11,7 +11,7 @@
  * place (cover.ts): close up the edge of a patch is crisp and ragged, by noise of about 300 m, 80 m, 19 m and 3 m; where a pixel
  * spans a noise's patches, that noise gives way to its mean and the edge widens by as much, until from afar the share itself is
  * drawn, a smooth blend. So the ground is as white from afar as its patches close up. Hollows (little open sky) hold the
- * snow longer, bumps that face the sun and steep faces lose it sooner.
+ * snow longer, bumps that face the sun and steep faces lose it sooner. No noise is made where it cannot matter: on bare ground, and on snow from hi · 1.5 thresholds on.
  *
  * The frames' cells are 40 m wide. They are read a few metres down the slope as drawn (GROUND_SNOW.shiftM), so that the lines
  * between them follow the relief; with the noise no step of the grid shows.
@@ -49,16 +49,18 @@ export const GROUND_SNOW = Object.freeze({
  * The bare ground's colours. Meadow in the valley: dull winter green and ochre; higher up paler ochre grass; from the
  * tree line up scree of the limestone, greyer than the rock it lies under; and the forest's floor, needles and moss.
  * The crowns without new snow (canopy, the drawn trees' needles too: treeMaterials.ts) are a greyer green than the one
- * that carries snow, which alone reads as emerald; and the rock among trees is dark with moss and brush.
+ * that carries snow, which alone reads as emerald.
  */
 export const BARE_COLOURS = {
   meadowGreen: '#6e7159', meadowOchre: '#857f6d', highOchre: '#948b7a', highBrown: '#807768', screeA: '#928b82', screeB: '#a9a298',
-  forest: '#757059', canopy: '#5b6753', mossyRock: '#4f534a',
+  forest: '#757059', canopy: '#5b6753',
 } as const;
 
 const f = (v: number): string => (Number.isInteger(v) ? v.toFixed(1) : String(+v.toFixed(5)));
 const G = GROUND_SNOW;
 const vec = (c: readonly number[]) => `vec3(${c.map(f).join(', ')})`;
+/** Water content (mm) below which no ground is white, and from which all of it is, whatever the noise (coverDrawn). */
+const BAND = [COVER.thresholdMm * 0.5 * COVER.lo, COVER.thresholdMm * 1.5 * COVER.hi] as const;
 const PARTS = G.noises.reduce((a, n) => a + n.part, 0);
 /** One noise's turn: how much of it is left at this pixel, its part of the threshold, and of the edge's width. */
 const noiseStep = ({ m, part, turn }: (typeof G.noises)[number]) => `
@@ -76,12 +78,9 @@ uniform vec3 uBareScreeA;
 uniform vec3 uBareScreeB;
 uniform vec3 uBareForest;
 uniform vec3 uBareCanopy;
-uniform vec3 uMossyRock;
 
 vec4 terrainSnowNow = vec4(${f(FRAME_MAX.sweMm)}, ${f(FRAME_MAX.sweMm)}, ${f(FRAME_MAX.freshMm)}, ${f(FRAME_MAX.depthMm)});
 float terrainModelled = 0.0;
-// How far the ground here is rock among trees (set by forestCover).
-float terrainWoodedRock = 0.0;
 float terrainGroundSnow = 1.0;
 float terrainPisteSnow = 1.0;
 float terrainSnowShare = 1.0;
@@ -112,16 +111,24 @@ void terrainSnow(vec3 n, float open) {
   terrainPixel = pixel;
   terrainSnowNow = snowAt(xz + ${f(G.shiftM)} * n.xz);
   terrainModelled = uSnowModel;
-  if (min(terrainSnowNow.x, terrainSnowNow.y) >= ${f(COVER.deepMm)}) return;
+  // Bare, or white, on and off the pistes, whatever the noise: no noise.
+  vec2 swe = terrainSnowNow.xy;
+  if (all(greaterThanEqual(abs(swe - ${f((BAND[0] + BAND[1]) / 2)}), vec2(${f((BAND[1] - BAND[0]) / 2)})))) {
+    vec2 white = step(${f((BAND[0] + BAND[1]) / 2)}, swe);
+    terrainGroundSnow = white.x;
+    terrainPisteSnow = white.y;
+    terrainSnowShare = white.x;
+    return;
+  }
   // Each noise as far as a pixel is small against its patches; the edge no thinner than a pixel, and wider by what the
   // noises given up would have spread it.
   float noise = 0.5 + ${f(G.hollow)} * (open - 1.0) + ${f(G.sunny)} * max(n.z, 0.0) + ${f(G.steep)} * smoothstep(0.88, 0.65, n.y);
   float soft = ${f(G.crisp)};
   float keep;${G.noises.map(noiseStep).join('')}
   soft = min(soft, 1.0);
-  terrainGroundSnow = coverDrawn(terrainSnowNow.x, noise, soft);
-  terrainPisteSnow = coverDrawn(terrainSnowNow.y, noise, soft);
-  terrainSnowShare = coverShare(terrainSnowNow.x, 0.5);
+  terrainGroundSnow = coverDrawn(swe.x, noise, soft);
+  terrainPisteSnow = coverDrawn(swe.y, noise, soft);
+  terrainSnowShare = coverShare(swe.x, 0.5);
 }
 
 // The snow's colour: tone (the map's new snow) as it is with new snow on top; without, a touch greyer, thin old snow most.
@@ -137,7 +144,7 @@ vec3 terrainBare(float slopeDeg) {
   float h = vTerrainPos.y;
   // Large fields of tone, and a finer mottle close up (one that a pixel spans is its mean).
   float large = smoothstep(-0.6, 0.6, snowNoise(xz / 620.0 + 11.0));
-  float mottle = mix(terrainFbm(xz / 26.0 + 5.0), 0.5, smoothstep(6.0, 20.0, terrainPixel));
+  float mottle = terrainPixel < 20.0 ? mix(terrainFbm(xz / 26.0 + 5.0), 0.5, smoothstep(6.0, 20.0, terrainPixel)) : 0.5;
   float wobble = terrainFbm(xz / 330.0 + 23.0) - 0.5;
   float high = smoothstep(850.0, 1450.0, h + 500.0 * wobble);
   vec3 grass = mix(mix(uBareMeadowGreen, uBareMeadowOchre, large), mix(uBareHighBrown, uBareHighOchre, large), high);

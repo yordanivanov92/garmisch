@@ -268,7 +268,8 @@ float terrainRockDetail(vec3 litN, float scale) {
   return d;
 }
 
-vec3 terrainColour(vec3 n, vec3 litN) {
+// terrainWooded: the forest's cover here (forestCover).
+vec3 terrainColour(vec3 n, vec3 litN, float terrainWooded) {
   float slopeDeg = degrees(acos(clamp(n.y, 0.0, 1.0)));
   vec2 xz = vTerrainPos.xz;
   float h = vTerrainPos.y;
@@ -290,13 +291,17 @@ vec3 terrainColour(vec3 n, vec3 litN) {
 
   vec3 snow = terrainSnowTone(mix(uSnowToneA, uSnowToneB, smoothstep(0.3, 0.7, terrainFbm(xz / 2600.0))), terrainSnowNow.x);
   terrainWhite = snow;
-  if (terrainGroundSnow < 1.0) snow = mix(terrainBare(slopeDeg), snow, terrainGroundSnow);
+  // (Under forest or rock that covers it whole the ground is not made.)
+  if (terrainGroundSnow < 1.0 && rock < 1.0 && terrainWooded < 1.0) snow = mix(terrainBare(slopeDeg), snow, terrainGroundSnow);
+
+  if (rock <= 0.0 || terrainWooded >= 1.0) return snow;
 
   // Strata: beds that dip gently in a slowly turning direction and wander with noise; each bed
   // has its own shade, thickness varies, and the banding fades in and out across the face.
   vec2 dip = 0.12 * vec2(terrainNoise(xz / 5000.0) - 0.5, terrainNoise(xz / 5000.0 + 7.3) - 0.5);
   float bed = h + dot(xz, dip) + 90.0 * (terrainFbm(xz / 1100.0) - 0.5) + 14.0 * (terrainNoise(xz / 90.0) - 0.5);
-  float beds = 0.7 * terrainNoise(vec2(bed / 60.0, 3.1)) + 0.3 * terrainNoise(vec2(bed / 23.0, 8.7));
+  float thin = terrainNoise(vec2(bed / 23.0, 8.7));
+  float beds = 0.7 * terrainNoise(vec2(bed / 60.0, 3.1)) + 0.3 * thin;
   float banding = smoothstep(0.3, 0.8, terrainFbm(xz / 700.0 + 41.0));
   float shade = mix(terrainRockDetail(litN, 160.0), beds, 0.2 + 0.6 * banding);
   vec3 rockColour = mix(uRockA, uRockB, smoothstep(0.15, 0.85, shade));
@@ -317,15 +322,18 @@ float forestCover(vec3 n) {
   float fray = terrainModelled > 0.0 ? terrainModelled * smoothstep(${FOREST_FRAY_DEG[0].toFixed(1)}, ${FOREST_FRAY_DEG[1].toFixed(1)}, slopeDeg) : 0.0;
   float brush = 0.0;
   if (fray > 0.0) {
-    float wooded = smoothstep(0.15, 0.55, textureLod(uMapCover, at, ${FOREST_ROUND_LOD.toFixed(1)}).g);
-    // (Where a pixel spans the patches, their mean: brush all over.)
-    float near = 1.0 - smoothstep(4.0, 12.0, terrainPixel);
-    float n1 = near * snowNoise(xz / 23.0 + 7.0);
-    float n2 = near * snowNoise(xz / 8.0 + 9.0);
-    terrainWoodedRock = fray * wooded;
-    brush = fray * wooded * smoothstep(-0.35, 0.45, n1 + 0.5 * n2 + 0.9 * (wooded - 0.4));
-    at += ${FOREST_FRAY_M.toFixed(1)} * fray * (vec2(snowNoise(xz / 47.0 + 3.0), snowNoise(xz / 47.0 + 31.0)) + 0.6 * vec2(n2, n1)) * uMapRect.zw;
-    slopeDeg += ${FOREST_RAGGED_DEG.toFixed(1)} * fray * n1;
+    // (No forest round here, as on the walls above the trees: no edge to fray, and no noise made.)
+    float around = textureLod(uMapCover, at, ${FOREST_ROUND_LOD.toFixed(1)}).g;
+    if (around > 0.0) {
+      float wooded = smoothstep(0.15, 0.55, around);
+      // (Where a pixel spans the patches, their mean: brush all over.)
+      float near = 1.0 - smoothstep(4.0, 12.0, terrainPixel);
+      float n1 = near > 0.0 ? near * snowNoise(xz / 23.0 + 7.0) : 0.0;
+      float n2 = near > 0.0 ? near * snowNoise(xz / 8.0 + 9.0) : 0.0;
+      brush = fray * wooded * smoothstep(-0.35, 0.45, n1 + 0.5 * n2 + 0.9 * (wooded - 0.4));
+      at += ${FOREST_FRAY_M.toFixed(1)} * fray * (vec2(snowNoise(xz / 47.0 + 3.0), snowNoise(xz / 47.0 + 31.0)) + 0.6 * vec2(n2, n1)) * uMapRect.zw;
+      slopeDeg += ${FOREST_RAGGED_DEG.toFixed(1)} * fray * n1;
+    }
   }
   // Land cover gives way to rock on cliffs; the trees' own cover only on ground too steep to stand on.
   float land = texture2D(uMapCover, at).g
@@ -365,6 +373,8 @@ float forestSpread(vec3 n) {
 vec3 forestFloor(vec3 ground, float cover, vec3 n) {
   float trees = forestTreeShare(vTerrainPos);
   float spread = forestSpread(n);
+  // (After the derivatives in forestSpread: off the forest the ground stays as it is.)
+  if (cover <= 0.0) return ground;
   float floorMottle = mix(terrainFbm(vTerrainPos.xz / 23.0), 0.5, smoothstep(4.0, 12.0, spread));
   vec3 floorColour = uForestFloor;
   // (Thin snow under trees is broken by needles, trunks and what drips off the crowns: less white than in the open.)
@@ -372,9 +382,6 @@ vec3 forestFloor(vec3 ground, float cover, vec3 n) {
     terrainGroundSnow * mix(1.0, ${FOREST_THIN_SNOW.toFixed(2)} + ${(1 - FOREST_THIN_SNOW).toFixed(2)} * smoothstep(8.0, 40.0, terrainSnowNow.x), terrainModelled));
   floorColour *= 0.86 + 0.28 * floorMottle;
   terrainForestShade = cover * mix(${FOREST_CANOPY_SHADE.toFixed(3)}, ${FOREST_SHADE.toFixed(3)}, trees);
-  // The rock among the trees is dark with moss and brush, the snow on it white.
-  if (terrainWoodedRock > 0.0) ground = mix(ground, uMossyRock * (0.8 + 0.4 * floorMottle),
-    0.85 * terrainWoodedRock * (1.0 - smoothstep(0.3, 0.55, dot(ground, vec3(0.2126, 0.7152, 0.0722)))));
   return mix(ground, floorColour, cover);
 }
 
@@ -784,7 +791,6 @@ export function createTerrainMaterial(hf: Heightfield, cdlod: CdlodUniforms, map
     uBareScreeB: { value: new Color(BARE_COLOURS.screeB) },
     uBareForest: { value: new Color(BARE_COLOURS.forest) },
     uBareCanopy: { value: new Color(BARE_COLOURS.canopy) },
-    uMossyRock: { value: new Color(BARE_COLOURS.mossyRock) },
     uRockA: { value: new Color('#767074') },
     uRockB: { value: new Color('#968a80') },
     uForestArrival: forest?.arrival ?? { value: noTrees! },
@@ -830,11 +836,13 @@ if (vWall > 0.5) {
   terrainSnow(terrainN, terrainOpen);
   terrainCover = forestCover(slopeN);
   // Stages: the terrain's albedo, the forest, then the paint on it; the lighting follows.
-  vec3 terrainAlbedo = terrainColour(slopeN, terrainN);
+  vec3 terrainAlbedo = terrainColour(slopeN, terrainN, terrainCover);
   // With the snow model the forest is made whole and laid over the ground by its cover; without, each of its parts by the
   // cover: at its edge the pale floor then shows before the crowns do, a light rim round the rock among the trees.
+  // (Off the forest terrainWood is 0, and both stages end at once: made whole there too, their search for crowns would
+  // run on every fragment of the terrain, for nothing.)
   vec3 terrainOpenGround = terrainAlbedo;
-  float terrainWood = mix(terrainCover, 1.0, terrainModelled);
+  float terrainWood = terrainCover > 0.0 ? mix(terrainCover, 1.0, terrainModelled) : 0.0;
   terrainAlbedo = forestFloor(terrainAlbedo, terrainWood, terrainN);
   terrainAlbedo = forestStandIn(terrainAlbedo, terrainWood, terrainN, terrainSun);
   if (terrainModelled > 0.0) {
