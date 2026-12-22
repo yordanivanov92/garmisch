@@ -316,6 +316,8 @@ export class App {
    */
   private readonly warm = { due: true, running: false, gen: 0, waiters: [] as (() => void)[] };
   private readonly liveData: boolean;
+  /** The live data has been started, or cannot be (startLive). */
+  private liveStarted = false;
   /**
    * A quality switched to whose first programs are being made (setQuality); its post chain, if it turns one on; ready
    * once they are made: the next frame drawn applies it, first thing.
@@ -976,6 +978,22 @@ export class App {
     return this.skyLayer.skyUnknown;
   }
 
+  /** Without any live data (off, or not to be started): whether the snow forecast of a later time is shown, under a sky
+   *  nobody knows (SkyHost). By the live client itself: the clouds switched off are no missing data. */
+  noSky(): 'awaited' | 'none' | null {
+    if (this.time === null || this.live.snapshot() !== null) return null;
+    const t = this.time.getTime(), frames = this.snow.frames();
+    if (frames.length === 0 || t <= this.presentMs() || t > frames[frames.length - 1].at) return null;
+    return this.liveStarted ? 'none' : 'awaited';
+  }
+
+  /** Starts the live data; whether any will come is known then. Never fails. */
+  async startLive(): Promise<void> {
+    await this.live.start();
+    this.liveStarted = true;
+    if (this.noSky() !== null) this.invalidate();
+  }
+
   /** A fixed test rain instead of the radar's (null: the radar's again). */
   setTestRain(kind: TestRain | null): void {
     this.precipLayer.setTestRain(kind);
@@ -1175,7 +1193,7 @@ export class App {
     // The live sky for this frame: its clouds drift on the live motion's clock (held while the map is idle).
     this.skyFrame = { camera: this.view, target, distance: this.state.distance, aspect: this.view.aspect, fovDeg: FOV_DEG,
       maxDistance: LIMITS.maxDistance, heightPx: this.renderer.domElement.height, widthPx: this.renderer.domElement.width,
-      pixelRatio: this.renderer.getPixelRatio(), lighting, wallMs: date.getTime(), motionMs, moving, fixedTime: !clockRuns,
+      pixelRatio: this.renderer.getPixelRatio(), lighting, wallMs: date.getTime(), motionMs, moving, fixedTime: !clockRuns, playing,
       dt: this.still ? Infinity : dt };
     if (this.debug !== 'cracks') this.skyLayer.update();
     // Rain and snow after the sky (its light), before the terrain and the rest draw with the veil.

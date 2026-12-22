@@ -129,7 +129,7 @@ async function boot(): Promise<App> {
     loading.hidden = true;
     // The live data after the first frame (its runtime is loaded then): the map never waits for it, and it never fails
     // the start.
-    void app.live.start();
+    void app.startLive();
     // From here on a frame that throws stops the loop: say so rather than leave a frozen map.
     app.onFailure(() => showError(MESSAGES.stopped));
     startControls(app);

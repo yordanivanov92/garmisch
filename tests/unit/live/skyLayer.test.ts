@@ -215,7 +215,7 @@ test('cloud drift follows the live motion clock: held while the map is idle, on 
   let frame: Host['skyFrame'] = null;
   const host = {
     hf: { proj: { sizeX: 5120, sizeZ: 5120 }, meta: { W: 16, H: 16 }, cell: () => 1000 },
-    get skyFrame() { return frame; }, requestFrame: () => {}, floorY: 500,
+    get skyFrame() { return frame; }, requestFrame: () => {}, floorY: 500, noSky: () => null,
   } as unknown as Host;
   const layer = new SkyLayer(host, client, () => QUALITY.medium);
   const motion = new MotionClock();
@@ -226,7 +226,7 @@ test('cloud drift follows the live motion clock: held while the map is idle, on 
     perf = 1_000_000 + ms;
     const motionMs = motion.at(wall0 + ms, moving);
     frame = { camera, target: { x: 0, y: 1000, z: 0 }, distance: dist, aspect: 0.45, fovDeg: 32, maxDistance: 32_000, heightPx: 2400, widthPx: 1080, pixelRatio: 2.625, lighting,
-      wallMs: wall0 + ms, motionMs, moving, fixedTime: false, dt: 1 / 60 };
+      wallMs: wall0 + ms, motionMs, moving, fixedTime: false, playing: false, dt: 1 / 60 };
     asked = [];
     layer.update();
     return SKY_UNIFORMS.uSkyL2.value[0].x;

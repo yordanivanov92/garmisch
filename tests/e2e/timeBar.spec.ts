@@ -212,6 +212,26 @@ test('days and times are picked; play runs to the last frame by the clock, a tap
   expect(consoleErrors(page)).toEqual([]);
 });
 
+// Aspect-free: words alone.
+test('without live data the sky of a later time is not known; the present and earlier today say nothing of it', { tag: ASPECT_FREE }, async ({ page }) => {
+  await cheapRaster(page);
+  await forecast(page);
+  await open(page, { still: '1', quality: 'low' }, { fixture: true });
+  await page.waitForFunction((n) => window.__garmisch.snow().frames().length === n, FRAME_AT.length);
+  await page.locator('#time-chip').click();
+  await expect(chip(page)).toHaveText('Now');
+  await expect(page.locator('#time-note')).toBeHidden();
+  await page.locator('#time-day-list button', { hasText: 'Sun 6 Dec' }).click();
+  await page.locator('#time-slider').fill(String(12 * 60));
+  await expect(chip(page)).toHaveText('Sun 6 Dec 12:00 · snow forecast · sky not known');
+  await expect(page.locator('#time-note')).toHaveText('cloud cover not known for this time');
+  await page.locator('#time-day-list button', { hasText: 'Today' }).click();
+  await page.locator('#time-slider').fill(String(7 * 60));
+  await expect(chip(page)).toHaveText('Today 07:00 · snow as of now');
+  await expect(page.locator('#time-note')).toBeHidden();
+  expect(consoleErrors(page)).toEqual([]);
+});
+
 // Both shapes in one page: aspect-free.
 test('the time bar, the chip, the views, the round buttons, the diagnostics and a card lie apart, upright and on its side', { tag: ASPECT_FREE }, async ({ page }) => {
   await cheapRaster(page);

@@ -39,7 +39,7 @@ const snap = {
 
 /** The app and the live client as the layers see them, the time shown in `at.t`. */
 function setup() {
-  const at: { t: number; snap: LiveSnapshot | null } = { t: T0, snap };
+  const at: { t: number; snap: LiveSnapshot | null; noSky: ReturnType<SkyHost['noSky']> } = { t: T0, snap, noSky: null };
   const sampler = createSampler();
   const ticks: (() => void)[] = [];
   const client = { snapshot: () => at.snap, sampler: () => sampler, time: () => at.t,
@@ -49,10 +49,10 @@ function setup() {
   camera.lookAt(0, 800, 0);
   camera.updateMatrixWorld();
   const frame: SkyFrame = { camera, target: { x: 0, y: 800, z: 0 }, distance: 3200, aspect: 412 / 915, fovDeg: 32, maxDistance: 32_000,
-    heightPx: 915, widthPx: 412, pixelRatio: 1, lighting: lightingFor(0, 0.3), wallMs: T0, motionMs: T0, moving: true, fixedTime: true, dt: 1 / 60 };
+    heightPx: 915, widthPx: 412, pixelRatio: 1, lighting: lightingFor(0, 0.3), wallMs: T0, motionMs: T0, moving: true, fixedTime: true, playing: false, dt: 1 / 60 };
   const host = {
     hf: { heightAt: () => 800, cell: () => 800, meta: { W: 16, H: 16 }, proj: { sizeX: 20_000, sizeZ: 25_000 } }, skyFrame: frame,
-    requestFrame: vi.fn(), groundAt: () => 800, liveSky: { light: { sunScale: 1 } }, floorY: 500,
+    requestFrame: vi.fn(), groundAt: () => 800, liveSky: { light: { sunScale: 1 } }, floorY: 500, noSky: () => at.noSky,
   } as unknown as SkyHost & PrecipHost;
   /** The next frame of a play: the time shown at t, the motion `s` seconds on. */
   const show = (t: number, s: number) => { at.t = t; frame.wallMs = t; frame.motionMs = T0 + s * 1000; };
@@ -109,13 +109,43 @@ test('a play: the clouds drift by the motion\'s clock, not the hours passing, an
   layer.dispose();
 });
 
+test('without any live data the sky is not known where the snow of a later time is shown', async () => {
+  const { client, host, frame, at } = setup();
+  const layer = new SkyLayer(host, client, () => QUALITY.medium);
+  at.snap = null;
+  // the live data may still come: said, but the light waits
+  at.noSky = 'awaited';
+  for (let k = 0; k < 60; k++) layer.update();
+  expect([layer.light, layer.skyUnknown, layer.animating]).toEqual([{ sunScale: 1, grey: 0, haze: 1 }, true, false]);
+  // it cannot: the grey light, eased in
+  at.noSky = 'none';
+  for (let k = 0; k < 60; k++) {
+    const last = layer.light.sunScale;
+    layer.update();
+    expect(Math.abs(layer.light.sunScale - last)).toBeLessThan(0.03);
+  }
+  expect(layer.light.sunScale).toBeLessThan(0.8);
+  expect([layer.skyUnknown, layer.animating]).toEqual([true, false]);
+  // the present again
+  at.noSky = null;
+  frame.dt = Infinity;
+  layer.update();
+  expect([layer.light, layer.skyUnknown]).toEqual([{ sunScale: 1, grey: 0, haze: 1 }, false]);
+  // a test sky is known
+  at.noSky = 'none';
+  await layer.setTestSky('clear');
+  layer.update();
+  expect([layer.light, layer.skyUnknown]).toEqual([{ sunScale: 1, grey: 0, haze: 1 }, false]);
+  layer.dispose();
+});
+
 test('without rows the sky is not known: its grey light comes and goes over some frames, never in one', async () => {
   const { client, host, frame, at } = setup();
   const CLEAR = { sunScale: 1, grey: 0, haze: 1 };
   const part = (state: 'never' | 'gone') => { const a = { ageMs: Infinity, state, credit: '' }; return { 'weather-valley': a, 'weather-summit': a } as LiveSnapshot['ages']; };
   const bare = { ...snap, skyInputs: null, ages: part('gone') };
   const layer = new SkyLayer(host, client, () => QUALITY.medium);
-  // the live data off: nothing is claimed
+  // the live data off, at the present: nothing is claimed
   at.snap = null;
   layer.update();
   expect([layer.light, layer.skyUnknown]).toEqual([CLEAR, false]);
@@ -161,42 +191,94 @@ test('without rows the sky is not known: its grey light comes and goes over some
   layer.dispose();
 });
 
-test('at any time picked, playing or not, the nowcast\'s rain fades out before its last frame', async () => {
-  const { client, host, frame, show, tick } = setup();
-  const layer = new PrecipLayer(host, client, () => QUALITY.medium);
+/** The rain layer once its core is in, with the field's highest value as drawn (0: no rain drawn). */
+async function rain() {
+  const all = setup();
+  const layer = new PrecipLayer(all.host, all.client, () => QUALITY.medium);
   layer.update();
   await layer.loaded();
-  const peak = () => Math.max(...((SKY_UNIFORMS.uPrecipField.value as DataTexture).image.data as Uint8Array));
-  show(T0, 0);
-  layer.update();
+  const peak = () => {
+    layer.update();
+    return SKY_UNIFORMS.uPrecipOn.value.x === 0 ? 0 : Math.max(...((SKY_UNIFORMS.uPrecipField.value as DataTexture).image.data as Uint8Array));
+  };
+  all.show(T0, 0);
   const whole = peak();
   expect(whole).toBeGreaterThan(50);
-  let last = whole;
-  for (let t = T0; t <= T0 + 2 * HOUR; t += 6 * MIN) {
-    show(t, (t - T0) / (21_600_000));
-    layer.update();
-    expect(last - peak()).toBeLessThan(0.45 * whole);
-    last = peak();
-  }
-  expect(last).toBe(0);
-  show(T0 + 2 * HOUR + 6 * MIN, 1);
-  layer.update();
-  expect(SKY_UNIFORMS.uPrecipOn.value.x).toBe(0);
-  // the same at a time picked, so that a play starts and stops with the rain it finds
-  show(T0 + 1.75 * HOUR, 0);
-  layer.update();
-  const playing = peak();
-  expect(playing).toBeGreaterThan(0);
-  expect(playing).toBeLessThan(whole);
+  /** Plays from t at 60 frames a second until no rain is left, or for n frames; no step in it. Returns the time reached. */
+  const play = (t: number, n = Infinity) => {
+    let last = peak();
+    all.frame.playing = true;
+    // (the first frame at the time it starts from)
+    for (let k = 0; k < n && last > 0; k++) {
+      expect(k).toBeLessThan(60);
+      if (k > 0) t += 6 * MIN;
+      all.show(t, (t - T0) / (6 * HOUR));
+      const now = peak();
+      expect(last - now).toBeLessThan(0.25 * whole);
+      last = now;
+    }
+    return t;
+  };
+  return { ...all, layer, peak, whole, play };
+}
+
+test('a time picked in the nowcast\'s last hour has all its rain, and asks for no frame', async () => {
+  const { host, frame, show, tick, peak, whole } = await rain();
   frame.moving = false;
-  layer.update();
-  expect(peak()).toBe(playing);
-  // and at rest a tick with the same radar asks for no frame
+  for (const h of [1, 1.5, 1.9, 2]) {
+    show(T0 + h * HOUR, 0);
+    expect(peak()).toBe(whole);
+    vi.mocked(host.requestFrame).mockClear();
+    tick();
+    expect(host.requestFrame).not.toHaveBeenCalled();
+  }
+  // and beyond it none, at once
+  show(T0 + 2 * HOUR + MIN, 0);
+  expect(peak()).toBe(0);
+});
+
+test('a play fades the rain out by the radar\'s last frame, and where it starts in the last hour, soon after it', async () => {
+  const { frame, show, peak, whole, play } = await rain();
+  expect(play(T0)).toBeLessThanOrEqual(T0 + 2 * HOUR);
+  for (const min of [70, 90, 115]) {
+    Object.assign(frame, { playing: false, dt: Infinity });
+    show(T0 + min * MIN, 0);
+    expect(peak()).toBe(whole);
+    frame.dt = 1 / 60;
+    expect(play(T0 + min * MIN)).toBeLessThanOrEqual(T0 + (min + 66) * MIN);
+  }
+});
+
+test('a play stopped in the last hour lets the rain come back over some frames, then rests', async () => {
+  const { host, frame, layer, show, tick, peak, whole, play } = await rain();
+  show(T0 + 70 * MIN, 0);
+  expect(peak()).toBe(whole);
+  play(T0 + 70 * MIN, 5);
+  let last = peak();
+  expect(last).toBeLessThan(0.9 * whole);
+  frame.playing = false;
+  frame.moving = false;
+  // (the first frame after the map's rest has no time in it)
+  frame.dt = 0;
+  peak();
+  expect(layer.animating).toBe(true);
+  frame.dt = 1 / 60;
+  let n = 0;
+  while (layer.animating) {
+    expect(++n).toBeLessThan(60);
+    const now = peak();
+    expect(now - last).toBeLessThan(0.25 * whole);
+    last = now;
+  }
+  expect(n).toBeGreaterThan(2);
+  expect(last).toBe(whole);
   vi.mocked(host.requestFrame).mockClear();
   tick();
   expect(host.requestFrame).not.toHaveBeenCalled();
-  // following the clock it is the nowcast's own
-  frame.fixedTime = false;
-  layer.update();
+  // still mode: at once
+  show(T0 + 90 * MIN, 0);
+  play(T0 + 90 * MIN, 4);
+  frame.playing = false;
+  frame.dt = Infinity;
   expect(peak()).toBe(whole);
 });

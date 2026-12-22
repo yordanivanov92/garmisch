@@ -416,8 +416,8 @@ export interface SkyFrame {
   heightPx: number; widthPx: number; pixelRatio: number;
   lighting: LightingParams;
   /** The live motion: wall time, motion time (ms), whether the clock runs and the motion moves; whether the time is fixed
-   *  (picked, or still mode). */
-  wallMs: number; motionMs: number; moving: boolean; fixedTime: boolean;
+   *  (picked, or still mode), and whether a play moves it on (App.playTo). */
+  wallMs: number; motionMs: number; moving: boolean; fixedTime: boolean; playing: boolean;
   /** Seconds since the frame before (Infinity: whatever fades is at its end, still mode). */
   dt: number;
 }
@@ -429,6 +429,9 @@ export interface SkyHost {
   requestFrame(): void;
   /** The height of the map block's floor (the table under it, m). */
   readonly floorY: number;
+  /** Without any live data: the sky of a later time, whose snow is shown, is not known: 'none', or 'awaited' while the live
+   *  data may still come. Null: there is live data, or nothing is claimed of a later time. */
+  noSky(): 'awaited' | 'none' | null;
 }
 
 type Core = typeof import('./sampler');
@@ -576,16 +579,22 @@ export class SkyLayer {
     return c;
   }
 
-  /** Whether no sky is known for the time shown: no rows of the stations, or none for then. False without live data. */
+  /** Whether no sky is known for the time shown: no rows of the stations, or none for then; without live data, at a later
+   *  time whose snow is shown (SkyHost.noSky). */
   get skyUnknown(): boolean {
+    if (this.testSky) return false;
+    if (this.app.noSky() !== null) return true;
     const snap = this.client.snapshot();
-    return !this.testSky && this.core !== null && snap !== null && this.core.skyKnown(snap, this.client.time()) < 1;
+    return this.core !== null && snap !== null && this.core.skyKnown(snap, this.client.time()) < 1;
   }
 
   /** The share of the unknown sky's light the time t wants; as it is while the first report is still on its way. */
   private unknownAt(t: number): number {
+    if (this.testSky) return 0;
+    const without = this.app.noSky();
+    if (without !== null) return without === 'none' ? 1 : this.unknown;
     const snap = this.client.snapshot();
-    if (this.testSky || !snap) return 0;
+    if (!snap) return 0;
     return !this.core || this.core.skyAwaited(snap) ? this.unknown : 1 - this.core.skyKnown(snap, t);
   }
 
