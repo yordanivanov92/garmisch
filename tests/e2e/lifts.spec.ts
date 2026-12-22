@@ -343,8 +343,8 @@ test.describe('real map', () => {
           + `${log.done.toFixed(0)} ms, ${log.rendersAtDone - log.rendersAtFirst} frames drawn between, the longest wait between animation frames `
           + `${log.longest.toFixed(0)} ms`);
         expect(log.first).toBeGreaterThanOrEqual(0);
-        // Here the lifts are in before the map's first frame (its terrain takes longer in software); that the first frame
-        // does not wait for them is the silent worker's test below.
+        // Here the lifts come in after the map's first frame, a few between two frames (24 to 29 frames were drawn
+        // meanwhile); that the first frame does not wait for them is the silent worker's test below.
         // The page's work for the lifts comes in bounded tasks: SLICE's pieces of work at most (a lift's models made, its
         // cables made, it added to the meshes), and none of the fit on the page (the worker does it).
         expect(b.mode).toBe('worker');
@@ -397,7 +397,8 @@ test.describe('real map', () => {
 
     // In live mode the lifts arrive over many frames, several between two frames: every one of them must reach the
     // graphics chip (each lift's ropes are added to the uploaded buffers in place, appendCables). With the worker: above,
-    // on the page the two tests before it share. Fitted on the page it is release only (FULL): the uploads are the same
+    // on the page the two tests before it share (its lifts come in after the first upload too, over some 25 frames, so
+    // the appends in place are exercised there). Fitted on the page it is release only (FULL): the uploads are the same
     // code whoever fits the lifts (the page adds each fitted lift in tasks of SLICE's pieces either way), and the page's
     // fit stays in the gate in still mode (the slices test above) and in the live loop (the silent worker's test below).
     test('in live mode every lift\'s ropes, models and carriers reach the graphics chip (fitted on the page)', { tag: FULL }, async ({ page }) => {
