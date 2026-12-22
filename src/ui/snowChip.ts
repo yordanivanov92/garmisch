@@ -24,7 +24,13 @@ export function createSnowChip(app: App, openAbout: () => void): void {
     const c = statusChip(app.snow.view(), Date.now());
     const label = c?.text ?? '';
     if (label !== text.textContent) {
-      text.textContent = label;
+      // it may break between its parts, never within one (styles.css)
+      const parts = label.split(' · ');
+      text.replaceChildren(...parts.flatMap((part, i) => {
+        const span = document.createElement('span');
+        span.textContent = i < parts.length - 1 ? `${part} ·` : part;
+        return i > 0 ? [' ', span] : [span];
+      }));
       chip.hidden = c === null;
       // The name labels keep clear of the chip: a frame places them again.
       if (app.labelsOn) app.requestFrame();

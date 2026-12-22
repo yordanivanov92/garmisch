@@ -92,6 +92,9 @@ body.settings-open #hud > *, body.settings-open #hud-chips > * { pointer-events:
 /* The snow's status (src/ui/snowChip.ts): two lines where the row is too narrow for its longest text. */
 #snow-chip { height: auto; min-height: 44px; padding: 4px 0; text-align: left; animation: card-in 200ms var(--ease); }
 #snow-chip > span { height: auto; min-height: 36px; padding: 8px 14px; line-height: 20px; white-space: normal; }
+/* One line for each part of the text; upright the pill is as wide as the longer one. */
+#snow-chip > span > span > span { white-space: nowrap; }
+@media (orientation: portrait) { #snow-chip > span > span { width: min-content; } }
 #snow-chip[data-tone='warn'] > span::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #e08a1e; }
 
 .hud-corner {

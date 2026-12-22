@@ -4,6 +4,7 @@ import type { MapFeatures } from '../../src/data/formats';
 import { liftMidpoint } from '../../src/labels/labelModel';
 import { WEATHER_CREDIT } from '../../src/ui/attribution';
 import { ABOUT_SNOW, MODELLED } from '../../src/ui/snowText';
+import type { SnowPhase } from '../../src/snow/service';
 import { FIXTURE_DIR } from '../fixtures/serve';
 import { expect, open, test, testConsoleErrors, touchscreen, type Point } from './helpers';
 
@@ -51,6 +52,35 @@ async function tapAt(page: Page, x: number, z: number, rise = 0, tiltDeg = 70, d
 const fillFrames = (page: Page, codes: [number, number, number, number]) => page.evaluate((c) => {
   for (const f of window.__garmisch.snow().frames()) for (let i = 0; i < f.rgba.length; i++) f.rgba[i] = c[i & 3];
 }, codes);
+
+/** The states with the chip's longest texts: 47 h old, while it waits, updates, or has a wrong clock. */
+const LONG_CHIPS: readonly { phase: SnowPhase; clockDiffers: boolean; text: string }[] = [
+  { phase: 'waiting', clockDiffers: false, text: 'Waiting for weather data · snow as of 47 h ago' },
+  { phase: 'updating', clockDiffers: false, text: 'Updating snow… · snow as of 47 h ago' },
+  { phase: 'offline', clockDiffers: true, text: 'Snow as of 47 h ago · check the phone\'s clock' },
+];
+
+/** The app shows a snow state of this phase, 47 h old; returns the chip's text line by line, as the page breaks it. */
+async function showState(page: Page, { phase, clockDiffers }: (typeof LONG_CHIPS)[number]): Promise<string[]> {
+  return page.evaluate(([phase, clockDiffers]) => {
+    const snow = window.__garmisch.snow();
+    const view = { ...snow.view()!, phase, clockDiffers, clockOffsetMs: 0, computedUntil: Date.now() - 47.5 * 3_600_000 };
+    snow.view = () => view;
+    document.dispatchEvent(new Event('visibilitychange')); // the chip looks again
+    const lines = new Map<number, string>();
+    const walk = document.createTreeWalker(document.querySelector('#snow-chip')!, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      for (const m of n.textContent!.matchAll(/\S+/g)) {
+        const range = document.createRange();
+        range.setStart(n, m.index);
+        range.setEnd(n, m.index + m[0].length);
+        const y = Math.round(range.getBoundingClientRect().top);
+        lines.set(y, `${lines.get(y) ?? ''} ${m[0]}`.trim());
+      }
+    }
+    return [...lines.values()];
+  }, [phase, clockDiffers] as const);
+}
 
 /** Whether the boxes of the shown elements `a` and `b` lie apart, and `a` within the view less these insets. */
 async function layout(page: Page, inset: { top: number; right: number; bottom: number; left: number }): Promise<string[]> {
@@ -185,7 +215,7 @@ test('the chip says how old the baked snow is and opens "About the snow": the fo
   const stations = page.locator('#about-snow .snow-stations li');
   await expect(stations).toHaveCount(4);
   for (const [i, name] of ['Garmisch 719 m', 'Grainau-Eibsee 1,008 m', 'Osterfelderkopf 1,800 m', 'Zugspitzplatt 2,420 m'].entries()) {
-    await expect(stations.nth(i)).toHaveText(new RegExp(`^${name}: (\\d+ cm measured \\d+ (min|h|days) ago|no reading yet) · model \\d+ cm$`));
+    await expect(stations.nth(i)).toHaveText(new RegExp(`^${name}: (\\d+ cm measured \\d+ (min|h|days) ago|no reading yet) · model \\d+ cm${i === 1 ? ' · for comparison only, not used by the model' : ''}$`));
   }
   await expect(page.locator('#attribution p', { hasText: 'Deutscher Wetterdienst' })).toHaveText([WEATHER_CREDIT]);
   await page.locator('#close-settings').click();
@@ -209,14 +239,18 @@ test('the longest texts fit: no control, chip or card lies over another, nothing
   };
   await page.evaluate(() => {
     const text = (sel: string, t: string) => { const el = document.querySelector<HTMLElement>(sel)!; el.textContent = t; el.hidden = false; };
-    text('#snow-chip span span', 'Snow as of 47 h ago · check the phone\'s clock');
-    document.querySelector<HTMLElement>('#snow-chip')!.dataset.tone = 'warn';
     document.getElementById('diag')!.hidden = true;
     text('#card-title', 'Snow here: about 800 cm');
     text('#card-sub', '2,962 m');
     document.getElementById('card-facts')!.innerHTML = '<li>New snow, last 48 h: 100 cm</li>';
   });
-  await problems('the snow card');
+  const upright = page.viewportSize()!.height > page.viewportSize()!.width;
+  for (const state of LONG_CHIPS) {
+    // upright a line for each part, on its side one line
+    expect(await showState(page, state)).toEqual(upright ? state.text.split(/(?<=·) /) : [state.text]);
+    await expect(page.locator('#snow-chip')).toHaveText(state.text);
+    await problems(`the snow card, the chip ${state.phase}`);
+  }
   await page.evaluate(() => {
     const text = (sel: string, t: string) => { const el = document.querySelector<HTMLElement>(sel)!; el.textContent = t; el.hidden = false; };
     text('#card-title', 'Verbindungsweg Kreuzeck – Hausberg, untere Umfahrung');
@@ -258,10 +292,12 @@ test.describe('pictures', () => {
       const hut = features.pois.find((p) => p.name === 'Hotel Restaurant Café Hausberg')!;
       await tapAt(page, hut.x, hut.z, 3, 45, 900);
       await shot('hut');
-      await page.evaluate(() => {
-        document.querySelector('#snow-chip span span')!.textContent = 'Snow as of 47 h ago · check the phone\'s clock';
-        document.getElementById('diag-toggle')!.click();
-      });
+      for (const state of LONG_CHIPS) {
+        await showState(page, state);
+        await page.waitForTimeout(300);
+        await shot(`chip-${state.phase}`);
+      }
+      await page.evaluate(() => document.getElementById('diag-toggle')!.click());
       await page.waitForTimeout(700);
       await shot('chip-longest-diagnostics');
       await page.locator('#snow-chip').click();
