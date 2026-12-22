@@ -649,9 +649,14 @@ export class App {
     // the motion follows the clock again from the time set (a jump the user asked for)
     if (jump) this.motion.reset();
     this.live.setTime(d === null ? null : d.getTime());
-    this.snowLayer.setTime(d === null ? Date.now() : d.getTime());
+    this.snowLayer.setTime(d === null ? this.snowNow(Date.now()) : d.getTime());
     if (played) this.hooksChanged();
     this.invalidate();
+  }
+
+  /** The present on the snow frames' clock: the device's, put right where it is far off (SnowView.clockOffsetMs). */
+  private snowNow(deviceMs: number): number {
+    return deviceMs + (this.snow.view()?.clockOffsetMs ?? 0);
   }
 
   /**
@@ -663,7 +668,7 @@ export class App {
 
   /**
    * Shows a play's time tMs in the next frame (ui/timeBar.ts calls it every frame); `last`: the play ends there, and the
-   * time stays fixed. The live motion runs on by the clock through the play and holds after it. The sky follows every
+   * time stays fixed. The live motion runs on by the clock through the play and holds after it. Sky and snow follow every
    * frame; the busyness is an estimate for a time picked, so during the play its figures (faded out in a second) and
    * its words on the labels are off, and come back for the last time.
    */
@@ -957,6 +962,13 @@ export class App {
     return this.precipLayer.note();
   }
 
+  /** What the live data lacks for the time shown, for the time bar: no radar, no cloud forecast, or both; else ''. */
+  timeNote(): string {
+    const radar = this.precipNote();
+    if (!this.skyLayer.beyondForecast) return radar;
+    return radar === '' ? 'no clouds for this time' : 'no radar or clouds for this time';
+  }
+
   /** A fixed test rain instead of the radar's (null: the radar's again). */
   setTestRain(kind: TestRain | null): void {
     this.precipLayer.setTestRain(kind);
@@ -1140,9 +1152,6 @@ export class App {
     // The live motion (carriers, figures) runs while the clock does and the map is in use (IDLE_MS, keep-animating);
     // paused, it holds where it stands and goes on from there: no jump, and no frame drawn for it meanwhile.
     const clockRuns = this.time === null && !this.still;
-    const moving = clockRuns && !this.idle();
-    const motionMs = clockRuns ? this.motion.at(date.getTime(), moving) : date.getTime();
-    const snowFading = this.snowLayer.update(this.still ? Infinity : dt, date.getTime());
     // During a play it runs on from where it stood, and holds there after it (playTo).
     const play = this.play;
     const playing = play !== null && play.running;
@@ -1152,6 +1161,7 @@ export class App {
     }
     const moving = (clockRuns && !this.idle()) || playing;
     const motionMs = clockRuns ? this.motion.at(date.getTime(), moving) : play ? play.motionMs : date.getTime();
+    const snowFading = this.snowLayer.update(this.still ? Infinity : dt, this.time === null ? this.snowNow(date.getTime()) : date.getTime());
     const sun = sunPosition(date, GARMISCH.lat, GARMISCH.lon);
     const lighting = lightingFor(sun.azimuthRad, sun.elevationRad);
     // The live sky for this frame: its clouds drift on the live motion's clock (held while the map is idle).

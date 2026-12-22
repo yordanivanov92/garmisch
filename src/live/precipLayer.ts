@@ -57,6 +57,8 @@ const WARP_CELLS = 0.3;
 const TICK_STEP = 3;
 /** Smaller changes are taken at most this often (ms): making the field takes a few milliseconds. */
 const FIELD_EVERY_MS = 1000;
+/** In a play of the time (App.playTo) the rain fades out over this long before the radar's last frame (ms). */
+const PLAY_FADE_MS = 3_600_000;
 /** Without a cloud layer to fall from, the veil reaches this high (m); a cloud base sets it within VEIL_TOP_RANGE. */
 const VEIL_TOP_M = 3000, VEIL_TOP_RANGE = [1500, 4500];
 /** A layer the rain falls from: at least this cover, and mostly low or mid cloud. */
@@ -313,6 +315,14 @@ function neutral(c: Color, share: number): void {
 
 const fract = (v: number): number => v - Math.floor(v);
 
+/** The time of the radar's last frame, the newest or the one it replaced (-Infinity: none). */
+function radarEnd(v: RadarView): number {
+  let end = -Infinity;
+  if (v.radar) end = v.radar.timesMs[v.radar.timesMs.length - 1];
+  if (v.radarPrevious) end = Math.max(end, v.radarPrevious.timesMs[v.radarPrevious.timesMs.length - 1]);
+  return end;
+}
+
 export class PrecipLayer {
   /** The near particles: one instanced draw call (hidden when none shows). */
   readonly object: Mesh<InstancedBufferGeometry, ShaderMaterial>;
@@ -520,6 +530,12 @@ export class PrecipLayer {
     const { rows, cols } = core.RADAR_BOX;
     this.coarse ??= new Float32Array(rows * cols);
     if (!src.sampler.precipFrame(src.view as LiveSnapshot, src.t, this.coarse)) { this.off(); return; }
+    // A play passes the nowcast's two hours in a blink: its last hour's rain fades out rather than vanish in one frame.
+    if (frame.moving && frame.fixedTime) {
+      const share = Math.min(1, Math.max(0, (radarEnd(src.view) - src.t) / PLAY_FADE_MS));
+      // (squared: what is drawn goes by the rate's logarithm, near enough)
+      if (share < 1) for (let k = 0; k < this.coarse.length; k++) this.coarse[k] *= share * share;
+    }
     const wasShown = this.shown;
     this.shown = true;
     this.fieldTexture(core);

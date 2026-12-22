@@ -194,9 +194,9 @@ export function createTimeBar(app: App): TimeBar {
 
   const text = (el: HTMLElement, s: string) => { if (el.textContent !== s) el.textContent = s; };
   const fill = (minutes: number) => slider.style.setProperty('--fill', FILLS[Math.round(minutes / FILL_STEP)]);
-  /** What the time shown lacks: "no radar for this time" (no rain or snow is drawn then; live/precipLayer.ts). */
+  /** What the time shown lacks: "no radar for this time" (no rain or snow is drawn then), and no clouds days ahead. */
   const showNote = () => {
-    const s = app.precipNote();
+    const s = app.timeNote();
     text(note, s);
     note.hidden = s === '';
   };

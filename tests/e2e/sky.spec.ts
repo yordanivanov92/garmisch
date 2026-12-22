@@ -28,7 +28,7 @@ type Cam = { tx: number; tz: number; distance: number; azimuth: number; tilt: nu
 
 /** The canvas, with the controls over it masked (magenta: no green, so never read as cloud; see opacity). */
 async function shot(page: Page): Promise<PNG> {
-  return PNG.sync.read(await page.locator('canvas').screenshot({ mask: [page.locator('.hud-corner'), page.locator('nav.presets')] }));
+  return PNG.sync.read(await page.locator('canvas').screenshot({ mask: [page.locator('#hud-chips'), page.locator('.hud-corner'), page.locator('nav.presets')] }));
 }
 
 /** The masked controls, and MASK_MARGIN px round them (their shadows): unknown. */

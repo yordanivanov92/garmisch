@@ -1,5 +1,7 @@
+import { resolve } from 'node:path';
 import type { Page } from '@playwright/test';
 import { PNG } from 'pngjs';
+import { ROOT } from '../fixtures/makeFixtures';
 import { consoleErrors, distinctCanvasColours, expect, FULL, open, test } from './helpers';
 import { openView } from './views';
 
@@ -13,9 +15,9 @@ import { openView } from './views';
  * 5% (YIQ distance), and at most 0.3% of the pixels may change. Turning post off, dropping the
  * trees or moving the camera fails it.
  */
-const LOOK = { threshold: 0.05, maxDiffPixelRatio: 0.003 };
+const LOOK = { threshold: 0.05, maxDiffPixelRatio: 0.003, stylePath: resolve(ROOT, 'tests/e2e/looks.css') };
 /** At night every colour is dark, so the same visible change moves it less: a tighter threshold. */
-const NIGHT_LOOK = { threshold: 0.02, maxDiffPixelRatio: 0.003 };
+const NIGHT_LOOK = { ...LOOK, threshold: 0.02 };
 const forced: Record<string, string> = process.env.VISUAL_POST ? { post: process.env.VISUAL_POST } : {};
 
 /** Collects the graphics driver's complaints (GL_INVALID_...), which the browser logs as warnings, not errors. */

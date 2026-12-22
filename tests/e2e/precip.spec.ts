@@ -32,7 +32,7 @@ async function rain(page: Page, kind: 'none' | 'rain-east' | 'snow-all' | 'mixed
 
 /** The canvas, with the controls over it masked (magenta). */
 async function shot(page: Page): Promise<PNG> {
-  return PNG.sync.read(await page.locator('canvas').screenshot({ mask: [page.locator('.hud-corner'), page.locator('nav.presets')] }));
+  return PNG.sync.read(await page.locator('canvas').screenshot({ mask: [page.locator('#hud-chips'), page.locator('.hud-corner'), page.locator('nav.presets')] }));
 }
 
 /** The particles' coverage in `wet` (test mode 'particles') over the same view without them (`dry`): the sum of their
@@ -246,7 +246,7 @@ test('no radar for the shown time: nothing drawn, and the time chip says so', as
   // five hours ahead: still nothing, still said
   await page.evaluate(() => { window.__garmisch.setTime('2026-12-05T15:00:00Z'); return window.__garmisch.frame(); });
   expect(await page.evaluate(() => window.__garmisch.precipStats().on)).toBe(false);
-  await page.locator('#open-settings').click();
+  await page.locator('#time-chip').click();
   await expect(page.locator('#time-note')).toHaveText('no radar for this time');
   await expect(page.locator('#time-note')).toBeVisible();
   expect(consoleErrors(page)).toEqual([]);

@@ -30,6 +30,7 @@ import type { Heightfield } from '../geo/heightfield';
 import type { QualityPreset } from '../quality';
 import type { LightingParams } from '../sky/sun';
 import type { LiveClient } from './client';
+import type { LiveSnapshot } from './engine';
 import { LiveTime } from './liveTime';
 import type { CloudSlot, CloudsNow, LiveSampler } from './sampler';
 import { SKY_DRAW, SKY_LAYERS, SKY_UNIFORMS, skyGlsl, smoothstep, windowOpen, windowRadius, type SkyUniforms } from './skyGlsl';
@@ -51,6 +52,8 @@ const GROUND_EDGE_M = 600;
 /** Seen nearly edge-on (the sine of the view's angle to the layer), a layer's pattern gives way to its mean cover
  *  between these, and it fades out between these. */
 const GRAZING_PATTERN = [0.03, 0.15], GRAZING_FADE = [0.015, 0.08];
+/** A visibility without haze (m), from which the haze fades out beyond the forecast. */
+const CLEAR_M = SKY_DRAW.hazeFromM;
 /** The clouds want every frame while they move at least this many pixels a frame; slower, a frame each SKY_STEP_PX. */
 const SKY_FRAME_PX = 0.3, SKY_STEP_PX = 0.5;
 /** The clouds' colours move this far towards a neutral grey of the same brightness. */
@@ -436,7 +439,7 @@ export class SkyLayer {
   private readonly quantiles = noiseQuantiles();
   private ground: DataTexture | null = null;
   private core: Core | null = null;
-  /** For the drift where its time is not the client's (the sampler keeps the plan of one hour; a play passes many). */
+  /** For the drift during and after a play (a sampler keeps the plan of one hour, and a play passes many). */
   private driftSampler: LiveSampler | null = null;
   private loading: Promise<void> | null = null;
   private testSky: TestSky | null = null;
@@ -536,13 +539,37 @@ export class SkyLayer {
     // (with a fixed time the motion's time is the time shown, but in and after a play: App.playTo)
     this.driftT = t - (frame.wallMs - frame.motionMs);
     if (this.driftT !== t) {
-      const m = (this.driftSampler ??= this.core.createSampler()).cloudsAt(snap, this.driftT);
+      const m = (frame.fixedTime ? (this.driftSampler ??= this.core.createSampler()) : sampler).cloudsAt(snap, this.driftT);
       if (m.available) copyDrift(m, this.driftSrc);
     }
-    const c = sampler.cloudsAt(snap, t);
-    if (!c.available) return null;
-    if (this.driftT === t) copyDrift(c, this.driftSrc);
+    const c = this.read(sampler, snap, t);
+    if (c && this.driftT === t) copyDrift(c, this.driftSrc);
     return c;
+  }
+
+  /**
+   * The sampler's sky at t, thinned out past the last hour the stations' rows cover (sampler.ts skyKnown) and null beyond
+   * that: a day no forecast reaches shows a clear sky, not the last known hour's clouds; the time bar says so (beyondForecast).
+   */
+  private read(sampler: LiveSampler, snap: LiveSnapshot, t: number): SkyClouds | null {
+    const c = sampler.cloudsAt(snap, t);
+    const known = (this.core as Core).skyKnown(snap, t);
+    if (!c.available || known === 0) return null;
+    if (known < 1) {
+      // (in place: the sampler writes the whole object again at its next call)
+      for (let k = 0; k < c.count; k++) c.layers[k].cover *= known;
+      c.seaOfFog *= known;
+      c.summitInCloud *= known;
+      c.visibilityValleyM += (Math.max(c.visibilityValleyM, CLEAR_M) - c.visibilityValleyM) * (1 - known);
+      c.visibilitySummitM += (Math.max(c.visibilitySummitM, CLEAR_M) - c.visibilitySummitM) * (1 - known);
+    }
+    return c;
+  }
+
+  /** Whether the time shown lies beyond the stations' rows: there are clouds now, and none are known for then. */
+  get beyondForecast(): boolean {
+    const snap = this.client.snapshot();
+    return !this.testSky && this.core !== null && snap !== null && this.core.skyKnown(snap, this.client.time()) < 1;
   }
 
   /**
@@ -564,8 +591,8 @@ export class SkyLayer {
     if (!frame || this.testSky || !this.core || this.drawnT === null) return;
     const snap = this.client.snapshot();
     if (!snap) return;
-    const c = this.client.sampler().cloudsAt(snap, this.clientTime(snap, frame, false));
-    if (signature(c.available ? c : null) !== this.drawnSig) this.app.requestFrame();
+    const c = this.read(this.client.sampler(), snap, this.clientTime(snap, frame, false));
+    if (signature(c) !== this.drawnSig) this.app.requestFrame();
   }
 
   /** Reads the sky for this frame and writes the uniforms, the shells and the light. */
