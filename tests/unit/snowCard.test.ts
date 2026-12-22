@@ -17,12 +17,13 @@ function stub() {
   const frameListeners = new Set<() => void>();
   const on = (set: Set<() => void>) => (cb: () => void) => { set.add(cb); return () => { set.delete(cb); }; };
   const s = { sample: SAMPLE as FrameSample | null, shownTime: null as Date | null, frames: [{ at: NOW }, { at: NOW + 48 * HOUR }], offset: 0,
+    computedUntil: NOW - HOUR,
     snowListeners, frameListeners };
   const app = {
     get shownTime() { return s.shownTime; },
     hf: { heightAt: () => 1239.6 },
     snowLayer: { sampleAt: () => s.sample },
-    snow: { view: () => ({ clockOffsetMs: s.offset }), frames: () => s.frames, onChange: on(snowListeners) },
+    snow: { view: () => ({ clockOffsetMs: s.offset, computedUntil: s.computedUntil }), frames: () => s.frames, onChange: on(snowListeners) },
     onFrame: on(frameListeners),
   } as unknown as App;
   return { s, app };
@@ -52,6 +53,23 @@ test('a forecast only for a time after the present that the frames reach past', 
   s.frames = [{ at: NOW }, { at: NOW + 48 * HOUR }];
   s.offset = 24 * HOUR;
   expect(title()).toBe('Snow here: about 35 cm');
+});
+
+test('new snow is told of from a state up to 6 h old, by the true time, and at a forecast time', () => {
+  const { s, app } = stub();
+  const facts = () => groundCard(app, { x: 1, z: 2 })!.facts;
+  const NEW = ['New snow, last 48 h: 12 cm'];
+  s.computedUntil = NOW - 6 * HOUR;
+  expect(facts()).toEqual(NEW);
+  s.computedUntil = NOW - 7 * HOUR;
+  expect(facts()).toEqual([]);
+  s.shownTime = new Date(NOW + 5 * HOUR);
+  expect(facts()).toEqual(NEW);
+  s.shownTime = null;
+  // the phone runs a day behind: what looks an hour old to it is 25 h old
+  s.computedUntil = NOW - HOUR;
+  s.offset = 24 * HOUR;
+  expect(facts()).toEqual([]);
 });
 
 test('the snow line on another card, with its note; the card as it was where there is no snow to tell of', () => {

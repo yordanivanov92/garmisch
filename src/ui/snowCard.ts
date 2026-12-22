@@ -5,7 +5,7 @@
  */
 import type { App } from '../app';
 import type { GroundPoint } from '../pick/ground';
-import { cardLines, MODELLED, placeLine, type PlaceSnow } from './snowText';
+import { cardLines, MODELLED, placeLine, stateAge, type PlaceSnow } from './snowText';
 
 /** A card's texts; snow: the snow line, note: the small type under it. */
 export interface CardTexts { title: string; sub: string; facts: string[]; snow?: string; note?: string }
@@ -29,7 +29,8 @@ function snowAt(app: App, p: GroundPoint, onPiste: boolean): PlaceSnow | null {
 export function groundCard(app: App, p: GroundPoint): CardTexts | null {
   const s = snowAt(app, p, false);
   if (!s) return null;
-  const lines = cardLines({ ...s, elev: app.hf.heightAt(p.x, p.z) });
+  const v = app.snow.view();
+  const lines = cardLines({ sample: s.sample, forecast: s.forecast, elev: app.hf.heightAt(p.x, p.z), stateAgeMs: v ? stateAge(v, Date.now()) : 0 });
   const [title, ...facts] = lines.slice(0, -2);
   return { title, sub: lines[lines.length - 2], facts, note: lines[lines.length - 1] };
 }
