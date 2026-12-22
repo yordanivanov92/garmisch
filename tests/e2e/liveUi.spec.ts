@@ -183,6 +183,42 @@ test('the layers sheet, the live chip and panel and a webcam\'s card: their word
     expect(await back(page)).toBe(false);
   });
 
+  await test.step('with the time bar open: nothing lies over anything beside a webcam\'s card, and its picture has room', async () => {
+    const phone = page.viewportSize()!;
+    await page.locator('#time-chip').click();
+    // the longest the chips may say
+    await page.evaluate(() => {
+      document.querySelector('#time-chip')!.classList.add('long');
+      document.querySelector('#time-chip-text')!.innerHTML = '<span>Wed 23 Dec 12:00 ·</span> <span>snow forecast ·</span> <span>sky not known</span>';
+    });
+    // the tap that opens the card ends in a click under the finger, where on its side the bar now stands: not for the bar
+    await page.evaluate(() => {
+      const w = window as unknown as { barClicks: number };
+      w.barClicks = 0;
+      document.querySelector('#time-bar')!.addEventListener('click', () => { w.barClicks++; });
+    });
+    for (const size of phone.width > phone.height ? [phone, { width: 800, height: 360 }] : [phone, { width: 360, height: 640 }]) {
+      await page.setViewportSize(size);
+      const at = `${size.width}x${size.height}`;
+      await expect(page.locator('#time-bar')).toBeVisible();
+      await look(page, SUMMIT);
+      await tapMarker(page, 'webcam:zugspitze-sued');
+      const img = page.locator('#webcam-card img');
+      await expect(img).toBeVisible();
+      await expect.poll(async () => (await img.boundingBox())!.height, at).toBeGreaterThanOrEqual(90);
+      await expectApart(page, ['#webcam-card', '#hud-chips > *', '#hud .round', '#hud .presets', '#time-bar']);
+      // (on a low page the bar makes way for the card)
+      await expect(page.locator('#time-bar')).toBeVisible({ visible: size.width !== 360 });
+      expect(await page.evaluate(() => (window as unknown as { barClicks: number }).barClicks), at).toBe(0);
+      expect(await back(page)).toBe(true);
+      await expect(page.locator('#webcam-card')).toBeHidden();
+      await expect(page.locator('#time-bar')).toBeVisible();
+    }
+    await page.setViewportSize(phone);
+    expect(await back(page)).toBe(true);
+    await expect(page.locator('#time-bar')).toBeHidden();
+  });
+
   await test.step('switched off: the lines of the lift status go, its car parks wait for it, the webcams\' markers go', async () => {
     await page.locator('#open-layers').click();
     await page.locator('label[for="layer-status"]').click();

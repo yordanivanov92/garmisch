@@ -126,6 +126,15 @@ function startControls(app: App): void {
     if (cams) webcam.show(cams);
     else card.tapAt(x, y);
   } });
+  // A touch of the map ends in a click on whatever now lies under the finger: a card it opened, or a bar or chip that made
+  // way for one. Those take only the clicks that began on them (detail 0: from the keyboard).
+  let onMap = false;
+  document.addEventListener('pointerdown', (e) => { onMap = e.target === app.canvas; }, true);
+  document.addEventListener('click', (e) => {
+    if (!onMap || e.detail === 0 || e.target === app.canvas) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
   layers.onChange((s) => {
     app.setLayers(switches());
     app.live.settingsChanged();
