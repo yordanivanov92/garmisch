@@ -117,6 +117,8 @@ body.sheet-open #hud > *, body.sheet-open #hud-chips > *, body.sheet-open #card,
 #webcam-title { margin: 0; font-size: 18px; line-height: 23px; font-weight: 650; letter-spacing: 0.005em; overflow-wrap: anywhere; }
 #webcam-sub { margin: 2px 0 0; font-size: 14px; line-height: 19px; color: var(--ink-soft); }
 #webcam-card:has(#webcam-steps:not([hidden])) { --steps: 52px; }
+/* The line under the name stays one line where the card is narrow: the picture's room counts on it. */
+@media (orientation: landscape), (max-width: 380px) { .webcam-kind { display: none; } }
 /* The picture whole, in its own shape, its corners too (webcams.ts: shown unmodified); 16:9 kept for it while it comes. */
 #webcam-picture { display: flex; align-items: center; justify-content: center; margin-top: 10px; color: var(--ink-soft); text-decoration: none; }
 #webcam-picture:has(img[hidden]) { aspect-ratio: 16 / 9; max-height: var(--picture-max); background: rgba(29, 42, 58, 0.09); }

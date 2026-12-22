@@ -161,9 +161,9 @@ export function panelCredits(snap: LiveSnapshot | null, s: LiveSettings): string
 
 const WINDS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
 
-/** What a camera's card says under its name. */
+/** Where a camera stands and looks: what its card says under its name, after "Webcam". */
 export function webcamSub(cam: Pick<Webcam, 'elevM' | 'viewDeg'>): string {
-  return `Webcam · ${cam.elevM.toLocaleString('en-US')} m · looks ${WINDS[Math.round(cam.viewDeg / 45) % 8]}`;
+  return `${cam.elevM.toLocaleString('en-US')} m · looks ${WINDS[Math.round(cam.viewDeg / 45) % 8]}`;
 }
 
 /** Which of a marker's cameras is shown (index from 0). */

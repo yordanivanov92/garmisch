@@ -29,7 +29,7 @@ export function createWebcamCard(app: App): WebcamCard {
   card.setAttribute('aria-describedby', 'webcam-sub');
   card.innerHTML = `
     <div class="webcam-head">
-      <div class="card-text"><h2 id="webcam-title"></h2><p id="webcam-sub"></p></div>
+      <div class="card-text"><h2 id="webcam-title"></h2><p id="webcam-sub"><span class="webcam-kind">Webcam · </span><span id="webcam-where"></span></p></div>
       <button id="webcam-close" class="icon-button" type="button" aria-label="Close">${CLOSE_ICON}</button>
     </div>
     <a id="webcam-picture" target="_blank" rel="noopener noreferrer"><span id="webcam-wait" role="status"></span></a>
@@ -63,7 +63,7 @@ export function createWebcamCard(app: App): WebcamCard {
     drop();
     const cam = group!.cams[index];
     $('#webcam-title').textContent = cam.name;
-    $('#webcam-sub').textContent = webcamSub(cam);
+    $('#webcam-where').textContent = webcamSub(cam);
     $('#webcam-place').textContent = webcamPosition(index, group!.cams.length);
     for (const a of links) a.href = webcamPageUrl(cam.id);
     links[0].setAttribute('aria-label', `${cam.name}: open the webcam's page`);

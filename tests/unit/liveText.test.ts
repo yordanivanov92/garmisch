@@ -154,8 +154,8 @@ describe('the panel\'s lists', () => {
 
 test('a webcam\'s line: height and where it looks; its place among the cameras of one marker', () => {
   const cam = (id: string) => WEBCAMS.find((c) => c.id === id)!;
-  expect(webcamSub(cam('kandahar-express'))).toBe('Webcam · 1,700 m · looks north-east');
-  expect(webcamSub(cam('zugspitze-nord'))).toBe('Webcam · 2,962 m · looks north');
-  expect(webcamSub({ ...cam('wank'), viewDeg: 180 })).toBe('Webcam · 1,780 m · looks south');
+  expect(webcamSub(cam('kandahar-express'))).toBe('1,700 m · looks north-east');
+  expect(webcamSub(cam('zugspitze-nord'))).toBe('2,962 m · looks north');
+  expect(webcamSub({ ...cam('wank'), viewDeg: 180 })).toBe('1,780 m · looks south');
   expect(webcamPosition(1, 5)).toBe('2 of 5');
 });

@@ -129,6 +129,8 @@ test('the layers sheet, the live chip and panel and a webcam\'s card: their word
     await expect(card.locator('#webcam-open')).toHaveText('Open on foto-webcam.eu');
     await expect(card.locator('#webcam-credit')).toHaveText('Picture: www.foto-webcam.eu');
     await expect(card.locator('#webcam-steps')).toBeHidden();
+    // one line under the name: the picture's room counts on it
+    expect((await card.locator('#webcam-sub').boundingBox())!.height).toBeLessThan(25);
     await expectApart(page, ['#webcam-card', '#live-chip', '#hud .round', '#hud .presets']);
     expect(await back(page)).toBe(true);
     await expect(card).toBeHidden();
