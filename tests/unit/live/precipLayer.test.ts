@@ -356,7 +356,7 @@ function frame(over: Partial<SkyFrame> = {}): SkyFrame {
   camera.updateMatrixWorld();
   return { camera, target: { x: 0, y: 800, z: 0 }, distance: 3200, aspect: 412 / 915, fovDeg: 32, maxDistance: 32000,
     heightPx: 915, widthPx: 412, pixelRatio: 1, lighting: lightingFor(0, 0.3), wallMs: T0, motionMs: T0, moving: false,
-    fixedTime: true, playing: false, dt: 1 / 60, ...over };
+    fixedTime: true, playing: false, dt: Infinity, ...over };
 }
 
 function setup(snap: LiveSnapshot | null, timeMs: number) {
@@ -441,6 +441,45 @@ describe('the layer', () => {
       now.forEach((v, i) => expect(Math.abs(v - last[i])).toBeLessThan(0.06));
       last = now;
     }
+  });
+
+  test('the first rain after the app opened comes in over half a second, once, and then the layer rests', async () => {
+    const wet = { ...snapshot(series(2, T0 - 60 * MIN, 180, T0), T0), skyInputs: SKY_INPUTS };
+    const { layer, host, setSnap } = setup({ ...wet, radar: series(0, T0 - 60 * MIN, 180, T0) }, T0);
+    host.skyFrame.dt = 1 / 60;
+    layer.update();
+    await layer.loaded();
+    // dry: nothing to bring in, no frame asked for
+    layer.update();
+    expect(layer.stats()).toMatchObject({ on: true, wet: false });
+    expect(layer.animating).toBe(false);
+    const drawn = () => { layer.update(); return [layer.stats().share, layer.object.visible ? layer.object.material.uniforms.uCentre.value[2] as number : 0]; };
+    setSnap(wet);
+    expect(drawn()).toEqual([0, 0]);
+    let [share, streaks] = [0, 0], frames = 0;
+    while (layer.animating) {
+      const [s, k] = drawn();
+      for (const [now, was] of [[s, share], [k, streaks]]) {
+        expect(now).toBeGreaterThanOrEqual(was);
+        expect(now - was).toBeLessThan(0.1);
+      }
+      [share, streaks] = [s, k];
+      expect(++frames).toBeLessThan(40);
+    }
+    expect(frames).toBeGreaterThan(20);
+    expect([share, streaks]).toEqual([1, 1]);
+    // the next rain is the radar's own coming and going
+    setSnap({ ...wet, radar: null });
+    layer.update();
+    setSnap(wet);
+    expect(drawn()).toEqual([1, 1]);
+    expect(layer.animating).toBe(false);
+    // still mode: whole at once
+    const still = setup(wet, T0);
+    still.layer.update();
+    await still.layer.loaded();
+    still.layer.update();
+    expect(still.layer.stats().share).toBe(1);
   });
 
   test('switched off, veil and particles fade by a uniform: the field is not made again', async () => {

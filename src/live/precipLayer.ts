@@ -64,6 +64,8 @@ const END_FADE_MS = 3_600_000;
 /** The rain's fade in a play goes no faster than all of it in this long (s): what the hour above takes at the play's pace
  *  (ui/timeBar.ts PLAY_HOURS_PER_S), so a play that starts before it follows it exactly. */
 const PLAY_FADE_S = 1 / 6;
+/** The first rain or snow after the app opened comes in over this long (s): its field is there from one frame to the next. */
+const COME_S = 0.5;
 /** Without a cloud layer to fall from, the veil reaches this high (m); a cloud base sets it within VEIL_TOP_RANGE. */
 const VEIL_TOP_M = 3000, VEIL_TOP_RANGE = [1500, 4500];
 /** A layer the rain falls from: at least this cover, and mostly low or mid cloud. */
@@ -311,6 +313,10 @@ export class PrecipLayer {
   /** The share of the rain a play's fade leaves (1: all, as at rest), and the last rates known in a play. */
   private playShare = 1;
   private lastRates: Float32Array | null = null;
+  /** How far the first rain or snow has come in, 0 to 1 (null: there was none yet), and how much of all of it this frame
+   *  leaves out, for that and for the switch (faded). */
+  private come: number | null = null;
+  private gone = 0;
   private testSampler: LiveSampler | null = null;
   private debug = 0;
   private readonly liveTime = new LiveTime();
@@ -546,6 +552,7 @@ export class PrecipLayer {
     this.coarse ??= new Float32Array(rows * cols);
     const easing = this.readRates(src, frame, this.coarse);
     if (easing === null) { this.off(); return; }
+    const coming = this.comeIn(frame, this.coarse);
     const wasShown = this.shown;
     this.shown = true;
     this.fieldTexture(core);
@@ -586,7 +593,7 @@ export class PrecipLayer {
       }
     }
     const u = this.uniforms;
-    u.uPrecipOn.value.set(1, topM, this.debug, this.faded());
+    u.uPrecipOn.value.set(1, topM, this.debug, this.gone);
     // the shafts lean with the wind over the fall (rain's: snow's veil is nearly even)
     const wx = (0.5 * (windV.x + windS.x)) / FALL_RAIN, wz = (0.5 * (windV.z + windS.z)) / FALL_RAIN;
     const lean = Math.min(1, PRECIP_DRAW.fallSlantMost / Math.max(Math.hypot(wx, wz), 1e-6));
@@ -594,7 +601,16 @@ export class PrecipLayer {
     this.colours(frame.lighting);
     this.drewLast(true, topM);
     this.particles(frame, core, topM);
-    this.animating ||= easing;
+    this.animating ||= easing || coming;
+  }
+
+  /** Moves the first rain or snow's coming in on by a frame, and sets what is left out (gone); true while it is on its way. */
+  private comeIn(frame: SkyFrame, rates: Float32Array): boolean {
+    if (this.come === null) {
+      if (this.test || rates.some((v) => v > PRECIP_DRAW.noneMmH)) this.come = this.test || frame.dt === Infinity ? 1 : 0;
+    } else if (this.come < 1) this.come = Math.min(1, this.come + frame.dt / COME_S);
+    this.gone = 1 - (1 - this.faded()) * smoothstep(0, 1, this.come ?? 1);
+    return this.come !== null && this.come < 1;
   }
 
   /**
@@ -669,7 +685,7 @@ export class PrecipLayer {
     const farBox = Math.min(Math.max((W - BOX_FAR[0]) / (BOX_FAR[1] - BOX_FAR[0]), 0), 1);
     const H = Math.min(Math.max(BOX_HEIGHT_SHARE * W, BOX_HEIGHT[0]), BOX_HEIGHT[1]) + (BOX_FAR_HEIGHT - BOX_HEIGHT[1]) * farBox;
     const far = smoothstep(FADE_FROM, FADE_TO, distance);
-    const share = 1 - this.faded();
+    const share = 1 - this.gone;
     const rainFade = kindKnown && this.falls('rain') ? share : 0, snowFade = kindKnown && this.falls('snow') ? (1 - far) * share : 0;
     const drawn = Math.max(rainFade, snowFade) > 0.004;
     const wet = this.fieldMax(target.x, target.z, 0.5 * W) >= WET_STRENGTH;
