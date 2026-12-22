@@ -61,7 +61,7 @@ export function roundDue(sinceMonotonicMs: number, sinceWallMs: number): boolean
 }
 
 /** Calls every listener; one that throws does not keep the others from being called, and is logged at its first throw. */
-function notifier(listeners: Set<() => void>): () => void {
+export function notifier(listeners: Set<() => void>): () => void {
   const reported = new WeakSet<() => void>();
   return () => {
     for (const cb of [...listeners]) {

@@ -146,9 +146,9 @@ export function createLive(mode: LiveMode, ctx: LiveContext, opts: LiveStartOpti
     busyness: () => inner?.busyness() ?? null,
     matches: () => inner?.matches() ?? NO_MATCHES,
     status: () => inner?.status() ?? null,
-    setTime(tMs) {
+    setTime(tMs, update) {
       shownTime = tMs === null || !isValidTime(tMs) ? null : tMs;
-      inner?.setTime(shownTime);
+      inner?.setTime(shownTime, update);
     },
     time: () => inner?.time() ?? shownTime ?? liveNow(empty, Date.now()),
     onTick(cb) {

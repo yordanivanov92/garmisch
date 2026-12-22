@@ -15,6 +15,7 @@ import type { LiveResult } from '../../../src/live/worker';
 import type { Busyness, CarParkStatus, Overlays, WeatherCell, WeatherState } from '../../../src/overlays/hooks';
 import type { MapNames } from '../../../src/live/names';
 import { HOUR, MIN, NAMES, cellWorld, radarBody, rainCell, squareAt, stationBody } from './answers';
+import { areaLabelText } from '../../../src/live/busyText';
 import { makeResortHtml, type GroupSpec } from './makeResortHtml';
 
 /** Saturday 5 December 2026, 10:01 in Germany (CET): a ski day. */
@@ -322,6 +323,56 @@ describe('live client', () => {
     expect(early.client.busyness()!.zugspitze.uncertainWhy).toBe(LIFT_STATUS.otherDay);
     expect(early.client.busyness()!.zugspitze.level).not.toBeNull();
     early.client.dispose();
+  });
+
+  test('on another day the calendar does not close an area that today\'s page shows open: no level instead', async () => {
+    // Sunday 6 December, 11:00 in Germany: a week before Garmisch-Classic's usual season
+    const tomorrow = Date.UTC(2026, 11, 6, 10, 0);
+    const h = harness();
+    await h.start();
+    await h.advance(SECOND);
+    h.client.setTime(tomorrow);
+    const est = h.client.busyness()!['garmisch-classic'];
+    expect([est.level, est.skiers, est.uncertain, est.uncertainWhy]).toEqual([null, 0, true, LIFT_STATUS.otherDay]);
+    expect(areaLabelText('Garmisch-Classic', est)).toBe('Garmisch-Classic');
+    // at night it is closed all the same
+    h.client.setTime(Date.UTC(2026, 11, 6, 21, 0));
+    expect(h.client.busyness()!['garmisch-classic'].level).toBe(0);
+    h.client.dispose();
+    // a page that shows it closed, or none at all, leaves it to the calendar
+    const shut = LIFTS.map((g) => ({ ...g, rows: g.rows.map((r) => ({ ...r, state: 'closed' })) }));
+    for (const reply of [(id: SourceId, t: number): Reply => ({ body: id === 'facilities' ? makeResortHtml(shut) : goodBody(id, t) }),
+      (id: SourceId, t: number): Reply => (id === 'facilities' ? { fail: 'offline' } : { body: goodBody(id, t) })]) {
+      const c = harness({ reply });
+      await c.start();
+      await c.advance(SECOND);
+      c.client.setTime(tomorrow);
+      expect(c.client.busyness()!['garmisch-classic'].reasons).toEqual(['outside the usual season']);
+      c.client.dispose();
+    }
+  });
+
+  test('during a play the ticks leave the busyness as it is; the time it ends at brings it up to date', async () => {
+    const h = harness();
+    await h.start();
+    await h.advance(SECOND);
+    const before = h.client.busyness()!;
+    const hooks = h.calls.busyness.length;
+    const night = Date.UTC(2026, 11, 5, 21, 0);
+    for (let k = 0; k < 6; k++) {
+      h.client.setTime(night + k * 6 * 60 * MIN, false);
+      await h.advance(SECOND);
+      expect(h.client.busyness()).toBe(before);
+    }
+    expect(h.calls.busyness).toHaveLength(hooks);
+    h.client.setTime(night);
+    expect(h.client.busyness()!['garmisch-classic'].level).toBe(0);
+    expect(lastOf(h.calls.busyness)!.at.getTime()).toBe(night);
+    // and with the clock again the ticks do too
+    h.client.setTime(null);
+    await h.advance(61 * SECOND);
+    expect(lastOf(h.calls.busyness)!.at.getTime()).toBeGreaterThan(T);
+    h.client.dispose();
   });
 
   test('later today carries the page of now: open stays open, and the page\'s own time is said, never an age it has not', async () => {
@@ -957,6 +1008,28 @@ describe('the status for the time shown', () => {
     h.settings.status = false;
     await h.advance(SECOND);
     expect(h.client.status()).toBeNull();
+    h.client.dispose();
+  });
+
+  test('during a play the status follows the time shown with the ticks, and is that of the last time where it ends', async () => {
+    const h = harness({ reply: (id, t) => ({ body: id === 'facilities' ? makeResortHtml(closedLater) : goodBody(id, t) }) });
+    await h.start();
+    await h.advance(SECOND);
+    const shown = () => ['lift:kreuzeck', 'lift:alpspitz'].map((id) => shownIn(h.client.status(), 'lift', id));
+    expect(shown()).toEqual(['open', 'closed']);
+    // a frame of the play alone works nothing out
+    const before = h.client.status();
+    const evening = Date.UTC(2026, 11, 5, 19, 0);
+    h.client.setTime(evening, false);
+    expect(h.client.status()).toBe(before);
+    await h.advance(SECOND);
+    expect(shown()).toEqual(['closed', 'closed']);
+    h.client.setTime(T + 24 * HOUR, false);
+    await h.advance(SECOND);
+    expect(shown()).toEqual(['unknown', 'unknown']);
+    // the end, at once
+    h.client.setTime(evening, true);
+    expect(shown()).toEqual(['closed', 'closed']);
     h.client.dispose();
   });
 

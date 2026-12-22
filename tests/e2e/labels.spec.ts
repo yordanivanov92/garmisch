@@ -6,7 +6,7 @@ import { cheapRaster, expect, open, test, testConsoleErrors } from './helpers';
 // never leaves the screen, follows the Labels setting, and keeps the frame loop at rest.
 
 const NOON = '2026-12-21T12:30:00Z';
-const CONTROLS = ['#go-classic', '#go-zugspitze', '#go-farchant', '#compass', '#open-settings'];
+const CONTROLS = ['#go-classic', '#go-zugspitze', '#go-farchant', '#compass', '#open-settings', '#time-chip'];
 /** Labels are drawn at whole device pixels: their boxes on the page may lie this far from where they were placed. */
 const SNAP = 0.5;
 

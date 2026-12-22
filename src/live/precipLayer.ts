@@ -57,6 +57,11 @@ const WARP_CELLS = 0.3;
 const TICK_STEP = 3;
 /** Smaller changes are taken at most this often (ms): making the field takes a few milliseconds. */
 const FIELD_EVERY_MS = 1000;
+/** In a play the rain fades out over this long before the radar's last frame (ms). */
+const END_FADE_MS = 3_600_000;
+/** The rain's fade in a play goes no faster than all of it in this long (s): what the hour above takes at the play's pace
+ *  (ui/timeBar.ts PLAY_HOURS_PER_S), so a play that starts before it follows it exactly. */
+const PLAY_FADE_S = 1 / 6;
 /** Without a cloud layer to fall from, the veil reaches this high (m); a cloud base sets it within VEIL_TOP_RANGE. */
 const VEIL_TOP_M = 3000, VEIL_TOP_RANGE = [1500, 4500];
 /** A layer the rain falls from: at least this cover, and mostly low or mid cloud. */
@@ -313,6 +318,14 @@ function neutral(c: Color, share: number): void {
 
 const fract = (v: number): number => v - Math.floor(v);
 
+/** The time of the radar's last frame, the newest or the one it replaced (-Infinity: none). */
+function radarEnd(v: RadarView): number {
+  let end = -Infinity;
+  if (v.radar) end = v.radar.timesMs[v.radar.timesMs.length - 1];
+  if (v.radarPrevious) end = Math.max(end, v.radarPrevious.timesMs[v.radarPrevious.timesMs.length - 1]);
+  return end;
+}
+
 export class PrecipLayer {
   /** The near particles: one instanced draw call (hidden when none shows). */
   readonly object: Mesh<InstancedBufferGeometry, ShaderMaterial>;
@@ -325,6 +338,9 @@ export class PrecipLayer {
   private loading: Promise<void> | null = null;
   private test: TestRain | null = null;
   private testData: TestRainData | null = null;
+  /** The share of the rain a play's fade leaves (1: all, as at rest), and the last rates known in a play. */
+  private playShare = 1;
+  private lastRates: Float32Array | null = null;
   private testSampler: LiveSampler | null = null;
   private debug = 0;
   private readonly liveTime = new LiveTime();
@@ -493,6 +509,8 @@ export class PrecipLayer {
     if (!frame || this.test || !snap) return;
     // the first snapshot loads the core (which asks for a frame once in)
     if (!this.core) { void this.load(); return; }
+    // (a play's fade has its own frames, to its end)
+    if (frame.playing || this.playShare < 1) return;
     const { rows, cols } = this.core.RADAR_BOX;
     const t = this.liveTime.at(snap, frame.fixedTime, () => this.client.time(), false);
     this.tickRates ??= new Float32Array(rows * cols);
@@ -508,6 +526,7 @@ export class PrecipLayer {
     this.animating = false;
     this.triangles = 0;
     this.shown = false;
+    this.playShare = 1;
     this.last = { on: false, topM: 0, boxM: 0, wet: false, particles: 0, snowAtTarget: NaN, groundM: [NaN, NaN] };
   }
 
@@ -519,7 +538,8 @@ export class PrecipLayer {
     if (!frame || !src || !core) { this.off(); return; }
     const { rows, cols } = core.RADAR_BOX;
     this.coarse ??= new Float32Array(rows * cols);
-    if (!src.sampler.precipFrame(src.view as LiveSnapshot, src.t, this.coarse)) { this.off(); return; }
+    const easing = this.readRates(src, frame, this.coarse);
+    if (easing === null) { this.off(); return; }
     const wasShown = this.shown;
     this.shown = true;
     this.fieldTexture(core);
@@ -558,6 +578,30 @@ export class PrecipLayer {
     this.colours(frame.lighting);
     this.last = { on: true, topM, boxM: 0, wet: false, particles: 0, snowAtTarget: NaN, groundM: [NaN, NaN] };
     this.particles(frame, core, air !== null, windV, windS, topM);
+    this.animating ||= easing;
+  }
+
+  /**
+   * The rates to draw this frame into `out`; null: none. A play passes the nowcast's two hours in a blink, and its rain is
+   * not to vanish in one frame: it fades out over the last of them. Started within that hour, or stopped there, the play
+   * does not step the rain either: the fade comes and goes over some frames (the last rates known going on for those
+   * that run past the radar's last frame). At rest the rain is the forecast's own. True while such a fade is on its way.
+   */
+  private readRates(src: { view: RadarView; sampler: LiveSampler; t: number }, frame: SkyFrame, out: Float32Array): boolean | null {
+    const known = src.sampler.precipFrame(src.view as LiveSnapshot, src.t, out);
+    if (this.test) return known ? false : null;
+    const fading = frame.playing || this.playShare < 1;
+    if (!known && !(fading && this.shown && this.lastRates)) return null;
+    if (!fading) return false;
+    const to = !known ? 0 : frame.playing ? Math.min(1, Math.max(0, (radarEnd(src.view) - src.t) / END_FADE_MS)) : 1;
+    const by = frame.dt / PLAY_FADE_S;
+    this.playShare = Math.min(Math.max(to, this.playShare - by), this.playShare + by);
+    if (!known && this.playShare === 0) return null;
+    this.lastRates ??= new Float32Array(out.length);
+    if (known) this.lastRates.set(out); else out.set(this.lastRates);
+    // (squared: what is drawn goes by the rate's logarithm, near enough)
+    for (let k = 0; k < out.length; k++) out[k] *= this.playShare * this.playShare;
+    return this.playShare !== to;
   }
 
   /** The field's texture and its coordinates, made once the core is in (the box's size is the core's). */

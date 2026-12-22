@@ -44,7 +44,7 @@ button {
 :focus { outline: none; }
 :focus-visible { outline: 3px solid rgba(43, 98, 196, 0.55); outline-offset: 2px; }
 
-.frosted, .round, .presets, #diag {
+.frosted, .round, .presets, .hud-chip > span, #diag {
   background: var(--panel);
   -webkit-backdrop-filter: var(--frost);
   backdrop-filter: var(--frost);
@@ -57,7 +57,37 @@ button {
 #hud > * { pointer-events: auto; }
 /* The settings sheet takes over: the controls make way rather than peek out from under it. */
 body.settings-open #hud { opacity: 0; }
-body.settings-open #hud > * { pointer-events: none; }
+body.settings-open #hud > *, body.settings-open #hud-chips > * { pointer-events: none; }
+
+/* The chips over the map (the time, the snow's state, the live data's), centred on the settings button beside them; more
+   than fit in a row wrap. A 44 px touch target round a 36 px pill. */
+#hud-chips {
+  position: absolute;
+  top: calc(18px + var(--inset-top));
+  left: calc(16px + var(--inset-left));
+  right: calc(16px + 48px + 8px + var(--inset-right));
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+#hud > #hud-chips { pointer-events: none; }
+#hud-chips > * { pointer-events: auto; }
+.hud-chip { max-width: 100%; height: 44px; font-size: 14px; font-weight: 600; letter-spacing: 0.005em; }
+.hud-chip > span {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px 0 10px;
+  border-radius: 18px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 120ms, transform 120ms var(--ease);
+}
+.hud-chip svg { flex: none; }
+.hud-chip span span { overflow: hidden; text-overflow: ellipsis; }
+.hud-chip:active > span { transform: scale(0.96); background-color: rgba(236, 241, 248, 0.92); }
 
 .hud-corner {
   position: absolute;
@@ -325,48 +355,6 @@ body.settings-open #card { opacity: 0; pointer-events: none; }
 .switch input:checked:active + .track::after { transform: translateX(16px); }
 .switch input:focus-visible + .track { outline: 3px solid rgba(43, 98, 196, 0.55); outline-offset: 2px; }
 
-.slider-row { cursor: default; }
-#time-slider {
-  --fill: 50%;
-  flex: 1;
-  height: 48px;
-  margin: 0;
-  background: transparent;
-  -webkit-appearance: none;
-  appearance: none;
-  cursor: pointer;
-}
-#time-slider::-webkit-slider-runnable-track {
-  height: 4px;
-  border-radius: 2px;
-  background: linear-gradient(to right, var(--accent) var(--fill), rgba(29, 42, 58, 0.18) var(--fill));
-}
-#time-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  width: 28px;
-  height: 28px;
-  margin-top: -12px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 4px rgba(16, 32, 56, 0.35), inset 0 0 0 1px rgba(29, 42, 58, 0.08);
-  transition: transform 120ms var(--ease);
-}
-#time-slider:active::-webkit-slider-thumb { transform: scale(1.1); }
-#time-slider::-moz-range-track { height: 4px; border-radius: 2px; background: rgba(29, 42, 58, 0.18); }
-#time-slider::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--accent); }
-#time-slider::-moz-range-thumb { width: 28px; height: 28px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(16, 32, 56, 0.35); }
-#time-slider:focus-visible { outline: none; }
-#time-slider:focus-visible::-webkit-slider-thumb { outline: 3px solid rgba(43, 98, 196, 0.55); outline-offset: 2px; }
-
-#time-label {
-  min-width: 56px;
-  text-align: right;
-  font-size: 17px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.time-note { margin: 0 0 4px; font-size: 13px; line-height: 18px; color: var(--ink-soft); text-align: right; }
-
 .attribution { margin: 24px 0 0; font-size: 12px; line-height: 16px; color: var(--ink-soft); overflow-wrap: anywhere; }
 .attribution .group-title { margin-bottom: 4px; }
 .attribution p { margin: 0 0 6px; }
@@ -396,7 +384,8 @@ body.settings-open #card { opacity: 0; pointer-events: none; }
 #diag {
   position: fixed;
   z-index: 1;
-  top: calc(16px + var(--inset-top));
+  /* below the chips (styles for #hud-chips), which are 44 px high */
+  top: calc(18px + 44px + 4px + var(--inset-top));
   left: calc(16px + var(--inset-left));
   box-sizing: border-box;
   max-width: min(320px, calc(100% - 96px - var(--inset-left) - var(--inset-right)));
@@ -414,6 +403,6 @@ body.settings-open #card { opacity: 0; pointer-events: none; }
 #diag p { margin: 4px 0 0; color: var(--ink-soft); overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) {
-  #hud, .sheet, .sheet.open, .scrim, .scrim.open, .round, .switch .track, .switch .track::after, #card { transition-duration: 0s; }
+  #hud, .sheet, .sheet.open, .scrim, .scrim.open, .round, .hud-chip > span, .switch .track, .switch .track::after, #card { transition-duration: 0s; }
   #card { animation: none; }
 }

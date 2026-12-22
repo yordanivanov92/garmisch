@@ -1,0 +1,2 @@
+/* For the looks (visual.spec.ts): the chips say live things, which depend on the day the test runs. */
+#hud-chips { visibility: hidden; }

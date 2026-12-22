@@ -193,7 +193,9 @@ test('cloud drift follows the live motion clock: held while the map is idle, on 
   type Host = ConstructorParameters<typeof SkyLayer>[0];
   type Client = ConstructorParameters<typeof SkyLayer>[1];
   // one deck, its air moving east at 10 m/s at every height (the sampler's drift: wind × time in the engine's clock)
-  let snap = { nowMs: Date.UTC(2026, 11, 5, 10) };
+  // (rows for the hours round it: the sky is known)
+  const valley = Array.from({ length: 6 }, (_, k) => ({ timestamp: new Date(Date.UTC(2026, 11, 5, 8 + k)).toISOString() }));
+  let snap = { nowMs: Date.UTC(2026, 11, 5, 10), skyInputs: { valley, summit: [] } };
   /** The times the sky asked the sampler for, this frame. */
   let asked: number[] = [];
   const clouds = (t: number) => ({
@@ -213,7 +215,7 @@ test('cloud drift follows the live motion clock: held while the map is idle, on 
   let frame: Host['skyFrame'] = null;
   const host = {
     hf: { proj: { sizeX: 5120, sizeZ: 5120 }, meta: { W: 16, H: 16 }, cell: () => 1000 },
-    get skyFrame() { return frame; }, requestFrame: () => {}, floorY: 500,
+    get skyFrame() { return frame; }, requestFrame: () => {}, floorY: 500, noSky: () => null,
   } as unknown as Host;
   const layer = new SkyLayer(host, client, () => QUALITY.medium);
   const motion = new MotionClock();
@@ -224,7 +226,7 @@ test('cloud drift follows the live motion clock: held while the map is idle, on 
     perf = 1_000_000 + ms;
     const motionMs = motion.at(wall0 + ms, moving);
     frame = { camera, target: { x: 0, y: 1000, z: 0 }, distance: dist, aspect: 0.45, fovDeg: 32, maxDistance: 32_000, heightPx: 2400, widthPx: 1080, pixelRatio: 2.625, lighting,
-      wallMs: wall0 + ms, motionMs, moving, fixedTime: false };
+      wallMs: wall0 + ms, motionMs, moving, fixedTime: false, playing: false, dt: 1 / 60 };
     asked = [];
     layer.update();
     return SKY_UNIFORMS.uSkyL2.value[0].x;
@@ -251,7 +253,7 @@ test('cloud drift follows the live motion clock: held while the map is idle, on 
   expect(moved(150_100, true)).toBe(0);
   for (let ms = 150_200; ms <= 160_000; ms += 100) expect(moved(ms, true)).toBeCloseTo(1 / SKY_DRAW.periodA, 6);
   // a new snapshot (the next tick, its time a little off the frames' clock) moves nothing by more than a frame's drift
-  snap = { nowMs: snap.nowMs + 160_150 };
+  snap = { ...snap, nowMs: snap.nowMs + 160_150 };
   const snapped = moved(160_100, true);
   expect(snapped).toBeLessThan(10 / SKY_DRAW.periodA);
   // zoomed far out, 10 m/s is a fraction of a pixel a frame: no frame wanted every frame (one now and then instead)

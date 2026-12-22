@@ -18,7 +18,7 @@ import { cableEnds, LiftView } from './lifts/liftView';
 import { AREA_BOXES } from './live/areas';
 import { areaCardText, areaLabelText, figureScaleText, liftLabelText, liftWaitMin, queueWaitText } from './live/busyText';
 import type { LiveClient } from './live/client';
-import { FigureView, snowCoverAt } from './live/figureView';
+import { COUNT_RAMP_S, FigureView, snowCoverAt } from './live/figureView';
 import { lateLive, type LiveContext } from './live/late';
 import { MotionClock } from './live/motionClock';
 import { PrecipLayer, type PrecipAt } from './live/precipLayer';
@@ -35,9 +35,11 @@ import { RingView } from './pick/ringView';
 import { PostPipeline, type PostPath } from './post/pipeline';
 import { compileFailed, compileInto, compileMesh, compileOffFrame, primeBuffers } from './programs';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
-import { CLEAR_WEATHER, SkyRig } from './sky/skyRig';
-import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
+import { SkyRig } from './sky/skyRig';
+import { dayGrade, direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
 import { createSnowClient, type SnowClient } from './snow/client';
+import { holdableSnow, type HeldSnow } from './snow/heldSnow';
+import { SnowLayer } from './snow/snowLayer';
 import { paintInfo, paintNightShare } from './terrain/paint';
 import { decodeMapTextures } from './terrain/mapTextures';
 import type { MapTextureData } from './terrain/terrainMaterial';
@@ -197,8 +199,10 @@ export class App {
   readonly features: MapFeatures | null;
   /** The live-data hooks (weather, busyness, car parks); stored only, nothing is drawn from them yet. */
   readonly overlays: Overlays;
-  /** The snow worker's frames and status (src/snow/client.ts). */
-  readonly snow: SnowClient;
+  /** The snow worker's frames and status (src/snow/client.ts); its set of frames stays the same during a play of the time. */
+  readonly snow: HeldSnow;
+  /** The snow at the time shown, as the map draws it (src/snow/snowLayer.ts); sampleAt for the card. */
+  readonly snowLayer: SnowLayer;
   /** The live data (src/live/late.ts): fills the overlay hooks once started (main.ts starts it after the first frame). */
   readonly live: LiveClient;
   readonly scene = new Scene();
@@ -257,6 +261,15 @@ export class App {
   private stillMode: boolean;
   /** In still mode without a time, the time of its first frame: every later frame keeps it (the sun, the carriers). */
   private stillAt: Date | null = null;
+  /**
+   * A play of the time (playTo), or the last one while its last time stays: the live motion's time (ms) meanwhile. It
+   * runs on by the clock during the play and holds after it, until the time is set again: at the shown time's own
+   * motion, hours apart from frame to frame, the lifts' carriers and the clouds' drift would jump every frame. running:
+   * the play is on. figureS: how far the figures' fades have been hurried on (s).
+   */
+  private play: { motionMs: number; running: boolean } | null = null;
+  private readonly playDate = new Date(0);
+  private figureS = 0;
   /** Draw every animation frame regardless (while diagnostics measure the frame rate). */
   private continuous = false;
   /** What setContinuous last asked for (still mode ignores it until goLive). */
@@ -309,6 +322,8 @@ export class App {
    */
   private readonly warm = { due: true, running: false, gen: 0, waiters: [] as (() => void)[] };
   private readonly liveData: boolean;
+  /** The live data has been started, or cannot be (startLive). */
+  private liveStarted = false;
   /**
    * A quality switched to whose first programs are being made (setQuality); its post chain, if it turns one on; ready
    * once they are made: the next frame drawn applies it, first thing.
@@ -375,7 +390,9 @@ export class App {
     this.keepAnimating = opts.keepAnimating ?? (() => false);
     this.liveData = opts.liveData ?? false;
     this.debug = opts.debug ?? null;
-    this.snow = opts.snow ?? createSnowClient('off', null);
+    this.snow = holdableSnow(opts.snow ?? createSnowClient('off', null));
+    const { sizeX, sizeZ } = hf.proj;
+    this.snowLayer = new SnowLayer(this.snow, { x0: -sizeX / 2, z0: -sizeZ / 2, width: sizeX, depth: sizeZ }, () => this.invalidate());
     this.level = opts.quality;
     this.stillMode = opts.still;
     this.time = opts.time;
@@ -638,10 +655,57 @@ export class App {
    * stays where it stands, held or running.
    */
   setTime(d: Date | null, jump = true): void {
+    const played = this.play?.running ?? false;
+    this.play = null;
     this.time = d;
     // the motion follows the clock again from the time set (a jump the user asked for)
     if (jump) this.motion.reset();
     this.live.setTime(d === null ? null : d.getTime());
+    this.snowLayer.setTime(d === null ? this.presentMs() : d.getTime());
+    this.snow.hold(false);
+    if (played) this.hooksChanged();
+    this.invalidate();
+  }
+
+  /**
+   * The present, ms: the device's clock, put right where it is far off (SnowView.clockOffsetMs). The one present of the
+   * page: the sun, the snow, the motion and the time bar go by it. (SnowView's own times are on this clock.)
+   */
+  presentMs(): number {
+    return Date.now() + (this.snow.view()?.clockOffsetMs ?? 0);
+  }
+
+  /**
+   * The time shown: null follows the clock. A play's is one object, moved on every frame.
+   */
+  get shownTime(): Date | null {
+    return this.time;
+  }
+
+  /**
+   * Shows a play's time tMs in the next frame (ui/timeBar.ts calls it every frame); `last`: the play ends there, and
+   * the time stays fixed. The live motion runs on by the clock through the play and holds after it. Sky and snow follow
+   * every frame (the snow over the set of frames there was at its start: a round that comes in meanwhile fades in at
+   * its end); the busyness is an estimate for a time picked, so during the play its figures (faded out in a second) and
+   * its words on the labels are off, and come back for the last time.
+   */
+  playTo(tMs: number, last: boolean): void {
+    const starts = !this.play?.running;
+    this.play ??= { motionMs: this.skyFrame?.motionMs ?? this.presentMs(), running: true };
+    this.play.running = !last;
+    if (last) this.time = new Date(tMs);
+    else {
+      this.playDate.setTime(tMs);
+      this.time = this.playDate;
+    }
+    this.live.setTime(tMs, last);
+    // (the last time first: the frames let go fade in for it)
+    if (last) this.snowLayer.setTime(tMs);
+    this.snow.hold(!last);
+    if (starts || last) {
+      this.touch();
+      this.hooksChanged();
+    }
     this.invalidate();
   }
 
@@ -763,9 +827,11 @@ export class App {
    */
   private showLabelTexts(): void {
     if (!this.labelView) return;
-    const est = this.live.busyness();
+    // (the busyness is off during a play: playTo)
+    const playing = this.play?.running ?? false;
+    const est = playing ? null : this.live.busyness();
     const texts: [string, string][] = AREA_LABELS.map((a) => [a.id, areaLabelText(a.name, est ? est[a.area] : null)]);
-    const hook = this.overlays.busyness.get();
+    const hook = playing ? null : this.overlays.busyness.get();
     for (const l of this.features?.lifts ?? []) {
       texts.push([l.id, closedText(liftLabelText(l.name, this.liftWait(l.id, hook)), this.status.shown('lift', l.id))]);
     }
@@ -905,7 +971,7 @@ export class App {
    */
   hooksChanged(): void {
     this.showLabelTexts();
-    if (this.figures.setBusyness(this.overlays.busyness.get())) this.invalidate();
+    if (this.figures.setBusyness(this.play?.running ? null : this.overlays.busyness.get())) this.invalidate();
   }
 
   /** Asks for a frame (something drawn has changed). */
@@ -936,6 +1002,27 @@ export class App {
   /** The time chip's note for the time shown: 'no radar for this time' when there is none, else ''. */
   precipNote(): string {
     return this.precipLayer.note();
+  }
+
+  /** Whether the live data knows no sky for the time shown (live/skyLayer.ts): the time chip and its bar say so. */
+  get skyUnknown(): boolean {
+    return this.skyLayer.skyUnknown;
+  }
+
+  /** Without any live data (off, or not to be started): whether the snow forecast of a later time is shown, under a sky
+   *  nobody knows (SkyHost). By the live client itself: the clouds switched off are no missing data. */
+  noSky(): 'awaited' | 'none' | null {
+    if (this.time === null || this.live.snapshot() !== null) return null;
+    const t = this.time.getTime(), frames = this.snow.frames();
+    if (frames.length === 0 || t <= this.presentMs() || t > frames[frames.length - 1].at) return null;
+    return this.liveStarted ? 'none' : 'awaited';
+  }
+
+  /** Starts the live data; whether any will come is known then. Never fails. */
+  async startLive(): Promise<void> {
+    await this.live.start();
+    this.liveStarted = true;
+    if (this.noSky() !== null) this.invalidate();
   }
 
   /** A fixed test rain instead of the radar's (null: the radar's again). */
@@ -1088,6 +1175,7 @@ export class App {
       this.failure = { error: e };
       const waiters = this.waiters.splice(0);
       for (const cb of this.failureCallbacks) cb(e);
+      this.snow.hold(false);
       for (const w of waiters) w.reject(e);
       if (waiters.length === 0) throw e;
       return;
@@ -1123,18 +1211,27 @@ export class App {
     }
     const hf = this.hf;
     const { target, domeRadius } = placeCamera(this.view, this.state, hf);
-    const date = this.time ?? (this.still ? (this.stillAt ??= new Date()) : new Date());
+    const date = this.time ?? (this.still ? (this.stillAt ??= new Date(this.presentMs())) : new Date(this.presentMs()));
     // The live motion (carriers, figures) runs while the clock does and the map is in use (IDLE_MS, keep-animating);
     // paused, it holds where it stands and goes on from there: no jump, and no frame drawn for it meanwhile.
     const clockRuns = this.time === null && !this.still;
-    const moving = clockRuns && !this.idle();
-    const motionMs = clockRuns ? this.motion.at(date.getTime(), moving) : date.getTime();
+    // During a play it runs on from where it stood, and holds there after it (playTo).
+    const play = this.play;
+    const playing = play !== null && play.running;
+    if (playing) {
+      play.motionMs += dt * 1000;
+      this.figureS += dt * (COUNT_RAMP_S - 1);
+    }
+    const moving = (clockRuns && !this.idle()) || playing;
+    const motionMs = clockRuns ? this.motion.at(date.getTime(), moving) : play ? play.motionMs : date.getTime();
+    const snowFading = this.snowLayer.update(this.still ? Infinity : dt, date.getTime());
     const sun = sunPosition(date, GARMISCH.lat, GARMISCH.lon);
     const lighting = lightingFor(sun.azimuthRad, sun.elevationRad);
     // The live sky for this frame: its clouds drift on the live motion's clock (held while the map is idle).
     this.skyFrame = { camera: this.view, target, distance: this.state.distance, aspect: this.view.aspect, fovDeg: FOV_DEG,
       maxDistance: LIMITS.maxDistance, heightPx: this.renderer.domElement.height, widthPx: this.renderer.domElement.width,
-      pixelRatio: this.renderer.getPixelRatio(), lighting, wallMs: date.getTime(), motionMs, moving, fixedTime: !clockRuns };
+      pixelRatio: this.renderer.getPixelRatio(), lighting, wallMs: date.getTime(), motionMs, moving, fixedTime: !clockRuns, playing,
+      dt: this.still ? Infinity : dt };
     if (this.debug !== 'cracks') this.skyLayer.update();
     // Rain and snow after the sky (its light), before the terrain and the rest draw with the veil.
     if (this.debug !== 'cracks') this.precipLayer.update();
@@ -1152,7 +1249,7 @@ export class App {
     this.sky.update(lighting, direction(sun.azimuthRad, sun.elevationRad), {
       target, distance: this.state.distance, cameraPosition: this.view.position, domeRadius,
       minY: hf.meta.minElev, maxY: hf.meta.maxElev,
-    }, skyHeld ? CLEAR_WEATHER : this.skyLayer.light);
+    }, skyHeld ? this.skyLayer.heldLight : this.skyLayer.light);
     // The closed pistes' paint, on its way to grey or back.
     const painting = this.status.step(this.still ? Infinity : dt);
     const ground = this.terrain.update(this.view, this.sky.shadowCamera, performance.now() / 1000, paintNightShare(sun.elevationRad));
@@ -1168,7 +1265,7 @@ export class App {
     });
     // The busyness figures, on the terrain as drawn this frame; moving while the clock runs and the map is in use.
     const figs = this.figures.update(this.view, {
-      timeMs: date.getTime(), motionMs, clockRuns: moving, paused: clockRuns && !moving, nowS: performance.now() / 1000,
+      timeMs: date.getTime(), motionMs, clockRuns: moving, paused: clockRuns && !moving, nowS: performance.now() / 1000 + this.figureS,
       pxPerRad: size.y / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), pixelRatio: this.renderer.getPixelRatio(),
       heightAt: this.drawnHeightAt,
     });
@@ -1200,7 +1297,8 @@ export class App {
     const held = ready && (skyHeld || qualityHeld);
     // The lifts keep the loop going only for what they add (they ask for a frame then) and while a lift's cables fade in:
     // not while they wait for their tiles or their fit.
-    const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed || lifts.changing || painting;
+    const busy = trees.changing || !this.terrain.isSettled || houses.pending || houses.changing || lifts.changed || lifts.changing
+      || painting || snowFading;
     // The map is in but for the lifts: they may now ask for their terrain tiles.
     if (this.mapDrawn && !trees.pending && this.terrain.isSettled && !houses.pending && this.startup !== 'compiling') {
       this.mapDrawn();
@@ -1230,7 +1328,7 @@ export class App {
     const programs = this.renderer.info.programs;
     let newest = -1;
     if (programs) for (let i = 0; i < programs.length; i++) newest = Math.max(newest, programs[i].id);
-    if (this.post) this.post.render(this.state.distance, lighting.isNight, this.state.tilt);
+    if (this.post) this.post.render(this.state.distance, dayGrade(sun.elevationRad), this.state.tilt);
     else this.renderer.render(this.scene, this.view);
     if (programs) for (let i = 0; i < programs.length; i++) if (programs[i].id > newest) this.frameLinks++;
     this.lastTreeCalls = this.forest.measured.calls;

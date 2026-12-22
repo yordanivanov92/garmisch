@@ -114,8 +114,10 @@ export interface LiveClient {
    *  carried to another minute of today, no items on another day; null while the status is switched off or before the
    *  first tick. */
   status(): StatusAt | null;
-  /** The time the layers are shown for, in the engine's clock: null follows the clock. */
-  setTime(tMs: number | null): void;
+  /** The time the layers are shown for, in the engine's clock: null follows the clock. `update` false (a play, every
+   *  frame): only the time the renderers read (time()); the weather hook and the status follow with the next tick, the
+   *  estimates and their hook with the next setTime without it. */
+  setTime(tMs: number | null, update?: boolean): void;
   time(): number;
   onTick(cb: () => void): () => void;
   /** Calls cb after a tick that set a hook to a value a layer could tell from the one before (sameWeather,
@@ -135,10 +137,11 @@ const MIN = 60_000;
 const TICK_MS = SECOND;
 const DUE_EVERY_MS = 10 * SECOND;
 const SAVE_EVERY_MS = 10 * SECOND;
-/** Largest save (UTF-8 bytes). saveLive's text is about 175 KB with every source held. */
+/** Largest save (UTF-8 bytes). saveLive's text is about 190 KB with every source held. */
 export const SAVE_MAX_BYTES = 200_000;
 
 const clamp01 = (v: number): number => (v > 1 ? 1 : v > 0 ? v : 0);
+const isOpen = (s: State | undefined): boolean => s === 'open' || s === 'limited';
 /** The same calendar day in Germany. */
 const sameDay = (a: number, b: number): boolean => {
   if (!isValidTime(a) || !isValidTime(b)) return false;
@@ -195,6 +198,8 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
   let atTime: { key: string; minuteMs: number; estimates: Record<Area, BusyEstimate> } | null = null;
   /** The estimates are those of a picked time other than the present minute (atTime). */
   let showingAt = false;
+  /** The time was last set without an update (a play): the ticks leave the estimates and their hook as they are. */
+  let playing = false;
   let matched: Matched = noMatches();
   /** The status for the time shown (statusNow). */
   let status: StatusAt | null = null;
@@ -285,7 +290,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
       matchedFrom = { status: snap.status, parking: snap.parking };
     }
     status = statusNow(snap, settings);
-    if (settings.busyness) {
+    if (settings.busyness && !playing) {
       for (const area of AREAS) {
         const ctx: AreaContext = { area, freshSnowCm: deps.freshSnowCm?.(area) ?? NaN, carParkAreas };
         // No level held (nothing known yet) and new data since: worked out again now rather than at the next minute.
@@ -298,7 +303,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
       // a picked time in the present minute is the present
       showingAt = shownTime !== null && Math.floor(shownTime / MIN) !== Math.floor(snap.nowMs / MIN);
       estimates = showingAt ? shownAt(shownTime as number, now, show).estimates : shownEstimates(holds, shownCache);
-    } else {
+    } else if (!settings.busyness) {
       for (const area of AREAS) holds[area] = null;
       estimates = null;
       atTime = null;
@@ -335,7 +340,8 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
    *   the season never overrides a page that says open today, and no age is invented); where there is no level now,
    *   none then either (unknown);
    * - another day: the estimate without the lift status (calendar, forecast, usual season), uncertain, "lift status
-   *   not known for that day".
+   *   not known for that day"; but no level where it would be closed by the usual season alone and the page of now shows
+   *   lifts of the area open (it opened early, or closes late, this year).
    * The figures are drawn with the status of the same minute (statusNow): today's page carried, otherwise none.
    */
   const shownAt = (tMs: number, deviceNowMs: number, show: ShowOptions): NonNullable<typeof atTime> => {
@@ -358,6 +364,10 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
       else if (!today) {
         e = { ...busyness(snapshotAt(c.state, minuteMs, { ...show, statusEnabled: false }), ctx), uncertain: true,
           uncertainWhy: LIFT_STATUS.otherDay };
+        if (e.reasons.includes('outside the usual season') && busyInputs(nowSnap, ctx).liftSource !== 'none'
+          && page?.items.some((it) => it.area === area && it.group === 'lifts' && isOpen(it.state))) {
+          e = { ...estimate({ ...busyInputs(atSnap, ctx), liftSource: 'none' }), uncertain: true, uncertainWhy: LIFT_STATUS.otherDay };
+        }
       } else {
         const now = busyInputs(nowSnap, ctx);
         const at = busyInputs(atSnap, ctx);
@@ -448,8 +458,8 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
     const o = deps.overlays;
     const w = settings.clouds || settings.precipitation ? weather(settings, s, time()) : null;
     let any = put('the weather hook', o.weather, last.weather, w, sameWeather, (v) => { last.weather = v; });
-    const b = settings.busyness ? busyHook(s) : null;
-    any = put('the busyness hook', o.busyness, last.busyness, b, sameBusyness, (v) => { last.busyness = v; }) || any;
+    const b = !settings.busyness ? null : playing ? last.busyness : busyHook(s);
+    if (b !== 'never') any = put('the busyness hook', o.busyness, last.busyness, b, sameBusyness, (v) => { last.busyness = v; }) || any;
     const c = settings.carParks && settings.status ? carParkHook(s) : null;
     any = put('the car-park hook', o.carParks, last.carParks, c, sameRecord, (v) => { last.carParks = v; }) || any;
     // The one place where a hook's change is announced: the layers drawn from the hooks ask for a frame there (app.ts).
@@ -591,9 +601,10 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
     busyness: () => estimates,
     matches: () => matched,
     status: () => status,
-    setTime(tMs) {
+    setTime(tMs, update = true) {
       shownTime = tMs === null || !isValidTime(tMs) ? null : tMs;
-      if (running && shown) guard('the tick', refresh);
+      playing = !update;
+      if (update && running && shown) guard('the tick', refresh);
     },
     time,
     onTick(cb) {

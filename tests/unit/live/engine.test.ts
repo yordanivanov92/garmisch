@@ -162,7 +162,7 @@ describe('live engine', () => {
     expect(sourceUrl(emptyLive(), 'radar', DAY)).toBe('https://api.brightsky.dev/radar?bbox=996,614,1035,647&format=compressed'
       + '&date=2026-12-05T08:00:00Z&last_date=2026-12-05T11:00:00Z');
     expect(sourceUrl(emptyLive(), 'weather-valley', DAY)).toBe(`https://api.brightsky.dev/weather?dwd_station_id=${VALLEY.dwd}`
-      + '&date=2026-12-04T09:00:00Z&last_date=2026-12-07T09:00:00Z');
+      + '&date=2026-12-04T09:00:00Z&last_date=2026-12-12T09:00:00Z');
     expect(sourceUrl(emptyLive(), 'weather-summit', DAY)).toContain(`dwd_station_id=${SUMMIT.dwd}`);
     expect(sourceUrl(emptyLive(), 'cloud-base', DAY)).toMatch(/^https:\/\/opendata\.dwd\.de\//);
     expect(sourceUrl(emptyLive(), 'satellite', DAY)).toMatch(/^https:\/\/view\.eumetsat\.int\//);
@@ -929,7 +929,7 @@ describe('live engine', () => {
     expect(due(s, dev + 16 * MIN, ALL)).toContain('facilities');
     // the addresses ask for the servers' day and hours: radar frames from an hour before 11:30 (10:30 UTC) to two after
     expect(sourceUrl(s, 'radar', dev)).toContain('&date=2026-12-05T09:30:00Z&last_date=2026-12-05T12:30:00Z');
-    expect(sourceUrl(s, 'weather-valley', dev)).toContain('&date=2026-12-04T10:00:00Z&last_date=2026-12-07T10:00:00Z');
+    expect(sourceUrl(s, 'weather-valley', dev)).toContain('&date=2026-12-04T10:00:00Z&last_date=2026-12-12T10:00:00Z');
     expect(sourceUrl(emptyLive(), 'radar', dev)).toContain('&date=2026-12-05T21:30:00Z');
     // a picture of unknown time is checked for the sun at its arrival in the servers' time (11:30): taken; the device's
     // 23:30 would refuse it
@@ -1050,19 +1050,22 @@ describe('live engine', () => {
     const t = DAY;
     const rand = rng(5);
     // full data: the most frames the radar request gives (an hour before the analysis and the 2-hour nowcast: 37) of
-    // wet noise, both stations with every field filled (more rows than the 24 + 48 hours asked for), cloud base,
-    // picture, both pages
+    // wet noise, both stations with every field filled for all the hours asked for, cloud base, picture, both pages
     const frames = LIVE.radarBeforeMs / STEP + 1 + LIVE.radarAfterMs / STEP;
     expect(frames).toBe(37);
     const wet = Array.from({ length: frames }, () => Uint16Array.from({ length: N }, () => 1 + Math.floor(rand() * 4000)));
     let s = await must(emptyLive(), 'radar', radarBody(wet, t, 12), t);
     expect(s.radar?.frames.length).toBe(37);
-    const filled = (rows: SkyRow[]): SkyRow[] => rows.map((r, i) => ({
-      ...r, temperature: -12.3 + i / 7, dew_point: -15.7 + i / 9, relative_humidity: 87, precipitation: 0.4, cloud_cover: 63,
-      solar: 0.123, sunshine: 17, wind_speed: 23.4, visibility: 12_345, wind_direction: 247, condition: 'snow',
+    // (each number as long as Bright Sky writes it)
+    const tenths = (v: number): number => Math.round(v * 10) / 10 || 0;
+    const hours = LIVE.weatherBeforeH + LIVE.weatherAfterH + 1;
+    expect(hours).toBe(193);
+    const filled = (warmer: number): SkyRow[] => Array.from({ length: hours }, (_, i) => ({
+      timestamp: iso(floorHour(t) + (i - LIVE.weatherBeforeH) * HOUR), temperature: tenths(-12.3 + warmer + i / 7),
+      dew_point: tenths(-15.7 + warmer + i / 9), relative_humidity: 87, precipitation: 0.4, cloud_cover: 63,
+      solar: 0.123, sunshine: 17, wind_speed: 23.4, visibility: 12_345, wind_direction: 247, condition: 'thunderstorm',
     }));
-    expect(WEATHER.valley.length).toBeGreaterThanOrEqual(LIVE.weatherBeforeH + LIVE.weatherAfterH + 1);
-    s = await withWeather(s, t, { ...WEATHER, valley: filled(WEATHER.valley), summit: filled(WEATHER.summit) });
+    s = await withWeather(s, t, { ...WEATHER, observedUntilMs: floorHour(t) + HOUR, valley: filled(0), summit: filled(-9) });
     s = await must(s, 'cloud-base', CLOUD_BASE, t);
     s = await must(s, 'satellite', { ...SAT_DAY, timeMs: t - 5 * MIN }, t);
     const many: GroupSpec[] = ['zugspitze', 'garmisch-classic', 'wank'].flatMap((area) => (['lifts', 'slopes', 'infrastructure'] as const).map((group) => ({
@@ -1072,7 +1075,7 @@ describe('live engine', () => {
     s = await must(s, 'parking', makeResortHtml(PARKING), t);
     s = reject(s, 'radar', 'HTTP 500', t + 6 * MIN);
     const text = saveLive(s);
-    expect(text.length).toBeLessThan(200_000);
+    expect(new TextEncoder().encode(text).length).toBeLessThan(200_000);
     expect(text).not.toMatch(/<html|status-list/);
     const back = restoreLive(text);
     // a restored state starts with its cross-fades complete; once they are over the snapshots are the same

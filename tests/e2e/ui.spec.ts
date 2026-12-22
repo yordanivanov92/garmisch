@@ -20,6 +20,17 @@ async function openSettings(page: Page) {
   await expect(page.locator('#settings')).toBeVisible();
 }
 
+/** The bar the time chip opens (its own tests: timeBar.spec.ts). */
+async function openTime(page: Page) {
+  await page.locator('#time-chip').click();
+  await expect(page.locator('#time-bar')).toBeVisible();
+}
+
+async function closeTime(page: Page) {
+  await page.locator('#close-time').click();
+  await expect(page.locator('#time-bar')).toBeHidden();
+}
+
 async function closeSettings(page: Page) {
   await page.locator('#close-settings').click();
   await expect(page.locator('#settings')).toBeHidden();
@@ -189,12 +200,12 @@ test.describe(() => {
   test('time of day starts on Now, or on the time asked for', async ({ page }) => {
     await cheapRaster(page);
     await open(page, { still: '1' });
-    await openSettings(page);
+    await openTime(page);
     await expect(page.locator('#time-now')).toBeChecked();
     const now = berlinMinutes(new Date());
     expect(minutesApart(Number(await page.locator('#time-slider').inputValue()), now)).toBeLessThanOrEqual(2);
     await open(page, { still: '1', time: '2026-12-21T12:30:00Z' });
-    await openSettings(page);
+    await openTime(page);
     await expect(page.locator('#time-now')).not.toBeChecked();
     await expect(page.locator('#time-slider')).toHaveValue(String(13 * 60 + 30));
     await expect(page.locator('#time-label')).toHaveText('13:30');
@@ -203,23 +214,23 @@ test.describe(() => {
 
 test('time slider moves the sun and turns Now off', async ({ map: page }) => {
   await open(page, { still: '1' });
-  await openSettings(page);
+  await openTime(page);
   await page.locator('#time-slider').fill('720');
   await expect(page.locator('#time-now')).not.toBeChecked();
   await expect(page.locator('#time-label')).toHaveText('12:00');
-  await closeSettings(page);
+  await closeTime(page);
   await frame(page);
   const noon = await meanBrightness(page);
-  await openSettings(page);
+  await openTime(page);
   await page.locator('#time-slider').fill('1320');
   await expect(page.locator('#time-label')).toHaveText('22:00');
-  await closeSettings(page);
+  await closeTime(page);
   await frame(page);
   const night = await meanBrightness(page);
   expect(night).toBeLessThan(noon);
   expect(night).toBeGreaterThan(40);
   // Now on again: back to the clock.
-  await openSettings(page);
+  await openTime(page);
   await page.locator('#time-now').check();
   const now = berlinMinutes(new Date());
   expect(minutesApart(Number(await page.locator('#time-slider').inputValue()), now)).toBeLessThanOrEqual(2);
@@ -247,7 +258,7 @@ test('settings sheet opens and closes, and the scrim closes it too', async ({ ma
   await open(page, { still: '1' });
   await openSettings(page);
   await expect(page.locator('#settings')).toContainText('Quality');
-  await expect(page.locator('#settings')).toContainText('Time of day');
+  await expect(page.locator('#settings')).toContainText('Diagnostics');
   await closeSettings(page);
   await openSettings(page);
   await page.mouse.click(8, 8 + 200); // on the scrim, away from the sheet
@@ -282,7 +293,7 @@ test.describe(() => {
     expect(await activeIntervals(page)).toEqual([500, 10_000]);
     expect(await fps.textContent()).toMatch(/fps/); // refreshed on the spot, not half a second later
     // With "Now" off there is no clock to run, hidden or not.
-    await openSettings(page);
+    await openTime(page);
     await page.locator('#time-slider').fill('600');
     expect(await activeIntervals(page)).toEqual([500]);
   });

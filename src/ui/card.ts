@@ -8,10 +8,7 @@
 import type { App } from '../app';
 import type { PickHit } from '../pick/pick';
 import { PAINT_COLOURS, PICK_COLOURS, TRACK_COLOUR } from '../terrain/paint';
-
-const CLOSE = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-  <path d="M6 6 L18 18 M18 6 L6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-</svg>`;
+import { CLOSE_ICON } from './icons';
 
 export interface TapCard {
   /** A tap at client point (x, y): opens the card of what it picks, or closes the card if it picks nothing. */
@@ -47,7 +44,7 @@ export function createCard(app: App): TapCard {
       <ul id="card-facts"></ul>
       <p id="card-credit"></p>
     </div>
-    <button id="card-close" class="icon-button" type="button" aria-label="Close">${CLOSE}</button>`;
+    <button id="card-close" class="icon-button" type="button" aria-label="Close">${CLOSE_ICON}</button>`;
   document.body.appendChild(card);
   const $ = (sel: string) => card.querySelector<HTMLElement>(sel)!;
   let open: PickHit | null = null;

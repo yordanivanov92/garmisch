@@ -30,11 +30,11 @@ const ROW_KEYS = ['timestamp', 'temperature', 'dew_point', 'relative_humidity', 
   'wind_speed', 'visibility', 'wind_direction', 'condition'] as const;
 
 /**
- * The state as JSON text (under 200 KB with every source held: about 175 KB with the 37 frames of a full radar
- * request, of which 134 KB are the frames): radar frames as base64, station rows as arrays of ROW_KEYS, items and the
- * hint as they are held, the servers' time offset. Not kept: the radar series and skies being faded out (a restored
- * state starts with its fades complete), the raw pages (never held), the sky's inputs (rebuilt), requests in flight
- * (a restored state has none).
+ * The state as JSON text (under 200 KB with every source held: about 190 KB with the 37 frames of a full radar
+ * request, of which 134 KB are the frames, and both stations' 193 hours, 32 KB): radar frames as base64, station rows
+ * as arrays of ROW_KEYS, items and the hint as they are held, the servers' time offset. Not kept: the radar series
+ * and skies being faded out (a restored state starts with its fades complete), the raw pages (never held), the sky's
+ * inputs (rebuilt), requests in flight (a restored state has none).
  */
 export function saveLive(state: LiveState): string {
   const r = state.radar;

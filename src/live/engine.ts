@@ -69,8 +69,9 @@ export const LIVE = Object.freeze({
   /** Radar asked for: from this long before now to this long after (the whole 2-hour nowcast when there is one). */
   radarBeforeMs: 60 * MIN, radarAfterMs: 120 * MIN,
   /** Weather rows asked for, per station: hours before and after now. At least SKY.hysteresisHours + 1 before, so that
-   *  the sky now does not depend on where the rows start; 24 leaves room for a fetch that is half a day old. */
-  weatherBeforeH: 24, weatherAfterH: 48,
+   *  the sky now does not depend on where the rows start; 24 leaves room for a fetch that is half a day old. After now
+   *  as far as the snow's frames reach (snow/frames.ts FRAME_DAYS), so that every day the time bar offers has its sky. */
+  weatherBeforeH: 24, weatherAfterH: 168,
   /** A new radar series, and a new sky after new weather, is cross-faded in from what it replaces over this long (ms
    *  of `nowMs`), so a refetch never makes rain cells or cloud layers pop in or out. */
   fadeMs: 90_000,
