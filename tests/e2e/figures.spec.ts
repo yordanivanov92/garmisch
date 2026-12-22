@@ -186,6 +186,13 @@ test('figures that stand still draw no frame: a fixed time, the loop rests', asy
   const before = await page.evaluate(() => window.__garmisch.stats().renders);
   await page.waitForTimeout(3000);
   expect(await page.evaluate(() => window.__garmisch.stats().renders)).toBe(before);
+  // The figures are in the live loop too (App.goLive hands it on to them): without busyness they fade out over 20 s,
+  // where still mode would show them gone in the next frame.
+  const drawn = (await figureStats(page)).drawn.skiers;
+  await page.evaluate(() => window.__garmisch.setBusyness(null));
+  const fading = await figureStats(page);
+  expect(fading.animating, 'the figures fade').toBe(true);
+  expect(fading.drawn.skiers).toBeGreaterThan(drawn / 2);
   expect(consoleErrors(page)).toEqual([]);
 });
 
