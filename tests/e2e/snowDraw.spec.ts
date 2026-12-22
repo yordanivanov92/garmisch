@@ -1,7 +1,9 @@
 import type { Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type { SnowTestField } from '../../src/snow/snowLayer';
+import { serveFixture } from '../fixtures/serve';
 import { expect, FULL, open, test, testConsoleErrors } from './helpers';
+import { openView } from './views';
 
 // The snow frames as drawn (src/snow/snowGlsl.ts, terrain/groundSnow.ts): on the ground, the pistes, the trees and the
 // roofs, by fixed test fields on the fixture map, and by the baked frames on the real one.
@@ -72,16 +74,21 @@ test('bare field: no near-white pixels on the meadow; deep field: the picture wi
   const without = await picture(page);
   // (With the model the rock among trees frays into them: no more than that differs.)
   expect(differing(deep, without, 2)).toBeLessThan(0.03);
-  // At full scale the frames say "no model", and draw the very same picture.
+  // Eight metres of snow are still the model's, not "no model": the picture of the deep field.
   await page.evaluate(() => window.__garmisch.snowField(() => ({ sweMm: 2000, pisteSweMm: 2000, freshMm: 1000, depthMm: 8000 })));
-  expect(differing(await picture(page), without, 2)).toBe(0);
+  expect(differing(await picture(page), deep, 2)).toBeLessThan(0.001);
+  await fixed(page, 'none');
+  expect(differing(await picture(page), without, 0)).toBe(0);
   await fixed(page, null);
-  // The rock (the ridge's steep flanks) keeps its colour on bare ground; the meadow round it does not.
+  // The rock (the ridge's steep flanks) is the same whether snow lies round it or not, and paler than without the model.
   await look(page, { tx: -1135, tz: -400, distance: 250, azimuth: 0, tilt: 80 * DEG });
   const rock = async () => mean(box(await picture(page), 0.45, 0.45, 0.55, 0.55).v);
   const rockOff = await rock();
   await fixed(page, 'bare');
-  expect(Math.abs((await rock()) - rockOff)).toBeLessThan(12);
+  const rockBare = await rock();
+  await fixed(page, 'deep');
+  expect(Math.abs((await rock()) - rockBare)).toBeLessThan(12);
+  expect(rockBare).toBeGreaterThan(rockOff + 15);
 });
 
 test('ramp: cover grows with the snow, with a patchy band between: crisp patches, no straight edge', async ({ map: page }) => {
@@ -178,16 +185,57 @@ test('trees and roofs follow the new snow and the cover; no program, draw call o
   expect(mean(middle(laden).v)).toBeGreaterThan(mean(middle(green).v) + 3);
 });
 
-// The real map with its baked frames, 6 December 2026 at noon and a low sun: the snow line, the pistes, the towns.
-for (const v of ['classic', 'farchant']) {
-  test(`look ${v} with the baked snow`, async ({ map: page }) => {
-    await open(page, { still: '1', quality: 'medium', view: v, time: '2026-12-05T11:00:00Z', snow: 'baked' });
-    await expect(page).toHaveScreenshot(`snow-${v}.png`, { threshold: 0.05, maxDiffPixelRatio: 0.003 });
-  });
-}
-for (const v of ['overview', 'zugspitze']) {
-  test(`look ${v} with the baked snow`, { tag: FULL }, async ({ map: page }) => {
-    await open(page, { still: '1', quality: 'medium', view: v, time: '2026-12-05T11:00:00Z', snow: 'baked' });
+// The snow as the user meets it: the live loop, and the baked frames coming in after the map's first pictures (every other
+// test and picture has them from the start, or draws in still mode).
+test('in the live loop the snow comes in after the map: it fades in, no program is linked, and at rest nothing is drawn', async ({ page }) => {
+  await serveFixture(page);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/data/snow/start.json', async (route) => { await held; await route.fallback(); });
+  const errors: string[] = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('pageerror', (e) => errors.push(e.message));
+  /** Frames drawn over n animation frames. */
+  const drawnOver = (n: number) => page.evaluate(async (n) => {
+    const before = window.__garmisch.stats().renders;
+    for (let k = 0; k < n; k++) await new Promise((r) => requestAnimationFrame(r));
+    return window.__garmisch.stats().renders - before;
+  }, n);
+  const rest = () => expect.poll(() => drawnOver(20), { timeout: 60_000, intervals: [0] }).toBe(0);
+  // (Not through open(): its settle() waits for the snow.)
+  await page.goto(`/?quality=medium&snow=baked&live=off&labels=off&time=${NOON}`);
+  await page.waitForFunction(() => window.__garmisch !== undefined);
+  await page.evaluate(() => window.__garmisch.ready);
+  await page.evaluate(() => window.__garmisch.warmed());
+  await rest();
+  const stats = () => page.evaluate(() => { const s = window.__garmisch.stats(); return { programs: s.programs, links: s.frameLinks, renders: s.renders, textures: s.textures }; });
+  const before = await stats();
+  const without = await picture(page);
+  expect(await page.evaluate(() => window.__garmisch.snowSample(0, 0))).toBeNull();
+  release();
+  await page.waitForFunction(() => window.__garmisch.snowSample(0, 0) !== null);
+  // The fade's pictures are made off the frames, then it is drawn: several frames, and the last is the snow's own.
+  await expect.poll(async () => (await stats()).renders - before.renders, { timeout: 60_000 }).toBeGreaterThan(3);
+  await rest();
+  const after = await stats();
+  expect([after.programs, after.links]).toEqual([before.programs, before.links]);
+  // its two frames and nothing else (one, where the time is before the first or after the last)
+  expect(after.textures - before.textures).toBeLessThanOrEqual(2);
+  expect(await drawnOver(60)).toBe(0);
+  const shown = await picture(page);
+  expect(differing(shown, without, 8)).toBeGreaterThan(0.02);
+  await page.evaluate(() => window.__garmisch.frame());
+  expect(differing(shown, await picture(page), 0)).toBe(0);
+  expect(errors).toEqual([]);
+});
+
+// The real map with its baked frames, 5 December 2026 at noon and a low sun: the snow line, the pistes, the towns.
+const looks = [['classic', {}], ['farchant', {}], ['town', {}], ['overview', { tag: FULL }], ['zugspitze', { tag: FULL }],
+  ['eibsee', { tag: FULL }], ['farchant-tracks', { tag: FULL }]] as const;
+for (const [v, details] of looks) {
+  test(`look ${v} with the baked snow`, details, async ({ map: page }) => {
+    await openView(page, open, v, { quality: 'medium', time: '2026-12-05T11:00:00Z', snow: 'baked' });
+    await page.evaluate(() => window.__garmisch.frame());
     await expect(page).toHaveScreenshot(`snow-${v}.png`, { threshold: 0.05, maxDiffPixelRatio: 0.003 });
   });
 }

@@ -200,6 +200,35 @@ test.describe('the review views at a phone\'s pixel density (2.625)', { tag: FUL
   }
 });
 
+// With the snow of the model on the real map (every other test here has snow=off): the same views, on a phone, one page a
+// quality. The snow is uniforms and textures of the materials there are: no triangle, draw call or program more.
+test.describe('with the snow model\'s snow, on a phone (2.625)', { tag: FULL }, () => {
+  test.use({ deviceScaleFactor: 2.625 });
+  for (const q of ['low', 'medium', 'high'] as const) {
+    test(`budgets hold with the baked snow (${q})`, async ({ page }, info) => {
+      test.skip(info.project.name !== 'portrait', 'the phone held upright is enough');
+      test.setTimeout(900_000);
+      await cheapRaster(page);
+      await open(page, { still: '1', quality: q, view: 'overview', time: WORST_TIME, snow: 'baked' });
+      expect(await page.evaluate(() => window.__garmisch.snowSample(0, 0)), 'the snow is in').not.toBeNull();
+      const b = BUDGET[q];
+      for (const v of ['overview', 'classic', 'zugspitze', 'farchant', ...VIEWS.filter((v) => v !== 'classic-night'), ...Object.keys(BUSY)]) {
+        await page.evaluate(([preset, cam]) => {
+          if (cam) window.__garmisch.setCamera(cam);
+          else window.__garmisch.flyTo(preset as 'classic', false);
+          return window.__garmisch.settle();
+        }, [v, (REVIEW_VIEWS as Record<string, { state: Parameters<Window['__garmisch']['setCamera']>[0] }>)[v]?.state ?? (BUSY as Record<string, (typeof BUSY)[keyof typeof BUSY]>)[v] ?? null] as const);
+        const s = await frameStats(page);
+        console.log(`budget ${q} ${v} with snow: ${s.triangles} triangles of ${b.triangles}, ${s.calls} calls of ${b.calls}; parts ${JSON.stringify(s.parts)}, tree calls ${s.treeCalls}`);
+        expect(s.triangles, v).toBeLessThanOrEqual(b.triangles);
+        expect(s.calls, v).toBeLessThanOrEqual(b.calls);
+        expect(s.pixels, v).toBeLessThanOrEqual(b.maxPixels);
+        shares(q, s, `${q} ${v} with snow`);
+      }
+    });
+  }
+});
+
 /**
  * Taps the station drawn nearest the middle of the screen (of those in view, tried in that order) until one is picked;
  * returns its name. A picked station adds its ring (pick/ringView.ts: two draw calls).
