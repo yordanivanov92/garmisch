@@ -154,6 +154,9 @@ test('a frame that throws after start-up says the map stopped, instead of freezi
       return draw.apply(this, a);
     };
   });
+  // The page runs its default modes (live and snow data on), but nothing leaves the machine: every live source is
+  // offline, and the test does not depend on what one answers.
+  await page.route((url) => url.hostname !== 'localhost' || url.pathname.startsWith('/dwd/'), (route) => route.abort());
   await watchTimers(page);
   await page.setViewportSize({ width: 360, height: 480 });
   await page.goto('/?diag=1');
