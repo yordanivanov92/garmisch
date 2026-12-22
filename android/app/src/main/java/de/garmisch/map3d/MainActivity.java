@@ -15,8 +15,8 @@ import com.getcapacitor.BridgeActivity;
 /**
  * The map, full screen: edge to edge with the system bars hidden (a swipe from the edge shows them
  * for a moment), the screen kept on while the app is in front, and a WebView that neither zooms
- * nor overscrolls. Back goes to the page first: it closes the settings sheet if that is open
- * (window.garmischBack returns true); otherwise Back does what it always does and leaves the map.
+ * nor overscrolls. Back goes to the page first: it closes the sheet, panel or card that is
+ * open (window.garmischBack returns true); otherwise Back does what it always does and leaves the map.
  */
 public class MainActivity extends BridgeActivity {
 

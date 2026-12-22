@@ -370,11 +370,13 @@ function setup(snap: LiveSnapshot | null, timeMs: number) {
     hf: { heightAt: () => 800, proj: { sizeX: 20_000, sizeZ: 25_000 }, meta: { maxElev: 2961 } }, skyFrame: frame(), requestFrame: vi.fn(),
     groundAt: () => 800, liveSky: { light: { sunScale: 1 } },
   } as unknown as PrecipHost & { skyFrame: SkyFrame; requestFrame: ReturnType<typeof vi.fn> };
-  const layer = new PrecipLayer(host, client, () => QUALITY.medium);
+  let faded = 0;
+  const layer = new PrecipLayer(host, client, () => QUALITY.medium, () => faded);
   return {
     layer, host, ticks,
     setSnap: (s: LiveSnapshot | null) => { snap = s; },
     setTime: (t: number) => { timeMs = t; },
+    setFaded: (v: number) => { faded = v; },
   };
 }
 
@@ -439,6 +441,30 @@ describe('the layer', () => {
       now.forEach((v, i) => expect(Math.abs(v - last[i])).toBeLessThan(0.06));
       last = now;
     }
+  });
+
+  test('switched off, veil and particles fade by a uniform: the field is not made again', async () => {
+    const s = { ...snapshot(series(2, T0 - 60 * MIN, 180, T0), T0), skyInputs: SKY_INPUTS };
+    const { layer, setFaded } = setup(s, T0);
+    layer.update();
+    await layer.loaded();
+    layer.update();
+    const field = SKY_UNIFORMS.uPrecipField.value, made = field.version;
+    const drawn = () => [SKY_UNIFORMS.uPrecipOn.value.w, layer.object.material.uniforms.uCentre.value[2] as number];
+    const [w0, full] = drawn();
+    expect(w0).toBe(0);
+    expect(full).toBeGreaterThan(0);
+    for (const v of [0.1, 0.5, 0.9]) {
+      setFaded(v);
+      layer.update();
+      expect(drawn()[0]).toBeCloseTo(v, 6);
+      expect(drawn()[1]).toBeCloseTo((1 - v) * full, 6);
+    }
+    setFaded(1);
+    layer.update();
+    expect(layer.object.visible).toBe(false);
+    expect(field.version).toBe(made);
+    setFaded(0);
   });
 
   test('a test rain draws without live data; its card says the rate and kind at a place', async () => {

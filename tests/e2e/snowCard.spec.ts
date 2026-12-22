@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import type { MapFeatures } from '../../src/data/formats';
 import { liftMidpoint } from '../../src/labels/labelModel';
-import { WEATHER_CREDIT } from '../../src/ui/attribution';
+import { LIVE_CREDITS, WEATHER_CREDIT } from '../../src/ui/attribution';
 import { ABOUT_SNOW, MODELLED } from '../../src/ui/snowText';
 import type { SnowPhase } from '../../src/snow/service';
 import { FIXTURE_DIR } from '../fixtures/serve';
@@ -218,7 +218,7 @@ test('the chip says how old the baked snow is and opens "About the snow": the fo
   for (const [i, name] of ['Garmisch 719 m', 'Grainau-Eibsee 1,008 m', 'Osterfelderkopf 1,800 m', 'Zugspitzplatt 2,420 m'].entries()) {
     await expect(stations.nth(i)).toHaveText(new RegExp(`^${name}: (\\d+ cm measured \\d+ (min|h|days) ago|no reading yet) · model \\d+ cm${i === 1 ? ' · for comparison only, not used by the model' : ''}$`));
   }
-  await expect(page.locator('#attribution p', { hasText: 'Deutscher Wetterdienst' })).toHaveText([WEATHER_CREDIT]);
+  await expect(page.locator('#attribution p', { hasText: 'Deutscher Wetterdienst' })).toHaveText([LIVE_CREDITS[0], WEATHER_CREDIT]);
   await page.locator('#close-settings').click();
   await expect(page.locator('#settings')).toBeHidden();
   // opened from its own button the sheet has it folded away or not, as it was left

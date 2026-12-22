@@ -9,6 +9,7 @@ import type { Quality } from '../quality';
 import { createAboutSnow } from './aboutSnow';
 import { creditLines } from './attribution';
 import { CLOSE_ICON } from './icons';
+import type { LayerSettings } from './layerSettings';
 
 const ZONE = 'Europe/Berlin';
 const MINUTES_PER_DAY = 1440;
@@ -88,7 +89,7 @@ const toggle = (id: string, label: string) => `
 /**
  * Builds the settings sheet. diag: whether diagnostics start shown; onDiag is told when they are switched.
  */
-export function createSettings(app: App, opts: { diag: boolean; onDiag: (on: boolean) => void }):
+export function createSettings(app: App, opts: { diag: boolean; onDiag: (on: boolean) => void; layers: LayerSettings }):
   { open(): void; openAboutSnow(): void; close(): void; isOpen(): boolean } {
   const scrim = document.createElement('div');
   scrim.id = 'settings-scrim';
@@ -113,6 +114,7 @@ export function createSettings(app: App, opts: { diag: boolean; onDiag: (on: boo
     </div>
     <div class="group">
       ${toggle('labels-toggle', 'Labels')}
+      ${toggle('animate-toggle', 'Keep animating')}
       ${toggle('diag-toggle', 'Diagnostics')}
     </div>
     <details id="about-snow" class="group"></details>
@@ -157,6 +159,11 @@ export function createSettings(app: App, opts: { diag: boolean; onDiag: (on: boo
     app.setLabels(labels.checked);
     try { localStorage.setItem(LABELS_KEY, labels.checked ? 'on' : 'off'); } catch { /* storage unavailable: this session only */ }
   });
+
+  // "Keep animating": the live motion goes on without a touch (off: it rests after two minutes).
+  const animate = $<HTMLInputElement>('#animate-toggle');
+  animate.checked = opts.layers.get().keepAnimating;
+  animate.addEventListener('change', () => opts.layers.set('keepAnimating', animate.checked));
 
   // Diagnostics.
   diag.checked = opts.diag;

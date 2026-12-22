@@ -364,7 +364,9 @@ export class PrecipLayer {
   /** What the last frame drew, for tests. */
   private readonly last = { on: false, topM: 0, boxM: 0, wet: false, particles: 0, snowAtTarget: NaN };
 
-  constructor(private readonly app: PrecipHost, private readonly client: LiveClient, private readonly quality: () => QualityPreset) {
+  constructor(private readonly app: PrecipHost, private readonly client: LiveClient, private readonly quality: () => QualityPreset,
+    /** How far all of it is faded away (its switch: layerFade.ts), 0 to 1. */
+    private readonly faded: () => number = () => 0) {
     const g = new InstancedBufferGeometry();
     // two quads: the streak's slot (z 0) and the flake's (z 1)
     g.setAttribute('position', new BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0,
@@ -420,12 +422,13 @@ export class PrecipLayer {
     this.app.requestFrame();
   }
 
-  /** What the last frame drew: whether the veil is on, its top, the particles' box width, whether there is
+  /** What the last frame drew: whether the veil is on, the share of it all that its switch leaves (0 to 1), its top, the particles' box width, whether there is
    *  precipitation in it, particles drawn (instances), the snow share at the target, and the lowest and highest of
    *  the particles' ground grid (m). */
-  stats(): { on: boolean; topM: number; boxM: number; wet: boolean; particles: number; snowAtTarget: number; groundM: number[];
+  stats(): { on: boolean; share: number; topM: number; boxM: number; wet: boolean; particles: number; snowAtTarget: number; groundM: number[];
     drift: number[]; fall: number[]; motionMs: number | null } {
-    return { ...this.last, groundM: this.last.particles > 0 ? [...this.groundRange] : [NaN, NaN], drift: [...this.drift], fall: [...this.fall], motionMs: this.motionAt };
+    return { ...this.last, share: this.last.on ? 1 - this.uniforms.uPrecipOn.value.w : 0, groundM: this.last.particles > 0 ? [...this.groundRange] : [NaN, NaN],
+      drift: [...this.drift], fall: [...this.fall], motionMs: this.motionAt };
   }
 
   private load(): Promise<void> {
@@ -583,7 +586,7 @@ export class PrecipLayer {
       }
     }
     const u = this.uniforms;
-    u.uPrecipOn.value.set(1, topM, this.debug, 0);
+    u.uPrecipOn.value.set(1, topM, this.debug, this.faded());
     // the shafts lean with the wind over the fall (rain's: snow's veil is nearly even)
     const wx = (0.5 * (windV.x + windS.x)) / FALL_RAIN, wz = (0.5 * (windV.z + windS.z)) / FALL_RAIN;
     const lean = Math.min(1, PRECIP_DRAW.fallSlantMost / Math.max(Math.hypot(wx, wz), 1e-6));
@@ -666,7 +669,8 @@ export class PrecipLayer {
     const farBox = Math.min(Math.max((W - BOX_FAR[0]) / (BOX_FAR[1] - BOX_FAR[0]), 0), 1);
     const H = Math.min(Math.max(BOX_HEIGHT_SHARE * W, BOX_HEIGHT[0]), BOX_HEIGHT[1]) + (BOX_FAR_HEIGHT - BOX_HEIGHT[1]) * farBox;
     const far = smoothstep(FADE_FROM, FADE_TO, distance);
-    const rainFade = kindKnown && this.falls('rain') ? 1 : 0, snowFade = kindKnown && this.falls('snow') ? 1 - far : 0;
+    const share = 1 - this.faded();
+    const rainFade = kindKnown && this.falls('rain') ? share : 0, snowFade = kindKnown && this.falls('snow') ? (1 - far) * share : 0;
     const drawn = Math.max(rainFade, snowFade) > 0.004;
     const wet = this.fieldMax(target.x, target.z, 0.5 * W) >= WET_STRENGTH;
     const count = Math.min(this.quality().precipParticles, MAX_PARTICLES);

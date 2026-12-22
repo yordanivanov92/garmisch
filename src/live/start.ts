@@ -59,7 +59,7 @@ export interface LiveStartOptions {
   page?: PageLike;
   /** Default IndexedDB ('on') or memory ('fixture'). */
   store?: LiveStore;
-  /** Default LIVE_DEFAULTS (the layers sheet will give its switches). */
+  /** The layers sheet's switches (ui/layerSettings.ts); default LIVE_DEFAULTS. */
   settings?: () => LiveSettings;
 }
 
@@ -90,6 +90,13 @@ export function createLive(mode: LiveMode, ctx: LiveContext, opts: LiveStartOpti
   const empty = emptyLive();
   const ticks = new Set<() => void>();
   const hookChanges = new Set<() => void>();
+  let failed = false;
+  /** No live data, for good: whoever follows the ticks is told once. */
+  const fail = (): void => {
+    if (disposed) return;
+    failed = true;
+    for (const cb of [...ticks]) cb();
+  };
 
   const run = async (): Promise<void> => {
     if (mode === 'off') return;
@@ -112,6 +119,7 @@ export function createLive(mode: LiveMode, ctx: LiveContext, opts: LiveStartOpti
         worker = opts.worker ? opts.worker() : new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
       } catch (e) {
         console.warn(`live: the live worker cannot be started (${(e as Error)?.message || String(e)}); no live data`);
+        fail();
         return;
       }
       const relay = workerFetchParsed(worker, opts.native === undefined ? capacitorNative() : opts.native,
@@ -160,11 +168,14 @@ export function createLive(mode: LiveMode, ctx: LiveContext, opts: LiveStartOpti
       return () => { hookChanges.delete(cb); };
     },
     visibilityChanged: () => inner?.visibilityChanged(),
+    settingsChanged: () => inner?.settingsChanged(),
+    failed: () => failed,
     start() {
       // never fails the app: whatever goes wrong here leaves the map without live data, with one console.warn
       starting ??= run().catch((e: unknown) => {
         console.warn(`live: the live data cannot be started (${(e as Error)?.message || String(e)}); no live data`);
         stop();
+        fail();
       });
       return starting;
     },

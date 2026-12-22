@@ -2,10 +2,11 @@
  * How the resort's status is said on the map: on a closed lift's or piste's label, and on the cards. Light: no live core
  * here (the labels and the cards are in the main bundle).
  */
+import { STATUS_CREDIT } from './layerWords';
 import type { StatusItem } from './resort';
 import { hoursKnown, type Shown, type StatusKind } from './shown';
 
-export const STATUS_CREDIT = 'Lift, piste and parking status: zugspitze.de (Bayerische Zugspitzbahn)';
+export { STATUS_CREDIT };
 export const STATUS_UNKNOWN = 'Status unknown';
 /** A car park the page calls "belegt": it does not say which of the two. */
 export const CAR_PARK_FULL = 'Full or not available';

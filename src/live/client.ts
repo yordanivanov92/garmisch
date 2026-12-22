@@ -43,13 +43,11 @@ import { AREAS, matchToMap, normaliseName, type Area, type MapName, type State, 
 import { createSampler, type LiveSampler } from './sampler';
 import { areaLifts, shownIn, type StatusAt } from './shown';
 import type { SkyInputs, SkyRow } from './sky';
+import type { LiveSettings } from './settings';
 import type { LiveStore } from './store';
 import type { FromWorker, LiveResult, ToWorker } from './worker';
 
-export interface LiveSettings { clouds: boolean; precipitation: boolean; status: boolean; busyness: boolean; carParks: boolean; webcams: boolean; keepAnimating: boolean }
-export const LIVE_DEFAULTS: LiveSettings = Object.freeze({
-  clouds: true, precipitation: true, status: true, busyness: true, carParks: true, webcams: true, keepAnimating: false,
-});
+export { LIVE_DEFAULTS, type LiveSettings } from './settings';
 
 /**
  * The sources the switched-on layers need; the others are not asked for.
@@ -129,6 +127,12 @@ export interface LiveClient {
    *  ticks at once, and starts the timer again. (A tick that finds the page hidden stops as hiding does; only this
    *  call starts it again.) */
   visibilityChanged(): void;
+  /** Call when a switch of LiveDeps.settings changed: what a layer switched on needs is asked for, and the snapshot and
+   *  the hooks follow, at once rather than at the next tick. Nothing while hidden or before the start (then too they
+   *  are read anew). */
+  settingsChanged(): void;
+  /** Whether the live runtime could not be loaded or started: there will be no snapshot. (Not there: it could.) */
+  failed?(): boolean;
   start(): Promise<void>; dispose(): void;
 }
 
@@ -282,7 +286,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
   const refresh = (): void => {
     const now = deps.now();
     const settings = deps.settings();
-    const show: ShowOptions = { statusEnabled: settings.status, satelliteEnabled: false };
+    const show: ShowOptions = { statusEnabled: settings.status, satelliteEnabled: false, uses: neededSources(settings) };
     snap = snapshot(state, now, show);
     if (snap.status !== matchedFrom.status || snap.parking !== matchedFrom.parking) {
       // matched again only when the items change (snapshot passes the items held on while they are fresh)
@@ -620,6 +624,11 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
       const vis = deps.visible();
       if (vis && !shown) goShown();
       else if (!vis && shown) goHidden();
+    },
+    settingsChanged() {
+      if (!running || !shown) return;
+      guard('asking what is due', askDue);
+      guard('the tick', refresh);
     },
     start() {
       starting ??= (async () => {

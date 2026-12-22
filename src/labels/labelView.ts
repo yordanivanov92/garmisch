@@ -13,12 +13,13 @@
 import { Vector3, type PerspectiveCamera } from 'three';
 import type { MapFeatures } from '../data/formats';
 import {
-  LABEL_GAP, LABEL_MARGIN, LABEL_MAX, areaOf, labelCandidates, labelLeft, modelledLabels, occludedOn, placeLabels, type LabelCandidate,
+  LABEL_MARGIN, LABEL_MAX, MARKER_LOOKS_MS, areaOf, labelCandidates, labelLeft, labelTop, markerSpot, modelledLabels, occludedOn, placeLabels, type LabelCandidate,
   type LabelKind, type LabelModels, type PlacedLabel, type ScreenBox,
 } from './labelModel';
+import { webcamMarkerHtml } from './webcamLabels';
 
 /** The controls labels keep clear of: the chips, the preset and round buttons, the time bar, diagnostics, a card. */
-const OBSTACLES = '#hud-chips > *, #hud .presets, #hud .round, #time-bar, #diag, #card';
+const OBSTACLES = '#hud-chips > *, #hud .presets, #hud .round, #time-bar, #diag, #card, #webcam-card';
 /** How long a label fades, ms (styles.css .label). */
 const FADE_MS = 200;
 /** Labels made and measured ahead per idle moment. */
@@ -33,6 +34,9 @@ export interface LabelViewOptions {
   heightAt: (x: number, z: number) => number;
   /** The drawn models (lifts/liftView.ts): huts' and lifts' labels wait for them (labelModel.ts modelledLabels). */
   models: Readonly<LabelModels>;
+  /** The webcams' markers (webcamLabels.ts webcamCandidates), and whether they start shown: a switch of their own, not
+   *  the names'. Default none. */
+  webcams?: { markers: LabelCandidate[]; on: boolean };
 }
 
 export interface LabelStats {
@@ -40,7 +44,7 @@ export interface LabelStats {
   candidates: number; shown: number; placements: number; lastMs: number; worstMs: number;
 }
 
-interface Shown { el: HTMLElement; w: number; h: number; c: LabelCandidate; on: boolean; offAt: number }
+interface Shown { el: HTMLElement; w: number; h: number; c: LabelCandidate; on: boolean; offAt: number; spot: number }
 
 export class LabelView {
   private readonly layer: HTMLElement;
@@ -59,6 +63,11 @@ export class LabelView {
   /** Place kinds by id (their labels are sized by it). */
   private readonly placeKinds = new Map<string, string>();
   private on: boolean;
+  private webcamsOn: boolean;
+  private still: boolean;
+  /** The timer of lookAgain. */
+  private again = 0;
+  private readonly corner = { x: 0, y: 0 };
   /** The camera and view size of the last placement (16 + 16 + 2 numbers), and whether something else changed since. */
   private readonly key = new Float64Array(34);
   private dirty = true;
@@ -79,10 +88,12 @@ export class LabelView {
     this.heightAt = opts.heightAt;
     this.models = opts.models;
     this.on = opts.on;
-    this.all = features ? labelCandidates(features) : [];
+    this.webcamsOn = opts.webcams?.on ?? false;
+    this.all = [...(features ? labelCandidates(features) : []), ...(opts.webcams?.markers ?? [])];
     this.candidates = [];
     this.st.candidates = this.all.length;
     for (const p of features?.places ?? []) this.placeKinds.set(p.id, p.kind);
+    this.still = opts.still;
     layer.classList.toggle('still', opts.still);
     // Reads the safe-area insets (display cut-outs, system bars) as the CSS resolves them.
     this.probe = document.createElement('div');
@@ -93,6 +104,14 @@ export class LabelView {
 
   get enabled(): boolean {
     return this.on;
+  }
+
+  /** Shows or hides the webcams' markers; placed at once from the last frame's camera. */
+  setWebcams(on: boolean): void {
+    if (on === this.webcamsOn) return;
+    this.webcamsOn = on;
+    this.dirty = true;
+    if (this.camera) this.update(this.camera, this.width, this.height);
   }
 
   /** Shows or hides the labels; placed at once from the last frame's camera. */
@@ -174,10 +193,10 @@ export class LabelView {
    */
   update(camera: PerspectiveCamera, width: number, height: number): void {
     this.camera = camera;
-    const known = `${this.models.hutsKnown} ${this.models.liftsKnown}`;
+    const known = `${this.models.hutsKnown} ${this.models.liftsKnown} ${this.on} ${this.webcamsOn}`;
     if (known !== this.known) {
       this.known = known;
-      this.candidates = modelledLabels(this.all, this.models);
+      this.candidates = modelledLabels(this.all, this.models).filter((c) => (c.kind === 'webcam' ? this.webcamsOn : this.on));
       // Elements made ahead keep the label they show up to date (a hut's label fading out follows its raised anchor).
       for (const c of this.candidates) {
         const it = this.items.get(c.id);
@@ -186,7 +205,7 @@ export class LabelView {
       this.dirty = true;
     }
     // Off, and taken off already: nothing to place until they are turned on (setEnabled places them then).
-    if (!this.on && !this.dirty) return;
+    if (!this.on && !this.webcamsOn && !this.dirty) return;
     // The controls are read before anything here is written: one layout at most.
     this.readObstacles(width, height);
     const k = this.key;
@@ -209,7 +228,7 @@ export class LabelView {
     const eye = camera.position;
     const { width, height } = this;
     let placed: PlacedLabel[] = [];
-    if (this.on) {
+    if (this.on || this.webcamsOn) {
       this.measureNew(eye);
       placed = placeLabels(this.candidates, {
         project: (x, y, z) => this.project(camera, x, y, z),
@@ -219,6 +238,8 @@ export class LabelView {
         width, height, safe: this.safe, obstacles: this.obstacles,
         max: height >= width ? LABEL_MAX.portrait : LABEL_MAX.landscape,
         kept: new Set(this.placed.map((l) => l.id)),
+        // (in still mode nothing depends on what was shown before)
+        markers: this.still ? undefined : this.items, nowMs: t0,
       });
     }
     this.show(camera, placed, t0);
@@ -240,6 +261,7 @@ export class LabelView {
       showing.add(l.id);
       const it = this.items.get(l.id)!;
       it.el.style.transform = at(l.x, l.y);
+      if (l.spot !== undefined) it.spot = l.spot;
       if (!it.on) {
         it.on = true;
         it.el.classList.add('on');
@@ -251,14 +273,30 @@ export class LabelView {
         it.on = false;
         it.offAt = now;
         it.el.classList.remove('on');
+        if (it.c.kind === 'webcam') this.lookAgain();
       }
       if (now - it.offAt < FADE_MS + 50) {
         const p = this.project(camera, it.c.x, it.c.y, it.c.z);
         const left = this.safe.left + LABEL_MARGIN;
         const right = this.width - this.safe.right - LABEL_MARGIN;
-        if (p.inFront) it.el.style.transform = at(labelLeft(p.x, it.w, left, right), p.y - it.h - LABEL_GAP);
+        if (!p.inFront) continue;
+        if (it.c.kind === 'webcam') {
+          markerSpot(it.spot, p.x, p.y, it.w, it.h, this.corner);
+          it.el.style.transform = at(this.corner.x, this.corner.y);
+        } else it.el.style.transform = at(labelLeft(p.x, it.w, left, right), labelTop(p.y, it.h));
       }
     }
+  }
+
+  /** Places the labels again when a marker that went may come back (MARKER_LOOKS_MS), should the camera rest by then: the
+   *  labels alone, no frame is asked for. `k`: the look to wait for; a marker that goes meanwhile begins them anew. */
+  private lookAgain(k = 0): void {
+    if (this.still) return;
+    window.clearTimeout(this.again);
+    this.again = window.setTimeout(() => {
+      if (k + 1 < MARKER_LOOKS_MS.length) this.lookAgain(k + 1);
+      if (this.camera) this.place(this.camera);
+    }, k === 0 ? MARKER_LOOKS_MS[0] + 20 : MARKER_LOOKS_MS[k] - MARKER_LOOKS_MS[k - 1]);
   }
 
   /** Where a world point appears, CSS px; visible: in front of the camera and on screen. */
@@ -275,7 +313,8 @@ export class LabelView {
 
   /** Leaves still mode (App.goLive, for tests): labels fade in and out, and are measured ahead, as in the live loop. */
   goLive(): void {
-    if (!this.layer.classList.contains('still')) return;
+    if (!this.still) return;
+    this.still = false;
     this.layer.classList.remove('still');
     this.measureAhead();
   }
@@ -300,7 +339,7 @@ export class LabelView {
   private measure(list: LabelCandidate[]): void {
     const fresh: Shown[] = [];
     for (const c of list) {
-      const it: Shown = { el: this.element(c), w: 0, h: 0, c, on: false, offAt: -Infinity };
+      const it: Shown = { el: this.element(c), w: 0, h: 0, c, on: false, offAt: -Infinity, spot: 0 };
       this.items.set(c.id, it);
       fresh.push(it);
     }
@@ -328,6 +367,8 @@ export class LabelView {
       const cut = c.text.indexOf(' ');
       el.append(span('p', c.text.slice(0, cut)), c.text.slice(cut));
       this.mark(el, c.id);
+    } else if (c.kind === 'webcam') {
+      el.innerHTML = webcamMarkerHtml(c.text);
     } else {
       el.textContent = c.text;
     }

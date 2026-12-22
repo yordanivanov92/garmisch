@@ -30,7 +30,7 @@
 
 export const FACILITIES_URL = 'https://zugspitze.de/anlagen';
 export const PARKING_URL = 'https://zugspitze.de/parken';
-export { STATUS_CREDIT } from './statusText';
+export { STATUS_CREDIT } from './layerWords';
 /** Longest page scanned, in UTF-16 units. The real pages are about 270 000; anything this long is not one of them
  *  (and the scan of a page this long holds at most a few tens of MB on a phone). */
 export const MAX_PAGE_CHARS = 1_000_000;

@@ -1,9 +1,11 @@
 /**
  * The credit lines of the settings sheet: those of attribution.json, a built-in line for each required credit the
- * file does not give (or for all of them when it cannot be loaded), the tree models' credit, and the weather service's
- * credit, which the app owns and always shows last.
+ * file does not give (or for all of them when it cannot be loaded), the tree models' credit, the live data's, and the
+ * weather service's credit, which the app owns and always shows last.
  */
 import type { Attribution } from '../data/formats';
+import { CLOUD_BASE_CREDIT, STATUS_CREDIT } from '../live/layerWords';
+import { WEBCAMS_CREDIT_LINE } from './liveText';
 
 type CreditId = Attribution['lines'][number]['id'];
 
@@ -21,6 +23,9 @@ export const BUILT_IN_CREDITS: Readonly<Record<CreditId, string>> = {
 
 /** The tree models' credit (src/forest/trees/): not part of attribution.json, shown after the map-data lines. */
 export const TREE_MODEL_CREDIT = 'Tree models: Quaternius (CC0)';
+
+/** The live data's credits (the live core's own lines, src/live/layerWords.ts), shown before the weather service's. */
+export const LIVE_CREDITS: readonly string[] = [`Cloud base: ${CLOUD_BASE_CREDIT}`, STATUS_CREDIT, WEBCAMS_CREDIT_LINE];
 
 /** The weather service's credit: the app's own line, always shown after the map-data lines (a line for it in attribution.json is not shown too). */
 export const WEATHER_CREDIT = 'Weather and snow measurements: Deutscher Wetterdienst (CC BY 4.0), via Bright Sky';
@@ -40,5 +45,5 @@ export function creditLines(file: unknown): { lines: string[]; builtIn: CreditId
   }
   const builtIn = REQUIRED.filter((id) => !given.has(id));
   const lines = REQUIRED.map((id) => given.get(id) ?? BUILT_IN_CREDITS[id]);
-  return { lines: [...lines, TREE_MODEL_CREDIT, WEATHER_CREDIT], builtIn };
+  return { lines: [...lines, TREE_MODEL_CREDIT, ...LIVE_CREDITS, WEATHER_CREDIT], builtIn };
 }

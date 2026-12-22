@@ -5,7 +5,7 @@
  *
  * Until the runtime is loaded and started, the client has nothing: no snapshot, no estimates, no matches, and a sampler
  * that has nothing available (a renderer asks it only with a snapshot, which there is none of yet). A runtime that
- * cannot be loaded leaves it so, with one console.warn; start() never fails.
+ * cannot be loaded leaves it so, with one console.warn, and failed() says it; start() never fails.
  */
 import type { MapFeatures } from '../data/formats';
 import type { LiveClient, LiveMatches } from './client';
@@ -41,6 +41,7 @@ function emptySampler(): LiveSampler {
 export function lateLive(mode: LiveMode, ctx: LiveContext, opts: LateLiveOptions = {}): LiveClient {
   let inner: LiveClient | null = null;
   let disposed = false;
+  let failed = false;
   let starting: Promise<void> | null = null;
   let shownTime: number | null = null;
   let idle: LiveSampler | null = null;
@@ -56,6 +57,8 @@ export function lateLive(mode: LiveMode, ctx: LiveContext, opts: LateLiveOptions
       client = createLive(mode, ctx, { ...rest, ...(features ? { names: () => features().then(mapNames) } : {}) });
     } catch (e) {
       console.warn(`live: the live data cannot be loaded (${(e as Error)?.message || String(e)}); no live data`);
+      failed = true;
+      for (const cb of [...ticks]) cb();
       return;
     }
     if (disposed) return;
@@ -86,6 +89,8 @@ export function lateLive(mode: LiveMode, ctx: LiveContext, opts: LateLiveOptions
       return () => { hookChanges.delete(cb); };
     },
     visibilityChanged: () => inner?.visibilityChanged(),
+    settingsChanged: () => inner?.settingsChanged(),
+    failed: () => failed || (inner?.failed?.() ?? false),
     start() {
       starting ??= load();
       return starting;

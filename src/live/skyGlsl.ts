@@ -204,7 +204,7 @@ export interface SkyUniforms {
   /** The snow share at SHARE_HEIGHTS, unclamped (shareFromTable). */
   uPrecipShare: IUniform<number[]>;
   /** On (1) or not (0), the veil's top (m), a test mode (1: the veil drawn magenta at its opacity; 2: no veil, the
-   *  particles magenta), unused. */
+   *  particles magenta), how far all of it is faded away (0: not at all). */
   uPrecipOn: IUniform<Vector4>;
   /** The veil's colours (as the fog's: linear), for rain and for snow; how far the shafts lean (m per m of height, x and
    *  z: the wind over the fall). */
@@ -483,7 +483,7 @@ vec3 precipVeil(vec3 colour, vec3 p, vec3 eye) {
     if (share > 0.0) sum += share * precipSlabs(eye, dir, t0, t1, vec2(x, 1.0 - x), side, hi);
   }
   if (sum.x <= 0.0) return colour;
-  return mix(colour, uPrecipOn.z > 0.5 ? vec3(1.0, 0.0, 1.0) : mix(uPrecipRain, uPrecipSnow, sum.z / sum.x), precipSeen(sum.x, sum.y / sum.x));
+  return mix(colour, uPrecipOn.z > 0.5 ? vec3(1.0, 0.0, 1.0) : mix(uPrecipRain, uPrecipSnow, sum.z / sum.x), precipSeen(sum.x, sum.y / sum.x) * (1.0 - uPrecipOn.w));
 }
 `;
 

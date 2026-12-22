@@ -303,6 +303,7 @@ describe('live engine', () => {
     expect(refused.status?.map((it) => it.name)).toEqual(good.status?.map((it) => it.name));
     expect(refused.status?.every((it) => it.state === 'unknown')).toBe(true);
     expect(refused.notices).toEqual(['Lift status unavailable']);
+    expect([good.ages.facilities.now, refused.ages.facilities.now, refused.ages.parking.now]).toEqual(['ok', 'refused', 'ok']);
     expect(refused.parking).toEqual(good.parking);                 // the other page is not touched
     // for the busyness, the counts of the page last accepted, said to be unavailable now
     expect(busyInputs(refused, gc)).toMatchObject({ liftsOpen: 2, liftsTotal: 3, liftSource: 'old', liftsUnavailable: true });
@@ -341,6 +342,7 @@ describe('live engine', () => {
     expect(old.status?.map((it) => it.name)).toEqual(good?.map((it) => it.name));
     expect(old.status?.every((it) => it.state === 'unknown')).toBe(true);
     expect(old.notices).toEqual(['Lift status as of 10:01']);
+    expect([old.ages.facilities.now, snapshot(s, t + 6 * HOUR + 1, ALL).ages.facilities.now, old.ages.radar.now]).toEqual(['old', 'unavailable', 'waiting']);
     expect(snapshot(s, t + 6 * HOUR + 1, ALL).status).toBeNull();
     expect(snapshot(s, t + 6 * HOUR + 1, ALL).notices).toEqual(['Lift status unavailable']);
   });
@@ -678,6 +680,22 @@ describe('live engine', () => {
     expect(perHour.get('11')).toEqual({ 'api.brightsky.dev': 12 + 2 * 3, 'zugspitze.de': 2 * 4, 'opendata.dwd.de': 2, 'view.eumetsat.int': 4 });
     expect(perHour.get('2')).toEqual({ 'api.brightsky.dev': 4 + 2, 'zugspitze.de': 2 * 2, 'opendata.dwd.de': 1 });
   }, 60_000);
+
+  test('notices: one station old, the other not there yet: the old one\'s age, and no part alone ever has an endless one', async () => {
+    const t = DAY;
+    for (const id of ['weather-valley', 'weather-summit'] as const) {
+      const both = await withWeather(emptyLive(), t, { ...WEATHER, valley: WEATHER.valley, summit: WEATHER.summit });
+      const one = { ...both, [id === 'weather-valley' ? 'valley' : 'summit']: null };
+      expect(snapshot(one, t, ALL).ages[id].now).toBe('waiting');
+      expect(snapshot(one, t, ALL).notices).toEqual(['Weather report is 8 hours old']);
+    }
+    // each other part alone, through every age it can have
+    const bodies = { radar: radarBody(dryFrames(), t), facilities: makeResortHtml(LIFTS), parking: makeResortHtml(PARKING) } as const;
+    for (const id of ['radar', 'facilities', 'parking'] as const) {
+      const s = await must(emptyLive(), id, bodies[id], t);
+      for (let m = 0; m <= 7 * 60; m += 5) expect(snapshot(s, t + m * MIN, ALL).notices.join(), `${id} at ${m} min`).not.toMatch(/Infinity|NaN/);
+    }
+  });
 
   test('notices: at most three, most important first, none for switched-off parts', async () => {
     const t = DAY;

@@ -98,7 +98,13 @@ describe('the live client before its runtime is loaded', () => {
     const make = vi.fn(() => fakeWorker().port);
     const ctx = context();
     const live = late('on', ctx, { worker: make, page: fakePage(), store: memoryLiveStore() });
+    const ticks = vi.fn();
+    live.onTick(ticks);
+    expect(live.failed!()).toBe(false);
     await expect(live.start()).resolves.toBeUndefined();
+    // whoever shows the live data is told, and can say so
+    expect(live.failed!()).toBe(true);
+    expect(ticks).toHaveBeenCalledTimes(1);
     expect(make).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0][0])).toMatch(/^live: the live data cannot be loaded \(.+\); no live data$/);
