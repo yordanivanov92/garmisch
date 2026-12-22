@@ -345,12 +345,13 @@ export function labelTop(y: number, h: number): number {
  *  MARKER_RING_PX farther out. */
 export const MARKER_SPOTS = 14;
 const MARKER_RING_PX = 20;
-/** A marker that went stays away this long, ms (longer than it fades): it does not blink where a name brushes past it,
- *  and never comes back half gone. */
-export const MARKER_HOLD_MS = 600;
+/** A marker that went stays away this long, ms (longer than it fades: it never comes back half gone), and longer before
+ *  it comes back at another place: names brushing past it make it neither blink nor wander about its point. */
+export const MARKER_HOLD_MS = 1000;
+export const MARKER_ELSEWHERE_MS = 3000;
 /** The room, CSS px, that a marker shown needs round it to stay, and one that comes back to come. */
 const MARKER_STAY_PAD = 0;
-const MARKER_BACK_PAD = 8;
+const MARKER_BACK_PAD = 12;
 /** More room than this makes no place better, CSS px; and what a px of the way there counts against a px of room. */
 const MARKER_MOST_ROOM = 60;
 const MARKER_TRAVEL = 0.2;
@@ -404,8 +405,8 @@ function roomRound(a: ScreenBox, boxes: readonly ScreenBox[], most: number): num
 /**
  * The place (markerSpot) of a marker whose point appears at p, its box in MARKER; -1 for none. One that is shown stays
  * where it stands or goes, as a name does: it never hops to another place. One that went comes back after
- * MARKER_HOLD_MS, where it stood if it can, else where it has the most room, the nearer the better: the place it can
- * keep longest. One not seen before takes the first place that is free (LABEL_PAD).
+ * MARKER_HOLD_MS where it stood, or after MARKER_ELSEWHERE_MS where it has the most room, the nearer the better: the
+ * place it can keep longest. One not seen before takes the first place that is free (LABEL_PAD).
  */
 function placeMarker(p: { x: number; y: number }, m: MarkerMemory | undefined, o: PlaceOptions, out: readonly ScreenBox[],
   left: number, top: number, right: number, bottom: number): number {
@@ -413,9 +414,10 @@ function placeMarker(p: { x: number; y: number }, m: MarkerMemory | undefined, o
   const seen = m !== undefined && (m.on || m.offAt > -Infinity) ? m : null;
   if (seen && !seen.on && (o.nowMs ?? Infinity) - seen.offAt < MARKER_HOLD_MS) return -1;
   const pad = !seen ? LABEL_PAD : seen.on ? MARKER_STAY_PAD : MARKER_BACK_PAD;
+  const last = seen && (seen.on || (o.nowMs ?? Infinity) - seen.offAt < MARKER_ELSEWHERE_MS) ? 0 : MARKER_SPOTS;
   let best = -1, bestScore = -Infinity, x = 0, y = 0;
   // (-1: where it stood)
-  for (let k = seen ? -1 : 0; k < (seen?.on ? 0 : MARKER_SPOTS); k++) {
+  for (let k = seen ? -1 : 0; k < last; k++) {
     markerSpot(k < 0 ? seen!.spot : k, p.x, p.y, b.w, b.h, b);
     if (k < 0) {
       x = b.x;

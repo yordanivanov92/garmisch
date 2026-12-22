@@ -13,7 +13,7 @@
 import { Vector3, type PerspectiveCamera } from 'three';
 import type { MapFeatures } from '../data/formats';
 import {
-  LABEL_MARGIN, LABEL_MAX, MARKER_HOLD_MS, areaOf, labelCandidates, labelLeft, labelTop, markerSpot, modelledLabels, occludedOn, placeLabels, type LabelCandidate,
+  LABEL_MARGIN, LABEL_MAX, MARKER_ELSEWHERE_MS, MARKER_HOLD_MS, areaOf, labelCandidates, labelLeft, labelTop, markerSpot, modelledLabels, occludedOn, placeLabels, type LabelCandidate,
   type LabelKind, type LabelModels, type PlacedLabel, type ScreenBox,
 } from './labelModel';
 import { webcamMarkerHtml } from './webcamLabels';
@@ -260,12 +260,16 @@ export class LabelView {
     }
   }
 
-  /** Places the labels once more when a marker that went may come back (MARKER_HOLD_MS), should the camera rest by then:
-   *  the labels alone, no frame is asked for. */
+  /** Places the labels again when a marker that went may come back, there (MARKER_HOLD_MS) or elsewhere
+   *  (MARKER_ELSEWHERE_MS), should the camera rest by then: the labels alone, no frame is asked for. */
   private lookAgain(): void {
     if (this.still) return;
     window.clearTimeout(this.again);
-    this.again = window.setTimeout(() => { if (this.camera) this.place(this.camera); }, MARKER_HOLD_MS + 20);
+    const place = () => { if (this.camera) this.place(this.camera); };
+    this.again = window.setTimeout(() => {
+      this.again = window.setTimeout(place, MARKER_ELSEWHERE_MS - MARKER_HOLD_MS);
+      place();
+    }, MARKER_HOLD_MS + 20);
   }
 
   /** Where a world point appears, CSS px; visible: in front of the camera and on screen. */

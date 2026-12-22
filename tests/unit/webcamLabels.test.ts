@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { LABEL_RULES, LIFT_PARKING_PRIORITY, MARKER_HOLD_MS, WEBCAM_MAX, placeLabels, type LabelCandidate, type PlaceOptions } from '../../src/labels/labelModel';
+import { LABEL_RULES, LIFT_PARKING_PRIORITY, MARKER_ELSEWHERE_MS, MARKER_HOLD_MS, WEBCAM_MAX, placeLabels, type LabelCandidate, type PlaceOptions } from '../../src/labels/labelModel';
 import { WEBCAM_GROUP_M, WEBCAM_TAP_PX, tappedWebcam, webcamCandidates, webcamGroups } from '../../src/labels/webcamLabels';
 import { WEBCAMS } from '../../src/live/webcams';
 
@@ -83,9 +83,11 @@ describe('where names crowd a marker', () => {
     expect(placeLabels([cam, under], view({ markers: markers(true, 0), nowMs: 5000 })).map((l) => l.id)).toEqual(['n']);
     const back = (nowMs: number) => placeLabels([cam, under], view({ markers: markers(false, 0, 5000), nowMs })).find((l) => l.id === 'c')?.spot;
     expect(back(5000 + MARKER_HOLD_MS - 1)).toBeUndefined();
-    expect(back(5000 + MARKER_HOLD_MS)).toBeGreaterThan(0);
-    // back where it stood, if that is free
-    expect(placeLabels([cam], view({ markers: markers(false, 3, 5000), nowMs: 9000 }))[0].spot).toBe(3);
+    expect(back(5000 + MARKER_HOLD_MS)).toBeUndefined();
+    expect(back(5000 + MARKER_ELSEWHERE_MS)).toBeGreaterThan(0);
+    // back where it stood, sooner, if that is free
+    const there = (nowMs: number) => placeLabels([cam], view({ markers: markers(false, 3, 5000), nowMs })).map((l) => l.spot);
+    expect([there(5000 + MARKER_HOLD_MS - 1), there(5000 + MARKER_HOLD_MS)]).toEqual([[], [3]]);
   });
 });
 

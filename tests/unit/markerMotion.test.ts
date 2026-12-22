@@ -7,7 +7,7 @@ import { webcamCandidates, webcamGroups } from '../../src/labels/webcamLabels';
 import { realMap } from './liftAudit';
 
 // The markers while the camera moves steadily over the real map, frame by frame at 60 a second, their memory kept as
-// labelView.ts keeps it: how often one goes and is back within half a second, and how often it changes its place.
+// labelView.ts keeps it: how often one goes and is soon back, and how often it changes its place, seen or while away.
 
 const map = realMap();
 const DEG = Math.PI / 180, FPS = 60, SECONDS = 12;
@@ -30,7 +30,9 @@ test.skipIf(!map)('markers do not blink or hop in a steady pan, orbit, zoom or t
   const heightAt = (x: number, z: number) => hf.heightAt(x, z);
   const all = [...labelCandidates(map!.features), ...webcamCandidates(webcamGroups(map!.meta, heightAt))];
   const kinds = new Map(all.map((c) => [c.id, c.kind]));
-  const count = { cams: { shown: 0, back: 0, moved: 0, went: 0 }, names: { shown: 0, back: 0, moved: 0, went: 0 } };
+  // (soon: back within 1.5 s, a hold that only just passes would show here; elsewhere: back at another place)
+  const zero = () => ({ shown: 0, back: 0, soon: 0, moved: 0, elsewhere: 0, went: 0 });
+  const count = { cams: zero(), names: zero() };
   for (const [w, h] of [[412, 915], [915, 412]]) for (const [, start, move] of MOVES) {
     const mem = new Map<string, { on: boolean; offAt: number; spot: number }>();
     for (let i = 0; i < FPS * SECONDS; i++) {
@@ -63,6 +65,8 @@ test.skipIf(!map)('markers do not blink or hop in a steady pan, orbit, zoom or t
         const m = mem.get(l.id);
         if (!m) { mem.set(l.id, { on: true, offAt: -Infinity, spot: l.spot ?? 0 }); continue; }
         if (!m.on && nowMs - m.offAt <= 500) c.back++;
+        if (!m.on && nowMs - m.offAt <= 1500) c.soon++;
+        if (!m.on && (l.spot ?? 0) !== m.spot) c.elsewhere++;
         if (m.on && l.spot !== undefined && l.spot !== m.spot) c.moved++;
         m.on = true;
         m.spot = l.spot ?? 0;
@@ -70,12 +74,16 @@ test.skipIf(!map)('markers do not blink or hop in a steady pan, orbit, zoom or t
       for (const [id, m] of mem) if (m.on && !showing.has(id)) { m.on = false; m.offAt = nowMs; (kinds.get(id) === 'webcam' ? count.cams : count.names).went++; }
     }
   }
-  const perMinute = (c: typeof count.cams) => { const min = c.shown / FPS / 60; return { min, back: c.back / min, moved: c.moved / min, went: c.went / min }; };
+  const perMinute = (c: typeof count.cams) => { const min = c.shown / FPS / 60; return { min, back: c.back / min, soon: c.soon / min, moved: c.moved / min, elsewhere: c.elsewhere / min, went: c.went / min }; };
   const cams = perMinute(count.cams), names = perMinute(count.names);
-  if (process.env.MARKERS) throw new Error(JSON.stringify({ cams, names }));
-  expect(cams.min).toBeGreaterThan(5);
+  // Per minute that a marker is shown, before a marker kept its place, and since: back within half a second 1.6 and 0,
+  // within 1.5 s 2.5 and 1.1 (a name: 0.6 and 1.1); at another place 16.9 (13.7 of them hops while shown) and 2.5.
+  // What it costs: 4.7 minutes shown in these moves, of 5.6.
   expect(cams.back).toBeLessThanOrEqual(names.back);
+  expect(cams.soon).toBeLessThanOrEqual(1.15 * names.soon);
   expect(cams.moved).toBe(0);
+  expect(cams.elsewhere).toBeLessThan(3.5);
+  expect(cams.min).toBeGreaterThan(4.4);
   // nor do they go more often than the names do
   expect(cams.went).toBeLessThanOrEqual(1.15 * names.went);
 }, 120_000);
