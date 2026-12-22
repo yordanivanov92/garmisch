@@ -56,7 +56,28 @@ describe('placing', () => {
     expect(out.filter((l) => l.kind === 'piste')).toHaveLength(18);
     expect(out.filter((l) => l.kind === 'webcam')).toHaveLength(WEBCAM_MAX);
     // a marker where a name stands gives way
-    expect(placeLabels([cand('n', 'piste', 200, 420, 45), cand('c', 'webcam', 200, 385, 10)], view()).map((l) => l.id)).toEqual(['n']);
+    const crowd = [300, 330, 360, 390, 420, 450, 480].flatMap((y) => [110, 200, 290].map((x) => cand(`n${x},${y}`, 'piste', x, y, 45)));
+    expect(placeLabels([cand('c', 'webcam', 200, 385, 10), ...crowd], view({ max: 30 })).some((l) => l.id === 'c')).toBe(false);
+  });
+});
+
+describe('where names crowd a marker', () => {
+  const cam = cand('c', 'webcam', 200, 400, LABEL_RULES.webcam.priority);
+  const under = cand('n', 'piste', 200, 430, 45);
+  test('it goes beside its point, or over it; never over a name', () => {
+    const free = placeLabels([cam], view())[0], beside = placeLabels([cam, under], view());
+    expect(free.spot).toBe(0);
+    expect(beside.map((l) => l.id)).toEqual(['n', 'c']);
+    expect(beside[1].spot).toBeGreaterThan(0);
+    // close to its point, wherever it stands
+    for (const l of [free, beside[1]]) expect(Math.hypot(l.x + l.w / 2 - 200, l.y + l.h / 2 - 400)).toBeLessThanOrEqual(46);
+    const box = (l: { x: number; y: number; w: number; h: number }) => [l.x, l.y, l.x + l.w, l.y + l.h];
+    const [n, c] = beside.map(box);
+    expect(c[0] >= n[2] || c[2] <= n[0] || c[1] >= n[3] || c[3] <= n[1]).toBe(true);
+  });
+  test('it stays where it stands while that is free, so that it does not hop to and fro', () => {
+    const at = placeLabels([cam, under], view())[1].spot!;
+    expect(placeLabels([cam], view({ spots: new Map([['c', at]]) }))[0].spot).toBe(at);
   });
 });
 

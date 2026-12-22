@@ -13,7 +13,7 @@
 import { Vector3, type PerspectiveCamera } from 'three';
 import type { MapFeatures } from '../data/formats';
 import {
-  LABEL_MARGIN, LABEL_MAX, areaOf, labelCandidates, labelLeft, labelTop, modelledLabels, occludedOn, placeLabels, type LabelCandidate,
+  LABEL_MARGIN, LABEL_MAX, areaOf, labelCandidates, labelLeft, labelTop, markerSpot, modelledLabels, occludedOn, placeLabels, type LabelCandidate,
   type LabelKind, type LabelModels, type PlacedLabel, type ScreenBox,
 } from './labelModel';
 import { webcamMarkerHtml } from './webcamLabels';
@@ -44,7 +44,7 @@ export interface LabelStats {
   candidates: number; shown: number; placements: number; lastMs: number; worstMs: number;
 }
 
-interface Shown { el: HTMLElement; w: number; h: number; c: LabelCandidate; on: boolean; offAt: number }
+interface Shown { el: HTMLElement; w: number; h: number; c: LabelCandidate; on: boolean; offAt: number; spot: number }
 
 export class LabelView {
   private readonly layer: HTMLElement;
@@ -205,6 +205,7 @@ export class LabelView {
         width, height, safe: this.safe, obstacles: this.obstacles,
         max: height >= width ? LABEL_MAX.portrait : LABEL_MAX.landscape,
         kept: new Set(this.placed.map((l) => l.id)),
+        spots: new Map(this.placed.flatMap((l) => (l.spot === undefined ? [] : [[l.id, l.spot]]))),
       });
     }
     this.show(camera, placed, t0);
@@ -226,6 +227,11 @@ export class LabelView {
       showing.add(l.id);
       const it = this.items.get(l.id)!;
       it.el.style.transform = at(l.x, l.y);
+      if (l.spot !== undefined && l.spot !== it.spot) {
+        // A marker shown moves over to its new place (on top of the transform, which keeps it on its point).
+        if (it.on) this.moveOver(it, l.spot);
+        it.spot = l.spot;
+      }
       if (!it.on) {
         it.on = true;
         it.el.classList.add('on');
@@ -242,9 +248,18 @@ export class LabelView {
         const p = this.project(camera, it.c.x, it.c.y, it.c.z);
         const left = this.safe.left + LABEL_MARGIN;
         const right = this.width - this.safe.right - LABEL_MARGIN;
-        if (p.inFront) it.el.style.transform = at(labelLeft(p.x, it.w, left, right), labelTop(it.c.kind, p.y, it.h));
+        if (!p.inFront) continue;
+        const m = it.c.kind === 'webcam' ? markerSpot(it.spot, p.x, p.y, it.w, it.h) : { x: labelLeft(p.x, it.w, left, right), y: labelTop(p.y, it.h) };
+        it.el.style.transform = at(m.x, m.y);
       }
     }
+  }
+
+  /** Slides a marker from the place about its point where it stood to this one: on the compositor, no frame is asked for. */
+  private moveOver(it: Shown, spot: number): void {
+    if (this.layer.classList.contains('still') || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const a = markerSpot(it.spot, 0, 0, it.w, it.h), b = markerSpot(spot, 0, 0, it.w, it.h);
+    it.el.animate([{ translate: `${a.x - b.x}px ${a.y - b.y}px` }, { translate: '0 0' }], { duration: FADE_MS, easing: 'ease-out' });
   }
 
   /** Where a world point appears, CSS px; visible: in front of the camera and on screen. */
@@ -286,7 +301,7 @@ export class LabelView {
   private measure(list: LabelCandidate[]): void {
     const fresh: Shown[] = [];
     for (const c of list) {
-      const it: Shown = { el: this.element(c), w: 0, h: 0, c, on: false, offAt: -Infinity };
+      const it: Shown = { el: this.element(c), w: 0, h: 0, c, on: false, offAt: -Infinity, spot: 0 };
       this.items.set(c.id, it);
       fresh.push(it);
     }

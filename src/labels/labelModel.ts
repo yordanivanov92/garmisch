@@ -14,7 +14,9 @@ export type LabelKind = 'peak' | 'place' | 'lift' | 'piste' | 'hut' | 'lake' | '
 export interface LabelCandidate { id: string; kind: LabelKind; text: string; x: number; y: number; z: number; priority: number; maxDistance: number }
 
 /** A label as placed: its box in CSS pixels (left, top, width, height). */
-export interface PlacedLabel { id: string; kind: LabelKind; text: string; x: number; y: number; w: number; h: number }
+export interface PlacedLabel { id: string; kind: LabelKind; text: string; x: number; y: number; w: number; h: number;
+  /** A webcam's marker: where it stands about its point (markerSpot). */
+  spot?: number }
 
 /** A box in CSS pixels. */
 export interface ScreenBox { x: number; y: number; w: number; h: number }
@@ -40,6 +42,8 @@ export interface PlaceOptions {
    * while the view moves, unless a label of higher priority needs its place or it must go (off screen, hidden, too far).
    */
   kept?: ReadonlySet<string>;
+  /** Where the webcam markers shown before stood (PlacedLabel.spot), by id. */
+  spots?: ReadonlyMap<string, number>;
 }
 
 /** Room kept round each label (from other labels and the controls), CSS px. */
@@ -71,7 +75,7 @@ export const LABEL_RULES = {
   // under the lifts (their labels carry the waits), over the pistes and huts the area's anchors stand among: an area's
   // label has many anchors, so it finds room where a single lift or piste label would not
   area: { priority: 52, distance: 40_000 },
-  // the webcams' markers (webcamLabels.ts), under every name: a marker never takes a name's place
+  // the webcams' markers (webcamLabels.ts), under every name: a marker never takes a name's place, it goes round it (markerSpot)
   webcam: { priority: 10, distance: 7_000 },
 } as const;
 
@@ -320,12 +324,32 @@ export function labelLeft(x: number, w: number, left: number, right: number): nu
   return Math.max(left, Math.min(right - w, x - w / 2));
 }
 
+/** A label box's top edge for its anchor at y: a name stands LABEL_GAP over its point. */
+export function labelTop(y: number, h: number): number {
+  return y - h - LABEL_GAP;
+}
+
+/** The places a webcam's marker may stand at about its point, tried in this order; those of the second ring stand
+ *  MARKER_RING_PX farther out. */
+export const MARKER_SPOTS = 14;
+const MARKER_RING_PX = 20;
 /**
- * A label box's top edge for its anchor at y: a name stands LABEL_GAP over its point; a webcam's marker hangs under it,
- * clear (LABEL_PAD) of the name standing over the same point (the summit's peak and its cameras).
+ * The corner of a marker's box (w by h, CSS px) at one of them for its point at (x, y): under the point, clear
+ * (LABEL_PAD) of the name standing over the same point (the summit's peak and its cameras); right, left; under to the
+ * right, to the left; over it to the right, to the left; then the same farther out. Names come first everywhere, so
+ * where they crowd it a marker goes round its point before it goes altogether.
  */
-export function labelTop(kind: LabelKind, y: number, h: number): number {
-  return kind === 'webcam' ? y + LABEL_PAD : y - h - LABEL_GAP;
+export function markerSpot(spot: number, x: number, y: number, w: number, h: number): { x: number; y: number } {
+  const s = spot % 7, side = s === 0 ? 0 : s % 2 === 1 ? 1 : -1;
+  // the box's middle from the point
+  let dx = side * (LABEL_PAD + w / 2);
+  let dy = s === 0 ? LABEL_PAD + h / 2 : s < 3 ? 0 : (s < 5 ? 1 : -1) * (LABEL_GAP + h / 2);
+  if (spot >= 7) {
+    const k = 1 + MARKER_RING_PX / Math.hypot(dx, dy);
+    dx *= k;
+    dy *= k;
+  }
+  return { x: x + dx - w / 2, y: y + dy - h / 2 };
 }
 
 /**
@@ -346,8 +370,9 @@ export function sameText(text: string): string {
  * over it or slid sideways to stay on screen, labelLeft, with the anchor still under it) lies wholly inside the view
  * less the safe-area insets and LABEL_MARGIN, the box padded by LABEL_PAD overlaps
  * no kept label and no obstacle, no kept label within SAME_NAME_M has the same text (sameText), and the terrain does not
- * hide its anchor; at most o.max are kept, and WEBCAM_MAX webcam markers besides (labelTop: they hang under their
- * anchor). The occlusion test, the costly one, comes last.
+ * hide its anchor; at most o.max are kept, and WEBCAM_MAX webcam markers besides, each at the first of its places
+ * (markerSpot) that is free, the one it stood at (o.spots) before the others. The occlusion test, the costly one, comes
+ * last.
  */
 export function placeLabels(c: readonly LabelCandidate[], o: PlaceOptions): PlacedLabel[] {
   const order: { c: LabelCandidate; d: number; shown: number }[] = [];
@@ -373,11 +398,20 @@ export function placeLabels(c: readonly LabelCandidate[], o: PlaceOptions): Plac
     const text = sameText(cand.text);
     if (names.some((n) => n.text === text && Math.hypot(n.x - cand.x, n.z - cand.z) <= SAME_NAME_M)) continue;
     const { w, h } = o.measure(cand.text, cand.kind);
-    const box = { x: labelLeft(p.x, w, left, right), y: labelTop(cand.kind, p.y, h), w, h };
-    if (box.x < left || box.y < top || box.x + w > right || box.y + h > bottom || p.x < box.x || p.x > box.x + w) continue;
-    if (o.obstacles.some((b) => overlaps(box, b, LABEL_PAD)) || out.some((b) => overlaps(box, b, LABEL_PAD))) continue;
+    const free = (box: ScreenBox) => box.x >= left && box.y >= top && box.x + w <= right && box.y + h <= bottom
+      && !o.obstacles.some((b) => overlaps(box, b, LABEL_PAD)) && !out.some((b) => overlaps(box, b, LABEL_PAD));
+    let box: ScreenBox = { x: labelLeft(p.x, w, left, right), y: labelTop(p.y, h), w, h };
+    let spot: number | undefined;
+    if (cam) {
+      const stood = o.spots?.get(cand.id) ?? 0;
+      for (let i = -1; i < MARKER_SPOTS && spot === undefined; i++) {
+        box = { ...markerSpot(i < 0 ? stood : i, p.x, p.y, w, h), w, h };
+        if (free(box)) spot = i < 0 ? stood : i;
+      }
+      if (spot === undefined) continue;
+    } else if (p.x < box.x || p.x > box.x + w || !free(box)) continue;
     if (o.occluded(cand.x, cand.y, cand.z)) continue;
-    out.push({ id: cand.id, kind: cand.kind, text: cand.text, ...box });
+    out.push({ id: cand.id, kind: cand.kind, text: cand.text, ...box, ...(spot === undefined ? {} : { spot }) });
     names.push({ text, x: cand.x, z: cand.z });
     if (cam) cams++;
   }
