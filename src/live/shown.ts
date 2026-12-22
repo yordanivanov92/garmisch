@@ -26,9 +26,11 @@ export interface StatusAt {
   lifts: ReadonlyMap<string, StatusItem>; pistes: ReadonlyMap<string, StatusItem>; carParks: ReadonlyMap<string, StatusItem>;
   /** The car-park layer is switched on. */
   carParksOn: boolean;
-  /** The areas with a lift running at that minute: car parks say something only then (runningAreas). */
-  running: ReadonlySet<Area>;
+  /** The areas with a lift running at that minute, and those with a lift of which anything is known (areaLifts): car
+   *  parks say something, and pistes without hours are open, only while one runs. */
+  running: ReadonlySet<Area>; liftsKnown: ReadonlySet<Area>;
 }
+type At = Pick<StatusAt, 'minutes' | 'present' | 'night'>;
 
 const HOURS = /^(\d{2}):(\d{2})–(\d{2}):(\d{2})$/;
 
@@ -50,15 +52,17 @@ export function withinHours(hours: string, minutes: number): boolean {
  * - closed and unknown as the page has them (closed today stays closed at any minute of today);
  * - open or limited only within its hours, outside them closed: it does not run then, whatever its dot says (as the
  *   busyness counts it, busy.ts openCounts);
- * - open or limited without hours: at the present as the page has it, but a lift at night closed (lifts do not run at
- *   night); at another minute unknown (the page says nothing of then).
+ * - open or limited without hours: a lift at night closed (lifts do not run at night); a piste closed while no lift of
+ *   its area runs (the page leaves its dot open all night), unless nothing is known of them; else at the present as the
+ *   page has it, at another minute unknown (the page says nothing of then).
  */
 export function shownState(kind: StatusKind, item: StatusItem | undefined, page: PageAge['state'],
-  at: Pick<StatusAt, 'minutes' | 'present' | 'night'>): Shown {
+  at: At & Partial<Pick<StatusAt, 'running' | 'liftsKnown'>>): Shown {
   if (!item || page !== 'fresh') return 'unknown';
   if (item.state !== 'open' && item.state !== 'limited') return item.state;
   if (hoursKnown(item.hours)) return withinHours(item.hours, at.minutes) ? item.state : 'closed';
   if (kind === 'lift' && at.night) return 'closed';
+  if (kind === 'piste' && at.liftsKnown?.has(item.area) && !at.running?.has(item.area)) return 'closed';
   return at.present ? item.state : 'unknown';
 }
 
@@ -75,13 +79,15 @@ export function shownIn(status: StatusAt | null, kind: StatusKind, id: string): 
   return shownState(kind, item, status.parking.state, status);
 }
 
-/** The areas with a lift on the page that runs (open or limited, shownState) at the time given. */
-export function runningAreas(items: readonly StatusItem[], page: PageAge['state'], at: Pick<StatusAt, 'minutes' | 'present' | 'night'>): Set<Area> {
-  const out = new Set<Area>();
+/** The areas with a lift on the page that runs (open or limited, shownState) at the time given, and those with a lift
+ *  that is known to run or not. */
+export function areaLifts(items: readonly StatusItem[], page: PageAge['state'], at: At): { running: Set<Area>; liftsKnown: Set<Area> } {
+  const running = new Set<Area>(), liftsKnown = new Set<Area>();
   for (const it of items) {
-    if (it.group !== 'lifts' || out.has(it.area)) continue;
+    if (it.group !== 'lifts') continue;
     const s = shownState('lift', it, page, at);
-    if (s === 'open' || s === 'limited') out.add(it.area);
+    if (s !== 'unknown') liftsKnown.add(it.area);
+    if (s === 'open' || s === 'limited') running.add(it.area);
   }
-  return out;
+  return { running, liftsKnown };
 }

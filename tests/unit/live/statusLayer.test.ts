@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from 'vitest';
 import type { MapFeatures } from '../../../src/data/formats';
 import type { LiveClient } from '../../../src/live/client';
 import type { Area, State, StatusItem } from '../../../src/live/resort';
-import { shownIn, shownState, type Shown, type StatusAt, type StatusKind } from '../../../src/live/shown';
+import { areaLifts, shownIn, shownState, type Shown, type StatusAt, type StatusKind } from '../../../src/live/shown';
 import { StatusLayer, type StatusHost } from '../../../src/live/statusLayer';
 import { STATUS_CREDIT, closedText } from '../../../src/live/statusText';
 import { PISTE_CLOSED_STEPS } from '../../../src/terrain/paint';
@@ -18,7 +18,8 @@ const FRESH = { state: 'fresh', ageMs: 12 * 60_000 } as const;
 /** A status of the time now, noon, both pages fresh, the Garmisch-Classic running. */
 function status(over: Partial<StatusAt> = {}): StatusAt {
   return { minutes: NOON, present: true, night: false, facilities: FRESH, parking: FRESH, lifts: new Map(), pistes: new Map(),
-    carParks: new Map(), carParksOn: true, running: new Set<Area>(['garmisch-classic']), ...over };
+    carParks: new Map(), carParksOn: true, running: new Set<Area>(['garmisch-classic']),
+    liftsKnown: new Set<Area>(['garmisch-classic']), ...over };
 }
 
 describe('what is shown: one rule for the map, the cards and the busyness', () => {
@@ -43,11 +44,36 @@ describe('what is shown: one rule for the map, the cards and the busyness', () =
     expect(at(8 * 60 + 29)).toEqual(['closed', 'closed', 'closed', 'unknown']);
   });
 
-  test('at night a lift without hours does not run, whatever the page says; a piste is as the page has it', () => {
-    const night = status({ minutes: 23 * 60, night: true });
+  test('at night a lift without hours does not run, whatever the page says', () => {
+    const night = status({ minutes: 23 * 60, night: true, running: new Set() });
     expect(shownState('lift', item('open'), 'fresh', night)).toBe('closed');
     expect(shownState('lift', item('unknown'), 'fresh', night)).toBe('unknown');
-    expect(shownState('piste', item('open'), 'fresh', night)).toBe('open');
+  });
+
+  test('a piste without hours is open only while a lift of its area runs, else closed; as the page has it where the area\'s lifts are not known', () => {
+    const piste = (state: State, over: Partial<StatusAt>, more: Partial<StatusItem> = {}) =>
+      shownState('piste', item(state, { group: 'slopes', ...more }), 'fresh', status(over));
+    const evening = { minutes: 23 * 60, night: true, running: new Set<Area>(['zugspitze']) };
+    expect((['open', 'limited', 'closed', 'unknown'] as State[]).map((s) => piste(s, evening))).toEqual(['closed', 'closed', 'closed', 'unknown']);
+    expect(piste('open', { ...evening, liftsKnown: new Set(['zugspitze']) })).toBe('open');
+    expect(piste('limited', { ...evening, liftsKnown: new Set() })).toBe('limited');
+    // hours of its own hold, whatever the lifts do (a floodlit run)
+    expect(piste('open', evening, { hours: '18:00–23:30' })).toBe('open');
+    // another minute of today: closed when the lifts are; when they run, the page does not say
+    expect(piste('open', { ...evening, present: false })).toBe('closed');
+    expect(piste('open', { minutes: 15 * 60, present: false })).toBe('unknown');
+  });
+
+  test('which areas\' lifts run, and of which anything is known', () => {
+    const items = [item('open', { hours: '08:30–16:30' }), item('closed', { area: 'wank' }), item('unknown', { area: 'zugspitze' }),
+      item('open', { area: 'zugspitze', group: 'slopes' })];
+    const at = (minutes: number, age: 'fresh' | 'stale' = 'fresh') => {
+      const a = areaLifts(items, age, { minutes, present: true, night: false });
+      return { running: [...a.running], known: [...a.liftsKnown] };
+    };
+    expect(at(NOON)).toEqual({ running: ['garmisch-classic'], known: ['garmisch-classic', 'wank'] });
+    expect(at(18 * 60)).toEqual({ running: [], known: ['garmisch-classic', 'wank'] });
+    expect(at(NOON, 'stale')).toEqual({ running: [], known: [] });
   });
 
   test('at another minute than the present, an open item without hours is unknown', () => {
@@ -79,8 +105,10 @@ describe('what is shown: one rule for the map, the cards and the busyness', () =
 // ---------------------------------------------------------------- the layer
 
 const features = {
-  lifts: [{ id: 'lift:a', name: 'A', supports: [], type: 'gondola' }, { id: 'lift:b', name: 'B', supports: [], type: 'chair_lift' }],
+  lifts: [{ id: 'lift:a', name: 'A', supports: [], type: 'gondola' }, { id: 'lift:b', name: 'B', supports: [], type: 'chair_lift' },
+    { id: 'lift:a2', name: 'A', supports: [], type: 'gondola' }],
   pistes: [{ id: 'piste:a', name: 'Run A', segments: [0, 1] }, { id: 'piste:b', name: 'Run B', segments: [2] }],
+  stations: [{ id: 'station:a', name: 'A bottom', x: 0, y: 0, z: 0, liftIds: ['lift:a'] }, { id: 'station:ab', name: 'A top', x: 0, y: 0, z: 0, liftIds: ['lift:a', 'lift:a2', 'lift:b'] }],
   segments: [{ paintId: 1 }, { paintId: 2 }, { paintId: 3 }], nordic: [],
   carParks: [{ id: 'park:1', name: 'Parkplatz Tal', x: 0, y: 0, z: 0, nearLiftIds: [] }, { id: 'park:2', name: 'Parkplatz Tal', x: 50, y: 0, z: 0, nearLiftIds: [] },
     { id: 'park:3', name: 'Parkplatz Weit', x: 5000, y: 0, z: 0, nearLiftIds: [] }],
@@ -103,7 +131,7 @@ function harness(first: StatusAt | null) {
 }
 
 describe('the status layer', () => {
-  const CLOSED = status({ lifts: new Map([['lift:a', item('closed', { note: 'geschlossen' })], ['lift:b', item('open', { hours: '08:30–16:30' })]]),
+  const CLOSED = status({ lifts: new Map([['lift:a', item('closed', { note: 'geschlossen' })], ['lift:a2', item('closed', { note: 'geschlossen' })], ['lift:b', item('open', { hours: '08:30–16:30' })]]),
     pistes: new Map([['piste:a', item('closed')], ['piste:b', item('open')]]) });
 
   test('a closed piste\'s paint goes grey in steps, in a second or so, then no frame is asked for; a refused page takes it back', () => {
@@ -112,7 +140,7 @@ describe('the status layer', () => {
     expect(h.host.requestFrame).not.toHaveBeenCalled();
     expect(h.layer.step(0.1)).toBe(false);
     h.set(CLOSED);
-    expect([...h.lifts]).toEqual([['lift:a', 'closed'], ['lift:b', 'open']]);
+    expect([...h.lifts]).toEqual([['lift:a', 'closed'], ['lift:b', 'open'], ['lift:a2', 'closed']]);
     expect(h.host.requestFrame).toHaveBeenCalledTimes(1);
     // the first frame after a rest steps nothing
     expect(h.layer.step(0)).toBe(true);
@@ -127,7 +155,7 @@ describe('the status layer', () => {
     expect(h.layer.step(1 / 30)).toBe(false);
     // refused (the core gives every item unknown): all at once unknown
     h.set(status({ lifts: new Map([['lift:a', item('unknown')]]), pistes: new Map([['piste:a', item('unknown')]]) }));
-    expect([...h.lifts.values()]).toEqual(['unknown', 'unknown']);
+    expect([...h.lifts.values()]).toEqual(['unknown', 'unknown', 'unknown']);
     expect(h.host.requestFrame).toHaveBeenCalledTimes(2);
     while (h.layer.step(1 / 30));
     expect([h.paint.get(1), h.paint.get(2)]).toEqual([0, 0]);
@@ -172,5 +200,19 @@ describe('the status layer', () => {
     expect(card('carPark', 'park:3')).toEqual({ facts: ['Free'], credit });
     h.set(status({ carParksOn: false }));
     expect(card('carPark', 'park:1')).toBeNull();
+    h.set(status({ running: new Set(), pistes: new Map([['piste:a', item('open', { group: 'slopes', note: 'geöffnet' })], ['piste:b', item('closed', { group: 'slopes' })]]) }));
+    expect(card('piste', 'piste:a')).toEqual({ facts: ["Closed now · the area's lifts are not running"], credit });
+    expect(card('piste', 'piste:b')!.facts).toEqual(['Closed']);
+  });
+
+  test('a station\'s card: the status of each lift there, once by name', () => {
+    const h = harness(null);
+    expect(h.layer.card('station', 'station:ab')).toBeNull();
+    h.set(CLOSED);
+    const credit = `Status 12 min old · ${STATUS_CREDIT}`;
+    expect(h.layer.card('station', 'station:a')).toEqual({ facts: ['A: Closed'], credit });
+    expect(h.layer.card('station', 'station:ab')).toEqual({ facts: ['A: Closed', 'B: Open · 08:30–16:30'], credit });
+    h.set(status());
+    expect(h.layer.card('station', 'station:a')).toEqual({ facts: ['A: Status unknown'], credit: null });
   });
 });

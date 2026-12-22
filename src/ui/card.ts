@@ -88,11 +88,11 @@ export function createCard(app: App): TapCard {
     pressed = false;
     stopUpdates?.();
     stopUpdates = null;
-    // a ski area's card says its busyness, a lift's its estimated wait and its status (a piste's and a car park's too), from the live data; they follow it while open
+    // a ski area's card says its busyness, a lift's its estimated wait and its status (a piste's, a station's and a car park's too), from the live data; they follow it while open
     // (the next minute, the time moved): written again when its texts change
     const first = app.cardOf(hit);
     if (!first) return;
-    if (hit.kind === 'area' || hit.kind === 'lift' || hit.kind === 'piste' || hit.kind === 'carPark') {
+    if (hit.kind === 'area' || hit.kind === 'lift' || hit.kind === 'piste' || hit.kind === 'station' || hit.kind === 'carPark') {
       let last = JSON.stringify(first);
       stopUpdates = app.live.onTick(() => {
         const now = app.cardOf(hit);

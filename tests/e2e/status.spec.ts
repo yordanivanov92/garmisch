@@ -139,6 +139,12 @@ test('a closed lift stands and an open one runs, a closed piste is grey, the car
   expect(card!.credit).toMatch(/^Status (under 1|\d+) min old · /);
   expect(card!.credit!.endsWith(STATUS_CREDIT)).toBe(true);
   if (process.env.REVIEW_DIR) await page.screenshot({ path: `${process.env.REVIEW_DIR}/status-card.png` });
+  // a tap on its station says so too
+  const station = await page.evaluate(() => { const g = window.__garmisch; return g.project(850, g.heightAt(850, 350) + 5, 350); });
+  await page.mouse.click(station.x, station.y);
+  await run(page, 100);
+  expect(await page.evaluate(() => window.__garmisch.card())).toMatchObject({ title: 'Fixture Chair top station', facts: ['Fixture Chair: Closed'],
+    credit: card!.credit });
   await page.evaluate(() => window.garmischBack!());
 
   // the next page is one the parser refuses: everything unknown at once, drawn as with no status

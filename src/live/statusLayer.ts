@@ -40,6 +40,8 @@ interface PistePaint { id: string; paintIds: number[]; closed: boolean; /** How 
 export class StatusLayer {
   private readonly lifts: { id: string; shown: Shown }[];
   private readonly pistes: PistePaint[];
+  /** Per station: its lifts, once by name (a lift of two sections meets itself at the station between them). */
+  private readonly stations = new Map<string, { id: string; name: string }[]>();
   private readonly parking: { id: string; name: string; lots: readonly string[] }[];
   private marks = '';
 
@@ -47,6 +49,14 @@ export class StatusLayer {
     const f = app.features;
     this.lifts = (f?.lifts ?? []).map((l) => ({ id: l.id, shown: 'unknown' }));
     this.pistes = f ? f.pistes.map((p) => ({ id: p.id, paintIds: paintIdsOf({ kind: 'piste', id: p.id }, f), closed: false, share: 0, step: 0 })) : [];
+    for (const s of f?.stations ?? []) {
+      const lifts: { id: string; name: string }[] = [];
+      for (const id of s.liftIds) {
+        const name = f!.lifts.find((l) => l.id === id)?.name;
+        if (name && !lifts.some((l) => l.name === name)) lifts.push({ id, name });
+      }
+      if (lifts.length > 0) this.stations.set(s.id, lifts);
+    }
     this.parking = f ? parkingCandidates(f).map((c) => ({ id: c.id, name: c.text.replace(/^P /, ''), lots: c.lots ?? [c.id] })) : [];
   }
 
@@ -100,12 +110,19 @@ export class StatusLayer {
     return changing;
   }
 
-  /** The status lines of a picked feature's card; null for what has no status, and while the status is switched off. */
+  /** The status lines of a picked feature's card (a station's: each of its lifts by name); null for what has no status, and
+   *  while the status is switched off. */
   card(kind: PickHit['kind'], id: string): { facts: string[]; credit: string | null } | null {
     const status = this.client.status();
     if (!status) return null;
     if (kind === 'lift' || kind === 'piste') {
       return statusCard(kind, shownIn(status, kind, id), (kind === 'lift' ? status.lifts : status.pistes).get(id), status.facilities.ageMs);
+    }
+    if (kind === 'station') {
+      const lifts = this.stations.get(id);
+      if (!lifts) return null;
+      const cards = lifts.map((l) => ({ name: l.name, ...statusCard('lift', shownIn(status, 'lift', l.id), status.lifts.get(l.id), status.facilities.ageMs) }));
+      return { facts: cards.map((c) => `${c.name}: ${c.facts.join(' · ')}`), credit: cards.find((c) => c.credit)?.credit ?? null };
     }
     if (kind !== 'carPark' || !status.carParksOn) return null;
     const lots = this.parking.find((p) => p.id === id)?.lots ?? [id];

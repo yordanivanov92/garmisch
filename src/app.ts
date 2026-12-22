@@ -735,7 +735,7 @@ export class App {
    * The card of what a tap picked (pick.ts cardFor): a ski area's says its busyness (areaCard); a lift's adds the
    * estimated wait at its lower station ("~N min queue": the estimate's own minutes, whatever the queue drawn holds;
    * nothing when unknown, closed or under 5 minutes). A lift's, a piste's and a car park's begin with the resort's status
-   * and end with its age and credit (statusLayer.ts card), while the status is on.
+   * (a station's gives its lifts') and end with its age and credit (statusLayer.ts card), while the status is on.
    */
   cardOf(hit: PickHit): { title: string; sub: string; facts: string[]; credit?: string } | null {
     if (hit.kind === 'area') return this.areaCard(hit.id);
@@ -744,7 +744,9 @@ export class App {
     if (hit.kind === 'carPark') card.title = this.status.parkingName(hit.id) ?? card.title;
     const status = this.status.card(hit.kind, hit.id);
     if (status) {
-      card.facts.unshift(...status.facts);
+      // a station's facts are its lifts' names: with each one's status
+      if (hit.kind === 'station') card.facts = status.facts;
+      else card.facts.unshift(...status.facts);
       if (status.credit) card.credit = status.credit;
     }
     const wait = hit.kind === 'lift' ? queueWaitText(this.liftWait(hit.id)) : null;

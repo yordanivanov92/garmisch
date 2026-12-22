@@ -41,7 +41,7 @@ import { restoreLive, saveLive } from './persist';
 import { precipKind } from './radar';
 import { AREAS, matchToMap, normaliseName, type Area, type MapName, type State, type StatusItem } from './resort';
 import { createSampler, type LiveSampler } from './sampler';
-import { runningAreas, shownIn, type StatusAt } from './shown';
+import { areaLifts, shownIn, type StatusAt } from './shown';
 import type { SkyInputs, SkyRow } from './sky';
 import type { LiveStore } from './store';
 import type { FromWorker, LiveResult, ToWorker } from './worker';
@@ -320,7 +320,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
     const { today, at } = statusMinute;
     const m = today ? matched : NO_MATCHES;
     return { ...at, facilities: s.ages.facilities, parking: s.ages.parking, lifts: m.liftItems, pistes: m.pisteItems, carParks: m.carParkItems,
-      carParksOn: settings.carParks, running: runningAreas(today ? s.status ?? [] : [], s.ages.facilities.state, at) };
+      carParksOn: settings.carParks, ...areaLifts(today ? s.status ?? [] : [], s.ages.facilities.state, at) };
   };
 
   /**

@@ -958,6 +958,24 @@ describe('the status for the time shown', () => {
     h.client.dispose();
   });
 
+  test('a piste without hours is open while the area\'s lifts run, and closed after them, though the page leaves it open', async () => {
+    const noHours: GroupSpec[] = LIFTS.map((g) => (g.group !== 'slopes' ? g : { ...g, rows: [{ name: 'Kandahar (1)', type: 'Piste', state: 'open' }] }));
+    // 11:00, 16:29, 18:00 and 23:00 in Germany
+    for (const [hour, min, want] of [[10, 0, 'open'], [15, 29, 'open'], [17, 0, 'closed'], [22, 0, 'closed']] as const) {
+      const h = harness({ t: Date.UTC(2026, 11, 5, hour, min), settings: { clouds: false, precipitation: false },
+        reply: (id, t) => ({ body: id === 'facilities' ? makeResortHtml(noHours) : goodBody(id, t) }) });
+      await h.start();
+      await h.advance(SECOND);
+      expect([h.client.status()!.facilities.state, shownIn(h.client.status(), 'piste', 'piste:kandahar')], `${hour}:${min} UTC`).toEqual(['fresh', want]);
+      if (want === 'open') {
+        // moved to this evening
+        h.client.setTime(Date.UTC(2026, 11, 5, 17, 0));
+        expect(shownIn(h.client.status(), 'piste', 'piste:kandahar')).toBe('closed');
+      }
+      h.client.dispose();
+    }
+  });
+
   test('a refused page makes everything unknown at once; an old one too', async () => {
     let page: 'good' | 'broken' | 'down' = 'good';
     const h = harness({ settings: { clouds: false, precipitation: false, busyness: false }, reply: (id, t) => (id === 'facilities' && page === 'down' ? { fail: 'offline' }
