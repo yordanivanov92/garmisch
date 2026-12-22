@@ -118,7 +118,7 @@ const TREE_COVER_BEARS = 3;
 const FOREST_THIN_SNOW = 0.45;
 const FOREST_FRAY_DEG = [33, 39];
 const FOREST_FRAY_M = 15;
-const FOREST_ROUND_LOD = 3.2;
+const FOREST_ROUND_LOD = 4.3;
 const FOREST_RAGGED_DEG = 14;
 
 /** Least share of the sky light that reaches the deepest gullies. */
@@ -317,7 +317,7 @@ float forestCover(vec3 n) {
   float fray = terrainModelled > 0.0 ? terrainModelled * smoothstep(${FOREST_FRAY_DEG[0].toFixed(1)}, ${FOREST_FRAY_DEG[1].toFixed(1)}, slopeDeg) : 0.0;
   float brush = 0.0;
   if (fray > 0.0) {
-    float wooded = smoothstep(0.25, 0.75, textureLod(uMapCover, at, ${FOREST_ROUND_LOD.toFixed(1)}).g);
+    float wooded = smoothstep(0.15, 0.55, textureLod(uMapCover, at, ${FOREST_ROUND_LOD.toFixed(1)}).g);
     // (Where a pixel spans the patches, their mean: brush all over.)
     float near = 1.0 - smoothstep(4.0, 12.0, terrainPixel);
     float n1 = near * snowNoise(xz / 23.0 + 7.0);
