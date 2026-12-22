@@ -11,6 +11,7 @@ import { cardLines, MODELLED, placeLine, stateAge, type PlaceSnow } from './snow
 export interface CardTexts { title: string; sub: string; facts: string[]; snow?: string; note?: string; credit?: string }
 
 const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 
 const shownMs = (app: App): number => app.shownTime?.getTime() ?? Date.now();
 
@@ -41,13 +42,16 @@ export function withSnowLine(app: App, card: CardTexts, p: GroundPoint & { onPis
   return s ? { ...card, snow: placeLine(s), note: MODELLED } : card;
 }
 
-/** Calls cb when the snow a card gives may have changed: new frames or a new view, or the time shown moved by a minute. */
+/**
+ * Calls cb when the snow a card gives may have changed: new frames or a new view, or the time shown moved by a minute;
+ * by an hour during a play (ui/timeBar.ts: six a second can be read, every frame's could not), and where it ends.
+ */
 export function followSnow(app: App, cb: () => void): () => void {
   let at = shownMs(app);
   const offSnow = app.snow.onChange(cb);
   const offFrames = app.onFrame(() => {
     const now = shownMs(app);
-    if (Math.abs(now - at) < MINUTE) return;
+    if (Math.abs(now - at) < (app.playing ? HOUR : MINUTE)) return;
     at = now;
     cb();
   });

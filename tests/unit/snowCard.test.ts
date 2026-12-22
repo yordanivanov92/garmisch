@@ -17,10 +17,11 @@ function stub() {
   const frameListeners = new Set<() => void>();
   const on = (set: Set<() => void>) => (cb: () => void) => { set.add(cb); return () => { set.delete(cb); }; };
   const s = { sample: SAMPLE as FrameSample | null, shownTime: null as Date | null, frames: [{ at: NOW }, { at: NOW + 48 * HOUR }], offset: 0,
-    computedUntil: NOW - HOUR,
+    computedUntil: NOW - HOUR, playing: false,
     snowListeners, frameListeners };
   const app = {
     get shownTime() { return s.shownTime; },
+    get playing() { return s.playing; },
     hf: { heightAt: () => 1239.6 },
     snowLayer: { sampleAt: () => s.sample },
     snow: { view: () => ({ clockOffsetMs: s.offset, computedUntil: s.computedUntil }), frames: () => s.frames, onChange: on(snowListeners) },
@@ -99,4 +100,26 @@ test('a card follows the snow and the time shown, by the minute, until it is clo
   expect(calls).toBe(2);
   stop();
   expect(s.snowListeners.size + s.frameListeners.size).toBe(0);
+});
+
+test('during a play a card is written again by the map hour, not with every frame, and for the time it ends at', () => {
+  const { s, app } = stub();
+  let calls = 0;
+  const stop = followSnow(app, () => { calls++; });
+  const frame = () => { for (const cb of s.frameListeners) cb(); };
+  // a second of it: six hours in sixty frames
+  s.playing = true;
+  s.shownTime = new Date(NOW);
+  for (let k = 1; k <= 60; k++) {
+    s.shownTime.setTime(NOW + k * 0.1 * HOUR);
+    frame();
+  }
+  expect(calls).toBeGreaterThanOrEqual(5);
+  expect(calls).toBeLessThanOrEqual(6);
+  const before = calls;
+  s.shownTime = new Date(NOW + 6.3 * HOUR);
+  s.playing = false;
+  frame();
+  expect(calls).toBe(before + 1);
+  stop();
 });

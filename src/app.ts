@@ -685,6 +685,11 @@ export class App {
     return this.time;
   }
 
+  /** Whether a play of the time runs (playTo). */
+  get playing(): boolean {
+    return this.play?.running ?? false;
+  }
+
   /**
    * Shows a play's time tMs in the next frame (ui/timeBar.ts calls it every frame); `last`: the play ends there, and
    * the time stays fixed. The live motion runs on by the clock through the play and holds after it. Sky and snow follow
