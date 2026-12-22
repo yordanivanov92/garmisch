@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
-import { BatchedMesh, Mesh, PerspectiveCamera, Vector4, type BufferAttribute } from 'three';
+import { BatchedMesh, Matrix4, Mesh, PerspectiveCamera, Vector3, Vector4, type BufferAttribute } from 'three';
 import { describe, expect, test } from 'vitest';
 import { placeCamera } from '../../src/app';
 import { BuildingView, FADE_S } from '../../src/buildings/buildingView';
 import { packBuildingChunk, type PackWant } from '../../src/buildings/chunkGeometry';
 import { clampState, FOV_DEG } from '../../src/camera/mapCamera';
-import type { BuildingIndex, MapFeatures } from '../../src/data/formats';
+import type { BuildingIndex, Lift, MapFeatures } from '../../src/data/formats';
 import { parseBuildingChunk } from '../../src/data/load';
 import { CABLE_SHOWN_GLSL } from '../../src/lifts/liftMaterial';
 import { cableEnds, LiftView, type LiftInput } from '../../src/lifts/liftView';
@@ -38,14 +38,14 @@ function input(dt: number, jumped = false, height = H): LiftInput {
 }
 
 /** A view of the gondola whose top station's building is in only while `end.ready`; resolved once the lift is placed. */
-async function heldView(): Promise<{ view: LiftView; end: { ready: boolean } }> {
+async function heldView(l = GONDOLA): Promise<{ view: LiftView; end: { ready: boolean } }> {
   const end = { ready: false };
-  const features = { lifts: [GONDOLA], pois: [] } as unknown as MapFeatures;
+  const features = { lifts: [l], pois: [] } as unknown as MapFeatures;
   const view = new LiftView(features, 'medium', { groundAt: ground, loadIndex: async () => INDEX,
-    endReady: (station) => station !== GONDOLA.stationIds[1] || end.ready });
+    endReady: (station) => station !== l.stationIds[1] || end.ready });
   for (let k = 0; k < 500 && !view.liftsKnown; k++) await new Promise((r) => setTimeout(r, 5));
   expect(view.liftsKnown).toBe(true);
-  expect(view.liftDrawn(GONDOLA.id)).toBe(true);
+  expect(view.liftDrawn(l.id)).toBe(true);
   return { view, end };
 }
 
@@ -362,12 +362,12 @@ describe('the models stand on the drawn ground', () => {
 describe('a lift of a known status (setShown)', () => {
   const NOW = Date.parse('2026-12-21T09:00:00Z');
   /** The view drawn once with the lift in and the clock running from NOW, and a way to draw the next frames. */
-  async function running() {
-    const { view, end } = await heldView();
+  async function running(l = GONDOLA) {
+    const { view, end } = await heldView(l);
     end.ready = true;
     const cam = camera();
     let t = NOW;
-    const frame = (dt = 1 / 30, more: Partial<LiftInput> = {}) => { t += Number.isFinite(dt) ? dt * 1000 : 0; return view.update(cam, null, { ...input(dt), timeMs: t, clockRuns: true, ...more }); };
+    const frame = (dt = 1 / 30, { gapS = 0, ...more }: Partial<LiftInput> & { gapS?: number } = {}) => { t += gapS * 1000 + (Number.isFinite(dt) ? dt * 1000 : 0); return view.update(cam, null, { ...input(dt), timeMs: t, clockRuns: true, ...more }); };
     frame();
     return { view, frame };
   }
@@ -421,5 +421,44 @@ describe('a lift of a known status (setShown)', () => {
     view.setShown(GONDOLA.id, 'open');
     expect(view.update(away, null, input(1 / 30)).changing).toBe(false);
     expect(cableShown(view)).toEqual({ min: 1, max: 1 });
+  });
+
+  test('opened after 45 s at rest, a lift whose chairs hang still sets off from where they hang', async () => {
+    const chair: Lift = { ...lift('chair_lift', [[0, 0, 1000, 8], [0, 250, 1050, 18], [0, 500, 1100, 18], [0, 750, 1150, 8]], 'lift:chair'), occupancy: 2 };
+    const { view, frame } = await running(chair);
+    /** Where each chair drawn is, by its number on the rope. */
+    const chairs = () => {
+      const pool = view.object.getObjectByName('lift-carriers') as BatchedMesh;
+      const m = new Matrix4();
+      const out = new Map<number, Vector3>();
+      for (let i = 0; i < view.stats().carriers; i++) { pool.getMatrixAt(i, m); out.set(view.carrierOwner(i)!.index, new Vector3().setFromMatrixPosition(m)); }
+      return out;
+    };
+    /** The farthest any chair drawn in both has moved, m. */
+    const moved = (a: Map<number, Vector3>, b: Map<number, Vector3>) => Math.max(...[...a].flatMap(([k, p]) => (b.has(k) ? [p.distanceTo(b.get(k)!)] : [])));
+    const start = chairs();
+    expect(start.size).toBeGreaterThan(5);
+    frame();
+    expect(moved(start, chairs()), 'they move while it runs').toBeGreaterThan(0.05);
+    view.setShown(chair.id, 'closed');
+    let f = frame();
+    for (let k = 0; k < 300; k++) f = frame();
+    expect([f.animating, f.changing]).toEqual([false, false]);
+    const hung = chairs();
+    // no frame for 45 s; then the status, and the frame it asks for, with no step of its own
+    view.setShown(chair.id, 'open');
+    f = frame(0, { gapS: 45 });
+    expect([...chairs().keys()], 'the same chairs in view').toEqual([...hung.keys()]);
+    expect(moved(hung, chairs())).toBeLessThan(1e-3);
+    expect(f.animating).toBe(true);
+    let before = chairs();
+    for (let k = 1; k <= 30; k++) {
+      frame();
+      const now = chairs();
+      // at most its rope's speed, 4 m/s, as far as it has come up to it in 6 s
+      expect(moved(before, now)).toBeLessThan((4 / 30) * (k / 180) + 1e-3);
+      before = now;
+    }
+    expect(moved(hung, before)).toBeGreaterThan(0.2);
   });
 });
