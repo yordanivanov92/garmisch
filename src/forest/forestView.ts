@@ -26,10 +26,11 @@
  *      is room for at once (it showed nothing). Only past the calls, or what no fade can wait for, is a chunk cut at
  *      once (`cut`, none in the tests' flights).
  *   6. while the camera moves the room jumps, as large chunks come into the view or the shadow pass and leave it, and the
- *      far forest must not go out and in with it (steady.ts): the reach comes in at once but goes out only once it could
- *      have for REACH_HOLD_S, and slower; a chunk taken up stays while it fits with KEEP_SPARE and some of CALL_SPARE to
- *      spare; and one left to the tint for want of room is taken up again only once it is much nearer (RETAKE_NEARER), or
- *      has come into view anew, or all is at rest. With the camera at rest FADE_S and the reach there, none of this counts:
+ *      far forest must not go out and in with it (steady.ts): the reach comes in at once, but once it has, it goes out
+ *      again only as far as it could have for REACH_HOLD_S (at once in a zoom in); a chunk taken up stays while it fits with
+ *      KEEP_SPARE and some of CALL_SPARE to spare; and one left to the tint for want of room is taken up again only once
+ *      it has fitted for RETURN_S (its room kept meanwhile), or is much nearer (RETAKE_NEARER), or has come into view
+ *      anew, or all is at rest. With the camera at rest FADE_S and the reach there, none of this counts:
  *      the trees are those that fit, however the view was reached (but for GOAL_STICKY).
  * Near trees are the last to give way (2), and they never give way by distance.
  *
@@ -104,7 +105,7 @@ import {
 } from './chunkPrep';
 import type { ChunkJob } from './chunkWorker';
 import { CARD_BYTES, cardContext, createCards, releaseInstanced, type CardBuffers, type CardPart } from './cardStore';
-import { KEEP_CALLS, KEEP_SPARE, REACH_OUT_SHARE, ReachHold, RETAKE_NEARER, StillClock } from './steady';
+import { KEEP_CALLS, KEEP_SPARE, ReachHold, RETAKE_NEARER, returnAfter, StillClock } from './steady';
 import { chooseChunks, chunkShare, FADE_S, FadeLag, FULL_SHARE_DISTANCE, takeOf, treeOpacity } from './thinning';
 import {
   fadeWindow, LEVEL_FAR, LEVEL_MESH, LEVEL_MIDDLE, LEVEL_NEAR, planFloorPx, planTreeLevels, stepTreeFade, treeLevelOf,
@@ -541,6 +542,8 @@ interface Chunk {
   goal: boolean; arrived: number; whole: boolean;
   /** Left to the tint for want of room in this motion of the camera: how far off it was then (m); else 0 (what gives way, 6). */
   letGoAt: number;
+  /** How long it has fitted again since (s); and how often it has been taken up again for that in this motion. */
+  fitsFor: number; retaken: number;
   /** How far it is taken up for the stand-in (ForestTint.arrival's A; UPTAKE_S). */
   uptake: number;
   /**
@@ -1114,7 +1117,7 @@ export class ForestView {
       key: p.key, tx, tz, id: tz * this.chunkCols + tx, count: n, trees: p.trees, cells, maxH, box,
       sphere: box.getBoundingSphere(new Sphere()),
       ...ForestView.records(p.trees, n), cards: null, mesh: null, written: 0, short: false, need: 0, drawn: 0,
-      want: 0, goal: false, arrived: 0, whole: false, letGoAt: 0, uptake: 0, limitGoal: 1, limitNow: 1, limitVel: 0, limitThen: 1, shownNow: 1, shownThen: 1, kept: false, was: null,
+      want: 0, goal: false, arrived: 0, whole: false, letGoAt: 0, fitsFor: 0, retaken: 0, uptake: 0, limitGoal: 1, limitNow: 1, limitVel: 0, limitThen: 1, shownNow: 1, shownThen: 1, kept: false, was: null,
       inView: false, inShadow: false, seen: 0, dNow: Infinity, dThen: Infinity,
     };
   }
@@ -1306,7 +1309,7 @@ export class ForestView {
    * room with what they draw now; if even NEAR_REACH_M does not, the chunks farther than NEAR_FULL_M are left to the
    * tint, and if those within it do not fit alone either, all are thinned evenly to the largest share of their trees at
    * which they fit (evenLimit). Then the reach moves towards it by at most REACH_RATE (at once in still mode only); while the
-   * camera moves (not cameraRests), out only as 6 says. Returns whether it is still moving, or held in.
+   * camera moves (not cameraRests), it aims out only as far as 6 says. Returns whether it is still moving, or held in.
    */
   private fitReach(full: { calls: number; trees: number; triangles: number }, dt: number, cameraRests: boolean): boolean {
     const limits = ForestView.spared(full, dt);
@@ -1346,15 +1349,14 @@ export class ForestView {
     }
     // (In motion it goes out only once it could have for a while: what gives way, 6.)
     const affordable = target;
-    target = this.hold.step(dt, affordable, cameraRests || dt === Infinity);
+    target = this.hold.step(dt, affordable, cameraRests || dt === Infinity, this.stillClock.along);
     this.reachTarget = target;
     this.evenLimit = share;
     this.showing = this.loaded.some((c) => c.drawn > 0);
     if (dt === Infinity || this.frameNo === 1) this.reach = target;
     else {
       const k = Math.exp(REACH_RATE * dt);
-      const out = cameraRests ? k : Math.exp(REACH_OUT_SHARE * REACH_RATE * dt);
-      this.reach = Math.min(Math.max(target, this.reach / k), this.reach * out);
+      this.reach = Math.min(Math.max(target, this.reach / k), this.reach * k);
     }
     return this.reach !== affordable;
   }
@@ -1432,27 +1434,35 @@ export class ForestView {
     let open = ready;
     let openNew = ready;
     const goalCalls = limits.calls - Math.min(CALL_SPARE, Math.floor(limits.calls / 4));
+    const stayCalls = Math.min(goalCalls + KEEP_CALLS, limits.calls);
     const aim = ForestView.spared(limits, dt);
     const stay = ForestView.spared(limits, dt, KEEP_SPARE);
     for (const c of goalOrder) {
       // (What it needs now, or at the reach fitReach aims for if more: the reach may still be on its way there.)
       const n = capped(c, Math.max(c.need, takeOf(c.count, chunkShare(c.dNow, this.reachTarget))));
       const passes = ForestView.passes(c);
-      // In motion (what gives way, 6) one taken up already may use more than one to be taken up, and one let go stays so.
+      // In motion (what gives way, 6) one taken up already may use more than one to be taken up, and one let go waits.
       const keeps = c.goal && !this.resting;
       const entersView = c.arrived === 0 && c.inView && !c.was?.inView;
+      if (this.resting || entersView) c.retaken = 0;
       if (this.resting || entersView || c.dNow < Math.max(NEAR_FULL_M, RETAKE_NEARER * c.letGoAt)) c.letGoAt = 0;
       const most = keeps ? stay : aim;
       // (Those within NEAR_FULL_M fit by the reach and the even limit: fitReach sets them so.)
-      const fits = calls + passes <= goalCalls + (keeps ? KEEP_CALLS : 0) && (c.dNow < NEAR_FULL_M
+      const fits = calls + passes <= (keeps ? stayCalls : goalCalls) && (c.dNow < NEAR_FULL_M
         || ((!c.inView || trees + n <= most.trees) && triangles + n * IMPOSTOR_TRIANGLES * passes <= most.triangles));
       // (Not one the reach is about to leave out.)
-      c.goal = fits && (keeps ? open : openNew && c.letGoAt === 0 && chunkShare(c.dNow, this.reachTarget) > 0);
-      if (!c.goal) {
+      const may = fits && (keeps ? open : openNew && chunkShare(c.dNow, this.reachTarget) > 0);
+      if (c.letGoAt > 0) {
+        c.fitsFor = may ? c.fitsFor + dt : 0;
+        if (c.fitsFor >= returnAfter(c.retaken)) { c.letGoAt = 0; c.retaken++; }
+      }
+      c.goal = may && c.letGoAt === 0;
+      if (!may) {
         // Nearest first: none farther is taken up either, and where one already up gives way, all farther do.
         openNew = false;
-        if (keeps) { open = false; c.letGoAt = c.dNow; }
+        if (keeps) { open = false; c.letGoAt = c.dNow; c.fitsFor = 0; }
       } else {
+        // (One that waits to be taken up again keeps its room.)
         calls += passes;
         if (c.inView) trees += n;
         triangles += n * IMPOSTOR_TRIANGLES * passes;
@@ -1460,7 +1470,7 @@ export class ForestView {
     }
     for (const c of this.loaded) {
       if (c.need === 0) c.goal = false;
-      if (!c.inView && !c.inShadow) c.letGoAt = 0;
+      if (!c.inView && !c.inShadow) { c.letGoAt = 0; c.retaken = 0; }
     }
 
     let moving = this.writeCards(dt, ready, capped);
