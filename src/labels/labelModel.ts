@@ -21,6 +21,10 @@ export interface PlacedLabel { id: string; kind: LabelKind; text: string; x: num
 /** A box in CSS pixels. */
 export interface ScreenBox { x: number; y: number; w: number; h: number }
 
+/** A webcam's marker so far: whether it is shown, since when it is not (offAt, ms), and where it stands or last stood
+ *  about its point (markerSpot). */
+export interface MarkerMemory { on: boolean; offAt: number; spot: number }
+
 export interface PlaceOptions {
   /** Where a world point appears, in CSS pixels; visible: in front of the camera and on screen. */
   project(x: number, y: number, z: number): { x: number; y: number; visible: boolean };
@@ -42,8 +46,10 @@ export interface PlaceOptions {
    * while the view moves, unless a label of higher priority needs its place or it must go (off screen, hidden, too far).
    */
   kept?: ReadonlySet<string>;
-  /** Where the webcam markers shown before stood (PlacedLabel.spot), by id. */
-  spots?: ReadonlyMap<string, number>;
+  /** What the webcams' markers did before (by id; other labels' entries are not read), and the time now on the clock of
+   *  their offAt, ms. */
+  markers?: ReadonlyMap<string, MarkerMemory>;
+  nowMs?: number;
 }
 
 /** Room kept round each label (from other labels and the controls), CSS px. */
@@ -316,6 +322,12 @@ function chained<T extends { x: number; z: number }>(items: T[], r: number, matc
 const overlaps = (a: ScreenBox, b: ScreenBox, pad: number) =>
   a.x - pad < b.x + b.w && b.x < a.x + a.w + pad && a.y - pad < b.y + b.h && b.y < a.y + a.h + pad;
 
+/** Whether a box padded by pad overlaps one of these. */
+function overlapsAny(a: ScreenBox, boxes: readonly ScreenBox[], pad: number): boolean {
+  for (let i = 0; i < boxes.length; i++) if (overlaps(a, boxes[i], pad)) return true;
+  return false;
+}
+
 /**
  * A label box's left edge: centred over its anchor at x, but slid sideways to stay between left and right where the
  * anchor is near the edge (so a label near the side of the screen moves smoothly with its point rather than vanishing).
@@ -333,13 +345,24 @@ export function labelTop(y: number, h: number): number {
  *  MARKER_RING_PX farther out. */
 export const MARKER_SPOTS = 14;
 const MARKER_RING_PX = 20;
+/** A marker that went stays away this long, ms (longer than it fades): it does not blink where a name brushes past it,
+ *  and never comes back half gone. */
+export const MARKER_HOLD_MS = 600;
+/** The room, CSS px, that a marker shown needs round it to stay, and one that comes back to come. */
+const MARKER_STAY_PAD = 0;
+const MARKER_BACK_PAD = 8;
+/** More room than this makes no place better, CSS px; and what a px of the way there counts against a px of room. */
+const MARKER_MOST_ROOM = 60;
+const MARKER_TRAVEL = 0.2;
+/** One that is shown is hidden by the ground only when a point this far over its own is too, m. */
+const MARKER_OVER_M = 10;
 /**
- * The corner of a marker's box (w by h, CSS px) at one of them for its point at (x, y): under the point, clear
- * (LABEL_PAD) of the name standing over the same point (the summit's peak and its cameras); right, left; under to the
- * right, to the left; over it to the right, to the left; then the same farther out. Names come first everywhere, so
- * where they crowd it a marker goes round its point before it goes altogether.
+ * The corner of a marker's box (w by h, CSS px) at one of them for its point at (x, y), written to `out`: under the
+ * point, clear (LABEL_PAD) of the name standing over the same point (the summit's peak and its cameras); right, left;
+ * under to the right, to the left; over it to the right, to the left; then the same farther out. Names come first
+ * everywhere, so where they crowd it a marker goes round its point before it goes altogether.
  */
-export function markerSpot(spot: number, x: number, y: number, w: number, h: number): { x: number; y: number } {
+export function markerSpot(spot: number, x: number, y: number, w: number, h: number, out: { x: number; y: number }): void {
   const s = spot % 7, side = s === 0 ? 0 : s % 2 === 1 ? 1 : -1;
   // the box's middle from the point
   let dx = side * (LABEL_PAD + w / 2);
@@ -349,7 +372,8 @@ export function markerSpot(spot: number, x: number, y: number, w: number, h: num
     dx *= k;
     dy *= k;
   }
-  return { x: x + dx - w / 2, y: y + dy - h / 2 };
+  out.x = x + dx - w / 2;
+  out.y = y + dy - h / 2;
 }
 
 /**
@@ -364,15 +388,59 @@ export function sameText(text: string): string {
   return text.toLocaleLowerCase('de').replace(/ß/g, 'ss').replace(/\s+/g, ' ').trim();
 }
 
+/** The box a marker is tried in (placeMarker writes it: nothing is made per try). */
+const MARKER = { x: 0, y: 0, w: 0, h: 0 };
+
+/** The room round box a among these, CSS px: under 0 where it overlaps one; at most `most`. */
+function roomRound(a: ScreenBox, boxes: readonly ScreenBox[], most: number): number {
+  let room = most;
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i];
+    room = Math.min(room, Math.max(b.x - a.x - a.w, a.x - b.x - b.w, b.y - a.y - a.h, a.y - b.y - b.h));
+  }
+  return room;
+}
+
+/**
+ * The place (markerSpot) of a marker whose point appears at p, its box in MARKER; -1 for none. One that is shown stays
+ * where it stands or goes, as a name does: it never hops to another place. One that went comes back after
+ * MARKER_HOLD_MS, where it stood if it can, else where it has the most room, the nearer the better: the place it can
+ * keep longest. One not seen before takes the first place that is free (LABEL_PAD).
+ */
+function placeMarker(p: { x: number; y: number }, m: MarkerMemory | undefined, o: PlaceOptions, out: readonly ScreenBox[],
+  left: number, top: number, right: number, bottom: number): number {
+  const b = MARKER;
+  const seen = m !== undefined && (m.on || m.offAt > -Infinity) ? m : null;
+  if (seen && !seen.on && (o.nowMs ?? Infinity) - seen.offAt < MARKER_HOLD_MS) return -1;
+  const pad = !seen ? LABEL_PAD : seen.on ? MARKER_STAY_PAD : MARKER_BACK_PAD;
+  let best = -1, bestScore = -Infinity, x = 0, y = 0;
+  // (-1: where it stood)
+  for (let k = seen ? -1 : 0; k < (seen?.on ? 0 : MARKER_SPOTS); k++) {
+    markerSpot(k < 0 ? seen!.spot : k, p.x, p.y, b.w, b.h, b);
+    if (k < 0) {
+      x = b.x;
+      y = b.y;
+    }
+    if (b.x < left || b.y < top || b.x + b.w > right || b.y + b.h > bottom) continue;
+    const room = Math.min(roomRound(b, o.obstacles, MARKER_MOST_ROOM), roomRound(b, out, MARKER_MOST_ROOM));
+    if (room < pad) continue;
+    if (k < 0) return seen!.spot;
+    if (!seen) return k;
+    const score = room - MARKER_TRAVEL * Math.hypot(b.x - x, b.y - y);
+    if (score > bestScore) { best = k; bestScore = score; }
+  }
+  if (best >= 0) markerSpot(best, p.x, p.y, b.w, b.h, b);
+  return best;
+}
+
 /**
  * The labels shown in a view. Greedy by priority (among one priority: those shown before first, then the nearer): a
  * label is kept only if it is within its distance, its anchor is on screen, its box (LABEL_GAP above the anchor, centred
  * over it or slid sideways to stay on screen, labelLeft, with the anchor still under it) lies wholly inside the view
  * less the safe-area insets and LABEL_MARGIN, the box padded by LABEL_PAD overlaps
  * no kept label and no obstacle, no kept label within SAME_NAME_M has the same text (sameText), and the terrain does not
- * hide its anchor; at most o.max are kept, and WEBCAM_MAX webcam markers besides, each at the first of its places
- * (markerSpot) that is free, the one it stood at (o.spots) before the others. The occlusion test, the costly one, comes
- * last.
+ * hide its anchor; at most o.max are kept, and WEBCAM_MAX webcam markers besides (placeMarker). The occlusion test, the
+ * costly one, comes last.
  */
 export function placeLabels(c: readonly LabelCandidate[], o: PlaceOptions): PlacedLabel[] {
   const order: { c: LabelCandidate; d: number; shown: number }[] = [];
@@ -398,22 +466,22 @@ export function placeLabels(c: readonly LabelCandidate[], o: PlaceOptions): Plac
     const text = sameText(cand.text);
     if (names.some((n) => n.text === text && Math.hypot(n.x - cand.x, n.z - cand.z) <= SAME_NAME_M)) continue;
     const { w, h } = o.measure(cand.text, cand.kind);
-    const free = (box: ScreenBox) => box.x >= left && box.y >= top && box.x + w <= right && box.y + h <= bottom
-      && !o.obstacles.some((b) => overlaps(box, b, LABEL_PAD)) && !out.some((b) => overlaps(box, b, LABEL_PAD));
-    let box: ScreenBox = { x: labelLeft(p.x, w, left, right), y: labelTop(p.y, h), w, h };
-    let spot: number | undefined;
+    const memory = cam ? o.markers?.get(cand.id) : undefined;
     if (cam) {
-      const stood = o.spots?.get(cand.id) ?? 0;
-      for (let i = -1; i < MARKER_SPOTS && spot === undefined; i++) {
-        box = { ...markerSpot(i < 0 ? stood : i, p.x, p.y, w, h), w, h };
-        if (free(box)) spot = i < 0 ? stood : i;
-      }
-      if (spot === undefined) continue;
-    } else if (p.x < box.x || p.x > box.x + w || !free(box)) continue;
+      MARKER.w = w;
+      MARKER.h = h;
+      const spot = placeMarker(p, memory, o, out, left, top, right, bottom);
+      if (spot < 0 || o.occluded(cand.x, cand.y + (memory?.on ? MARKER_OVER_M : 0), cand.z)) continue;
+      out.push({ id: cand.id, kind: cand.kind, text: cand.text, x: MARKER.x, y: MARKER.y, w, h, spot });
+      cams++;
+      continue;
+    }
+    const box = { x: labelLeft(p.x, w, left, right), y: labelTop(p.y, h), w, h };
+    if (box.x < left || box.y < top || box.x + w > right || box.y + h > bottom || p.x < box.x || p.x > box.x + w) continue;
+    if (overlapsAny(box, o.obstacles, LABEL_PAD) || overlapsAny(box, out, LABEL_PAD)) continue;
     if (o.occluded(cand.x, cand.y, cand.z)) continue;
-    out.push({ id: cand.id, kind: cand.kind, text: cand.text, ...box, ...(spot === undefined ? {} : { spot }) });
+    out.push({ id: cand.id, kind: cand.kind, text: cand.text, ...box });
     names.push({ text, x: cand.x, z: cand.z });
-    if (cam) cams++;
   }
   return out;
 }

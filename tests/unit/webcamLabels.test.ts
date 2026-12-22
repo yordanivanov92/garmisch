@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { LABEL_RULES, LIFT_PARKING_PRIORITY, WEBCAM_MAX, placeLabels, type LabelCandidate, type PlaceOptions } from '../../src/labels/labelModel';
+import { LABEL_RULES, LIFT_PARKING_PRIORITY, MARKER_HOLD_MS, WEBCAM_MAX, placeLabels, type LabelCandidate, type PlaceOptions } from '../../src/labels/labelModel';
 import { WEBCAM_GROUP_M, WEBCAM_TAP_PX, tappedWebcam, webcamCandidates, webcamGroups } from '../../src/labels/webcamLabels';
 import { WEBCAMS } from '../../src/live/webcams';
 
@@ -75,9 +75,17 @@ describe('where names crowd a marker', () => {
     const [n, c] = beside.map(box);
     expect(c[0] >= n[2] || c[2] <= n[0] || c[1] >= n[3] || c[3] <= n[1]).toBe(true);
   });
-  test('it stays where it stands while that is free, so that it does not hop to and fro', () => {
+  test('it stays where it stands or goes, and comes back after a while: it does not hop or blink', () => {
     const at = placeLabels([cam, under], view())[1].spot!;
-    expect(placeLabels([cam], view({ spots: new Map([['c', at]]) }))[0].spot).toBe(at);
+    const markers = (on: boolean, spot: number, offAt = -Infinity) => new Map([['c', { on, offAt, spot }]]);
+    expect(placeLabels([cam], view({ markers: markers(true, at) }))[0].spot).toBe(at);
+    // it does not hop to another place either: taken, it goes, and stays away a while
+    expect(placeLabels([cam, under], view({ markers: markers(true, 0), nowMs: 5000 })).map((l) => l.id)).toEqual(['n']);
+    const back = (nowMs: number) => placeLabels([cam, under], view({ markers: markers(false, 0, 5000), nowMs })).find((l) => l.id === 'c')?.spot;
+    expect(back(5000 + MARKER_HOLD_MS - 1)).toBeUndefined();
+    expect(back(5000 + MARKER_HOLD_MS)).toBeGreaterThan(0);
+    // back where it stood, if that is free
+    expect(placeLabels([cam], view({ markers: markers(false, 3, 5000), nowMs: 9000 }))[0].spot).toBe(3);
   });
 });
 

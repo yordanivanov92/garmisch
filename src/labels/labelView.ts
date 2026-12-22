@@ -13,7 +13,7 @@
 import { Vector3, type PerspectiveCamera } from 'three';
 import type { MapFeatures } from '../data/formats';
 import {
-  LABEL_MARGIN, LABEL_MAX, areaOf, labelCandidates, labelLeft, labelTop, markerSpot, modelledLabels, occludedOn, placeLabels, type LabelCandidate,
+  LABEL_MARGIN, LABEL_MAX, MARKER_HOLD_MS, areaOf, labelCandidates, labelLeft, labelTop, markerSpot, modelledLabels, occludedOn, placeLabels, type LabelCandidate,
   type LabelKind, type LabelModels, type PlacedLabel, type ScreenBox,
 } from './labelModel';
 import { webcamMarkerHtml } from './webcamLabels';
@@ -62,6 +62,10 @@ export class LabelView {
   private readonly placeKinds = new Map<string, string>();
   private on: boolean;
   private webcamsOn: boolean;
+  private still: boolean;
+  /** The timer of lookAgain. */
+  private again = 0;
+  private readonly corner = { x: 0, y: 0 };
   /** The camera and view size of the last placement (16 + 16 + 2 numbers), and whether something else changed since. */
   private readonly key = new Float64Array(34);
   private dirty = true;
@@ -87,6 +91,7 @@ export class LabelView {
     this.candidates = [];
     this.st.candidates = this.all.length;
     for (const p of features?.places ?? []) this.placeKinds.set(p.id, p.kind);
+    this.still = opts.still;
     layer.classList.toggle('still', opts.still);
     // Reads the safe-area insets (display cut-outs, system bars) as the CSS resolves them.
     this.probe = document.createElement('div');
@@ -205,7 +210,8 @@ export class LabelView {
         width, height, safe: this.safe, obstacles: this.obstacles,
         max: height >= width ? LABEL_MAX.portrait : LABEL_MAX.landscape,
         kept: new Set(this.placed.map((l) => l.id)),
-        spots: new Map(this.placed.flatMap((l) => (l.spot === undefined ? [] : [[l.id, l.spot]]))),
+        // (in still mode nothing depends on what was shown before)
+        markers: this.still ? undefined : this.items, nowMs: t0,
       });
     }
     this.show(camera, placed, t0);
@@ -227,11 +233,7 @@ export class LabelView {
       showing.add(l.id);
       const it = this.items.get(l.id)!;
       it.el.style.transform = at(l.x, l.y);
-      if (l.spot !== undefined && l.spot !== it.spot) {
-        // A marker shown moves over to its new place (on top of the transform, which keeps it on its point).
-        if (it.on) this.moveOver(it, l.spot);
-        it.spot = l.spot;
-      }
+      if (l.spot !== undefined) it.spot = l.spot;
       if (!it.on) {
         it.on = true;
         it.el.classList.add('on');
@@ -243,23 +245,27 @@ export class LabelView {
         it.on = false;
         it.offAt = now;
         it.el.classList.remove('on');
+        if (it.c.kind === 'webcam') this.lookAgain();
       }
       if (now - it.offAt < FADE_MS + 50) {
         const p = this.project(camera, it.c.x, it.c.y, it.c.z);
         const left = this.safe.left + LABEL_MARGIN;
         const right = this.width - this.safe.right - LABEL_MARGIN;
         if (!p.inFront) continue;
-        const m = it.c.kind === 'webcam' ? markerSpot(it.spot, p.x, p.y, it.w, it.h) : { x: labelLeft(p.x, it.w, left, right), y: labelTop(p.y, it.h) };
-        it.el.style.transform = at(m.x, m.y);
+        if (it.c.kind === 'webcam') {
+          markerSpot(it.spot, p.x, p.y, it.w, it.h, this.corner);
+          it.el.style.transform = at(this.corner.x, this.corner.y);
+        } else it.el.style.transform = at(labelLeft(p.x, it.w, left, right), labelTop(p.y, it.h));
       }
     }
   }
 
-  /** Slides a marker from the place about its point where it stood to this one: on the compositor, no frame is asked for. */
-  private moveOver(it: Shown, spot: number): void {
-    if (this.layer.classList.contains('still') || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const a = markerSpot(it.spot, 0, 0, it.w, it.h), b = markerSpot(spot, 0, 0, it.w, it.h);
-    it.el.animate([{ translate: `${a.x - b.x}px ${a.y - b.y}px` }, { translate: '0 0' }], { duration: FADE_MS, easing: 'ease-out' });
+  /** Places the labels once more when a marker that went may come back (MARKER_HOLD_MS), should the camera rest by then:
+   *  the labels alone, no frame is asked for. */
+  private lookAgain(): void {
+    if (this.still) return;
+    window.clearTimeout(this.again);
+    this.again = window.setTimeout(() => { if (this.camera) this.place(this.camera); }, MARKER_HOLD_MS + 20);
   }
 
   /** Where a world point appears, CSS px; visible: in front of the camera and on screen. */
@@ -276,7 +282,8 @@ export class LabelView {
 
   /** Leaves still mode (App.goLive, for tests): labels fade in and out, and are measured ahead, as in the live loop. */
   goLive(): void {
-    if (!this.layer.classList.contains('still')) return;
+    if (!this.still) return;
+    this.still = false;
     this.layer.classList.remove('still');
     this.measureAhead();
   }
