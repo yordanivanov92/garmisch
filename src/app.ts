@@ -4,6 +4,7 @@
 import {
   Color, NeutralToneMapping, PCFShadowMap, PerspectiveCamera, Scene, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
+import { buildingDistance } from './buildings/buildingHit';
 import { BuildingView, windowLight } from './buildings/buildingView';
 import { isMoving } from './camera/flyTo';
 import { cameraPosition, clampState, FOV_DEG, LIMITS, presetState, targetPosition, turnedPreset, type CameraState } from './camera/mapCamera';
@@ -30,6 +31,7 @@ import { StatusLayer, type ParkingMark } from './live/statusLayer';
 import { closedText } from './live/statusText';
 import type { Overlays } from './overlays/hooks';
 import { createOverlays } from './overlays/overlays';
+import { openGroundAt, snowPlaceOf, type GroundContext, type GroundPoint } from './pick/ground';
 import { cardFor, paintIdsOf, pickAt, type PickHit } from './pick/pick';
 import { RingView } from './pick/ringView';
 import { PostPipeline, type PostPath } from './post/pipeline';
@@ -119,9 +121,9 @@ export const IDLE_MS = 120_000;
 
 /**
  * The ring round a picked hut or station (pick/ringView.ts): its radius at least px CSS pixels at the point and minM
- * metres, and marginM clear of the building or model there.
+ * metres, and marginM clear of the building or model there. Round a place tapped on open ground: groundPx.
  */
-const PICK_RING = { px: 20, minM: 12, marginM: 6 } as const;
+const PICK_RING = { px: 20, minM: 12, marginM: 6, groundPx: 12 } as const;
 
 /**
  * Whether the terrain is drawn from the snow layer's frames. Off in this build (the terrain shows its baked look, the
@@ -305,8 +307,9 @@ export class App {
   private lastTreeCalls = 0;
   /** Set once the level-0 terrain tiles are in: until then nothing schedules a frame (see create). */
   private started = false;
-  /** What is picked (select): highlighted on the map. */
+  /** What is picked (select): highlighted on the map; and the open ground tapped, ringed, where nothing is. */
   private picked: PickHit | null = null;
+  private pickedGround: GroundPoint | null = null;
   /**
    * Start-up compile (startCompile): 'idle' before the first frame that would be drawn; 'compiling' while the scene's
    * programs compile off the frame; 'done' once they have, or where the browser cannot compile in parallel.
@@ -868,6 +871,24 @@ export class App {
    * lift, hut, station or cross-country track, or null. Picks nothing without features.
    */
   pick(clientX: number, clientY: number): PickHit | null {
+    const t = this.tapContext(clientX, clientY);
+    return t && pickAt(t.px, t.py, t.ctx);
+  }
+
+  /** The open ground a tap that picks nothing meets (pick/ground.ts), or null: a lake, a building, a road, the sky. */
+  openGround(clientX: number, clientY: number): GroundPoint | null {
+    const t = this.tapContext(clientX, clientY);
+    return t && openGroundAt(t.px, t.py, t.ctx);
+  }
+
+  /** Where the card of what a tap picked gives the snow of (pick/ground.ts), or null where it gives none. */
+  snowPlace(hit: PickHit, clientX: number, clientY: number): (GroundPoint & { onPiste: boolean }) | null {
+    const t = this.tapContext(clientX, clientY);
+    return t && snowPlaceOf(hit, t.px, t.py, t.ctx);
+  }
+
+  /** A tap at a client point, in the view's CSS px, and what picking reads of the map; null without features. */
+  private tapContext(clientX: number, clientY: number): { px: number; py: number; ctx: GroundContext } | null {
     const features = this.features;
     if (!features) return null;
     // The camera as its state is now: a tap that moved a few pixels has panned it since the last frame.
@@ -876,7 +897,7 @@ export class App {
     const w = this.host.clientWidth;
     const h = this.host.clientHeight;
     const eye = this.view.position;
-    return pickAt(clientX - r.left, clientY - r.top, {
+    return { px: clientX - r.left, py: clientY - r.top, ctx: {
       project: (x, y, z) => this.project(x, y, z),
       ray: (px, py) => {
         const d = new Vector3((px / w) * 2 - 1, 1 - (py / h) * 2, 0.5).unproject(this.view).sub(eye).normalize();
@@ -885,15 +906,18 @@ export class App {
       hf: this.hf, paintIdAt: (x, z) => this.terrain.paintIdAt(x, z), features,
       cables: this.lifts.object.visible ? this.lifts.pickLines() : new Map(),
       labels: this.labelsOn ? this.labels() : [],
-    });
+      buildingAt: (origin, dir) => (this.buildings.object.visible ? buildingDistance(this.buildings.meshesMade, origin, dir) : Infinity),
+      infraAt: (x, z) => this.terrain.infraAt(x, z),
+    } };
   }
 
   /**
    * Highlights what is picked, or nothing (null): a piste's or track's paint, a lift's cables, a ring round a hut or a
-   * station. One frame is drawn for it; the loop then rests.
+   * station; `ground`: the place on open ground the snow card is of, ringed. One frame is drawn for it; the loop then rests.
    */
-  select(hit: PickHit | null): void {
+  select(hit: PickHit | null, ground: GroundPoint | null = null): void {
     this.picked = hit;
+    this.pickedGround = ground;
     this.touch();
     this.terrain.highlight(this.features ? paintIdsOf(hit, this.features) : []);
     this.lifts.highlight(hit?.kind === 'lift' ? hit.id : null);
@@ -902,16 +926,23 @@ export class App {
 
   /**
    * The ring round a picked hut or station, sized for the camera as placed: round its building or model (LiftView
-   * footprintOf) with PICK_RING.marginM to spare, and at least PICK_RING.px across on screen; null for anything else.
+   * footprintOf) with PICK_RING.marginM to spare, and at least PICK_RING.px across on screen; or round the open ground
+   * the snow card is of; null for anything else.
    */
   private pickRing(cssHeight: number): { x: number; z: number; r: number } | null {
     const hit = this.picked;
     const f = this.features;
+    const g = this.pickedGround;
+    if (g) return { x: g.x, z: g.z, r: Math.max(PICK_RING.minM, PICK_RING.groundPx * this.metresPerPx(g.x, this.hf.heightAt(g.x, g.z), g.z, cssHeight)) };
     const p = hit && f ? (hit.kind === 'poi' ? f.pois : hit.kind === 'station' ? f.stations : hit.kind === 'carPark' ? f.carParks : []).find((q) => q.id === hit.id) : undefined;
     if (!p) return null;
-    const metresPerPx = (this.view.position.distanceTo(new Vector3(p.x, p.y, p.z)) * 2 * Math.tan((FOV_DEG * Math.PI) / 360)) / cssHeight;
     const at = this.lifts.footprintOf(p.id) ?? { x: p.x, z: p.z, r: 0 };
-    return { x: at.x, z: at.z, r: Math.max(at.r + PICK_RING.marginM, PICK_RING.minM, PICK_RING.px * metresPerPx) };
+    return { x: at.x, z: at.z, r: Math.max(at.r + PICK_RING.marginM, PICK_RING.minM, PICK_RING.px * this.metresPerPx(p.x, p.y, p.z, cssHeight)) };
+  }
+
+  /** The size of a CSS pixel at a world point in the view, m. */
+  private metresPerPx(x: number, y: number, z: number, cssHeight: number): number {
+    return (this.view.position.distanceTo(new Vector3(x, y, z)) * 2 * Math.tan((FOV_DEG * Math.PI) / 360)) / cssHeight;
   }
 
   /** Where world point (x, y, z) appears in the view, in CSS pixels; visible: in front of the camera and on screen. */

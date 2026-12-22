@@ -1,16 +1,18 @@
 import { readFileSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
-import { PerspectiveCamera, Vector3 } from 'three';
+import { BatchedMesh, BoxGeometry, Matrix4, MeshBasicMaterial, PerspectiveCamera, Vector3 } from 'three';
 import { describe, expect, test } from 'vitest';
 import { placeCamera } from '../../src/app';
+import { buildingDistance } from '../../src/buildings/buildingHit';
 import type { CameraState } from '../../src/camera/mapCamera';
 import {
   levelSpacing, MASK_LEVELS, tileSize, type MapFeatures, type MapMeta, type TerrainIndex,
 } from '../../src/data/formats';
 import { Heightfield } from '../../src/geo/heightfield';
 import { cablePoints } from '../../src/lifts/cable';
+import { openGroundAt, snowPlaceOf, type GroundContext } from '../../src/pick/ground';
 import { cardFor, GROUND_SEARCH_M, groundHit, pickAt, PICK_RADIUS_PX, type PickContext } from '../../src/pick/pick';
-import { drawnSnowId } from '../../src/terrain/paint';
+import { drawnInfraKind, drawnSnowId } from '../../src/terrain/paint';
 import { FIXTURE_BASE } from '../fixtures/serve';
 
 // Picking on the fixture map (tests/fixtures/makeFixtures.ts): its features, its logic grid and its level-2 masks.
@@ -33,16 +35,27 @@ for (const [level, tx, tz, , , hasMask] of index.tiles) {
   if (level === L2 && hasMask) masks.set(`${tx}_${tz}`, new Uint8Array(inflateSync(read(`terrain/${L2}/${tx}_${tz}.mask.zl`))));
 }
 
-/** The snow paint drawn at (x, z) from the level-2 masks, as the terrain's paintIdAt reads it. */
-function paintIdAt(x: number, z: number): number {
+/** The level-2 mask tile at (x, z), and its north-west corner. */
+function maskAt(x: number, z: number): { bytes: Uint8Array; x0: number; z0: number } | null {
   const size = tileSize(L2);
   const x0 = -(meta.W * meta.mPerPx) / 2;
   const z0 = -(meta.H * meta.mPerPx) / 2;
   const tx = Math.floor((x - x0) / size);
   const tz = Math.floor((z - z0) / size);
   const bytes = masks.get(`${tx}_${tz}`);
-  if (!bytes) return 0;
-  return drawnSnowId(bytes, 0, levelSpacing(L2), x0 + tx * size, z0 + tz * size, x, z, (id) => features.paint[id]?.kind ?? 'none');
+  return bytes ? { bytes, x0: x0 + tx * size, z0: z0 + tz * size } : null;
+}
+
+/** The snow paint drawn at (x, z) from the level-2 masks, as the terrain's paintIdAt reads it. */
+function paintIdAt(x: number, z: number): number {
+  const m = maskAt(x, z);
+  return m ? drawnSnowId(m.bytes, 0, levelSpacing(L2), m.x0, m.z0, x, z, (id) => features.paint[id]?.kind ?? 'none') : 0;
+}
+
+/** The infrastructure drawn at (x, z) from the level-2 masks, as the terrain's infraAt reads it. */
+function infraAt(x: number, z: number) {
+  const m = maskAt(x, z);
+  return { kind: m ? drawnInfraKind(m.bytes, 0, levelSpacing(L2), m.x0, m.z0, x, z) : 'none' as const, pixelM: levelSpacing(L2) };
 }
 
 /** Every lift's cable: one side's line, as the lift view gives its drawn cables (runs split by NaN). */
@@ -257,5 +270,91 @@ describe('picking', () => {
     // A lift's label once the lift is not drawn, and a peak's: the ground under it.
     expect(pickAt(130, 408, { ...ctx, labels, cables: new Map() })).toBeNull();
     expect(pickAt(130, 508, { ...ctx, labels })).toBeNull();
+  });
+});
+
+describe('where the snow is read', () => {
+  /** The context with the view's centre over (x, z), seen steeply; no building in the way unless `over` says so. */
+  const over = (x: number, z: number, more: Partial<GroundContext> = {}): GroundContext => ({
+    ...contextFor({ tx: x, tz: z, distance: 800, azimuth: 0, tilt: 70 * DEG }), buildingAt: () => Infinity, infraAt, ...more });
+  const tapped = (x: number, z: number, more: Partial<GroundContext> = {}) => openGroundAt(W / 2, H / 2, over(x, z, more));
+
+  test('open ground: the place tapped', () => {
+    const p = tapped(-600, -1200)!;
+    expect(Math.hypot(p.x + 600, p.z + 1200)).toBeLessThan(1);
+  });
+
+  test('no place on a lake, a river, a road, a railway, a street or a car park, nor in the sky', () => {
+    const at: [string, number, number][] = [['lake', -1500, 1500], ['river', -1500, 2100], ['road_major', -2300, 0], ['road_minor', 150, 1150],
+      ['railway', 2300, 0], ['road_street', -300, 1250], ['parking', -300, 1350]];
+    for (const [kind, x, z] of at) {
+      expect(infraAt(x, z).kind, `the fixture's ${kind}`).toBe(kind);
+      expect(tapped(x, z), kind).toBeNull();
+      // Drawn from a coarse mask a road is a band many times its width: open ground there, but a lake is a lake.
+      const coarse = tapped(x, z, { infraAt: (u, v) => ({ ...infraAt(u, v), pixelM: levelSpacing(0) }) });
+      if (kind === 'lake') expect(coarse).toBeNull();
+      else expect(coarse, `${kind} from afar`).not.toBeNull();
+    }
+    expect(tapped(-600, -1200, { ray: () => ({ origin: [0, 3000, 0], dir: [0, 1, 0] }) })).toBeNull();
+  });
+
+  test('no place where a building stands in front; one behind the ground does not matter', () => {
+    const ctx = over(-600, -1200);
+    const { origin, dir } = ctx.ray(W / 2, H / 2);
+    const g = groundHit(origin, dir, hf)!;
+    const d = Math.hypot(g.x - origin[0], g.y - origin[1], g.z - origin[2]);
+    expect(tapped(-600, -1200, { buildingAt: () => d - 1 })).toBeNull();
+    expect(tapped(-600, -1200, { buildingAt: () => d + 1 })).not.toBeNull();
+  });
+
+  test('no place under a label\'s text: it names something else', () => {
+    const labels = [{ id: 'peak:fixture-peak', kind: 'peak', x: W / 2 - 60, y: H / 2 - 8, w: 120, h: 17 }];
+    expect(tapped(-600, -1200, { labels })).toBeNull();
+    expect(tapped(-600, -1200, { labels: [{ ...labels[0], y: H / 2 + 20 }] })).not.toBeNull();
+  });
+
+  test('the first building the drawn meshes hold along the ray', () => {
+    const mesh = new BatchedMesh(2, 100, 200, new MeshBasicMaterial());
+    const box = mesh.addGeometry(new BoxGeometry(10, 10, 10));
+    const near = mesh.addInstance(box);
+    mesh.setMatrixAt(near, new Matrix4().makeTranslation(0, 0, -50));
+    mesh.setMatrixAt(mesh.addInstance(box), new Matrix4().makeTranslation(0, 0, -100));
+    expect(buildingDistance([mesh], [0, 0, 0], [0, 0, -1])).toBeCloseTo(45);
+    expect(buildingDistance([mesh], [0, 0, 0], [0, 0, 1])).toBe(Infinity);
+    mesh.setVisibleAt(near, false);
+    expect(buildingDistance([mesh], [0, 0, 0], [0, 0, -1])).toBeCloseTo(95);
+    mesh.visible = false;
+    expect(buildingDistance([mesh], [0, 0, 0], [0, 0, -1])).toBe(Infinity);
+  });
+
+  test('a piste\'s: the point tapped, or the nearest of its line; the piste\'s own snow on a groomed one only', () => {
+    const hit = { kind: 'piste' as const, id: kandahar.id };
+    // On its paint, 8 m off the centreline of its last leg.
+    const [nx, nz] = [500 / Math.hypot(250, 500), 250 / Math.hypot(250, 500)];
+    const on = snowPlaceOf(hit, W / 2, H / 2, over(-125 + 8 * nx, 1050 + 8 * nz))!;
+    expect(Math.hypot(on.x + 125 - 8 * nx, on.z - 1050 - 8 * nz)).toBeLessThan(1);
+    expect(on.onPiste).toBe(true);
+    // Tapped 60 m beside it (on its label, say): the centreline there.
+    const off = snowPlaceOf(hit, W / 2, H / 2, over(-125 + 60 * nx, 1050 + 60 * nz))!;
+    expect(Math.hypot(off.x + 125, off.z - 1050)).toBeLessThan(2);
+    // Into the sky (its label over a ridge): the label's own place.
+    const sky = snowPlaceOf(hit, W / 2, H / 2, over(0, 0, { ray: () => ({ origin: [0, 3000, 0], dir: [0, 1, 0] }) }));
+    expect(sky).toEqual({ x: kandahar.label[0], z: kandahar.label[2], onPiste: true });
+    const f = { ...features, pistes: features.pistes.map((p) => ({ ...p, groomed: false })) };
+    expect(snowPlaceOf(hit, W / 2, H / 2, over(-125, 1050, { features: f }))!.onPiste).toBe(false);
+  });
+
+  test('a lift\'s: the ground under the cable where it was tapped; a hut\'s: the hut; none for the rest', () => {
+    const line = allCables.get(gondola.id)!;
+    const k = 3 * Math.floor(line.length / 6);
+    const ctx = over(line[k], line[k + 2]);
+    const p = ctx.project(line[k], line[k + 1], line[k + 2]);
+    const under = snowPlaceOf({ kind: 'lift', id: gondola.id }, p.x + 5, p.y + 5, ctx)!;
+    expect(Math.hypot(under.x - line[k], under.z - line[k + 2])).toBeLessThan(15);
+    expect(under.onPiste).toBe(false);
+    expect(snowPlaceOf({ kind: 'lift', id: gondola.id }, p.x, p.y, { ...ctx, cables: new Map() })).toBeNull();
+    expect(snowPlaceOf({ kind: 'poi', id: hut.id }, 0, 0, ctx)).toEqual({ x: hut.x, z: hut.z, onPiste: false });
+    expect(snowPlaceOf({ kind: 'area', id: 'zugspitze' }, 0, 0, ctx)).toBeNull();
+    expect(snowPlaceOf({ kind: 'station', id: 'station:fixture-gondola-top' }, 0, 0, ctx)).toBeNull();
   });
 });

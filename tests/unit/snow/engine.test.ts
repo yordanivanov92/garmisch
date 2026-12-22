@@ -177,6 +177,9 @@ test('update over the recorded season', () => {
   const measured = Object.fromEntries(status.stations.map((s) => [s.station, s.measuredCm]));
   // Garmisch: its hourly reading (10963, the same place) of 23 UTC is newer than its daily one; Eibsee: daily, 3 December.
   expect(measured).toEqual({ '01550': 6, '01734': 27, Z917_: 41, Z914_: 39 });
+  // Each with its own time: the hourly ones of the computed hour, Eibsee's of its morning.
+  expect(Object.fromEntries(status.stations.map((s) => [s.station, s.measuredAt])))
+    .toEqual({ '01550': CU, '01734': at('2026-12-03T06:00:00Z'), Z917_: CU, Z914_: CU });
   for (const s of status.stations) {
     expect(s.elev).toBe(STATIONS[s.station].elev);
     expect(Number.isFinite(s.modelCm) && s.modelCm >= 0, s.station).toBe(true);
@@ -914,7 +917,7 @@ test('new season resets', () => {
   const s2 = e.update(f2, [reading('01550', '2026-11-14T06:00:00Z', 10)], now);
   expect(s2).toEqual({ computedUntil: now, observedUntil: now, lastReadingAt: null, correctedAt: null, filledHours: 0,
     skippedReadings: 0, quietReadings: 0, pendingReadings: 0, stations: s2.stations });
-  expect(s2.stations.every((s) => s.measuredCm === null && s.modelCm === 0)).toBe(true);
+  expect(s2.stations.every((s) => s.measuredCm === null && s.measuredAt === null && s.modelCm === 0)).toBe(true);
   const fields = e.fieldsNow();
   expect(fields.at).toBe(now);
   expect(fields.depthMm.every((v) => v === 0)).toBe(true);

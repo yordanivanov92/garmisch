@@ -105,10 +105,10 @@ export interface SnowStatus {
   pendingReadings: number;
   /**
    * The stations of the snow card: Garmisch-Partenkirchen (its daily and hourly readings: the same place), Grainau-Eibsee
-   * (a check station), Osterfelderkopf and Zugspitzplatt. measuredCm: the newest reading at or before computedUntil;
-   * modelCm: the station point's depth at computedUntil.
+   * (a check station), Osterfelderkopf and Zugspitzplatt. measuredCm: the newest reading at or before computedUntil,
+   * measuredAt: when it was read (epoch ms); modelCm: the station point's depth at computedUntil.
    */
-  stations: { station: string; elev: number; measuredCm: number | null; modelCm: number }[];
+  stations: { station: string; elev: number; measuredCm: number | null; measuredAt: number | null; modelCm: number }[];
 }
 
 export type { Saved, SavedParts, SavedSnapshot } from './persist';
@@ -692,11 +692,13 @@ export class SnowEngine {
       lastReadingAt: newest((r) => CORRECTING.has(r.station))?.at ?? null,
       correctedAt: c.correctedAt, filledHours: c.filledHours, skippedReadings: this.skipped.size, quietReadings: c.quietReadings,
       pendingReadings: this.pending.size,
-      stations: SHOWN.map(({ station, from }) => ({
-        station, elev: STATIONS[station].elev,
-        measuredCm: newest((r) => from.includes(r.station))?.depthCm ?? null,
-        modelCm: depthCm(c.points[POINT_STATIONS.indexOf(station)]),
-      })),
+      stations: SHOWN.map(({ station, from }) => {
+        const reading = newest((r) => from.includes(r.station));
+        return {
+          station, elev: STATIONS[station].elev, measuredCm: reading?.depthCm ?? null, measuredAt: reading?.at ?? null,
+          modelCm: depthCm(c.points[POINT_STATIONS.indexOf(station)]),
+        };
+      }),
     };
   }
 

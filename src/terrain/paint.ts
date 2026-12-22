@@ -92,7 +92,7 @@
 import { Color } from 'three';
 import {
   INFRA_KINDS, levelSpacing, MASK_LEVELS, MASK_SAMPLES, PAINT_MAX_PIXEL_M, PAINT_MIN_WIDTH_M, SDF_UNIT, SDF_ZERO,
-  maskSnowId, paintedAt, paintThresholdM, tileSize, type Difficulty,
+  maskInfraKind, maskSnowId, paintedAt, paintThresholdM, tileSize, type Difficulty,
   type MapFeatures, type PaintKind,
 } from '../data/formats';
 import { DataError } from '../data/load';
@@ -254,6 +254,26 @@ export function drawnSnowId(bytes: Uint8Array, offset: number, s: number, x0: nu
   const sdf = (cc: number, rr: number) => decodeSdf(bytes[at(cc, rr) + 2]);
   const d = (1 - tv) * ((1 - tu) * sdf(c, r) + tu * sdf(c + 1, r)) + tv * ((1 - tu) * sdf(c, r + 1) + tu * sdf(c + 1, r + 1));
   return d > paintThresholdM(kindOf(id), s) ? id : 0;
+}
+
+/**
+ * The infrastructure kind (a road, water, a car park) one mask tile draws at world (x, z), whatever snow paint lies over
+ * it; 'none' where it draws none. As drawnSnowId, with the infrastructure's code and distance.
+ */
+export function drawnInfraKind(bytes: Uint8Array, offset: number, s: number, x0: number, z0: number, x: number, z: number): PaintKind {
+  const n = MASK_SAMPLES - 2;
+  const at = (c: number, r: number) => offset + ((r + 1) * MASK_SAMPLES + (c + 1)) * 4;
+  const u = Math.min(Math.max((x - x0) / s, 0), n);
+  const v = Math.min(Math.max((z - z0) / s, 0), n);
+  const code = knownInfraKind(maskInfraKind(bytes[at(Math.min(Math.floor(u), n - 1), Math.min(Math.floor(v), n - 1)) + 1]), s);
+  if (code === 0) return 'none';
+  const c = Math.floor(u - 0.5);
+  const r = Math.floor(v - 0.5);
+  const tu = u - 0.5 - c;
+  const tv = v - 0.5 - r;
+  const sdf = (cc: number, rr: number) => decodeSdf(bytes[at(cc, rr) + 3]);
+  const d = (1 - tv) * ((1 - tu) * sdf(c, r) + tu * sdf(c + 1, r)) + tv * ((1 - tu) * sdf(c, r + 1) + tu * sdf(c + 1, r + 1));
+  return d > paintThresholdM(INFRA_KINDS[code], s) ? INFRA_KINDS[code] : 'none';
 }
 
 /** Share of a mask pixel by which paintThresholdM lowers the threshold of a narrow kind (formats.ts). */

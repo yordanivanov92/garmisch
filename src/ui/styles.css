@@ -89,6 +89,14 @@ body.settings-open #hud > *, body.settings-open #hud-chips > * { pointer-events:
 .hud-chip span span { overflow: hidden; text-overflow: ellipsis; }
 .hud-chip:active > span { transform: scale(0.96); background-color: rgba(236, 241, 248, 0.92); }
 
+/* The snow's status (src/ui/snowChip.ts): two lines where the row is too narrow for its longest text. */
+#snow-chip { height: auto; min-height: 44px; padding: 4px 0; text-align: left; animation: card-in 200ms var(--ease); }
+#snow-chip > span { height: auto; min-height: 36px; padding: 8px 14px; line-height: 20px; white-space: normal; }
+/* One line for each part of the text; upright the pill is as wide as the longer one. */
+#snow-chip > span > span > span { white-space: nowrap; }
+@media (orientation: portrait) { #snow-chip > span > span { width: min-content; } }
+#snow-chip[data-tone='warn'] > span::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #e08a1e; }
+
 .hud-corner {
   position: absolute;
   top: calc(16px + var(--inset-top));
@@ -250,12 +258,17 @@ body.settings-open #hud > *, body.settings-open #hud-chips > * { pointer-events:
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
+#card-snow { margin: 10px 0 0; font-size: 14px; line-height: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
+#card-note { margin: 2px 0 0; font-size: 12px; line-height: 16px; color: var(--ink-soft); }
+#card-facts:not(:empty) ~ #card-note { margin-top: 8px; }
+#card-snow:not([hidden]) ~ #card-note { margin-top: 1px; }
 #card-credit { margin: 10px 0 0; font-size: 12px; line-height: 16px; color: var(--ink-soft); }
 #card-credit:empty { display: none; }
 #card .icon-button { flex: none; margin: 0; }
 body.settings-open #card { opacity: 0; pointer-events: none; }
 @media (orientation: landscape) {
-  #card { left: auto; width: 340px; max-width: calc(50% - 24px - var(--inset-right)); margin: 0; }
+  /* Beside the settings button and the compass: the tallest card reaches up past them. */
+  #card { left: auto; right: calc(16px + 48px + 8px + var(--inset-right)); width: 340px; max-width: calc(50% - 24px - var(--inset-right)); margin: 0; }
 }
 
 /* ---- Settings sheet ---- */
@@ -355,6 +368,13 @@ body.settings-open #card { opacity: 0; pointer-events: none; }
 .switch input:checked:active + .track::after { transform: translateX(16px); }
 .switch input:focus-visible + .track { outline: 3px solid rgba(43, 98, 196, 0.55); outline-offset: 2px; }
 
+/* "About the snow": folded, so the sheet stays short. */
+#about-snow summary { min-height: 48px; line-height: 48px; cursor: pointer; }
+#about-snow ul { margin: 0 0 10px; padding-left: 18px; font-size: 14px; line-height: 20px; }
+#about-snow li { margin: 0 0 4px; }
+#about-snow .snow-stations { font-variant-numeric: tabular-nums; }
+.snow-provisional { margin: 0 0 8px; font-size: 13px; line-height: 18px; color: var(--ink-soft); overflow-wrap: anywhere; }
+
 .attribution { margin: 24px 0 0; font-size: 12px; line-height: 16px; color: var(--ink-soft); overflow-wrap: anywhere; }
 .attribution .group-title { margin-bottom: 4px; }
 .attribution p { margin: 0 0 6px; }
@@ -384,8 +404,7 @@ body.settings-open #card { opacity: 0; pointer-events: none; }
 #diag {
   position: fixed;
   z-index: 1;
-  /* below the chips (styles for #hud-chips), which are 44 px high */
-  top: calc(18px + 44px + 4px + var(--inset-top));
+  top: calc(16px + var(--inset-top) + var(--chips-height, 0px));
   left: calc(16px + var(--inset-left));
   box-sizing: border-box;
   max-width: min(320px, calc(100% - 96px - var(--inset-left) - var(--inset-right)));
@@ -404,5 +423,5 @@ body.settings-open #card { opacity: 0; pointer-events: none; }
 
 @media (prefers-reduced-motion: reduce) {
   #hud, .sheet, .sheet.open, .scrim, .scrim.open, .round, .hud-chip > span, .switch .track, .switch .track::after, #card { transition-duration: 0s; }
-  #card { animation: none; }
+  #card, #snow-chip { animation: none; }
 }

@@ -55,6 +55,12 @@ export function createHud(app: App, opts: { openSettings: () => void }): void {
       ${BUTTONS.map((b) => `<button id="go-${b.name}" type="button" aria-pressed="false"><span>${b.label}</span></button>`).join('')}
     </nav>`;
   document.body.appendChild(hud);
+  // The diagnostics stand below the chips, however many rows they take (styles.css #diag).
+  const chips = hud.querySelector<HTMLElement>('#hud-chips')!;
+  new ResizeObserver(() => {
+    const h = chips.offsetHeight;
+    document.documentElement.style.setProperty('--chips-height', `${h > 0 ? h + 6 : 0}px`);
+  }).observe(chips);
 
   const needle = hud.querySelector<SVGElement>('.needle')!;
   const buttons = new Map(BUTTONS.map((b) => [b.name, hud.querySelector<HTMLButtonElement>(`#go-${b.name}`)!]));

@@ -6,6 +6,7 @@
 import type { App } from '../app';
 import { loadAttribution } from '../data/load';
 import type { Quality } from '../quality';
+import { createAboutSnow } from './aboutSnow';
 import { creditLines } from './attribution';
 import { CLOSE_ICON } from './icons';
 
@@ -88,7 +89,7 @@ const toggle = (id: string, label: string) => `
  * Builds the settings sheet. diag: whether diagnostics start shown; onDiag is told when they are switched.
  */
 export function createSettings(app: App, opts: { diag: boolean; onDiag: (on: boolean) => void }):
-  { open(): void; close(): void; isOpen(): boolean } {
+  { open(): void; openAboutSnow(): void; close(): void; isOpen(): boolean } {
   const scrim = document.createElement('div');
   scrim.id = 'settings-scrim';
   scrim.className = 'scrim';
@@ -114,6 +115,7 @@ export function createSettings(app: App, opts: { diag: boolean; onDiag: (on: boo
       ${toggle('labels-toggle', 'Labels')}
       ${toggle('diag-toggle', 'Diagnostics')}
     </div>
+    <details id="about-snow" class="group"></details>
     <div class="attribution credits">${CREDITS}</div>`;
   document.body.append(scrim, sheet);
 
@@ -160,9 +162,13 @@ export function createSettings(app: App, opts: { diag: boolean; onDiag: (on: boo
   diag.checked = opts.diag;
   diag.addEventListener('change', () => opts.onDiag(diag.checked));
 
+  const aboutSnow = $<HTMLDetailsElement>('#about-snow');
+  const refreshAboutSnow = createAboutSnow(app, aboutSnow);
+
   // Opening and closing.
   const opener = () => document.getElementById('open-settings');
   const open = () => {
+    refreshAboutSnow();
     sheet.inert = false;
     document.body.classList.add('settings-open');
     sheet.classList.add('open');
@@ -179,5 +185,10 @@ export function createSettings(app: App, opts: { diag: boolean; onDiag: (on: boo
   $('#close-settings').addEventListener('click', close);
   scrim.addEventListener('click', close);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheet.classList.contains('open')) close(); });
-  return { open, close, isOpen: () => sheet.classList.contains('open') };
+  const openAboutSnow = () => {
+    open();
+    aboutSnow.open = true;
+    sheet.scrollTop = aboutSnow.offsetTop - 16;
+  };
+  return { open, openAboutSnow, close, isOpen: () => sheet.classList.contains('open') };
 }

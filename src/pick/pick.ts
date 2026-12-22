@@ -43,7 +43,7 @@ export interface PickContext {
 /** Points stand this far over their ground point (a hut's or a station's body), m. */
 const POINT_RISE_M = 5;
 /** A label's box takes taps this far round its text, CSS px. */
-const LABEL_SLOP_PX = 4;
+export const LABEL_SLOP_PX = 4;
 /** The ground ray's march step, and the precision bisection then finds the ground to, m. */
 const MARCH_M = 5;
 const BISECT_M = 0.01;
@@ -167,7 +167,7 @@ export function groundHit(origin: readonly [number, number, number], dir: readon
 }
 
 /** Distance from (px, py) to the segment a–b, and where along it (0..1) the nearest point lies. */
-function segmentDistance(px: number, py: number, ax: number, ay: number, bx: number, by: number): { d: number; t: number } {
+export function segmentDistance(px: number, py: number, ax: number, ay: number, bx: number, by: number): { d: number; t: number } {
   const ux = bx - ax;
   const uy = by - ay;
   const len2 = ux * ux + uy * uy;

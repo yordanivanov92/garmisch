@@ -26,11 +26,12 @@ export function testConsoleErrors(): string[] {
  * With fixture: true the app's data requests are answered from the fixture map (tests/fixtures/makeFixtures.ts).
  * The snow shows only its baked state (snow=baked) unless params names another snow mode; the live data is off
  * (live=off) unless params names another live mode; the name labels are off (labels=off: the map's pixels are tested
- * unhidden) unless params says labels=on, or labels='' for the saved setting.
+ * unhidden) unless params says labels=on, or labels='' for the saved setting. The snow's status chip, which says how old
+ * the baked snow is (another text every day), is left out of the page unless snowChip is true.
  * On the shared map page (the map fixture: see "The shared map page" below) a map already open with the same parameters
  * but for the view and the time of day is reset to them instead of loaded again, when the reset can restore it.
  */
-export async function open(page: Page, params: Record<string, string> = {}, opts: { fixture?: boolean } = {}): Promise<void> {
+export async function open(page: Page, params: Record<string, string> = {}, opts: { fixture?: boolean; snowChip?: boolean } = {}): Promise<void> {
   const testId = base.info().testId;
   if (openedBy !== testId) {
     openedThisTest.clear();
@@ -49,7 +50,7 @@ export async function open(page: Page, params: Record<string, string> = {}, opts
   const all = { snow: 'baked', live: 'off', labels: 'off', ...params };
   const shared = sharedPages.get(page);
   // The view and the time can be set on a map already open; whether a time is given cannot ("Now" on or off).
-  const keyed = { ...all, view: undefined, time: 'time' in all, fixture: !!opts.fixture, viewport: page.viewportSize() };
+  const keyed = { ...all, view: undefined, time: 'time' in all, fixture: !!opts.fixture, snowChip: !!opts.snowChip, viewport: page.viewportSize() };
   const key = JSON.stringify(keyed);
   if (shared) {
     const why = shared.key === null ? 'the first map on this page'
@@ -67,6 +68,7 @@ export async function open(page: Page, params: Record<string, string> = {}, opts
   const query = new URLSearchParams(all).toString();
   await page.goto(query ? `/?${query}` : '/');
   await page.waitForFunction(() => window.__garmisch !== undefined);
+  if (!opts.snowChip) await page.addStyleTag({ content: '#snow-chip { display: none !important; }' });
   await page.evaluate(() => window.__garmisch.ready);
   await page.evaluate(() => window.__garmisch.settle());
   expect(errors).toEqual([]);

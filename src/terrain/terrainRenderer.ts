@@ -24,7 +24,7 @@ import {
   FloatType, NearestFilter, RedIntegerFormat, RGBAFormat, RGFormat, UnsignedByteType, UnsignedShortType, Vector2, Vector3, type Camera,
   type OrthographicCamera,
 } from 'three';
-import { levelSpacing, MASK_LEVELS, MASK_SAMPLES, tileSize, TILE_SAMPLES, type MapFeatures, type MapMeta, type TerrainIndex } from '../data/formats';
+import { levelSpacing, MASK_LEVELS, MASK_SAMPLES, tileSize, TILE_SAMPLES, type MapFeatures, type MapMeta, type PaintKind, type TerrainIndex } from '../data/formats';
 import { DataError, fetchMaskTile, fetchTerrainTile, type CoreData } from '../data/load';
 import { Heightfield } from '../geo/heightfield';
 import { QUALITY, type Quality } from '../quality';
@@ -33,7 +33,7 @@ import {
   selectNodes, SurfaceStamps, type NodeSel, type Selection, type TileRef,
 } from './cdlod';
 import { CDLOD_INSTANCE_ATTRIBUTES } from './cdlodShader';
-import { drawnSnowId, FREERIDE_MAX_SEGMENTS, PAINT_INSTANCE_ATTRIBUTES, freerideDashLines, paintInfo, streetReach, withClosedStep } from './paint';
+import { drawnInfraKind, drawnSnowId, FREERIDE_MAX_SEGMENTS, PAINT_INSTANCE_ATTRIBUTES, freerideDashLines, paintInfo, streetReach, withClosedStep } from './paint';
 import {
   buildMapTextures, createTerrainDepthMaterial, createTerrainMaterial, makeMapTextures, type CdlodUniforms, type ForestTint,
   type MapTextureData, type PaintUniforms,
@@ -711,22 +711,37 @@ export class TerrainRenderer {
    * with no mask holds no paint: 0. Without paint, or where no mask is in yet: 0.
    */
   paintIdAt(x: number, z: number): number {
-    const cache = this.maskCache;
     const f = this.paintFeatures;
-    if (!cache || !f) return 0;
+    const m = this.maskAt(x, z);
+    return m && f ? drawnSnowId(this.masks.image.data as Uint8Array, m.offset, m.pixelM, m.x0, m.z0, x, z, (id) => f.paint[id]?.kind ?? 'none') : 0;
+  }
+
+  /**
+   * The infrastructure drawn at world (x, z), under any snow paint, read as paintIdAt reads the snow paint, and the pixel
+   * size of the mask it is read from, m (the lines of a coarse mask are drawn wider than they are).
+   */
+  infraAt(x: number, z: number): { kind: PaintKind; pixelM: number } {
+    const m = this.maskAt(x, z);
+    return m ? { kind: drawnInfraKind(this.masks.image.data as Uint8Array, m.offset, m.pixelM, m.x0, m.z0, x, z), pixelM: m.pixelM }
+      : { kind: 'none', pixelM: levelSpacing(MASK_LEVELS - 1) };
+  }
+
+  /** The finest mask resident at world (x, z): where its bytes start, its pixel size and north-west corner; null for none. */
+  private maskAt(x: number, z: number): { offset: number; pixelM: number; x0: number; z0: number } | null {
+    const cache = this.maskCache;
+    if (!cache || !this.paintFeatures) return null;
     const x0 = -(this.meta.W * this.meta.mPerPx) / 2;
     const z0 = -(this.meta.H * this.meta.mPerPx) / 2;
     const bytesPerTile = MASK_SAMPLES * MASK_SAMPLES * 4;
     for (let level = MASK_LEVELS - 1; level >= 0; level--) {
       const size = tileSize(level);
       const ref = { level, tx: Math.floor((x - x0) / size), tz: Math.floor((z - z0) / size) };
-      if (!this.maskExists.has(tileKeyOf(ref))) return 0;
+      if (!this.maskExists.has(tileKeyOf(ref))) return null;
       const slot = cache.slotOf(ref);
       if (slot < 0) continue;
-      return drawnSnowId(this.masks.image.data as Uint8Array, slot * bytesPerTile, levelSpacing(level), x0 + ref.tx * size,
-        z0 + ref.tz * size, x, z, (id) => f.paint[id]?.kind ?? 'none');
+      return { offset: slot * bytesPerTile, pixelM: levelSpacing(level), x0: x0 + ref.tx * size, z0: z0 + ref.tz * size };
     }
-    return 0;
+    return null;
   }
 
   /**

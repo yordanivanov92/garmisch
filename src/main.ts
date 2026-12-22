@@ -12,6 +12,7 @@ import { createCard } from './ui/card';
 import { createDiagnostics } from './ui/diagnostics';
 import { createHud } from './ui/hud';
 import { createSettings, storedLabels } from './ui/settings';
+import { createSnowChip } from './ui/snowChip';
 import { createTimeBar } from './ui/timeBar';
 import './ui/styles.css';
 import './ui/timeBar.css';
@@ -93,6 +94,7 @@ function startControls(app: App): void {
   const settings = createSettings(app, { diag, onDiag: (on) => diagnostics.show(on) });
   createHud(app, { openSettings: () => settings.open() });
   const timeBar = createTimeBar(app);
+  createSnowChip(app, () => settings.openAboutSnow());
   // A tap that stopped a play of the time does nothing else.
   attachGestures(app.canvas, app, { onTap: (x, y) => { if (!timeBar.tookTouch()) card.tapAt(x, y); } });
   // Android Back: close the settings sheet if it is open, else the card, else the time bar; otherwise leave Back to the

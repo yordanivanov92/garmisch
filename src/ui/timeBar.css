@@ -149,8 +149,6 @@
 #time-chip.long.playing #time-chip-text > :first-child { display: block; }
 @media (orientation: portrait) {
   #time-chip.long #time-chip-text > :first-child { display: block; }
-  /* the diagnostics below it (styles.css), a line lower */
-  body:has(#time-chip.long) #diag { top: calc(18px + 64px + 4px + var(--inset-top)); }
 }
 /* While it plays, the chip keeps one width whatever the date: the name labels keep clear of it and would move with it. */
 #time-chip.playing > span { width: 268px; max-width: 100%; }
@@ -160,11 +158,13 @@
 }
 @media (orientation: landscape) {
   #time-bar {
-    /* beside the tap card (styles.css #card: 340 px, at most half the view less 24 px) */
-    right: calc(16px + min(340px, 50% - 24px - var(--inset-right)) + 12px + var(--inset-right));
+    /* beside the tap card, which stands beside the round buttons (styles.css #card) and is a little narrower now where
+       the view is narrow */
+    right: calc(16px + 48px + 8px + min(340px, 50% - 80px - var(--inset-right)) + 12px + var(--inset-right));
     bottom: calc(16px + var(--inset-bottom));
     margin: 0;
   }
+  body.time-open #card { max-width: calc(50% - 80px - var(--inset-right)); }
   body.time-open .presets { left: auto; right: calc(16px + var(--inset-right)); transform: none; }
 }
 
