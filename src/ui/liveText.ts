@@ -112,13 +112,21 @@ export function shownNotices(snap: LiveSnapshot, s: LiveSettings): string[] {
   });
 }
 
+const sentence = (note: string) => note[0].toUpperCase() + note.slice(1);
+
+/** The panel's notices: the core's, and `note` (as for the chip) unless there is no radar at all. */
+export function panelNotices(snap: LiveSnapshot | null, s: LiveSettings, note: string): string[] {
+  const out = snap ? shownNotices(snap, s) : [];
+  return note && !out.includes(NOTICES.radarUnavailable) ? [...out, sentence(note)] : out;
+}
+
 /**
  * The live chip's words: null (no chip) while everything shown is fresh, else the first notice; without one, `note`
  * (what the time shown lacks: "no radar for this time").
  */
 export function liveChip(snap: LiveSnapshot | null, s: LiveSettings = LIVE_DEFAULTS, note = ''): string | null {
   if (!snap) return null;
-  return shownNotices(snap, s)[0] ?? (note ? note[0].toUpperCase() + note.slice(1) : null);
+  return shownNotices(snap, s)[0] ?? (note ? sentence(note) : null);
 }
 
 // ---------------------------------------------------------------- the panel's lists

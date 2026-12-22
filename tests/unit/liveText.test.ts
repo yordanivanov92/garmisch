@@ -7,7 +7,7 @@ import { CLOUDS_LABEL } from '../../src/live/sky';
 import { BUSYNESS_LABEL } from '../../src/live/busyWords';
 import { WEBCAMS } from '../../src/live/webcams';
 import {
-  LAYER_KEYS, ageText, layerNote, liveChip, panelCredits, panelLines, partLine, shownNotices, shownParts, unmatchedLines, webcamPosition, webcamSub,
+  LAYER_KEYS, panelNotices, ageText, layerNote, liveChip, panelCredits, panelLines, partLine, shownNotices, shownParts, unmatchedLines, webcamPosition, webcamSub,
 } from '../../src/ui/liveText';
 
 const MIN = 60_000, HOUR = 60 * MIN;
@@ -82,6 +82,10 @@ describe('the chip and the notices', () => {
   test('a time without radar is said when nothing else is', () => {
     expect(liveChip(snap(), LIVE_DEFAULTS, 'no radar for this time')).toBe('No radar for this time');
     expect(liveChip(snap({ notices: [NOTICES.radarUnavailable] }), LIVE_DEFAULTS, 'no radar for this time')).toBe(NOTICES.radarUnavailable);
+    // the panel says both, unless there is no radar at all
+    expect(panelNotices(snap({ notices: ['Rain radar is 44 minutes old'] }), LIVE_DEFAULTS, 'no radar for this time')).toEqual(['Rain radar is 44 minutes old', 'No radar for this time']);
+    expect(panelNotices(snap({ notices: [NOTICES.radarUnavailable] }), LIVE_DEFAULTS, 'no radar for this time')).toEqual([NOTICES.radarUnavailable]);
+    expect(panelNotices(null, LIVE_DEFAULTS, '')).toEqual([]);
   });
 
   test('the core\'s own notices are the ones known here (offline from the start: everything unavailable)', () => {

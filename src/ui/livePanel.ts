@@ -5,7 +5,7 @@
  */
 import type { App } from '../app';
 import type { LayerSettings } from './layerSettings';
-import { liveChip, panelCredits, panelLines, shownNotices, unmatchedLines } from './liveText';
+import { liveChip, panelCredits, panelLines, panelNotices, unmatchedLines } from './liveText';
 import { createSheet, type Sheet } from './sheet';
 
 export function createLivePanel(app: App, settings: LayerSettings, opts: { open: () => void }): Sheet {
@@ -49,13 +49,12 @@ export function createLivePanel(app: App, settings: LayerSettings, opts: { open:
   const write = () => {
     const snap = app.live.snapshot(), s = settings.get();
     const parts = snap ? panelLines(snap, s) : [];
-    const t = { parts, notices: snap ? shownNotices(snap, s) : [], note: app.precipNote(),
+    const t = { parts, notices: panelNotices(snap, s, app.precipNote()),
       unmatched: s.status ? unmatchedLines(app.live.matches().unmatched) : [], credits: panelCredits(snap, s), any: snap !== null };
     const key = JSON.stringify(t);
     if (key === shown) return;
     shown = key;
-    const notices = t.note ? [...t.notices, t.note[0].toUpperCase() + t.note.slice(1)] : t.notices;
-    fill('live-notices', notices.map((n) => el('li', n)));
+    fill('live-notices', t.notices.map((n) => el('li', n)));
     fill('live-parts', parts.map((p) => el('li', p.text, p.tone)));
     const none = !t.any ? 'No live data yet.' : parts.length === 0 ? 'Every layer with live data is switched off.' : '';
     $('live-none').textContent = none;
