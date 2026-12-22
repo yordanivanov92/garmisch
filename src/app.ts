@@ -34,7 +34,7 @@ import { PostPipeline, type PostPath } from './post/pipeline';
 import { compileInto, compileMesh, compileOffFrame, primeBuffers } from './programs';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { SkyRig } from './sky/skyRig';
-import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
+import { dayGrade, direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
 import { createSnowClient, type SnowClient } from './snow/client';
 import { holdableSnow, type HeldSnow } from './snow/heldSnow';
 import { SnowLayer } from './snow/snowLayer';
@@ -1270,7 +1270,7 @@ export class App {
     const programs = this.renderer.info.programs;
     let newest = -1;
     if (programs) for (let i = 0; i < programs.length; i++) newest = Math.max(newest, programs[i].id);
-    if (this.post) this.post.render(this.state.distance, lighting.isNight, this.state.tilt);
+    if (this.post) this.post.render(this.state.distance, dayGrade(sun.elevationRad), this.state.tilt);
     else this.renderer.render(this.scene, this.view);
     if (programs) for (let i = 0; i < programs.length; i++) if (programs[i].id > newest) this.frameLinks++;
     this.lastTreeCalls = this.forest.measured.calls;

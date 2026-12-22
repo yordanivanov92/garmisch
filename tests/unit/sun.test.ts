@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { GARMISCH, lightingFor, sunPosition, type LightingParams } from '../../src/sky/sun';
+import { dayGrade, GARMISCH, lightingFor, sunPosition, type LightingParams } from '../../src/sky/sun';
 
 const deg = (r: number) => r * 180 / Math.PI;
 const rad = (d: number) => d * Math.PI / 180;
@@ -154,4 +154,16 @@ test('the scene darkens as the sun sinks: the moonlit night is never brighter th
   expect(lightingFor(Math.PI, rad(-2)).sunIntensity).toBe(0);
   const jump = groundLight(lightingFor(Math.PI, rad(-2.01))) - handOver;
   expect(Math.abs(jump)).toBeLessThan(0.002 * handOver);
+});
+
+test('the day\'s grade goes with the light, not at one sun height: whole with the sun up, none 4 degrees below', () => {
+  for (const el of [0, 5, 60]) expect(dayGrade(rad(el))).toBe(1);
+  for (const el of [-4, -10, -60]) expect(dayGrade(rad(el))).toBe(0);
+  expect(dayGrade(rad(-2))).toBeCloseTo(0.5, 9);
+  // a play passes a tenth of a degree a frame: nowhere more than a few hundredths of the grade
+  for (let i = 10; i > -50; i--) {
+    const step = dayGrade(rad(i / 10)) - dayGrade(rad((i - 1) / 10));
+    expect(step).toBeGreaterThanOrEqual(0);
+    expect(step).toBeLessThan(0.05);
+  }
 });

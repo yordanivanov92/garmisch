@@ -322,9 +322,9 @@ export class PostPipeline {
   /**
    * Draws the scene through the post chain to the screen. distance: the camera's distance from its
    * target, in metres, and tiltRad: its tilt above the horizon, for the tilt-shift strength (see
-   * tiltShiftEdges). isNight: moonlight, which gets no warm grade.
+   * tiltShiftEdges). day: the share of the day's grade (sky/sun.ts dayGrade); moonlight gets none.
    */
-  render(distance: number, isNight: boolean, tiltRad = Math.PI / 2): void {
+  render(distance: number, day: number, tiltRad = Math.PI / 2): void {
     const r = this.renderer;
     // Follow the drawing buffer whatever resized it, so the chain never draws stretched.
     r.getDrawingBufferSize(this.drawingBuffer);
@@ -345,8 +345,8 @@ export class PostPipeline {
       this.pass(this.blurY, this.blurB);
     }
     const u = this.combine.uniforms;
-    u.uSaturation.value = isNight ? 0 : DAY_SATURATION;
-    u.uWarmth.value = isNight ? 0 : 1;
+    u.uSaturation.value = day * DAY_SATURATION;
+    u.uWarmth.value = day;
     this.pass(this.combine, null);
   }
 

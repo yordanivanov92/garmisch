@@ -129,3 +129,10 @@ export function lightingFor(azimuthRad: number, elevationRad: number): LightingP
     : direction(azimuthRad, Math.max(elevationRad, MIN_DAY_LIGHT_EL_DEG * DEG));
   return { lightDir, ...lookAt(elevDeg), isNight };
 }
+
+/** How much of the day's colour grade (post/pipeline.ts) a sun height has: all of it down to the horizon, half where the
+ *  moon takes over, none 4 degrees below; moonlight gets none. */
+export function dayGrade(elevationRad: number): number {
+  const t = Math.min(Math.max(1 - elevationRad / (2 * NIGHT_BELOW_DEG * DEG), 0), 1);
+  return t * t * (3 - 2 * t);
+}
