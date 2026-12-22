@@ -499,27 +499,22 @@ function smallPieces(inside: (x: number, z: number) => boolean, box: { x0: numbe
  * 6 to 9 km off. Level 0 drops its thin car parks: at its distances they are under a screen pixel.
  */
 const WIDEN_PARKING_PIXEL_M = 10;
-/** The widened car park grows from the centres of the discs of this share of its largest inscribed disc's radius: under
- *  1, so that a strip whose width varies a little is widened along its length, not at its widest spot alone. */
-const WIDEN_CORE_SHARE = 0.9;
-
 /**
- * A car park thinner than 1.5 pixels everywhere, widened until it is just over that: its core (the centres of the discs
- * of WIDEN_CORE_SHARE of its largest inscribed radius that fit inside it) grown by closingRadiusM(s). As the drawing rule
- * widens thin roads at coarse levels (paintThresholdM).
+ * A car park thinner than 1.5 pixels everywhere, widened to at least that, all of it that the next finer level paints
+ * (`fine`, its openedPoly there):
+ * the centres of the discs of 1.5 of that level's pixels across that fit inside it, grown by closingRadiusM(s); so its
+ * edge moves out by 0.375 of a pixel at most (level 1: 3.75 m), as the drawing rule widens thin roads (paintThresholdM).
  */
-function widenedPoly(P: Poly, s: number): Poly | null {
-  const h = s / 20;
-  let r = 0;
-  for (let z = P.z0 + h / 2; z < P.z1; z += h) for (let x = P.x0 + h / 2; x < P.x1; x += h) r = Math.max(r, edgesSd(P.e, x, z));
-  r *= WIDEN_CORE_SHARE;
+function widenedPoly(P: Poly, fine: Poly | 'same', s: number): Poly | null {
+  const kept = (x: number, z: number): boolean => insidePoly(fine === 'same' ? P : fine, x, z);
+  const r = closingRadiusM(s / 2);
   const sag = s * DILATION_SAG_PER_PX;
   const band: Poly[] = [];
   for (let k = 0; k < P.e.length; k += 4) band.push(capsule(P.e[k], P.e[k + 1], P.e[k + 2], P.e[k + 3], r, sag));
   const bandEdge = unionEdge(band);
   const grown: Poly[] = [];
   for (let k = 0; k < bandEdge.length; k += 4) {
-    if (insidePoly(P, (bandEdge[k] + bandEdge[k + 2]) / 2, (bandEdge[k + 1] + bandEdge[k + 3]) / 2)) {
+    if (kept((bandEdge[k] + bandEdge[k + 2]) / 2, (bandEdge[k + 1] + bandEdge[k + 3]) / 2)) {
       grown.push(capsule(bandEdge[k], bandEdge[k + 1], bandEdge[k + 2], bandEdge[k + 3], closingRadiusM(s), sag));
     }
   }
@@ -529,17 +524,17 @@ function widenedPoly(P: Poly, s: number): Poly | null {
   const out: number[] = [];
   for (let k = 0; k < edge.length; k += 4) {   // but for the edges inside the core
     const mx = (edge[k] + edge[k + 2]) / 2, mz = (edge[k + 1] + edge[k + 3]) / 2;
-    if (!insidePoly(P, mx, mz) || inBand(mx, mz)) out.push(edge[k], edge[k + 1], edge[k + 2], edge[k + 3]);
+    if (!kept(mx, mz) || inBand(mx, mz)) out.push(edge[k], edge[k + 1], edge[k + 2], edge[k + 3]);
   }
-  return { ...withBox(Float64Array.from(out)), inside: (x, z) => inGrown(x, z) || (insidePoly(P, x, z) && !inBand(x, z)) };
+  return { ...withBox(Float64Array.from(out)), inside: (x, z) => inGrown(x, z) || (kept(x, z) && !inBand(x, z)) };
 }
 
 /** The part of a car park painted at pixel size s: openedPoly, or where that drops a car park whole that the next finer
  *  level paints, at WIDEN_PARKING_PIXEL_M, widenedPoly (`widened`). */
 function parkingPoly(P: Poly, s: number, minPieceM2: number): { poly: Poly | null | 'same'; widened: boolean } {
   const poly = openedPoly(P, s, minPieceM2);
-  if (poly !== null || s !== WIDEN_PARKING_PIXEL_M || openedPoly(P, s / 2, minPieceM2) === null) return { poly, widened: false };
-  return { poly: widenedPoly(P, s), widened: true };
+  const fine = poly === null && s === WIDEN_PARKING_PIXEL_M ? openedPoly(P, s / 2, minPieceM2) : null;
+  return fine ? { poly: widenedPoly(P, fine, s), widened: true } : { poly, widened: false };
 }
 
 /**
