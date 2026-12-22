@@ -205,7 +205,10 @@ const GOAL_STICKY = 0.9;
 /** The room kept for the meshes (settleReserve): this much of what they took, plus this share of their plan's most. */
 const RESERVE_GROWTH = 1.25;
 const RESERVE_FLOOR = 0.1;
+/** Less than this share of the plan's most over that, the reserve stays as it is. */
 const RESERVE_STEADY = 0.03;
+/** With the camera at rest, it goes down again after having come back up no more often than this. */
+const RESERVE_TURNS = 3;
 
 /**
  * Below this size on screen (px) every tree is a far card whatever the plan: the bottom of the lowest band any
@@ -667,6 +670,10 @@ export class ForestView {
   private reachTarget = 0;
   /** Triangles of the room kept for the meshes, pruned meshes and near cards (see settleReserve). */
   private reserve = Infinity;
+  /** At rest (settleReserve): how often it has come back up, whether it last went down, and the room then. */
+  private reserveTurns = 0;
+  private reserveFell = false;
+  private reserveRoom = NaN;
   private levelState: TreeLevelState | null = null;
   private middleMin = treeMiddleMinPx(0);
   private planEasing = false;
@@ -951,7 +958,8 @@ export class ForestView {
     this.tint.fade.value.set(FULL_SHARE_DISTANCE * this.reach, this.reach, FULL_SHARE_DISTANCE * then[3], then[3]);
     const cardsMoving = this.layout(limits, shadow !== null, dt);
     const planChanging = this.planLevels(input, focal, dt, lagging || cardsMoving);
-    const reserveMoving = this.settleReserve();
+    const reserveMoving = this.settleReserve(dt, cameraRests && !pending && (input.room ?? Infinity) === this.reserveRoom);
+    this.reserveRoom = input.room ?? Infinity;
     if (this.arrivalDirty) {
       this.tint.arrival.value.needsUpdate = true;
       this.arrivalDirty = false;
@@ -1362,8 +1370,13 @@ export class ForestView {
    * After a plan: what the room keeps for the meshes, pruned meshes and near cards from the next frame, RESERVE_GROWTH
    * of what they took, plus RESERVE_FLOOR of the plan's most, at most that (so they can grow by as much in a frame).
    * Returns whether it moved by more than RESERVE_STEADY of the plan's most (the trees are still settling).
+   *
+   * What is left for the far cards may decide how many near trees stand at all (evenLimit), and those the reserve: left
+   * alone, a few trees could come and go for ever with the camera at rest. So in the live loop it goes down only by more
+   * than RESERVE_STEADY, and once it has come back up RESERVE_TURNS times with nothing else changing (`calm`: the camera
+   * at rest, the room the same, no chunk to come) only up, which ends.
    */
-  private settleReserve(): boolean {
+  private settleReserve(dt: number, calm: boolean): boolean {
     const sets = this.sets;
     if (!sets) return false;
     let used = sets.near ? sets.near.count * IMPOSTOR_TRIANGLES : 0;
@@ -1371,6 +1384,13 @@ export class ForestView {
     const most = this.planReserve();
     const next = Math.min(most, RESERVE_GROWTH * used + RESERVE_FLOOR * most);
     const moved = Math.abs(next - this.reserve) > RESERVE_STEADY * most;
+    if (dt === Infinity) { this.reserve = next; return moved; }
+    if (!calm) { this.reserveTurns = 0; this.reserveFell = false; }
+    if (next > this.reserve) {
+      if (this.reserveFell) this.reserveTurns++;
+      this.reserveFell = false;
+    } else if (!moved || this.reserveTurns >= RESERVE_TURNS) return false;
+    else this.reserveFell = true;
     this.reserve = next;
     return moved;
   }
