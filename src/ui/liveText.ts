@@ -159,10 +159,11 @@ const BERLIN_CLOCK = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin
 const BERLIN_DAY = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', day: 'numeric', month: 'short' });
 
 /** What is known of a webcam picture's age: when it was loaded (Germany's clock, as every time here). When it was taken
- *  is not: the camera's page says it. `late`: a newer one was asked for since and did not come. */
-export function pictureLoaded(loadedMs: number, nowMs: number, late: boolean): string {
+ *  is not: the camera's page says it. `late`: a newer one was asked for since and did not come. In two parts: the first is
+ *  enough where there is room for one line only. */
+export function pictureLoaded(loadedMs: number, nowMs: number, late: boolean): [string, string] {
   const day = BERLIN_DAY.format(loadedMs), when = BERLIN_CLOCK.format(loadedMs);
-  return `Loaded ${day === BERLIN_DAY.format(nowMs) ? '' : `${day}, `}${when}${late ? ', no newer one came' : ''} · time of the picture: see the camera's page`;
+  return [`Loaded ${day === BERLIN_DAY.format(nowMs) ? '' : `${day}, `}${when}`, `${late ? ', no newer one came' : ''} · time of the picture: see the camera's page`];
 }
 
 /** Which of a marker's cameras is shown (index from 0). */

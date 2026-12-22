@@ -197,7 +197,9 @@ describe('a webcam\'s picture', () => {
 });
 
 test('the line under the picture says when it was loaded, not when it was taken', () => {
-  expect(pictureLoaded(T, T + MIN, false)).toBe("Loaded 13:32 · time of the picture: see the camera's page");
-  expect(pictureLoaded(T, T + MIN, true)).toBe("Loaded 13:32, no newer one came · time of the picture: see the camera's page");
-  expect(pictureLoaded(T, T + 24 * 60 * MIN, false)).toBe("Loaded 5 Dec, 13:32 · time of the picture: see the camera's page");
+  expect(pictureLoaded(T, T + MIN, false).join('')).toBe("Loaded 13:32 · time of the picture: see the camera's page");
+  expect(pictureLoaded(T, T + MIN, true).join('')).toBe("Loaded 13:32, no newer one came · time of the picture: see the camera's page");
+  expect(pictureLoaded(T, T + 24 * 60 * MIN, false).join('')).toBe("Loaded 5 Dec, 13:32 · time of the picture: see the camera's page");
+  // alone, on the narrow card
+  expect(pictureLoaded(T, T + MIN, true)[0]).toBe('Loaded 13:32');
 });

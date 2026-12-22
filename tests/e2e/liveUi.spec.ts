@@ -156,6 +156,21 @@ test('the layers sheet, the live chip and panel and a webcam\'s card: their word
     await expect(page.locator('#webcam-place')).toHaveText('1 of 5');
     await expect(page.locator('#webcam-card img')).toBeVisible();
     await expectApart(page, ['#webcam-card', '#live-chip', '#hud .round', '#hud .presets']);
+    const phone = page.viewportSize()!;
+    if (phone.width > phone.height) {
+      // on a small phone's side too: the picture large enough to see something, one line on its age, nothing over anything
+      for (const size of [phone, { width: 800, height: 360 }]) {
+        await page.setViewportSize(size);
+        const at = `${size.width}x${size.height}`, img = page.locator('#webcam-card img');
+        await expect.poll(async () => (await img.boundingBox())!.height, at).toBeGreaterThanOrEqual(90);
+        expect((await page.locator('#webcam-loaded').boundingBox())!.height, at).toBeLessThan(20);
+        expect(await page.locator('#webcam-loaded').textContent()).toContain('time of the picture');
+        for (const b of await boxes(page, ['#webcam-card button', '#webcam-open', '#hud .presets button'])) expect(Math.min(b.w, b.h), `${b.name} ${at}`).toBeGreaterThanOrEqual(44);
+        await expectApart(page, ['#webcam-card', '#live-chip', '#hud .round', '#hud .presets']);
+        await expectApart(page, ['#webcam-card .webcam-head', '#webcam-picture', '#webcam-loaded', '#webcam-prev', '#webcam-place', '#webcam-next', '#webcam-open', '#webcam-credit']);
+      }
+      await page.setViewportSize(phone);
+    }
     await page.locator('#webcam-prev').click();
     await expect(page.locator('#webcam-title')).toHaveText('Zugspitze Nord');
     await expect(page.locator('#webcam-place')).toHaveText('5 of 5');
@@ -372,6 +387,11 @@ if (SHOTS) {
       await tapMarker(page, 'webcam:zugspitze-sued');
       await expect(page.locator('#webcam-card img')).toBeVisible();
       await shot('webcam-five');
+      if (info.project.name === 'landscape') {
+        await page.setViewportSize({ width: 800, height: 360 });
+        await shot('webcam-five-800x360');
+        await page.setViewportSize({ width: 915, height: 412 });
+      }
       await back(page);
       await look(page, KREUZECK);
       await shot('kreuzeck');
@@ -379,6 +399,11 @@ if (SHOTS) {
       await tapMarker(page, 'webcam:kreuzeck');
       await expect(page.locator('#webcam-retry')).toBeVisible();
       await shot('webcam-failed');
+      if (info.project.name === 'landscape') {
+        await page.setViewportSize({ width: 800, height: 360 });
+        await shot('webcam-failed-800x360');
+        await page.setViewportSize({ width: 915, height: 412 });
+      }
       site.up = true;
       await page.locator('#webcam-retry').click();
       await expect(page.locator('#webcam-card img')).toBeVisible();

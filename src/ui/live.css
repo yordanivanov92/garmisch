@@ -136,20 +136,32 @@ body.sheet-open #hud > *, body.sheet-open #hud-chips > *, body.sheet-open #card,
 .webcam-foot { flex: none; margin-top: 10px; }
 #webcam-credit { margin: 6px 0 0; font-size: 12px; line-height: 16px; text-align: center; color: var(--ink-soft); }
 #webcam-credit a { color: inherit; }
-/* On its side: a column at the left, beside the preset views. */
+/* On its side: a column at the left, beside the preset views, which make way where the page is narrow (12 px from the
+   card's 260; they are up to 300 wide). The height is the picture's: the rows are close together, of the line on its age
+   only the first words are seen, and with several cameras that line and the steps are one row. */
 @media (orientation: landscape) {
   #webcam-card {
     right: auto;
     bottom: calc(16px + var(--inset-bottom));
     width: min(320px, calc(50% - 176px - var(--inset-left)));
     min-width: 260px;
-    --picture-max: calc(100vh - 64px - 16px - 186px - var(--steps) - var(--inset-bottom) - var(--inset-top));
+    --picture-max: calc(100vh - 64px - 16px - 160px - var(--steps) - var(--inset-bottom) - var(--inset-top));
     margin: 0;
+    padding: 10px 16px;
   }
-  /* (closer together: the height is the picture's) */
-  #webcam-card:has(#webcam-steps:not([hidden])) { --steps: 48px; }
+  body:has(#webcam-card:not([hidden])) .presets { left: max(50%, calc(16px + var(--inset-left) + 260px + 12px + 150px)); }
   #webcam-picture, #webcam-retry, .webcam-foot { margin-top: 5px; }
-  #webcam-steps, #webcam-credit { margin-top: 4px; }
+  #webcam-credit { margin-top: 4px; }
+  #webcam-loaded { white-space: nowrap; }
+  .webcam-rest { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #webcam-card:has(#webcam-steps:not([hidden])) { --steps: 28px; display: grid; grid-template-columns: 44px 1fr 44px; }
+  #webcam-card:has(#webcam-steps:not([hidden])) > * { grid-column: 1 / -1; }
+  #webcam-steps:not([hidden]) { display: contents; }
+  #webcam-steps .icon-button { grid-row: 3 / 5; margin-top: 4px; }
+  #webcam-next { grid-column: 3; }
+  #webcam-place { grid-area: 3 / 2; align-self: end; line-height: 20px; }
+  #webcam-loaded[hidden] + #webcam-steps #webcam-place { grid-row: 3 / 5; align-self: center; }
+  #webcam-card:has(#webcam-steps:not([hidden])) > #webcam-loaded { grid-area: 4 / 2; align-self: start; margin: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   #webcam-card { animation: none; transition-duration: 0s; }

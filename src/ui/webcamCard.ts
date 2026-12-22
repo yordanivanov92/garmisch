@@ -36,7 +36,7 @@ export function createWebcamCard(app: App): WebcamCard {
     </div>
     <a id="webcam-picture" target="_blank" rel="noopener noreferrer"><span id="webcam-wait" role="status">Loading the picture…</span></a>
     <button id="webcam-retry" type="button" hidden>The picture cannot be loaded now. Tap to try again.</button>
-    <p id="webcam-loaded" hidden></p>
+    <p id="webcam-loaded" hidden><span></span><span class="webcam-rest"></span></p>
     <div id="webcam-steps">
       <button id="webcam-prev" class="icon-button" type="button" aria-label="Previous webcam">${arrow('M14.5 6 L8.5 12 L14.5 18')}</button>
       <span id="webcam-place" aria-live="polite"></span>
@@ -87,7 +87,7 @@ export function createWebcamCard(app: App): WebcamCard {
     links[0].hidden = failed && !loading && !picture;
     retry.hidden = !links[0].hidden;
     loaded.hidden = picture === null;
-    if (picture) loaded.textContent = pictureLoaded(loadedMs, Date.now(), failed);
+    if (picture) pictureLoaded(loadedMs, Date.now(), failed).forEach((t, i) => { loaded.children[i].textContent = t; });
     app.requestFrame(); // (a picture of another shape: the labels keep clear of the card)
   };
   retry.addEventListener('click', () => pictures.retry());
