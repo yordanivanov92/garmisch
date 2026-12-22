@@ -3,7 +3,7 @@
  * busy") and on its card (BUSYNESS_LABEL first). Never a number of people. Light: no live core here (the labels and the
  * card are in the main bundle).
  */
-import { BUSYNESS_LABEL, NO_LEVEL_LABEL, QUEUE_SHOWN_MAX_MIN, QUEUE_STEP_MIN } from './busyWords';
+import { BUSYNESS_LABEL, LIFT_STATUS, NO_LEVEL_LABEL, QUEUE_SHOWN_MAX_MIN, QUEUE_STEP_MIN } from './busyWords';
 
 /** What the texts need of an estimate (busyness.ts BusyEstimate). */
 export interface ShownLevel { level: number | null; label: string; reasons: readonly string[]; uncertain: boolean; uncertainWhy: string }
@@ -14,9 +14,9 @@ export function levelText(est: ShownLevel): string {
 }
 
 /** An area label's text: its name and level ("Zugspitze · ~quiet"); the name alone while there is no estimate (busyness
- *  switched off, or the live data not in yet). */
+ *  switched off, or the live data not in yet), and for another day of which nothing can be said. */
 export function areaLabelText(name: string, est: ShownLevel | null): string {
-  return est ? `${name} · ${levelText(est)}` : name;
+  return est && !(est.level === null && est.uncertainWhy === LIFT_STATUS.otherDay) ? `${name} · ${levelText(est)}` : name;
 }
 
 /**
