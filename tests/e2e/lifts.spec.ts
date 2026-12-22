@@ -382,7 +382,7 @@ test.describe('real map', () => {
         await page.evaluate(() => window.__garmisch.frame());
         const s = await page.evaluate(() => window.__garmisch.liftStats());
         expect(s.build.mode).toBe('worker');
-        expect(s.build.lifts).toBe(s.build.of - 1);
+        expect(s.build.lifts).toBe(s.build.of);
         const off = await buffersOff(page);
         console.log(`live, worker: values on the chip that differ from the page's, by buffer: ${JSON.stringify(off)}`);
         expect(Object.keys(off).filter((k) => k.startsWith('lift-cables.')).sort()).toEqual(
@@ -411,7 +411,7 @@ test.describe('real map', () => {
       await page.evaluate(() => window.__garmisch.frame());
       const s = await page.evaluate(() => window.__garmisch.liftStats());
       expect(s.build.mode).toBe('slices');
-      expect(s.build.lifts).toBe(s.build.of - 1);
+      expect(s.build.lifts).toBe(s.build.of);
       const off = await buffersOff(page);
       console.log(`live, on the page: values on the chip that differ from the page's, by buffer: ${JSON.stringify(off)}`);
       expect(Object.keys(off).filter((k) => k.startsWith('lift-cables.')).sort()).toEqual(
@@ -459,7 +459,7 @@ test.describe('real map', () => {
       expect(early).toBeGreaterThan(0);
       expect(s.build.fallback).toBe('silent');
       expect(s.build.mode).toBe('slices');
-      expect(s.build.lifts).toBe(s.build.of - 1);
+      expect(s.build.lifts).toBe(s.build.of);
       expect(s.build.ms).toBeGreaterThan(WORKER_SILENCE_MS);
     });
   });
