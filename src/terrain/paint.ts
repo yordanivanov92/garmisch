@@ -1019,6 +1019,12 @@ export const RAIL_YARD_TO_M = 12;
 export const RAIL_YARD_BED = '#c4c9d0';
 /** The same bed without snow: gravel. */
 export const RAIL_YARD_GRAVEL = '#8f8a82';
+/**
+ * Car parks, streets and roads without snow round them: weathered asphalt, neutral and darker than their snowed tones, of
+ * which the first two on brown and green ground read as snow or ice; the roads only lose their blue (they stay a pale line
+ * across a bare valley, where a darker one would be lost). At night darker by as much as their snowed tones: NIGHT_TONES.
+ */
+export const BARE_ASPHALT = { parking: '#7c7c7d', street: '#85837f', road: '#8a8a89' } as const;
 /** How strongly a piste's edge lines and a track's line show on bare ground (1: on snow). */
 export const BARE_MARK = 0.6;
 /**
@@ -1308,6 +1314,9 @@ const float PAINT_TRACK_LINE_HALF = ${glslFloat(TRACK_LINE_HALF)};
 const float PAINT_TRACK_FIT_SLACK = ${glslFloat(TRACK_FIT_SLACK)};
 const float PAINT_BARE_MARK = ${glslFloat(BARE_MARK)};
 const vec3 PAINT_YARD_GRAVEL = ${linear(RAIL_YARD_GRAVEL)};
+const vec3 PAINT_PARKING_BARE = ${linear(BARE_ASPHALT.parking)};
+const vec3 PAINT_ROAD_BARE = ${linear(BARE_ASPHALT.road)};
+const vec3 PAINT_STREET_BARE = ${linear(BARE_ASPHALT.street)};
 const vec3 PAINT_WATER = ${linear(PAINT_COLOURS.water)};
 const vec3 PAINT_SNOW_BANK = ${linear('#dfe6ee')};
 const vec3 PAINT_RAIL = ${linear('#2a2a2c')};
@@ -2790,6 +2799,12 @@ vec3 terrainPaint(vec3 albedo, vec3 slopeN, float snowSlopeDeg) {
   for (int i = 0; i < PAINT_INFRA_KINDS; i++) PAINT_INFRA[i] = mix(PAINT_INFRA_DAY[i], PAINT_INFRA_NIGHT[i], uPaintNight);
   // A lake is ice under snow, and open water in a valley without any.
   PAINT_INFRA[PAINT_KIND_LAKE] = mix(PAINT_WATER, PAINT_INFRA[PAINT_KIND_LAKE], paintGroundSnow);
+  // Car parks, streets and roads are plain asphalt where the snow round them is gone.
+  vec3 bareRoad = mix(PAINT_ROAD_BARE / PAINT_INFRA_DAY[PAINT_KIND_ROAD_MAJOR], vec3(1.0), paintGroundSnow);
+  PAINT_INFRA[PAINT_KIND_ROAD_MAJOR] *= bareRoad;
+  PAINT_INFRA[PAINT_KIND_ROAD_MINOR] *= bareRoad;
+  PAINT_INFRA[PAINT_KIND_PARKING] *= mix(PAINT_PARKING_BARE / PAINT_INFRA_DAY[PAINT_KIND_PARKING], vec3(1.0), paintGroundSnow);
+  PAINT_INFRA[PAINT_KIND_ROAD_STREET] *= mix(PAINT_STREET_BARE / PAINT_INFRA_DAY[PAINT_KIND_ROAD_STREET], vec3(1.0), paintGroundSnow);
 
   float pxm = 0.5 * (length(dpx) + length(dpy));
   PaintLevel F = paintLevel(useF ? vMaskF : vec4(-1.0), d.x, w.x, pxm, dpx, dpy);
