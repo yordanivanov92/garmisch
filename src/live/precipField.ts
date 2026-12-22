@@ -61,7 +61,14 @@ function blurCells(c: Float32Array, rows: number, cols: number, tmp: Float32Arra
 interface Taps { w: number; h: number; c0: Int16Array; r0: Int16Array; wc: Float32Array; wr: Float32Array }
 let taps: Taps | null = null;
 
-function tapsFor(rows: number, cols: number): Taps {
+/** Runs steps to their end at once. */
+function atOnce<T>(steps: Generator<unknown, T>): T {
+  let r = steps.next();
+  while (!r.done) r = steps.next();
+  return r.value;
+}
+
+function* tapSteps(rows: number, cols: number): Generator<void, Taps> {
   const S = FIELD_SCALE, M = FIELD_MARGIN;
   const w = (cols + 2 * M) * S, h = (rows + 2 * M) * S;
   if (taps && taps.w === w && taps.h === h) return taps;
@@ -77,6 +84,7 @@ function tapsFor(rows: number, cols: number): Taps {
       t.c0[k] = Math.floor(c) - 2; t.r0[k] = Math.floor(r) - 2;
       for (let q = 0; q < 6; q++) { t.wc[6 * k + q] = bspline5(c - (t.c0[k] + q)); t.wr[6 * k + q] = bspline5(r - (t.r0[k] + q)); }
     }
+    yield;
   }
   taps = t;
   return t;
@@ -91,7 +99,7 @@ function tapsFor(rows: number, cols: number): Taps {
  * centre of a cell keeps about its own rate.
  */
 export function upsampleStrength(rates: Float32Array, rows: number, cols: number, out: Float32Array): void {
-  const t = tapsFor(rows, cols), n = t.w * t.h, N = rows * cols;
+  const t = atOnce(tapSteps(rows, cols)), n = t.w * t.h, N = rows * cols;
   if (sharp?.length !== N) { sharp = new Float32Array(N); blurred = new Float32Array(N); across = new Float32Array(N); }
   const c = sharp as Float32Array, b = blurred as Float32Array, tmp = across as Float32Array;
   for (let k = 0; k < N; k++) c[k] = Math.sqrt(Math.max(rates[k], 0));
@@ -122,6 +130,10 @@ export function upsampleStrength(rates: Float32Array, rows: number, cols: number
  * spread evenly over 0..1 by rank (n) and drawn as 3 n²: narrow denser shafts, thinner rain between them.
  */
 export function shaftPattern(size = SHAFT_TILE, seed = 31): Float32Array {
+  return atOnce(shaftSteps(size, seed));
+}
+
+function* shaftSteps(size: number, seed: number): Generator<void, Float32Array> {
   const rnd = random(seed), n = size * size, wrap = size - 1;
   let a = Float32Array.from({ length: n }, () => rnd() - 0.5), b = new Float32Array(n);
   const w = [-4, -3, -2, -1, 0, 1, 2, 3, 4].map((d) => Math.exp((-d * d) / (2 * SHAFT_SOFT ** 2)));
@@ -131,11 +143,17 @@ export function shaftPattern(size = SHAFT_TILE, seed = 31): Float32Array {
       let v = 0;
       for (let d = -4; d <= 4; d++) v += w[d + 4] * (down ? a[((y + d) & wrap) * size + x] : a[y * size + ((x + d) & wrap)]);
       b[k] = v;
+      if (x === wrap && (y & 15) === 15) yield;
     }
     [a, b] = [b, a];
   }
-  const order = Uint32Array.from({ length: n }, (_, k) => k).sort((p, q) => a[p] - a[q]);
-  for (let r = 0; r < n; r++) b[order[r]] = PRECIP_DRAW.shaftPeak * ((r + 0.5) / n) ** 2;
+  // each spot's rank: its value and its place packed into one number, as numbers sort many times faster than by a function
+  const keys = new Float64Array(n);
+  for (let k = 0; k < n; k++) keys[k] = Math.round((a[k] + 8) * 2 ** 30) * n + k;
+  yield;
+  keys.sort();
+  yield;
+  for (let r = 0; r < n; r++) b[keys[r] % n] = PRECIP_DRAW.shaftPeak * ((r + 0.5) / n) ** 2;
   return b;
 }
 
@@ -158,7 +176,30 @@ export function fieldTexels(strength: Float32Array, w: number, h: number, shafts
   }
 }
 
-/** Makes what upsampleStrength needs once for a box's size (tens of ms), ahead of the first frame with rain. */
-export function prepareField(rows: number, cols: number): void {
-  tapsFor(rows, cols);
+/** Makes, step by step, what the field needs once: upsampleStrength's tables for a box's size (kept here), and the shafts'
+ *  pattern, returned. Some tens of ms in all, a step a fraction of one or little more. */
+export function* fieldTables(rows: number, cols: number): Generator<void, Float32Array> {
+  yield* tapSteps(rows, cols);
+  return yield* shaftSteps(SHAFT_TILE, 31);
+}
+
+/** Runs steps to their end in slices of about `ms` while the page is idle, so no frame waits for them. */
+export function inIdleSlices<T>(steps: Generator<unknown, T>, ms = 6): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const next = (): void => {
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(slice, { timeout: 100 });
+      else setTimeout(slice, 0);
+    };
+    const slice = (): void => {
+      try {
+        const until = performance.now() + ms;
+        for (let r = steps.next(); ; r = steps.next()) {
+          if (r.done) { resolve(r.value); return; }
+          if (performance.now() >= until) break;
+        }
+        next();
+      } catch (e) { reject(e as Error); }
+    };
+    next();
+  });
 }

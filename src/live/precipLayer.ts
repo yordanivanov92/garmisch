@@ -44,7 +44,7 @@ import type { LightingParams } from '../sky/sun';
 import type { LiveClient } from './client';
 import type { LiveSnapshot, XZ } from './engine';
 import { LiveTime } from './liveTime';
-import { FIELD_MARGIN, FIELD_SCALE, TEXELS_PER_POINT, fieldTexels, prepareField, shaftPattern, upsampleStrength } from './precipField';
+import { FIELD_MARGIN, FIELD_SCALE, TEXELS_PER_POINT, fieldTables, fieldTexels, inIdleSlices, upsampleStrength } from './precipField';
 import { Skyline } from './skyline';
 import type { PrecipAir, PrecipKindName, RadarView, TestRain, TestRainData } from './precipCore';
 import type { CloudsNow, LiveSampler } from './sampler';
@@ -407,10 +407,9 @@ export class PrecipLayer {
   }
 
   private load(): Promise<void> {
-    this.loading ??= import('./precipCore').then((m) => {
-      // what the field needs once is made here, in a task of its own, not in the first frame with rain
-      prepareField(m.RADAR_BOX.rows, m.RADAR_BOX.cols);
-      this.shafts = shaftPattern();
+    this.loading ??= import('./precipCore').then(async (m) => {
+      // what the field needs once is made here, a little at a time, not in the first frame with rain
+      this.shafts = await inIdleSlices(fieldTables(m.RADAR_BOX.rows, m.RADAR_BOX.cols));
       this.core = m;
       this.app.requestFrame();
     });
