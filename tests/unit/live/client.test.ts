@@ -13,6 +13,7 @@ import { STATUS_CREDIT, type StatusItem } from '../../../src/live/resort';
 import { memoryLiveStore, type LiveStore } from '../../../src/live/store';
 import type { LiveResult } from '../../../src/live/worker';
 import type { Busyness, CarParkStatus, Overlays, WeatherCell, WeatherState } from '../../../src/overlays/hooks';
+import type { MapNames } from '../../../src/live/names';
 import { HOUR, MIN, NAMES, cellWorld, radarBody, rainCell, squareAt, stationBody } from './answers';
 import { makeResortHtml, type GroupSpec } from './makeResortHtml';
 
@@ -98,6 +99,7 @@ function checkBusyness(b: Busyness | null): void {
 
 function harness(opts: {
   t?: number; store?: LiveStore; reply?: (id: SourceId, t: number) => Reply; settings?: Partial<LiveSettings>;
+  names?: MapNames;
   /** Run before a hook records a call (to make one throw, as a hook does on a value it refuses). */
   before?: { weather?: (s: WeatherState | null) => void; busyness?: (b: Busyness | null) => void; carParks?: (s: Record<string, CarParkStatus> | null) => void };
 } = {}) {
@@ -144,7 +146,7 @@ function harness(opts: {
       write: (text) => { writes.push({ at: clock.t, bytes: new TextEncoder().encode(text).length }); return store.write(text); },
     },
     now: () => clock.t,
-    names: NAMES,
+    names: opts.names ?? NAMES,
     overlays: hooks,
     settings: () => settings,
     visible: () => env.visible,
@@ -974,6 +976,43 @@ describe('the status for the time shown', () => {
       }
       h.client.dispose();
     }
+  });
+
+  test('the Zugspitze\'s pistes without hours close with its lifts, though its railway (a route where the hours would be) reads open: the same live and picked', async () => {
+    const zugspitze: GroupSpec[] = [
+      { area: 'zugspitze', group: 'lifts', rows: [
+        { name: 'Seilbahn Zugspitze', type: 'Pendelbahn', state: 'open', time: '08:30 – 16:45 Uhr' },
+        { name: 'Zahnradbahn', type: 'Zahnradbahn', state: 'open', time: 'Tal – Berg' },
+        { name: 'Zahnradbahn-Talstrecke', type: 'Zahnradbahn', state: 'open', time: 'Ort A – Ort B' },
+        { name: 'Gletscherbahn', type: 'Pendelbahn', state: 'open', time: '08:40 – 16:20 Uhr' },
+        { name: 'Sonnenkar (6er-Sesselbahn)', type: '6er Sesselbahn', state: 'open', time: '09:00 – 16:00 Uhr' },
+        { name: 'Skilift Weißes Tal', type: 'Schlepplift', state: 'closed' }] },
+      { area: 'zugspitze', group: 'slopes', rows: [{ name: 'Sonnenkar', type: 'Piste', state: 'open' }] },
+    ];
+    const names: MapNames = { ...NAMES, names: [...NAMES.names, { id: 'piste:sonnenkar', kind: 'piste', name: 'Sonnenkar', ref: '', area: 'zugspitze' }] };
+    const start = async (hour: number, min: number) => {
+      const h = harness({ t: Date.UTC(2026, 11, 5, hour - 1, min), names, settings: { clouds: false, precipitation: false },
+        reply: (id, t) => ({ body: id === 'facilities' ? makeResortHtml(zugspitze) : goodBody(id, t) }) });
+      await h.start();
+      await h.advance(SECOND);
+      expect(h.client.status()!.facilities.state).toBe('fresh');
+      return h;
+    };
+    const shown = (h: Awaited<ReturnType<typeof start>>) => shownIn(h.client.status(), 'piste', 'piste:sonnenkar');
+    // local time in Germany
+    const times = [[12, 0, 'open'], [16, 44, 'open'], [16, 45, 'closed'], [18, 0, 'closed'], [19, 59, 'closed'], [20, 0, 'closed'], [7, 0, 'closed']] as const;
+    const noon = await start(12, 0), evening = await start(18, 0);
+    for (const [hour, min, want] of times) {
+      const live = await start(hour, min);
+      expect(shown(live), `live ${hour}:${min}`).toBe(want);
+      live.client.dispose();
+      for (const h of [noon, evening]) {
+        h.client.setTime(Date.UTC(2026, 11, 5, hour - 1, min));
+        expect(shown(h), `picked ${hour}:${min}`).toBe(want);
+      }
+    }
+    noon.client.dispose();
+    evening.client.dispose();
   });
 
   test('a refused page makes everything unknown at once; an old one too', async () => {
