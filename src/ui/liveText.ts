@@ -3,11 +3,12 @@
  * lines and lists, and a webcam's card. What is an estimate or a reconstruction is named so in the live core's own words
  * (busyWords.ts, layerWords.ts); the notices are the core's (LiveSnapshot.notices).
  */
+import { GENERIC_NAMES } from '../labels/labelModel';
 import { BUSYNESS_LABEL } from '../live/busyWords';
 import type { LiveSnapshot, PartAge, SourceId } from '../live/engine';
 import { CLOUDS_LABEL, NOTICES, WEBCAM_CREDIT } from '../live/layerWords';
 import type { Area, StatusItem } from '../live/resort';
-import { LIVE_DEFAULTS, type LiveSettings } from '../live/settings';
+import { type LiveSettings } from '../live/settings';
 import type { Webcam } from '../live/webcams';
 
 const MIN = 60_000;
@@ -63,71 +64,47 @@ export function shownParts(s: LiveSettings): PartId[] {
 }
 
 /**
- * A part with its age and state: "Rain radar · 4 min", "Rain radar · 30 min, old", "Lift status · unavailable". An old
- * page's lifts and car parks are not shown as they were (the core gives them as unknown), and its line says so.
+ * A part with its age and how it stands, by the core's own word for it (engine.ts PartNow): "Rain radar · 4 min", "Rain
+ * radar · 30 min, old", "Lift status · unavailable". An old page's lifts and car parks are not shown as they were (the
+ * core gives them as unknown), and its line says so; an age the device's clock puts in doubt is not given.
  */
 export function partLine(id: PartId, age: PartAge): string {
   const name = PART_NAMES[id];
-  switch (age.state) {
-    case 'fresh': return `${name} · ${ageText(age.ageMs)}`;
-    case 'stale': return `${name} · ${ageText(age.ageMs)}, ${id === 'facilities' || id === 'parking' ? 'too old to show' : 'old'}`;
-    case 'gone': return `${name} · unavailable`;
-    case 'never': return `${name} · no data yet`;
+  switch (age.now) {
+    case 'ok': return `${name} · ${ageText(age.ageMs)}`;
+    case 'old': return `${name} · ${ageText(age.ageMs)}, ${id === 'facilities' || id === 'parking' ? 'too old to show' : 'old'}`;
+    case 'refused': return `${name} · unavailable, the page could not be read`;
+    case 'unavailable': return `${name} · unavailable`;
+    case 'clock': return `${name} · age not known`;
+    case 'waiting': return `${name} · no data yet`;
   }
 }
 
-/** The notice that says a part is unavailable whatever its age (never arrived, or a page that could not be read). */
-const UNAVAILABLE: Readonly<Partial<Record<PartId, string>>> = {
-  radar: NOTICES.radarUnavailable, facilities: NOTICES.liftsUnavailable, parking: NOTICES.parkingUnavailable,
-};
-
 export interface PanelLine { id: PartId; text: string; tone: 'ok' | 'warn' }
 
-/** The live panel's line for each part shown. An age that the device's clock puts in doubt is not given. */
+/** The live panel's line for each part shown. */
 export function panelLines(snap: LiveSnapshot, s: LiveSettings): PanelLine[] {
-  const doubt = snap.notices.includes(NOTICES.clockDiffers);
-  return shownParts(s).map((id) => {
-    const age = snap.ages[id];
-    const none = UNAVAILABLE[id];
-    const text = none && snap.notices.includes(none) ? `${PART_NAMES[id]} · unavailable`
-      : doubt && age.state === 'stale' ? `${PART_NAMES[id]} · age not known` : partLine(id, age);
-    return { id, text, tone: age.state === 'fresh' && !(none && snap.notices.includes(none)) ? 'ok' : 'warn' };
-  });
+  return shownParts(s).map((id) => ({ id, text: partLine(id, snap.ages[id]), tone: snap.ages[id].now === 'ok' ? 'ok' : 'warn' }));
 }
 
 // ---------------------------------------------------------------- the notices and the chip
 
-/** What each notice starts with (engine.ts), and the parts it is about; any other (the clock) is about them all. */
-const ABOUT: readonly [string, PartId[]][] = [
-  ['Rain radar', ['radar']], ['Weather report', ['weather-valley', 'weather-summit']], ['Lift status', ['facilities']],
-  ['Parking status', ['parking']],
-];
-
-/** The core's notices that are about something shown. */
-export function shownNotices(snap: LiveSnapshot, s: LiveSettings): string[] {
-  const parts = shownParts(s);
-  return snap.notices.filter((n) => {
-    const about = ABOUT.find(([start]) => n.startsWith(start));
-    return parts.length > 0 && (!about || about[1].some((id) => parts.includes(id)));
-  });
-}
-
 const sentence = (note: string) => note[0].toUpperCase() + note.slice(1);
 
-/** The panel's notices: the core's, and `note` (as for the chip) unless there is no radar at all. */
-export function panelNotices(snap: LiveSnapshot | null, s: LiveSettings, note: string): string[] {
-  const out = snap ? shownNotices(snap, s) : [];
-  return note && !out.includes(NOTICES.radarUnavailable) ? [...out, sentence(note)] : out;
+/** What the chip and the panel are written from: the live client's snapshot, what the time shown lacks ("no radar for this
+ *  time", or ''), and whether the live data could not be started at all (LiveClient.failed). */
+export interface LiveNow { snap: LiveSnapshot | null; note: string; failed: boolean }
+
+/** The panel's notices: the core's (only of what is shown: ShowOptions.uses), and the note unless there is no radar at all. */
+export function panelNotices(live: LiveNow, s: LiveSettings): string[] {
+  if (shownParts(s).length === 0) return [];
+  if (live.failed) return [NOTICES.liveFailed];
+  const out = live.snap?.notices ?? [];
+  return live.note && live.snap?.ages.radar.now !== 'unavailable' ? [...out, sentence(live.note)] : [...out];
 }
 
-/**
- * The live chip's words: null (no chip) while everything shown is fresh, else the first notice; without one, `note`
- * (what the time shown lacks: "no radar for this time").
- */
-export function liveChip(snap: LiveSnapshot | null, s: LiveSettings = LIVE_DEFAULTS, note = ''): string | null {
-  if (!snap) return null;
-  return shownNotices(snap, s)[0] ?? (note ? sentence(note) : null);
-}
+/** The live chip's words: null (no chip) while everything shown is fresh, else the panel's first notice. */
+export const liveChip = (live: LiveNow, s: LiveSettings): string | null => panelNotices(live, s)[0] ?? null;
 
 // ---------------------------------------------------------------- the panel's lists
 
@@ -137,10 +114,22 @@ const PARKING_STATES: Readonly<Record<StatusItem['state'], string>> = {
   open: 'free', limited: 'free', closed: 'full or not available', unknown: 'unknown',
 };
 
-/** The resort's items that match nothing on the map. */
+const MORE_OPEN: readonly StatusItem['state'][] = ['open', 'limited', 'closed', 'unknown'];
+
+/** The resort's items that match nothing on the map: those with a name of their own, each name of an area once (open if
+ *  one of them is). */
 export function unmatchedLines(items: readonly StatusItem[]): { name: string; where: string; state: string }[] {
-  return items.map((it) => ({ name: it.ref ? `${it.name} (${it.ref})` : it.name, where: AREA_NAMES[it.area],
-    state: it.group === 'parking' ? PARKING_STATES[it.state] : it.state }));
+  const out = new Map<string, { name: string; where: string; parking: boolean; state: StatusItem['state'] }>();
+  for (const it of items) {
+    // ("Blue run" says nothing to look for, unless a number stands with it)
+    if (!it.ref && (it.name.trim() === '' || GENERIC_NAMES.has(it.name.trim()))) continue;
+    const name = it.ref ? `${it.name} (${it.ref})` : it.name, parking = it.group === 'parking';
+    const key = `${it.area} ${parking} ${name.toLocaleLowerCase('de')}`;
+    const had = out.get(key);
+    if (!had) out.set(key, { name, where: AREA_NAMES[it.area], parking, state: it.state });
+    else if (MORE_OPEN.indexOf(it.state) < MORE_OPEN.indexOf(had.state)) had.state = it.state;
+  }
+  return [...out.values()].map((l) => ({ name: l.name, where: l.where, state: l.parking ? PARKING_STATES[l.state] : l.state }));
 }
 
 /** The webcams' credit line. */

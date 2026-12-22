@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { LIVE_DEFAULTS } from '../../src/live/client';
+import { LIVE_DEFAULTS, neededSources, type LiveSettings } from '../../src/live/client';
 import { NOTICES, SOURCES, applyAnswer, emptyLive, reject, snapshot, type LiveSnapshot, type PartAge, type SourceId } from '../../src/live/engine';
 import type { StatusItem } from '../../src/live/resort';
 import { STATUS_CREDIT } from '../../src/live/resort';
@@ -7,13 +7,15 @@ import { CLOUDS_LABEL } from '../../src/live/sky';
 import { BUSYNESS_LABEL } from '../../src/live/busyWords';
 import { WEBCAMS } from '../../src/live/webcams';
 import {
-  LAYER_KEYS, panelNotices, ageText, layerNote, liveChip, panelCredits, panelLines, partLine, shownNotices, shownParts, unmatchedLines, webcamPosition, webcamSub,
+  LAYER_KEYS, panelNotices, ageText, layerNote, liveChip, panelCredits, panelLines, partLine, shownParts, unmatchedLines, webcamPosition, webcamSub,
 } from '../../src/ui/liveText';
 
 const MIN = 60_000, HOUR = 60 * MIN;
 const T = Date.UTC(2026, 11, 5, 10, 0);
 const IDS: SourceId[] = ['radar', 'weather-valley', 'weather-summit', 'facilities', 'parking', 'cloud-base', 'satellite'];
-const age = (state: PartAge['state'], ageMs = 4 * MIN, credit = 'c'): PartAge => ({ state, ageMs, credit });
+const NOW: Record<PartAge['state'], PartAge['now']> = { fresh: 'ok', stale: 'old', gone: 'unavailable', never: 'waiting' };
+const age = (state: PartAge['state'], ageMs = 4 * MIN, credit = 'c', now = NOW[state]): PartAge => ({ state, ageMs, now, credit });
+const live = (s: LiveSnapshot | null, note = '', failed = false) => ({ snap: s, note, failed });
 const snap = (o: { notices?: string[]; ages?: Partial<Record<SourceId, PartAge>>; statusEnabled?: boolean } = {}): LiveSnapshot => ({
   notices: o.notices ?? [], statusEnabled: o.statusEnabled ?? true,
   ages: { ...Object.fromEntries(IDS.map((id) => [id, age('fresh', 4 * MIN, SOURCES[id].credit)])), ...o.ages },
@@ -39,14 +41,35 @@ describe('ages and parts', () => {
     expect(partLine('parking', age('stale', 50 * MIN))).toBe('Parking status · 50 min, too old to show');
   });
 
-  test('a part the core calls unavailable is, whatever its age; an age the clock puts in doubt is not given', () => {
+  test('each line goes by the core\'s word for the part, never by the notices', () => {
+    const line = (id: SourceId, a: PartAge) => panelLines(snap({ ages: { [id]: a } }), LIVE_DEFAULTS).find((l) => l.id === id);
     // a page the parser refused: its last good answer is minutes old, and nothing of it is shown
-    expect(panelLines(snap({ notices: [NOTICES.liftsUnavailable] }), LIVE_DEFAULTS).map((l) => l.text)).toContain('Lift status · unavailable');
-    expect(panelLines(snap({ notices: [NOTICES.radarUnavailable], ages: { radar: age('never', Infinity) } }), LIVE_DEFAULTS)[0])
-      .toEqual({ id: 'radar', text: 'Rain radar · unavailable', tone: 'warn' });
-    const doubt = snap({ notices: [NOTICES.clockDiffers], ages: { radar: age('stale', 50 * MIN) } });
-    expect(panelLines(doubt, LIVE_DEFAULTS)[0].text).toBe('Rain radar · age not known');
-    expect(panelLines(snap(), LIVE_DEFAULTS)[0]).toEqual({ id: 'radar', text: 'Rain radar · 4 min', tone: 'ok' });
+    expect(line('facilities', age('fresh', MIN, 'c', 'refused'))).toEqual({ id: 'facilities', text: 'Lift status · unavailable, the page could not be read', tone: 'warn' });
+    expect(line('radar', age('never', Infinity, 'c', 'unavailable'))).toEqual({ id: 'radar', text: 'Rain radar · unavailable', tone: 'warn' });
+    // an age the clock puts in doubt is not given
+    expect(line('radar', age('stale', 50 * MIN, 'c', 'clock'))).toEqual({ id: 'radar', text: 'Rain radar · age not known', tone: 'warn' });
+    expect(line('radar', age('fresh'))).toEqual({ id: 'radar', text: 'Rain radar · 4 min', tone: 'ok' });
+  });
+
+  test('a refused parking page is never green, though more urgent notices leave no room for its own', () => {
+    let st = emptyLive();
+    st = applyAnswer(st, { id: 'parking', ok: true, dataMs: T, received: true, items: [item({ group: 'parking' })], summary: '' }, T);
+    st = applyAnswer(st, { id: 'parking', ok: false, reason: 'counter', refused: true }, T + 5 * MIN);
+    for (const id of ['radar', 'weather-valley', 'weather-summit', 'facilities', 'cloud-base'] as const) st = reject(st, id, 'offline', T);
+    const s = snapshot(st, T + 6 * MIN, { statusEnabled: true, satelliteEnabled: false, uses: neededSources(LIVE_DEFAULTS) });
+    expect(s.notices).toEqual([NOTICES.radarUnavailable, NOTICES.weatherUnavailable, NOTICES.liftsUnavailable]);
+    expect(panelLines(s, LIVE_DEFAULTS).map((l) => [l.text, l.tone])).toEqual([
+      ['Rain radar · unavailable', 'warn'], ['Weather report, Garmisch · unavailable', 'warn'], ['Weather report, Zugspitze · unavailable', 'warn'],
+      ['Cloud base · unavailable', 'warn'], ['Lift status · unavailable', 'warn'], ['Parking status · unavailable, the page could not be read', 'warn']]);
+  });
+
+  test('a clock set back: no age is made up, though the clock\'s own notice has no room', () => {
+    let st = emptyLive();
+    st = applyAnswer(st, { id: 'facilities', ok: true, dataMs: T + 40 * MIN, received: true, items: [item({})], summary: '' }, T + 40 * MIN);
+    for (const id of ['radar', 'weather-valley', 'weather-summit', 'parking'] as const) st = reject(st, id, 'offline', T);
+    const s = snapshot(st, T, { statusEnabled: true, satelliteEnabled: false, uses: neededSources(LIVE_DEFAULTS) });
+    expect(s.notices).not.toContain(NOTICES.clockDiffers);
+    expect(panelLines(s, LIVE_DEFAULTS).find((l) => l.id === 'facilities')!.text).toBe('Lift status · age not known');
   });
 
   test('only the parts the switched-on layers show have a line; status off takes both of its lines away', () => {
@@ -59,41 +82,50 @@ describe('ages and parts', () => {
 });
 
 describe('the chip and the notices', () => {
-  test('nothing while every shown part is fresh, and before the first snapshot', () => {
-    expect(liveChip(snap())).toBeNull();
-    expect(liveChip(null)).toBeNull();
+  test('nothing while every shown part is fresh, and before the first snapshot; else the first notice', () => {
+    expect(liveChip(live(snap()), LIVE_DEFAULTS)).toBeNull();
+    expect(liveChip(live(null), LIVE_DEFAULTS)).toBeNull();
+    expect(liveChip(live(snap({ notices: ['Rain radar unavailable', 'Lift status as of 09:12'] })), LIVE_DEFAULTS)).toBe('Rain radar unavailable');
   });
 
-  test('else the first notice', () => {
-    expect(liveChip(snap({ notices: ['Rain radar unavailable', 'Lift status as of 09:12'] }))).toBe('Rain radar unavailable');
-  });
-
-  test('a part that no switched-on layer shows is not mentioned', () => {
-    const s = snap({ notices: [NOTICES.radarUnavailable, NOTICES.weatherUnavailable, NOTICES.liftsUnavailable] });
-    const off = { ...LIVE_DEFAULTS, clouds: false, precipitation: false, busyness: false };
-    expect(shownNotices(s, off)).toEqual([NOTICES.liftsUnavailable]);
-    expect(liveChip(s, off)).toBe(NOTICES.liftsUnavailable);
-    // the weather is still used by the clouds
-    expect(shownNotices(s, { ...off, clouds: true })).toEqual([NOTICES.weatherUnavailable, NOTICES.liftsUnavailable]);
-    expect(shownNotices(snap({ notices: [NOTICES.clockDiffers] }), off)).toEqual([NOTICES.clockDiffers]);
-    expect(shownNotices(snap({ notices: ['Parking status as of 09:12'] }), { ...off, carParks: false })).toEqual([]);
-  });
-
-  test('a time without radar is said when nothing else is', () => {
-    expect(liveChip(snap(), LIVE_DEFAULTS, 'no radar for this time')).toBe('No radar for this time');
-    expect(liveChip(snap({ notices: [NOTICES.radarUnavailable] }), LIVE_DEFAULTS, 'no radar for this time')).toBe(NOTICES.radarUnavailable);
-    // the panel says both, unless there is no radar at all
-    expect(panelNotices(snap({ notices: ['Rain radar is 44 minutes old'] }), LIVE_DEFAULTS, 'no radar for this time')).toEqual(['Rain radar is 44 minutes old', 'No radar for this time']);
-    expect(panelNotices(snap({ notices: [NOTICES.radarUnavailable] }), LIVE_DEFAULTS, 'no radar for this time')).toEqual([NOTICES.radarUnavailable]);
-    expect(panelNotices(null, LIVE_DEFAULTS, '')).toEqual([]);
-  });
-
-  test('the core\'s own notices are the ones known here (offline from the start: everything unavailable)', () => {
+  test('a part that no switched-on layer uses has no notice, and takes no other\'s room', () => {
     let st = emptyLive();
     for (const id of IDS) st = reject(st, id, 'offline', T);
-    const s = snapshot(st, T + MIN, { statusEnabled: true, satelliteEnabled: false });
-    expect(shownNotices(s, LIVE_DEFAULTS)).toEqual([NOTICES.radarUnavailable, NOTICES.weatherUnavailable, NOTICES.liftsUnavailable]);
-    expect(panelLines(s, LIVE_DEFAULTS).filter((l) => l.text.endsWith('unavailable')).map((l) => l.id)).toEqual(['radar', 'facilities']);
+    const notices = (o: Partial<LiveSettings>) => {
+      const s = { ...LIVE_DEFAULTS, ...o };
+      return snapshot(st, T + MIN, { statusEnabled: s.status, satelliteEnabled: false, uses: neededSources(s) }).notices;
+    };
+    expect(notices({})).toEqual([NOTICES.radarUnavailable, NOTICES.weatherUnavailable, NOTICES.liftsUnavailable]);
+    const off = { clouds: false, precipitation: false, busyness: false };
+    expect(notices(off)).toEqual([NOTICES.liftsUnavailable, NOTICES.parkingUnavailable]);
+    expect(notices({ ...off, carParks: false })).toEqual([NOTICES.liftsUnavailable]);
+    expect(notices({ ...off, status: false })).toEqual([]);
+    // the weather is still used by the clouds; a missing cloud base is said once there is room
+    expect(notices({ ...off, clouds: true, status: false })).toEqual([NOTICES.weatherUnavailable, NOTICES.cloudBaseUnavailable]);
+  });
+
+  test('an old cloud base alone is named by the chip', () => {
+    let st = emptyLive();
+    st = applyAnswer(st, { id: 'cloud-base', ok: true, dataMs: T, received: true, readings: [], summary: '' }, T);
+    const at = (m: number) => snapshot(st, T + m * MIN, { statusEnabled: true, satelliteEnabled: false, uses: neededSources(LIVE_DEFAULTS) });
+    expect(at(80).notices).toEqual([]);
+    expect(liveChip(live(at(95)), LIVE_DEFAULTS)).toBe('Cloud base is 95 minutes old');
+    expect(liveChip(live(at(190)), LIVE_DEFAULTS)).toBe('Cloud base unavailable');
+  });
+
+  test('a time without radar is said when nothing else is; the panel says both, unless there is no radar at all', () => {
+    const note = 'no radar for this time';
+    expect(liveChip(live(snap(), note), LIVE_DEFAULTS)).toBe('No radar for this time');
+    expect(panelNotices(live(snap({ notices: ['Rain radar is 44 minutes old'] }), note), LIVE_DEFAULTS)).toEqual(['Rain radar is 44 minutes old', 'No radar for this time']);
+    const none = snap({ notices: [NOTICES.radarUnavailable], ages: { radar: age('gone') } });
+    expect(panelNotices(live(none, note), LIVE_DEFAULTS)).toEqual([NOTICES.radarUnavailable]);
+    expect(panelNotices(live(null), LIVE_DEFAULTS)).toEqual([]);
+  });
+
+  test('live data that could not be started is said, unless no layer wants any', () => {
+    expect(liveChip(live(null, '', true), LIVE_DEFAULTS)).toBe('Live data cannot be shown');
+    expect(panelNotices(live(null, '', true), LIVE_DEFAULTS)).toEqual([NOTICES.liveFailed]);
+    expect(liveChip(live(null, '', true), { ...LIVE_DEFAULTS, clouds: false, precipitation: false, busyness: false, status: false })).toBeNull();
   });
 });
 
@@ -125,6 +157,11 @@ describe('the panel\'s lists', () => {
       item({ name: 'P3', group: 'parking', state: 'closed', area: 'zugspitze' }), item({ name: 'P4', group: 'parking' }),
       item({ name: 'P5', group: 'parking', state: 'unknown' }), item({ name: 'Lift', state: 'limited' }), item({ name: 'Lift 2', state: 'unknown' }),
       item({ name: 'Kandahar', group: 'slopes', ref: '1', area: 'garmisch-classic' }),
+      // no name of their own: nothing to look for, unless a number stands with it
+      item({ name: 'Blue run', group: 'slopes' }), item({ name: '', group: 'slopes' }), item({ name: 'Blue run', group: 'slopes', ref: '7' }),
+      // one name twice: one line, open if one of them is
+      item({ name: 'Bernadeinlift', state: 'closed' }), item({ name: 'Bernadeinlift', state: 'open' }), item({ name: 'Bernadeinlift', state: 'unknown' }),
+      item({ name: 'Bernadeinlift', state: 'closed', area: 'zugspitze' }),
     ])).toEqual([
       { name: 'Hexenkessel', where: 'Wank', state: 'open' },
       { name: 'Rodelbahn', where: 'Garmisch-Classic', state: 'closed' },
@@ -134,6 +171,9 @@ describe('the panel\'s lists', () => {
       { name: 'Lift', where: 'Wank', state: 'limited' },
       { name: 'Lift 2', where: 'Wank', state: 'unknown' },
       { name: 'Kandahar (1)', where: 'Garmisch-Classic', state: 'open' },
+      { name: 'Blue run (7)', where: 'Wank', state: 'open' },
+      { name: 'Bernadeinlift', where: 'Wank', state: 'open' },
+      { name: 'Bernadeinlift', where: 'Zugspitze', state: 'closed' },
     ]);
   });
 

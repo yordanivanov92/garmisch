@@ -303,6 +303,7 @@ describe('live engine', () => {
     expect(refused.status?.map((it) => it.name)).toEqual(good.status?.map((it) => it.name));
     expect(refused.status?.every((it) => it.state === 'unknown')).toBe(true);
     expect(refused.notices).toEqual(['Lift status unavailable']);
+    expect([good.ages.facilities.now, refused.ages.facilities.now, refused.ages.parking.now]).toEqual(['ok', 'refused', 'ok']);
     expect(refused.parking).toEqual(good.parking);                 // the other page is not touched
     // for the busyness, the counts of the page last accepted, said to be unavailable now
     expect(busyInputs(refused, gc)).toMatchObject({ liftsOpen: 2, liftsTotal: 3, liftSource: 'old', liftsUnavailable: true });
@@ -341,6 +342,7 @@ describe('live engine', () => {
     expect(old.status?.map((it) => it.name)).toEqual(good?.map((it) => it.name));
     expect(old.status?.every((it) => it.state === 'unknown')).toBe(true);
     expect(old.notices).toEqual(['Lift status as of 10:01']);
+    expect([old.ages.facilities.now, snapshot(s, t + 6 * HOUR + 1, ALL).ages.facilities.now, old.ages.radar.now]).toEqual(['old', 'unavailable', 'waiting']);
     expect(snapshot(s, t + 6 * HOUR + 1, ALL).status).toBeNull();
     expect(snapshot(s, t + 6 * HOUR + 1, ALL).notices).toEqual(['Lift status unavailable']);
   });

@@ -124,6 +124,8 @@ export interface LiveClient {
    *  the hooks follow, at once rather than at the next tick. Nothing while hidden or before the start (then too they
    *  are read anew). */
   settingsChanged(): void;
+  /** Whether the live runtime could not be loaded or started: there will be no snapshot. (Not there: it could.) */
+  failed?(): boolean;
   start(): Promise<void>; dispose(): void;
 }
 
@@ -264,7 +266,7 @@ export function createLiveClient(deps: LiveDeps): LiveClient {
   const refresh = (): void => {
     const now = deps.now();
     const settings = deps.settings();
-    const show: ShowOptions = { statusEnabled: settings.status, satelliteEnabled: false };
+    const show: ShowOptions = { statusEnabled: settings.status, satelliteEnabled: false, uses: neededSources(settings) };
     snap = snapshot(state, now, show);
     if (snap.status !== matchedFrom.status || snap.parking !== matchedFrom.parking) {
       // matched again only when the items change (snapshot passes the items held on while they are fresh)

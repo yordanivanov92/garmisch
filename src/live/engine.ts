@@ -782,7 +782,18 @@ export function applyAnswer(state: LiveState, parsed: ParsedAnswer, deviceNowMs:
 
 // ---------------------------------------------------------------------------------------------------- snapshot
 
-export interface PartAge { ageMs: number; state: 'fresh' | 'stale' | 'gone' | 'never'; credit: string }
+/**
+ * How a part stands, for what the controls say of it:
+ *   ok           shown, and fresh;
+ *   old          past its stale limit, its age known (a resort page's items are then unknown);
+ *   refused      a resort page whose last answer could not be read: its items are unknown, however young the last good one;
+ *   unavailable  too old to show, or tried and never arrived;
+ *   clock        held, but the device clock moved or differs so that its age is not known;
+ *   waiting      not asked for yet, or the first answer still on its way.
+ */
+export type PartNow = 'ok' | 'old' | 'refused' | 'unavailable' | 'clock' | 'waiting';
+
+export interface PartAge { ageMs: number; state: 'fresh' | 'stale' | 'gone' | 'never'; now: PartNow; credit: string }
 
 export interface LiveSnapshot {
   /** The time of the snapshot in the engine's clock (liveNow): the servers' time while the device clock is known to
@@ -816,7 +827,12 @@ export interface LiveSnapshot {
 
 /** What the user has switched on; parts switched off are neither shown nor mentioned. Always passed: there is no
  *  default (a JavaScript caller that leaves it out is shown neither). */
-export interface ShowOptions { statusEnabled: boolean; satelliteEnabled: boolean }
+export interface ShowOptions {
+  statusEnabled: boolean; satelliteEnabled: boolean;
+  /** The sources the switched-on layers use: only these have notices (the cloud base has one only when it is among
+   *  them). Left out: every other source's. */
+  uses?: ReadonlySet<SourceId>;
+}
 const SHOW_NOTHING: ShowOptions = Object.freeze({ statusEnabled: false, satelliteEnabled: false });
 
 /**
@@ -824,7 +840,7 @@ const SHOW_NOTHING: ShowOptions = Object.freeze({ statusEnabled: false, satellit
  * all data while the clock is seen to have moved back (`clockBack`, before settleClock has run), is stale, its age the
  * time it is ahead by.
  */
-function partAge(state: LiveState, id: SourceId, nowMs: number, clockBack = false): PartAge {
+function heldAge(state: LiveState, id: SourceId, nowMs: number, clockBack: boolean): Omit<PartAge, 'now'> {
   const src = SOURCES[id];
   const dataMs = state.sources[id].dataMs;
   const held = id === 'radar' ? state.radar : id === 'weather-valley' ? state.valley : id === 'weather-summit' ? state.summit
@@ -836,7 +852,7 @@ function partAge(state: LiveState, id: SourceId, nowMs: number, clockBack = fals
   return { ageMs, state: ageMs <= src.staleMs ? 'fresh' : ageMs <= src.goneMs ? 'stale' : 'gone', credit: src.credit };
 }
 
-const shown = (a: PartAge): boolean => a.state === 'fresh' || a.state === 'stale';
+const shown = (a: Pick<PartAge, 'state'>): boolean => a.state === 'fresh' || a.state === 'stale';
 
 /** "HH:MM" in Germany. */
 function berlinClock(tMs: number): string {
@@ -846,9 +862,16 @@ function berlinClock(tMs: number): string {
 
 const unknownStates = (items: StatusItem[]): StatusItem[] => items.map((it) => ({ ...it, state: 'unknown' }));
 
-/** A part that is gone, or that was tried and never arrived. */
-const unavailable = (state: LiveState, id: SourceId, a: PartAge): boolean =>
-  a.state === 'gone' || (a.state === 'never' && state.sources[id].failures > 0);
+/** The age of a part (heldAge) and how it stands (PartNow). */
+function partAge(state: LiveState, id: SourceId, nowMs: number, clockBack = false): PartAge {
+  const a = heldAge(state, id, nowMs, clockBack), st = state.sources[id];
+  const now: PartNow = a.state === 'gone' || (a.state === 'never' && st.failures > 0) ? 'unavailable'
+    : a.state === 'never' ? 'waiting'
+      : st.refused && (id === 'facilities' || id === 'parking') ? 'refused'
+        : clockBack || st.clockMoved || (st.dataMs as number) > nowMs + LIVE.clockAheadMs ? 'clock'
+          : a.state === 'fresh' ? 'ok' : 'old';
+  return { ...a, now };
+}
 
 /**
  * Everything the app shows at `deviceNowMs` of the device clock: each part with its age (null when gone or never
@@ -891,35 +914,37 @@ export function snapshotAt(state: LiveState, nowMs: number, options: ShowOptions
   const parking = statusPart('parking');
 
   // notices: unavailable parts first, then the clock, then old ones; within each, radar, weather, lifts, parking. A part
-  // stale because of the device clock gets the one clock notice, not an age that would be wrong.
-  const byClock = (id: SourceId): boolean => shown(ages[id])
-    && (clockBack || state.sources[id].clockMoved || (state.sources[id].dataMs as number) > nowMs + LIVE.clockAheadMs);
+  // stale because of the device clock gets the one clock notice, not an age that would be wrong. Parts that no
+  // switched-on layer uses are left out here, before the cut to LIVE.maxNotices.
+  const uses = (id: SourceId): boolean => (show.uses ? show.uses.has(id) : id !== 'cloud-base') && (show.statusEnabled || (id !== 'facilities' && id !== 'parking'));
+  const stands = (id: SourceId, now: PartNow): boolean => uses(id) && ages[id].now === now;
   // server times that differ from the device clock: the ages are right (counted in the servers' time), but the user
   // is told
-  let clock = state.serverOffsetMs !== null;
+  let clock = state.serverOffsetMs !== null && show.uses?.size !== 0;
   const gone: string[] = [], old: string[] = [];
-  if (unavailable(state, 'radar', ages.radar)) gone.push(NOTICES.radarUnavailable);
-  else if (byClock('radar')) clock = true;
-  else if (ages.radar.state === 'stale') old.push(`Rain radar is ${Math.floor(ages.radar.ageMs / MIN)} minutes old`);
+  if (stands('radar', 'unavailable')) gone.push(NOTICES.radarUnavailable);
+  else if (stands('radar', 'clock')) clock = true;
+  else if (stands('radar', 'old')) old.push(`Rain radar is ${Math.floor(ages.radar.ageMs / MIN)} minutes old`);
   const stations: SourceId[] = ['weather-valley', 'weather-summit'];
-  if (stations.some((id) => unavailable(state, id, ages[id]))) gone.push(NOTICES.weatherUnavailable);
-  else if (stations.some(byClock)) clock = true;
-  else if (stations.some((id) => ages[id].state === 'stale')) {
+  if (stations.some((id) => stands(id, 'unavailable'))) gone.push(NOTICES.weatherUnavailable);
+  else if (stations.some((id) => stands(id, 'clock'))) clock = true;
+  else if (stations.some((id) => stands(id, 'old'))) {
     old.push(`Weather report is ${Math.floor(Math.max(ages['weather-valley'].ageMs, ages['weather-summit'].ageMs) / HOUR)} hours old`);
   }
-  if (show.statusEnabled) {
-    for (const [id, what, none] of [['facilities', 'Lift status', NOTICES.liftsUnavailable], ['parking', 'Parking status', NOTICES.parkingUnavailable]] as const) {
-      if (unavailable(state, id, ages[id]) || (shown(ages[id]) && state.sources[id].refused)) gone.push(none);
-      else if (byClock(id)) clock = true;
-      else if (ages[id].state === 'stale') old.push(`${what} as of ${berlinClock(state.sources[id].dataMs as number)}`);
-    }
+  for (const [id, what, none] of [['facilities', 'Lift status', NOTICES.liftsUnavailable], ['parking', 'Parking status', NOTICES.parkingUnavailable]] as const) {
+    if (stands(id, 'unavailable') || stands(id, 'refused')) gone.push(none);
+    else if (stands(id, 'clock')) clock = true;
+    else if (stands(id, 'old')) old.push(`${what} as of ${berlinClock(state.sources[id].dataMs as number)}`);
   }
+  if (stands('cloud-base', 'unavailable')) gone.push(NOTICES.cloudBaseUnavailable);
+  else if (stands('cloud-base', 'clock')) clock = true;
+  else if (stands('cloud-base', 'old')) old.push(`Cloud base is ${Math.floor(ages['cloud-base'].ageMs / MIN)} minutes old`);
   if (clock) gone.push(NOTICES.clockDiffers);
   const notices = [...gone, ...old].slice(0, LIVE.maxNotices);
 
   const fa = ages.facilities;
   const lastStatus = show.statusEnabled && state.facilities && fa.state !== 'never'
-    ? { items: state.facilities, ageMs: fa.ageMs, unavailable: state.sources.facilities.refused || byClock('facilities') } : null;
+    ? { items: state.facilities, ageMs: fa.ageMs, unavailable: state.sources.facilities.refused || (shown(fa) && fa.now === 'clock') } : null;
 
   const credits: string[] = [];
   const credit = (c: string): void => { if (!credits.includes(c)) credits.push(c); };

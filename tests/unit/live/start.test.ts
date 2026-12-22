@@ -79,6 +79,7 @@ describe('starting the live client', () => {
     expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([
       'live: the live worker cannot be started (workers are not allowed here); no live data',
     ]);
+    expect(live.failed!()).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
     expect(page.listeners).toBe(0);
     expect(live.snapshot()).toBeNull();

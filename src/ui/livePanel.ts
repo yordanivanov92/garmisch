@@ -5,7 +5,7 @@
  */
 import type { App } from '../app';
 import type { LayerSettings } from './layerSettings';
-import { liveChip, panelCredits, panelLines, panelNotices, unmatchedLines } from './liveText';
+import { liveChip, panelCredits, panelLines, panelNotices, unmatchedLines, type LiveNow } from './liveText';
 import { createSheet, type Sheet } from './sheet';
 
 export function createLivePanel(app: App, settings: LayerSettings, opts: { open: () => void }): Sheet {
@@ -44,19 +44,21 @@ export function createLivePanel(app: App, settings: LayerSettings, opts: { open:
     return e;
   };
 
+  const now = (): LiveNow => ({ snap: app.live.snapshot(), note: app.precipNote(), failed: app.live.failed?.() ?? false });
+
   /** What the panel was last written from: written again only when it would read differently. */
   let shown = '';
   const write = () => {
-    const snap = app.live.snapshot(), s = settings.get();
+    const live = now(), snap = live.snap, s = settings.get();
     const parts = snap ? panelLines(snap, s) : [];
-    const t = { parts, notices: panelNotices(snap, s, app.precipNote()),
-      unmatched: s.status ? unmatchedLines(app.live.matches().unmatched) : [], credits: panelCredits(snap, s), any: snap !== null };
+    const t = { parts, notices: panelNotices(live, s),
+      unmatched: s.status ? unmatchedLines(app.live.matches().unmatched) : [], credits: panelCredits(snap, s), any: snap !== null, failed: live.failed };
     const key = JSON.stringify(t);
     if (key === shown) return;
     shown = key;
     fill('live-notices', t.notices.map((n) => el('li', n)));
     fill('live-parts', parts.map((p) => el('li', p.text, p.tone)));
-    const none = !t.any ? 'No live data yet.' : parts.length === 0 ? 'Every layer with live data is switched off.' : '';
+    const none = t.failed ? 'It could not be started. Open the app again to try once more.' : !t.any ? 'No live data yet.' : parts.length === 0 ? 'Every layer with live data is switched off.' : '';
     $('live-none').textContent = none;
     $('live-none').hidden = none === '';
     fill('live-unmatched', t.unmatched.map((u) => {
@@ -67,7 +69,7 @@ export function createLivePanel(app: App, settings: LayerSettings, opts: { open:
     fill('live-credits', t.credits.map((c) => el('p', c)));
   };
   const update = () => {
-    const text = liveChip(app.live.snapshot(), settings.get(), app.precipNote());
+    const text = liveChip(now(), settings.get());
     if (text !== null && chipText.textContent !== text) {
       chipText.textContent = text;
       app.requestFrame(); // the labels keep clear of the chip: placed again with a frame

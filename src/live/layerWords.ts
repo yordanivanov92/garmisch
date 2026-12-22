@@ -14,8 +14,11 @@ export const NOTICES = Object.freeze({
   weatherUnavailable: 'Weather report unavailable',
   liftsUnavailable: 'Lift status unavailable',
   parkingUnavailable: 'Parking status unavailable',
+  cloudBaseUnavailable: 'Cloud base unavailable',
   /** Some data's time is ahead of the device clock, or the clock moved back: ages are not known. */
   clockDiffers: "Device clock differs from the data's time",
+  /** The live runtime could not be loaded or started (LiveClient.failed); never in a snapshot. */
+  liveFailed: 'Live data cannot be shown',
 });
 
 export const CLOUD_BASE_CREDIT = 'Deutscher Wetterdienst (DWD), CC BY 4.0';
