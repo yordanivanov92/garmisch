@@ -155,5 +155,15 @@ export function webcamSub(cam: Pick<Webcam, 'elevM' | 'viewDeg'>): string {
   return `${cam.elevM.toLocaleString('en-US')} m · looks ${WINDS[Math.round(cam.viewDeg / 45) % 8]}`;
 }
 
+const BERLIN_CLOCK = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' });
+const BERLIN_DAY = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', day: 'numeric', month: 'short' });
+
+/** What is known of a webcam picture's age: when it was loaded (Germany's clock, as every time here). When it was taken
+ *  is not: the camera's page says it. `late`: a newer one was asked for since and did not come. */
+export function pictureLoaded(loadedMs: number, nowMs: number, late: boolean): string {
+  const day = BERLIN_DAY.format(loadedMs), when = BERLIN_CLOCK.format(loadedMs);
+  return `Loaded ${day === BERLIN_DAY.format(nowMs) ? '' : `${day}, `}${when}${late ? ', no newer one came' : ''} · time of the picture: see the camera's page`;
+}
+
 /** Which of a marker's cameras is shown (index from 0). */
 export const webcamPosition = (index: number, count: number): string => `${index + 1} of ${count}`;

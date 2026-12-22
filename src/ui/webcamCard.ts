@@ -1,14 +1,16 @@
 /**
  * A webcam's card, opened by a tap on its marker (labels/webcamLabels.ts), where the tap card stands and closed as it is.
  * The rules of live/webcams.ts: the picture as it comes (never cropped or changed), a tap on it opens the camera's own
- * page, and the credit stands with it. The picture is asked for when the card opens and let go when it closes; none is
- * asked for before a tap. A marker that stands for several cameras steps through them.
+ * page, and the credit stands with it, with what is known of its age. The picture is asked for when the card opens, kept
+ * up to date while it is open and seen (webcamPicture.ts) and let go when it closes; none is asked for before a tap. One
+ * that does not come is asked for again by a tap in its place. A marker that stands for several cameras steps through them.
  */
 import type { App } from '../app';
 import type { WebcamGroup } from '../labels/webcamLabels';
-import { WEBCAM_CREDIT, webcamImageUrl, webcamPageUrl } from '../live/webcams';
-import { webcamPosition, webcamSub } from './liveText';
+import { WEBCAM_CREDIT, webcamPageUrl } from '../live/webcams';
+import { pictureLoaded, webcamPosition, webcamSub } from './liveText';
 import { CLOSE_ICON } from './sheet';
+import { createWebcamPictures } from './webcamPicture';
 
 export interface WebcamCard {
   /** Opens the card of a marker's cameras, at the first. */
@@ -32,7 +34,9 @@ export function createWebcamCard(app: App): WebcamCard {
       <div class="card-text"><h2 id="webcam-title"></h2><p id="webcam-sub"><span class="webcam-kind">Webcam · </span><span id="webcam-where"></span></p></div>
       <button id="webcam-close" class="icon-button" type="button" aria-label="Close">${CLOSE_ICON}</button>
     </div>
-    <a id="webcam-picture" target="_blank" rel="noopener noreferrer"><span id="webcam-wait" role="status"></span></a>
+    <a id="webcam-picture" target="_blank" rel="noopener noreferrer"><span id="webcam-wait" role="status">Loading the picture…</span></a>
+    <button id="webcam-retry" type="button" hidden>The picture cannot be loaded now. Tap to try again.</button>
+    <p id="webcam-loaded" hidden></p>
     <div id="webcam-steps">
       <button id="webcam-prev" class="icon-button" type="button" aria-label="Previous webcam">${arrow('M14.5 6 L8.5 12 L14.5 18')}</button>
       <span id="webcam-place" aria-live="polite"></span>
@@ -46,43 +50,55 @@ export function createWebcamCard(app: App): WebcamCard {
   const $ = <T extends HTMLElement>(sel: string) => card.querySelector<T>(sel)!;
   const links = [$<HTMLAnchorElement>('#webcam-picture'), $<HTMLAnchorElement>('#webcam-open'), $<HTMLAnchorElement>('#webcam-credit a')];
   links[2].textContent = WEBCAM_CREDIT;
-  const wait = $('#webcam-wait');
+  const wait = $('#webcam-wait'), retry = $('#webcam-retry'), loaded = $('#webcam-loaded');
   let group: WebcamGroup | null = null;
   let index = 0;
-  let picture: HTMLImageElement | null = null;
 
-  /** Lets the picture go: one still on its way is no longer asked for. */
-  const drop = () => {
-    if (!picture) return;
-    picture.onload = picture.onerror = null;
-    picture.removeAttribute('src');
-    picture.remove();
-    picture = null;
+  const pictures = createWebcamPictures<HTMLImageElement>({
+    request(cam, url, done) {
+      const picture = new Image();
+      picture.alt = `Picture of the webcam ${cam.name}`;
+      picture.draggable = false;
+      picture.referrerPolicy = 'no-referrer';
+      const cancel = () => { picture.onload = picture.onerror = null; };
+      picture.onload = () => { cancel(); done(true); };
+      picture.onerror = () => { cancel(); done(false); };
+      picture.src = url;
+      // (one on its way that is no longer wanted is no longer asked for)
+      return { picture, cancel: () => { cancel(); picture.removeAttribute('src'); } };
+    },
+    now: () => Date.now(),
+    hidden: () => document.hidden,
+    setTimer: (cb, ms) => window.setTimeout(cb, ms),
+    clearTimer: (id) => window.clearTimeout(id),
+    changed: () => write(),
+  });
+  document.addEventListener('visibilitychange', () => pictures.visibilityChanged());
+
+  /** Writes the picture's part of the card. */
+  const write = () => {
+    const { picture, loadedMs, loading, failed } = pictures.state();
+    const shown = links[0].querySelector('img');
+    if (shown !== picture) {
+      shown?.remove();
+      if (picture) links[0].append(picture);
+    }
+    wait.hidden = picture !== null;
+    links[0].hidden = failed && !loading && !picture;
+    retry.hidden = !links[0].hidden;
+    loaded.hidden = picture === null;
+    if (picture) loaded.textContent = pictureLoaded(loadedMs, Date.now(), failed);
+    app.requestFrame(); // (a picture of another shape: the labels keep clear of the card)
   };
+  retry.addEventListener('click', () => pictures.retry());
   const load = () => {
-    drop();
     const cam = group!.cams[index];
     $('#webcam-title').textContent = cam.name;
     $('#webcam-where').textContent = webcamSub(cam);
     $('#webcam-place').textContent = webcamPosition(index, group!.cams.length);
     for (const a of links) a.href = webcamPageUrl(cam.id);
     links[0].setAttribute('aria-label', `${cam.name}: open the webcam's page`);
-    wait.textContent = 'Loading the picture…';
-    wait.hidden = false;
-    const img = new Image();
-    picture = img;
-    img.alt = `The newest picture of the webcam ${cam.name}`;
-    img.draggable = false;
-    img.referrerPolicy = 'no-referrer';
-    img.hidden = true;
-    img.onload = () => {
-      img.hidden = false;
-      wait.hidden = true;
-      app.requestFrame(); // (a picture of another shape: the labels keep clear of the card)
-    };
-    img.onerror = () => { wait.textContent = 'The picture cannot be loaded now.'; };
-    links[0].appendChild(img);
-    img.src = webcamImageUrl(cam.id, 640);
+    pictures.show(cam);
   };
 
   // As on the tap card (card.ts): the touch that opened the card ends in a click on whatever now lies under the finger;
@@ -99,8 +115,8 @@ export function createWebcamCard(app: App): WebcamCard {
     if (card.hidden) return;
     card.hidden = true;
     group = null;
-    drop();
-    app.requestFrame();
+    pictures.close();
+    write();
   };
   const step = (by: number) => {
     index = (index + by + group!.cams.length) % group!.cams.length;
@@ -117,7 +133,6 @@ export function createWebcamCard(app: App): WebcamCard {
       $('#webcam-steps').hidden = g.cams.length < 2;
       card.hidden = false;
       load();
-      app.requestFrame();
     },
     close,
     isOpen: () => !card.hidden,

@@ -95,9 +95,10 @@ body.sheet-open #hud > *, body.sheet-open #hud-chips > *, body.sheet-open #card,
   bottom: calc(16px + 48px + 12px + var(--inset-bottom));
   max-width: 400px;
   /* the picture's most height, so that the card is never over the round buttons and the chips: the page less them (192),
-     the presets (76) and the card's own lines (162, and 52 for the steps through several cameras) */
+     the presets (76) and the card's own lines (198, the picture's time on two of them, and 52 for the steps through
+     several cameras) */
   --steps: 0px;
-  --picture-max: calc(100vh - 192px - 76px - 162px - var(--steps) - var(--inset-bottom) - var(--inset-top));
+  --picture-max: calc(100vh - 192px - 76px - 198px - var(--steps) - var(--inset-bottom) - var(--inset-top));
   margin: 0 auto;
   box-sizing: border-box;
   display: flex;
@@ -120,10 +121,14 @@ body.sheet-open #hud > *, body.sheet-open #hud-chips > *, body.sheet-open #card,
 /* The line under the name stays one line where the card is narrow: the picture's room counts on it. */
 @media (orientation: landscape), (max-width: 380px) { .webcam-kind { display: none; } }
 /* The picture whole, in its own shape, its corners too (webcams.ts: shown unmodified); 16:9 kept for it while it comes. */
-#webcam-picture { display: flex; align-items: center; justify-content: center; margin-top: 10px; color: var(--ink-soft); text-decoration: none; }
-#webcam-picture:has(img[hidden]) { aspect-ratio: 16 / 9; max-height: var(--picture-max); background: rgba(29, 42, 58, 0.09); }
+#webcam-picture, #webcam-retry { display: flex; align-items: center; justify-content: center; margin-top: 10px; color: var(--ink-soft); text-decoration: none; }
+#webcam-picture[hidden], #webcam-retry[hidden] { display: none; }
+#webcam-picture:not(:has(img)), #webcam-retry { aspect-ratio: 16 / 9; max-height: var(--picture-max); min-height: 44px; background: rgba(29, 42, 58, 0.09); }
+#webcam-retry { box-sizing: border-box; width: 100%; padding: 12px; border: 0; border-radius: 0; font: inherit; font-size: 14px; line-height: 19px; text-align: center; cursor: pointer; }
 #webcam-picture img { display: block; width: auto; height: auto; max-width: 100%; max-height: var(--picture-max); }
 #webcam-wait { padding: 12px; font-size: 14px; line-height: 19px; text-align: center; }
+/* What is known of the picture's age. */
+#webcam-loaded { flex: none; margin: 4px 0 0; font-size: 12px; line-height: 16px; text-align: center; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
 #webcam-steps { flex: none; display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 8px; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
 #webcam-steps[hidden] { display: none; }
 #webcam-steps .icon-button { margin: 0; }
@@ -138,9 +143,13 @@ body.sheet-open #hud > *, body.sheet-open #hud-chips > *, body.sheet-open #card,
     bottom: calc(16px + var(--inset-bottom));
     width: min(320px, calc(50% - 176px - var(--inset-left)));
     min-width: 260px;
-    --picture-max: calc(100vh - 64px - 16px - 162px - var(--steps) - var(--inset-bottom) - var(--inset-top));
+    --picture-max: calc(100vh - 64px - 16px - 186px - var(--steps) - var(--inset-bottom) - var(--inset-top));
     margin: 0;
   }
+  /* (closer together: the height is the picture's) */
+  #webcam-card:has(#webcam-steps:not([hidden])) { --steps: 48px; }
+  #webcam-picture, #webcam-retry, .webcam-foot { margin-top: 5px; }
+  #webcam-steps, #webcam-credit { margin-top: 4px; }
 }
 @media (prefers-reduced-motion: reduce) {
   #webcam-card { animation: none; transition-duration: 0s; }

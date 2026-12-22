@@ -61,10 +61,14 @@ function checkId(id: string): string {
   return id;
 }
 
-/** The camera's newest picture, `width` pixels wide. */
-export function webcamImageUrl(id: string, width: 400 | 640 | 1200): string {
+/** Which of the camera's intervals a time falls in: its pictures' addresses change with it. */
+export const webcamStep = (cam: Pick<Webcam, 'intervalMin'>, tMs: number): number => Math.floor(tMs / (cam.intervalMin * 60_000));
+
+/** The camera's newest picture, `width` pixels wide; with `step` (webcamStep) under an address of its own for that
+ *  interval, so that no older copy of it is used (nothing but the time is in it). */
+export function webcamImageUrl(id: string, width: 400 | 640 | 1200, step?: number): string {
   if (width !== 400 && width !== 640 && width !== 1200) throw new Error(`no picture ${width} pixels wide`);
-  return `${BASE}${checkId(id)}/current/${width}.jpg`;
+  return `${BASE}${checkId(id)}/current/${width}.jpg${step === undefined ? '' : `?t=${step}`}`;
 }
 
 /** The camera's own page. */
