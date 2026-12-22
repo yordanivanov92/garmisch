@@ -1,5 +1,5 @@
-import { BufferAttribute, BufferGeometry, Matrix4, MeshBasicMaterial, MeshDepthMaterial, OrthographicCamera, PerspectiveCamera, Vector4,
-  type DataTexture, type WebGLRenderer } from 'three';
+import { Box3, BufferAttribute, BufferGeometry, Matrix4, MeshBasicMaterial, MeshDepthMaterial, OrthographicCamera, PerspectiveCamera, Raycaster,
+  Vector3, Vector4, type DataTexture, type WebGLRenderer } from 'three';
 import { expect, test } from 'vitest';
 import { MergedBatchedMesh, withCopies, type Merge } from '../../src/mergedBatch';
 import { PAGE } from '../../src/mergedDraws';
@@ -141,6 +141,63 @@ test('an opaque mesh of large slots: the same triangles in one draw a pass, slot
   expect(runs[1]).toEqual(runs[0]);
   expect(Math.max(...runs[0].map((o) => o.length))).toBeGreaterThan(1000);
 });
+
+/** A roof of 2 x 2 m in two pages and more of triangles, `up` m above its instance; its indices start past its first vertices. */
+function roof(up: number, indexed: boolean): BufferGeometry {
+  const n = 12;
+  const tiles: number[] = [];
+  const index: number[] = [];
+  const at = (x: number, y: number) => [2 * x / n - 1, 2 * y / n - 1, up];
+  for (let x = 0; x < n; x++) for (let y = 0; y < n; y++) {
+    const corners = [at(x, y), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1)];
+    if (indexed) index.unshift(...[0, 1, 2, 0, 2, 3].map((k) => tiles.length / 3 + k));
+    for (const k of indexed ? [0, 1, 2, 3] : [0, 1, 2, 0, 2, 3]) tiles.push(...corners[k]);
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new BufferAttribute(new Float32Array(tiles), 3));
+  if (indexed) g.setIndex(index);
+  return g;
+}
+
+/** Straight down on every instance's place, a little off its middle: what is hit, by whose it is and where. */
+function hits(mesh: MergedBatchedMesh): string[] {
+  const out: string[] = [];
+  for (let k = 0; k < 30; k++) {
+    const from = new Vector3().setFromMatrixPosition(place(k)).add(new Vector3(0.3, -0.45, 0)).setZ(40);
+    for (const h of new Raycaster(from, new Vector3(0, 0, -1)).intersectObject(mesh)) {
+      out.push(`${k}: ${h.batchId} ${h.distance.toFixed(4)} ${h.point.toArray().map((v) => v.toFixed(4)).join(',')} ${h.faceIndex}`);
+    }
+  }
+  return out;
+}
+
+for (const merge of ['paged', 'ordered'] as const) {
+  test(`${merge}: a ray hits what it hits with multi-draw, before a draw, after one, and after the geometries changed`, () => {
+    const indexed = merge === 'paged';
+    const runs = pair(merge, indexed, !indexed, 40_000).map((mesh) => {
+      const kinds = [1, 2, 3].map((up) => mesh.addGeometry(roof(up, indexed), 900, indexed ? 3 * PAGE : -1));
+      // (A paged mesh's geometries are drawn as one instance each.)
+      for (let k = 3; k < 12; k++) kinds.push(indexed ? mesh.addGeometry(roof(1 + k / 10, true), 900, 3 * PAGE) : kinds[k % 3]);
+      kinds.forEach((g, k) => mesh.setMatrixAt(mesh.addInstance(g), place(k)));
+      mesh.setVisibleAt(4, false);
+      const { view, sun } = cameras(0);
+      const out = [hits(mesh)];
+      frame(mesh, view, sun);
+      out.push(hits(mesh));
+      // Another geometry in a slot already hit, or for an instance; then the view moved on: the list is laid out otherwise.
+      if (indexed) mesh.setGeometryAt(kinds[1], roof(5, true));
+      else mesh.setGeometryIdAt(1, kinds[2]);
+      frame(mesh, cameras(4).view, null);
+      out.push(hits(mesh));
+      const box = new Box3();
+      out.push(kinds.map((g) => mesh.getBoundingBoxAt(g, box)!.max.toArray().join(',')));
+      // (And the rays changed nothing of what is drawn; the paged list's order is its own.)
+      return { out, drawn: frame(mesh, view, sun).view.sort() };
+    });
+    expect(runs[1]).toEqual(runs[0]);
+    expect(runs[0].out[0].length).toBeGreaterThanOrEqual(11);
+  });
+}
 
 test('with multi-draw the mesh is left as it was: no attribute of ours, three\'s own draws', () => {
   const [mesh] = pair('paged', true, false);

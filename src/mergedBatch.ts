@@ -14,15 +14,15 @@
  *
  * With the extension (merge null) it is a RowBatchedMesh, unchanged.
  */
-import { BufferAttribute, BufferGeometry, DataTexture, DynamicDrawUsage, type BatchedMesh, type Camera, type Material,
-  type Sphere, type WebGLRenderer } from 'three';
+import { BufferAttribute, BufferGeometry, DataTexture, DynamicDrawUsage, type BatchedMesh, type Box3, type Camera,
+  type Intersection, type Material, type Raycaster, type Sphere, type WebGLRenderer } from 'three';
 import { IN_SHADOW, IN_VIEW, OrderedDraws, PagedDraws, type DrawRange } from './mergedDraws';
 import { RowBatchedMesh, RowUpdates } from './rowUpdates';
 
 /**
  * How a mesh is drawn without multi-draw: 'paged' (many triangles, opaque: PagedDraws; its geometries are indexed, each
- * with room for whole pages, and drawn as one instance), 'ordered' (few triangles, blended: OrderedDraws; not indexed);
- * null: with multi-draw.
+ * with room for whole pages, and drawn as one instance), 'ordered' (few triangles, blended: OrderedDraws; not indexed,
+ * and a geometry is not written again once instances have copies of it); null: with multi-draw.
  */
 export type Merge = 'paged' | 'ordered' | null;
 
@@ -70,8 +70,11 @@ interface Merged {
   /** This pass's geometries, by three's list; and for the paged list, each geometry's passes. */
   ids: number[];
   passes: number[];
-  /** The geometries in the shadow pass this frame (paged): as its pass chose them, until the view is drawn. */
+  /** The geometries in the shadow pass this frame (paged), the first shadowCount: as its pass chose them, until the view is drawn. */
   shadow: number[];
+  shadowCount: number;
+  /** By geometry: 1 while the shadow pass is chosen, for those left out of it (noShadow); else 0. */
+  leftOut: Uint8Array;
 }
 
 const emptyIndex = (capacity: number): BufferAttribute => new BufferAttribute(new Uint32Array(capacity), 1).setUsage(DynamicDrawUsage);
@@ -93,7 +96,7 @@ export class MergedBatchedMesh extends RowBatchedMesh {
     const b = this.internals;
     this.merged = { store: this.geometry.index as BufferAttribute | null, drawn: emptyIndex(0), paged: null, ordered: null,
       writing: false, copyOf: [], sourceOf: [], free: [], versions: [], scratch: new DataTexture(new Uint32Array(maxInstanceCount)),
-      rows: new RowUpdates(), ids: [], passes: [], shadow: [] };
+      rows: new RowUpdates(), ids: [], passes: [], shadow: [], shadowCount: 0, leftOut: new Uint8Array(maxInstanceCount) };
     this.makeLists();
     // (Its order does not show, and three need not sort it.)
     this.sortObjects = merge === 'ordered';
@@ -181,14 +184,26 @@ export class MergedBatchedMesh extends RowBatchedMesh {
     super.setInstanceCount(maxInstanceCount);
     if (!this.merged) return;
     this.merged.scratch = new DataTexture(new Uint32Array(maxInstanceCount));
+    this.merged.leftOut = new Uint8Array(maxInstanceCount);
     // (Made anew, and not all marked again by what comes next, as the draw list is before every draw with multi-draw.)
     for (const t of this.instanceTextures()) t.needsUpdate = true;
   }
 
+  // What reads the geometries by where they are kept reads their own indices, not the list drawn from.
+
+  override getBoundingBoxAt(geometryId: number, target: Box3): Box3 | null {
+    // (Worked out the first time, and kept.)
+    if (!this.merged || this.merged.writing) return super.getBoundingBoxAt(geometryId, target);
+    return this.withStore(() => super.getBoundingBoxAt(geometryId, target));
+  }
+
   override getBoundingSphereAt(geometryId: number, target: Sphere): Sphere | null {
-    // (Worked out from the geometry's own indices the first time.)
     if (!this.merged || this.merged.writing) return super.getBoundingSphereAt(geometryId, target);
     return this.withStore(() => super.getBoundingSphereAt(geometryId, target));
+  }
+
+  override raycast(raycaster: Raycaster, intersects: Intersection[]): void {
+    this.withStore(() => super.raycast(raycaster, intersects));
   }
 
   override addInstance(geometryId: number): number {
@@ -300,7 +315,8 @@ export class MergedBatchedMesh extends RowBatchedMesh {
     m.passes.fill(0);
     for (let k = m.passes.length; k < m.versions.length; k++) m.passes[k] = 0;
     for (let k = 0; k < n; k++) m.passes[m.ids[k]] = IN_VIEW;
-    for (const id of m.shadow) {
+    for (let k = 0; k < m.shadowCount; k++) {
+      const id = m.shadow[k];
       if (m.passes[id] === 0) m.ids[n++] = id;
       m.passes[id] |= IN_SHADOW;
     }
@@ -321,14 +337,11 @@ export class MergedBatchedMesh extends RowBatchedMesh {
       this.drawOne(renderer, m.ordered.shadow.start, m.ordered.shadow.count);
       return;
     }
-    m.shadow.length = 0;
-    for (let k = 0; k < n; k++) m.shadow.push(m.ids[k]);
-    for (const id of this.noShadow) {
-      const at = m.shadow.indexOf(m.copyOf[id]);
-      if (at < 0) continue;
-      m.shadow[at] = m.shadow[m.shadow.length - 1];
-      m.shadow.length--;
-    }
+    const { copyOf, leftOut } = m;
+    for (const id of this.noShadow) if (copyOf[id] >= 0) leftOut[copyOf[id]] = 1;
+    m.shadowCount = 0;
+    for (let k = 0; k < n; k++) if (leftOut[m.ids[k]] === 0) m.shadow[m.shadowCount++] = m.ids[k];
+    for (const id of this.noShadow) if (copyOf[id] >= 0) leftOut[copyOf[id]] = 0;
     // Both passes' at once: the view's follows, and finds its list laid out.
     const { shadow } = this.layPages(camera);
     this.drawOne(renderer, shadow.start, shadow.count);
@@ -350,6 +363,6 @@ export class MergedBatchedMesh extends RowBatchedMesh {
     const { view } = this.layPages(camera);
     this.drawOne(renderer, view.start, view.count);
     // (The next frame's shadow pass, if there is one, chooses again.)
-    m.shadow.length = 0;
+    m.shadowCount = 0;
   }
 }
