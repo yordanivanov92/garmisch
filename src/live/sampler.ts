@@ -97,6 +97,21 @@ function grid(inp: SkyInputs): { t0: number; n: number } {
   return g;
 }
 
+/** How long after the stations' last hour the sky drawn takes to fade out (ms). */
+const HELD_MS = 3 * HOUR;
+
+/**
+ * How much of the sky at tMs (engine's clock) the stations' rows know, 0..1: whole over the hours they cover, and none
+ * HELD_MS after them, falling evenly between. cloudsAt holds the last hour's sky beyond them for ever, which is no
+ * forecast: what draws the clouds of a day the rows do not reach fades them by this. Without rows 1 (cloudsAt says so).
+ */
+export function skyKnown(snap: Pick<LiveSnapshot, 'skyInputs'>, tMs: number): number {
+  const g = snap.skyInputs ? grid(snap.skyInputs) : null;
+  if (!g || g.n === 0) return 1;
+  const past = tMs - (g.t0 + g.n * HOUR);
+  return past <= 0 ? 1 : Math.max(0, 1 - past / HELD_MS);
+}
+
 /** The layers of two whole hours matched as skyAt does it (matchLayers), kept as numbers per slot. */
 interface Plan {
   inp: SkyInputs | null; i: number; held: boolean; tA: number;
