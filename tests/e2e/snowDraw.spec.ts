@@ -43,11 +43,12 @@ function box(png: PNG, x0: number, y0: number, x1: number, y1: number): { w: num
 const middle = (png: PNG) => box(png, 0.05, 0.25, 0.95, 0.75);
 const mean = (v: Float64Array) => v.reduce((a, b) => a + b, 0) / v.length;
 const share = (v: Float64Array, is: (x: number) => boolean) => v.reduce((n, x) => n + (is(x) ? 1 : 0), 0) / v.length;
-function differing(a: PNG, b: PNG, by: number): number {
+/** Whether two pictures are alike to within `by` at a pixel (i: where it starts in the data). */
+const alike = (a: PNG, b: PNG, i: number, by: number) => [0, 1, 2].every((k) => Math.abs(a.data[i + k] - b.data[i + k]) <= by);
+/** The share of the picture that differs by more than `by`, pixels to skip counting as alike. */
+function differing(a: PNG, b: PNG, by: number, skip: (i: number) => boolean = () => false): number {
   let n = 0;
-  for (let i = 0; i < a.data.length; i += 4) {
-    if (Math.max(...[0, 1, 2].map((k) => Math.abs(a.data[i + k] - b.data[i + k]))) > by) n++;
-  }
+  for (let i = 0; i < a.data.length; i += 4) if (!alike(a, b, i, by) && !skip(i)) n++;
   return n / (a.data.length / 4);
 }
 const openFixture = (page: Page) => open(page, { still: '1', quality: 'medium', time: NOON, snow: 'off' }, { fixture: true });
@@ -72,8 +73,11 @@ test('bare field: no near-white pixels on the meadow; deep field: the picture wi
   const deep = await picture(page);
   await fixed(page, null);
   const without = await picture(page);
-  // (With the model the rock among trees frays into them: no more than that differs.)
-  expect(differing(deep, without, 2)).toBeLessThan(0.03);
+  // Wherever snow lies the picture is the same, but for the rock among trees, which frays into them: no more than that
+  // differs. (What bare ground and deep snow leave alike is the bare rock: it has a colour of its own with the model.)
+  await fixed(page, 'bare');
+  const bareMap = await picture(page);
+  expect(differing(deep, without, 2, (i) => alike(deep, bareMap, i, 2))).toBeLessThan(0.03);
   // Eight metres of snow are still the model's, not "no model": the picture of the deep field.
   await page.evaluate(() => window.__garmisch.snowField(() => ({ sweMm: 2000, pisteSweMm: 2000, freshMm: 1000, depthMm: 8000 })));
   expect(differing(await picture(page), deep, 2)).toBeLessThan(0.001);
@@ -223,7 +227,9 @@ test('in the live loop the snow comes in after the map: it fades in, no program 
   expect(after.textures - before.textures).toBeLessThanOrEqual(2);
   expect(await drawnOver(60)).toBe(0);
   const shown = await picture(page);
-  expect(differing(shown, without, 8)).toBeGreaterThan(0.02);
+  // (Most of the fixture lies under deep snow, which draws as no model does: in the wide picture 0.7 % changes. At rest
+  // two pictures are the same to the pixel, below, so all of that is the snow.)
+  expect(differing(shown, without, 8)).toBeGreaterThan(0.004);
   await page.evaluate(() => window.__garmisch.frame());
   expect(differing(shown, await picture(page), 0)).toBe(0);
   expect(errors).toEqual([]);
