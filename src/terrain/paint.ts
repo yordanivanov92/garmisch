@@ -100,7 +100,7 @@ import { FADE_SECONDS } from './cdlod';
 import { FADE_FROM } from '../buildings/lod';
 
 export const PAINT_COLOURS = {
-  groomed: '#f9fcff', nordic: '#c8dcef', road: '#8d949c', railway: '#5b5552', ice: '#d4e8f3', water: '#33566a', river: '#2f4b5c', parking: '#a7adb4',
+  groomed: '#f9fcff', nordic: '#c8dcef', road: '#8d949c', railway: '#5b5552', ice: '#d4e8f3', water: '#46585b', river: '#2f4b5c', parking: '#a7adb4',
   // Town streets: packed snow over tarmac, a light grey of little colour, lighter and quieter than a road, a shade
   // warmer than a car park, cooler than the houses' plaster (the tan before it read as gravel by the walls at noon).
   street: '#bab9b4',

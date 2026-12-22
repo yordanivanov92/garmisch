@@ -56,6 +56,7 @@ import { frameWeightsGlsl, TREE_BLEND_COVER_GLSL } from './frames';
 import { FRAME_PX, type StripLayout } from './textureMemory';
 import { addSky, skyMaterial } from '../../live/skyGlsl';
 import { snowGlsl, SNOW_UNIFORMS } from '../../snow/snowGlsl';
+import { BARE_COLOURS } from '../../terrain/groundSnow';
 
 /** Coverage at which a needle card or impostor pixel is opaque (alpha to coverage softens the edge on MSAA). */
 export const TREE_ALPHA_CUT = 0.5;
@@ -74,6 +75,7 @@ export interface TreeUniforms {
   /** How far the view looks straight down, 0 to 1, the same for every tree in a frame (spruceTopView). */
   uTreeTopView: IUniform<number>;
   uTreeNeedle: IUniform<Color>;
+  uTreeBareNeedle: IUniform<Color>;
   uTreeBark: IUniform<Color>;
   uTreeSnowColour: IUniform<Color>;
   [name: string]: IUniform;
@@ -85,6 +87,7 @@ export function createTreeUniforms(): TreeUniforms {
     uTreeTopView: { value: 0 },
     // A dark winter blue-green; the kit's needles are a saturated summer green.
     uTreeNeedle: { value: new Color('#2b4a36') },
+    uTreeBareNeedle: { value: new Color(BARE_COLOURS.canopy) },
     // A calm grey-brown, nearer the app's rock than the kit's warm bark (warmer, lit by a low sun, it read as maroon).
     uTreeBark: { value: new Color('#57524c') },
     // The ground's snow (terrainMaterial.ts uSnowA).
@@ -111,7 +114,8 @@ const f = (v: number) => v.toFixed(6);
 export const SURFACE_GLSL = /* glsl */ `
 uniform float uTreeSnow;
 uniform float uTreeTopView;
-uniform vec3 uTreeNeedle;
+// (The needles' colour where the tree stands: TREE_SNOW_GLSL.)
+flat varying vec3 vTreeNeedle;
 uniform vec3 uTreeBark;
 uniform vec3 uTreeSnowColour;
 
@@ -123,7 +127,7 @@ float treeOcclusionShade(float occlusion) {
 // Albedo from brightness (needles: the model's shade times occlusion, in [0, 1]; bark: that times twice the bark
 // texture, in [0, 2)) and needle-ness (1 needles, 0 bark; between them, at an edge, a mix of the two).
 vec3 treeAlbedo(float bright, float needle) {
-  return bright * mix(uTreeBark, uTreeNeedle, needle);
+  return bright * mix(uTreeBark, vTreeNeedle, needle);
 }
 
 float treeHash3(ivec3 p) {
@@ -190,13 +194,19 @@ float treeSnowOffset() {
 
 /**
  * The snow offset as the snow frames have it: uTreeSnow and the tree's own offset, by how much of the new snow there lies on
- * branches (treeSnow, cover.ts), read where the tree stands. 0 new snow: a green tree. After INSTANCE_GLSL.
+ * branches (treeSnow, cover.ts), read where the tree stands. 0 new snow: a green tree, its needles a greyer green than under
+ * snow (uTreeBareNeedle, as the terrain's canopy); sets vTreeNeedle. After INSTANCE_GLSL.
  */
 const TREE_SNOW_GLSL = /* glsl */ `
 ${snowGlsl}
 uniform float uTreeSnow;
+uniform vec3 uTreeNeedle;
+uniform vec3 uTreeBareNeedle;
+flat varying vec3 vTreeNeedle;
 float treeSnowHere() {
-  return (uTreeSnow + treeSnowOffset()) * treeSnow(snowAt(treeWorld()[3].xz).z) - uTreeSnow;
+  float laden = treeSnow(snowAt(treeWorld()[3].xz).z);
+  vTreeNeedle = mix(uTreeBareNeedle, uTreeNeedle, laden);
+  return (uTreeSnow + treeSnowOffset()) * laden - uTreeSnow;
 }
 `;
 

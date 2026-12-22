@@ -322,7 +322,8 @@ float forestCover(vec3 n) {
     float near = 1.0 - smoothstep(4.0, 12.0, terrainPixel);
     float n1 = near * snowNoise(xz / 23.0 + 7.0);
     float n2 = near * snowNoise(xz / 8.0 + 9.0);
-    brush = fray * wooded * smoothstep(-0.35, 0.45, n1 + 0.5 * n2 + 0.5 * (wooded - 0.5));
+    terrainWoodedRock = fray * wooded;
+    brush = fray * wooded * smoothstep(-0.35, 0.45, n1 + 0.5 * n2 + 0.9 * (wooded - 0.4));
     at += ${FOREST_FRAY_M.toFixed(1)} * fray * (vec2(snowNoise(xz / 47.0 + 3.0), snowNoise(xz / 47.0 + 31.0)) + 0.6 * vec2(n2, n1)) * uMapRect.zw;
     slopeDeg += ${FOREST_RAGGED_DEG.toFixed(1)} * fray * n1;
   }
@@ -371,6 +372,9 @@ vec3 forestFloor(vec3 ground, float cover, vec3 n) {
     terrainGroundSnow * mix(1.0, ${FOREST_THIN_SNOW.toFixed(2)} + ${(1 - FOREST_THIN_SNOW).toFixed(2)} * smoothstep(8.0, 40.0, terrainSnowNow.x), terrainModelled));
   floorColour *= 0.86 + 0.28 * floorMottle;
   terrainForestShade = cover * mix(${FOREST_CANOPY_SHADE.toFixed(3)}, ${FOREST_SHADE.toFixed(3)}, trees);
+  // The rock among the trees is dark with moss and brush, the snow on it white.
+  if (terrainWoodedRock > 0.0) ground = mix(ground, uMossyRock * (0.8 + 0.4 * floorMottle),
+    0.85 * terrainWoodedRock * (1.0 - smoothstep(0.3, 0.55, dot(ground, vec3(0.2126, 0.7152, 0.0722)))));
   return mix(ground, floorColour, cover);
 }
 
@@ -397,7 +401,8 @@ vec3 forestStandIn(vec3 base, float cover, vec3 n, vec3 L) {
   float litMean = 0.95 + 0.35 * sunLow * (1.0 - sinEl) * dot(eyeDir, sunDir);
   // (Snow on them as on the trees drawn: treeSnow, by the new snow.)
   float crownSnow = ${FOREST_CROWN_SNOW.toFixed(3)} * treeSnow(terrainSnowNow.z);
-  vec3 crownMean = mix(uForestCanopy, uSnowToneB * 0.85, crownSnow) * litMean;
+  vec3 canopy = mix(uBareCanopy, uForestCanopy, treeSnow(terrainSnowNow.z));
+  vec3 crownMean = mix(canopy, uSnowToneB * 0.85, crownSnow) * litMean;
   // Between the trees (drawn, or the crowns standing in), once a pixel spans metres, the floor shows less than their
   // shapes leave open (their branches, and the trees beyond, close the gaps): the crowns' mean veils it, evenly, as
   // much as they would hide.
@@ -440,7 +445,7 @@ vec3 forestStandIn(vec3 base, float cover, vec3 n, vec3 L) {
     float lit = mix(0.6, 1.3, clamp(0.5 + 0.7 * sunLow * dot(bestDir, sunDir), 0.0, 1.0));
     // Snow dusts each crown unevenly, as much on the whole as in the mean (rings or caps of it would sparkle).
     float snow = crownSnow * 2.0 * terrainNoise(vTerrainPos.xz / 1.3 + 7.0 * terrainHash(home));
-    patternColour = mix(uForestCanopy, uSnowToneB * 0.85, snow) * lit;
+    patternColour = mix(canopy, uSnowToneB * 0.85, snow) * lit;
   }
 #ifdef FOREST_PROBE
   if (distance(vTerrainPos, uForestEye) < uForestFade.x) forestProbeHit = forestChunkTexel(vTerrainPos.xz).r > 0.0 ? 1.0 : 2.0;
@@ -778,6 +783,8 @@ export function createTerrainMaterial(hf: Heightfield, cdlod: CdlodUniforms, map
     uBareScreeA: { value: new Color(BARE_COLOURS.screeA) },
     uBareScreeB: { value: new Color(BARE_COLOURS.screeB) },
     uBareForest: { value: new Color(BARE_COLOURS.forest) },
+    uBareCanopy: { value: new Color(BARE_COLOURS.canopy) },
+    uMossyRock: { value: new Color(BARE_COLOURS.mossyRock) },
     uRockA: { value: new Color('#767074') },
     uRockB: { value: new Color('#968a80') },
     uForestArrival: forest?.arrival ?? { value: noTrees! },

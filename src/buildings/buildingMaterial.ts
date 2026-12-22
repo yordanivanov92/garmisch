@@ -31,9 +31,13 @@ export const EAVE_M = 0.6;
 /** How much darker the wall is right under the roof line. */
 export const EAVE_DARK = 0.45;
 export const TILE_COLOUR = '#6e4b3c';
-/** Bare roofs from METAL_FROM_M up (the huts, the lift stations): grey sheet metal. Only with the snow model. */
+/**
+ * Bare roofs from METAL_FROM_M up (the huts, the lift stations): grey sheet metal. In the valley each roof goes a part of the
+ * way there by its seed (METAL_IN_VALLEY), weathered tile, slate and tin side by side. Only with the snow model.
+ */
 export const METAL_COLOUR = '#787d82';
 export const METAL_FROM_M = 1200;
+export const METAL_IN_VALLEY: readonly [number, number] = [0.25, 0.8];
 /**
  * Roofs do not all lose their snow at once (their pitch, what lies under them): each building reads the water content on
  * its roof as this much more or less than the ground's, by its seed.
@@ -310,10 +314,10 @@ export function createBuildingMaterial(level: 'near' | 'far', u: BuildingUniform
       .replace('#include <begin_vertex>', `#include <begin_vertex>
 ${SKIRT_WORLD}
 float bSkirt = buildingSkirtAt(bWorld);
-// The roof's snow by the snow frames where the building stands; bare roofs high up are of metal, by its lowest vertex.
+// The roof's snow by the snow frames where the building stands, and what a bare one is of (METAL_FROM_M, by its lowest vertex).
 vec4 bSnow = snowAt(bWorld.xz);
 vBuilding.w *= roofSnow(bSnow.x * (1.0 + ${f(ROOF_SNOW_SPREAD)} * (vBuilding.x / 2047.5 - 1.0)));
-vMetal = snowModelled(bSnow) * step(${f(METAL_FROM_M)}, bWorld.y - vWall.z);
+vMetal = snowModelled(bSnow) * (bWorld.y - vWall.z >= ${f(METAL_FROM_M)} ? 1.0 : mix(${f(METAL_IN_VALLEY[0])}, ${f(METAL_IN_VALLEY[1])}, fract(vBuilding.x * 0.6180)));
 transformed.y -= bSkirt;
 vWall.z -= bSkirt;`);
     shader.fragmentShader = shader.fragmentShader

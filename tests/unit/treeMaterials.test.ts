@@ -25,7 +25,7 @@ describe('tree materials', () => {
   it('decodes a filtered needle/bark mix as a mix of the two colours, never as a brighter bark', () => {
     const u = createTreeUniforms();
     // The decode the shaders use: brightness times the needle/bark mix, no threshold.
-    expect(SURFACE_GLSL).toContain('return bright * mix(uTreeBark, uTreeNeedle, needle);');
+    expect(SURFACE_GLSL).toContain('return bright * mix(uTreeBark, vTreeNeedle, needle);');
     expect(SURFACE_GLSL).not.toMatch(/>= 0\.5/);
     // Any texel blend (supersampling, bilinear filtering, mip levels) of a needle texel and a bark texel mixes both
     // channels linearly. Decoded, its brightness lies between the two texels' and its hue between needle and bark:

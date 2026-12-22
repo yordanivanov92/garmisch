@@ -25,11 +25,13 @@ export const GROUND_SNOW = Object.freeze({
    * of their lattice (cosine, sine: each its own, so no direction shows).
    */
   noises: [
-    { m: 310, part: 0.35, turn: [0.8, 0.6] }, { m: 83, part: 0.45, turn: [0.28, 0.96] },
-    { m: 19, part: 0.62, turn: [-0.6, 0.8] }, { m: 3.4, part: 0.42, turn: [0.96, -0.28] },
+    { m: 310, part: 0.35, turn: [0.8, 0.6] }, { m: 83, part: 0.5, turn: [0.28, 0.96] },
+    { m: 19, part: 0.45, turn: [-0.6, 0.8] }, { m: 3.4, part: 0.4, turn: [0.96, -0.28] },
   ],
+  /** Each noise is read this much of its size aside where the larger ones are high, so its patches are drawn out and torn. */
+  warp: 1.6,
   /** The share of a noise's patch a pixel spans over which the noise gives way to its mean. */
-  fade: [0.1, 0.3],
+  fade: [0.07, 0.21],
   /** The patchy band's width (of COVER's) close up; the noises given up widen it to the whole. */
   crisp: 0.1,
   /** How far the threshold falls from open ground to the deepest hollow, and rises on ground facing the sun and on
@@ -45,10 +47,12 @@ export const GROUND_SNOW = Object.freeze({
 /**
  * The bare ground's colours. Meadow in the valley: dull winter green and ochre; higher up paler ochre grass; from the
  * tree line up scree of the limestone, greyer than the rock it lies under; and the forest's floor, needles and moss.
+ * The crowns without new snow (canopy, the drawn trees' needles too: treeMaterials.ts) are a greyer green than the one
+ * that carries snow, which alone reads as emerald; and the rock among trees is dark with moss and brush.
  */
 export const BARE_COLOURS = {
-  meadowGreen: '#6c7049', meadowOchre: '#867c58', highOchre: '#998a68', highBrown: '#83754f', screeA: '#928b82', screeB: '#a9a298',
-  forest: '#4a4a35',
+  meadowGreen: '#6e7159', meadowOchre: '#857f6d', highOchre: '#948b7a', highBrown: '#807768', screeA: '#928b82', screeB: '#a9a298',
+  forest: '#757059', canopy: '#5b6753', mossyRock: '#4f534a',
 } as const;
 
 const f = (v: number): string => (Number.isInteger(v) ? v.toFixed(1) : String(+v.toFixed(5)));
@@ -58,7 +62,7 @@ const PARTS = G.noises.reduce((a, n) => a + n.part, 0);
 /** One noise's turn: how much of it is left at this pixel, its part of the threshold, and of the edge's width. */
 const noiseStep = ({ m, part, turn }: (typeof G.noises)[number]) => `
   keep = 1.0 - smoothstep(${f(G.fade[0] * m)}, ${f(G.fade[1] * m)}, pixel);
-  if (keep > 0.0) noise += ${f(part)} * keep * snowNoise(mat2(${f(turn[0])}, ${f(turn[1])}, ${f(-turn[1])}, ${f(turn[0])}) * xz / ${f(m)} + ${f(m)});
+  if (keep > 0.0) noise += ${f(part)} * keep * snowNoise(mat2(${f(turn[0])}, ${f(turn[1])}, ${f(-turn[1])}, ${f(turn[0])}) * xz / ${f(m)} + ${f(m)} + ${f(G.warp)} * (noise - 0.5) * vec2(1.0, -0.6));
   soft += ${f(((1 - G.crisp) * part) / PARTS)} * (1.0 - keep) + ${f(part / m)} * keep * pixel;`;
 
 /** After snowGlsl and the terrain's noise (terrainNoise, terrainFbm). */
@@ -70,9 +74,13 @@ uniform vec3 uBareHighBrown;
 uniform vec3 uBareScreeA;
 uniform vec3 uBareScreeB;
 uniform vec3 uBareForest;
+uniform vec3 uBareCanopy;
+uniform vec3 uMossyRock;
 
 vec4 terrainSnowNow = vec4(${f(FRAME_MAX.sweMm)}, ${f(FRAME_MAX.sweMm)}, ${f(FRAME_MAX.freshMm)}, ${f(FRAME_MAX.depthMm)});
 float terrainModelled = 0.0;
+// How far the ground here is rock among trees (set by forestCover).
+float terrainWoodedRock = 0.0;
 float terrainGroundSnow = 1.0;
 float terrainPisteSnow = 1.0;
 float terrainSnowShare = 1.0;
@@ -96,7 +104,10 @@ float snowNoise(vec2 p) {
 // The snow stage (see groundSnow.ts). n: the drawn normal; open: how open the ground is to the sky.
 void terrainSnow(vec3 n, float open) {
   vec2 xz = vTerrainPos.xz;
-  float pixel = length(fwidth(xz));
+  // (Seen low over the ground a pixel is long and thin: by half its length, or its width, so patches keep their edges.)
+  vec2 px = dFdx(xz), pz = dFdy(xz);
+  float len = max(length(abs(px) + abs(pz)), 1e-6);
+  float pixel = max(0.5 * len, abs(px.x * pz.y - px.y * pz.x) / len);
   terrainPixel = pixel;
   terrainSnowNow = snowAt(xz + ${f(G.shiftM)} * n.xz);
   terrainModelled = snowModelled(terrainSnowNow);

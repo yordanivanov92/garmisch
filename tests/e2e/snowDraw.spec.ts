@@ -54,11 +54,13 @@ test('bare field: no near-white pixels on the meadow; deep field: the picture wi
   await openFixture(page);
   await look(page, DOWN);
   const off = await picture(page);
-  expect(share(middle(off).v, (x) => x > 190)).toBeGreaterThan(0.99);
+  const white = mean(middle(off).v);
+  expect(white).toBeGreaterThan(165);
   await fixed(page, 'bare');
   const bare = middle(await picture(page)).v;
   expect(share(bare, (x) => x > 165)).toBe(0);
-  expect(mean(bare)).toBeGreaterThan(60);
+  expect(mean(bare)).toBeGreaterThan(50);
+  expect(mean(bare)).toBeLessThan(0.7 * white);
   // Deep snow, from high over the whole map (rock, forest, village, pistes, lake) and close up.
   await fixed(page, 'deep');
   expect(differing(await picture(page), off, 2)).toBe(0);
@@ -67,7 +69,12 @@ test('bare field: no near-white pixels on the meadow; deep field: the picture wi
   const deep = await picture(page);
   await fixed(page, null);
   const without = await picture(page);
-  expect(differing(deep, without, 2)).toBe(0);
+  // (With the model the rock among trees frays into them: no more than that differs.)
+  expect(differing(deep, without, 2)).toBeLessThan(0.03);
+  // At full scale the frames say "no model", and draw the very same picture.
+  await page.evaluate(() => window.__garmisch.snowField(() => ({ sweMm: 2000, pisteSweMm: 2000, freshMm: 1000, depthMm: 8000 })));
+  expect(differing(await picture(page), without, 2)).toBe(0);
+  await fixed(page, null);
   // The rock (the ridge's steep flanks) keeps its colour on bare ground; the meadow round it does not.
   await look(page, { tx: -1135, tz: -400, distance: 250, azimuth: 0, tilt: 80 * DEG });
   const rock = async () => mean(box(await picture(page), 0.45, 0.45, 0.55, 0.55).v);
@@ -152,11 +159,13 @@ test('trees and roofs follow the new snow and the cover; no program, draw call o
   const off = await drawn();
   // White on the roofs: snow only on them (the ground bare: its water content too thin for a patch, a roof's threshold too).
   const whites = async () => share(middle(await picture(page)).v, (x) => x > 175);
+  const snowed = await whites();
+  expect(snowed).toBeGreaterThan(0.25);
   await fixed(page, 'bare');
   expect(await whites()).toBeLessThan(0.02);
   expect(await drawn()).toEqual(off);
-  await even(page, 60);
-  expect(await whites()).toBeGreaterThan(0.5);
+  await even(page, 60, 60, 200);
+  expect(await whites()).toBeGreaterThan(0.85 * snowed);
   // Forest, close: new snow whitens the trees, old snow leaves them green.
   await look(page, { tx: 1000, tz: 300, distance: 300, azimuth: 0, tilt: 35 * DEG });
   await even(page, 100, 100, 0);
