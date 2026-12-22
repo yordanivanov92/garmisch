@@ -25,6 +25,7 @@ import { DARK_BUILDINGS, ROOF_SNOW_COLOUR, ROOF_SNOW_MIN_NY, WALL_COLOURS, WINDO
 import { CHALET_PITCH, PART, PATTERN } from './models';
 import { PICK_COLOURS } from '../terrain/paint';
 import { addSky, skyMaterial } from '../live/skyGlsl';
+import { withCopies } from '../mergedBatch';
 
 /**
  * Colours per part, chosen by how they render after tone mapping against snow, forest and sky: steel mid grey (it
@@ -214,9 +215,10 @@ if (diffuseColor.a < 0.02) discard;`;
 /**
  * The models' material: 'static' for pylons, stations, belts and chalets (front faces only: every model is closed or
  * drawn from both sides where it is not), 'carriers' for the carriers (both sides: their thin parts are single quads).
- * Transparent, so that what fades out blends away (each instance's opacity), writing depth as it goes.
+ * Transparent, so that what fades out blends away (each instance's opacity), writing depth as it goes. merged: for a mesh
+ * that merges its draws (mergedBatch.ts), as for the caster.
  */
-export function createLiftMaterial(kind: 'static' | 'carriers', u: LiftUniforms): MeshStandardMaterial {
+export function createLiftMaterial(kind: 'static' | 'carriers', u: LiftUniforms, merged = false): MeshStandardMaterial {
   const material = new MeshStandardMaterial({ roughness: 0.85, metalness: 0, transparent: true, depthWrite: true,
     side: kind === 'carriers' ? DoubleSide : FrontSide });
   const colours = {
@@ -237,6 +239,7 @@ export function createLiftMaterial(kind: 'static' | 'carriers', u: LiftUniforms)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.3, lGlass);`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 totalEmissiveRadiance += uWindowColour * (${f(WINDOW_INTENSITY)} * lGlow);`);
+    if (merged) shader.vertexShader = withCopies(shader.vertexShader);
     addSky(shader);
   };
   // One key for both: their programs differ only by what three keys anyway (sides, instance colours), so the carriers'
@@ -249,7 +252,7 @@ totalEmissiveRadiance += uWindowColour * (${f(WINDOW_INTENSITY)} * lGlow);`);
  * The models' shadow-caster material: their shapes, sunk as drawn; lattice towers cut as the view cuts them, by the
  * shadow map's texels (struts wider than a texel cast their own shadows; thinner, the whole face casts).
  */
-export function createLiftCasterMaterial(): MeshDepthMaterial {
+export function createLiftCasterMaterial(merged = false): MeshDepthMaterial {
   const material = new MeshDepthMaterial();
   material.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
@@ -269,6 +272,7 @@ if (vLPattern > ${f(PATTERN.lattice - 0.5)} && vLPattern < ${f(PATTERN.lattice +
   float lCover = max(liftLatticeLegs(vLUv.x, vLUv.z, lFx), liftLatticeBracing(vLUv.x, vLUv.y, vLUv.z, lFx, lFy));
   if (liftLatticeAlpha(lCover, liftLatticeFar(lFx, lFy)) < 0.5) discard;
 }`);
+    if (merged) shader.vertexShader = withCopies(shader.vertexShader);
   };
   material.customProgramCacheKey = () => 'garmisch-lift-caster';
   return material;

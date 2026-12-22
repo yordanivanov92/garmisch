@@ -174,6 +174,10 @@ test('diagnostics shows speed and chip', async ({ map: page }) => {
   await expect(page.locator('#diag')).toHaveText(/fps/i);
   await expect(page.locator('#diag')).toContainText(s.gpu);
   await expect(page.locator('#diag')).toContainText('Medium');
+  // The two extensions the map's speed depends on, as the graphics chip has them.
+  for (const [name, has] of [['Multi-draw', s.gpuHas.multiDraw], ['Parallel compile', s.gpuHas.parallelCompile]] as const) {
+    await expect(page.locator('#diag')).toHaveText(new RegExp(`${name}\\s*${has ? 'yes' : 'no'}`));
+  }
   await openSettings(page);
   await page.locator('#diag-toggle').uncheck();
   await expect(page.locator('#diag')).toBeHidden();

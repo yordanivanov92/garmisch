@@ -134,6 +134,12 @@ export class RowBatchedMesh extends BatchedMesh {
     // The draw list was just rewritten (the whole of it marked for upload by three): only its rows in use go up.
     this.drawRows.mark(t._indirectTexture, 0, Math.max(1, t._multiDrawCount));
     this.drawRows.flush(renderer, t._indirectTexture);
+    this.flushInstances(renderer);
+  }
+
+  /** Hands over the rows marked of all but the draw list: the instances' matrices and colours, and alsoFlush. */
+  protected flushInstances(renderer: WebGLRenderer): void {
+    const t = this.textures;
     this.matrixRows.flush(renderer, t._matricesTexture);
     if (t._colorsTexture) this.colourRows.flush(renderer, t._colorsTexture);
     for (const o of this.alsoFlush) o.rows.flush(renderer, o.texture());
