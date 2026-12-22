@@ -226,7 +226,7 @@ test.describe('real map', () => {
     await look(page, VIEWS['kreuzeck-400m'] as CameraState);
     const s = await page.evaluate(() => window.__garmisch.liftStats());
     // Every matched station of a drawn lift is placed: in its building (most) or beside it (an operator's hut by an open
-    // wheel). The Laber-Bergbahn's top station is the 44th: that lift is not drawn (its station over the limits).
+    // wheel).
     expect(s.fits.length).toBe(42);
     const inside = s.fits.filter((f) => f.inside);
     expect(inside.length).toBeGreaterThanOrEqual(30);
@@ -266,8 +266,8 @@ test.describe('real map', () => {
       expect(b.maxSteps).toBeLessThanOrEqual(SLICE.steps);
       expect(b.maxReads).toBeLessThanOrEqual(SLICE.reads + STEP_READS);
       expect(b.maxPieces).toBeLessThanOrEqual(SLICE.pieces);
-      expect(s.unfit.map((u) => u.lift)).toEqual(['lift:w176076149']);
-      expect(b.lifts).toBe(b.of - 1);
+      expect(s.unfit).toEqual([]);
+      expect(b.lifts).toBe(b.of);
     });
 
     // Three tests open the same page: the live loop at medium, the lifts' worker, live data off, the lifts' time TEN (the
@@ -351,11 +351,10 @@ test.describe('real map', () => {
         expect(b.fallback).toBe('');
         expect(b.maxPieces).toBeLessThanOrEqual(SLICE.pieces);
         expect(b.slices).toBe(0);
-        // Every lift drawn but the one over the limits: the Laber-Bergbahn (the map's edge cuts it, and its top station's
-        // terminal would stand 28 m high).
-        expect(s.unfit.map((u) => u.lift)).toEqual(['lift:w176076149']);
-        expect(b.lifts).toBe(b.of - 1);
-        expect(s.clipped.sort()).toEqual(['lift:w150432510', 'lift:w176076149', 'lift:w48479534']);
+        // Every lift drawn (the bake leaves out the Laber-Bergbahn, a stub at the map's edge).
+        expect(s.unfit).toEqual([]);
+        expect(b.lifts).toBe(b.of);
+        expect(s.clipped.sort()).toEqual(['lift:w150432510', 'lift:w48479534']);
         expect(s.stations.length).toBeGreaterThan(30);
       });
       await test.step('the lifts ask for their terrain tiles only after the map\'s first complete frame, PATCH_TILES_IN_FLIGHT at a time, and no tile is fetched twice', async () => {
