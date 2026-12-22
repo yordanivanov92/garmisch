@@ -1,9 +1,10 @@
 /**
  * The switches of the clouds and of the rain and snow, between the live client and the two layers that draw from its
  * sampler (skyLayer.ts, precipLayer.ts). Each layer is given a client of its own here: the live one while its switch is
- * on, one without a snapshot (nothing to draw) while it is off, and for FADE_MS after a switch the live one's sky or
- * rates scaled down, so that clouds thin out and rain eases off (and come back) as they do when the weather changes,
- * their shadows, fog and light with them; nothing is cut and nothing is drawn by halves.
+ * on, one without a snapshot (nothing to draw) while it is off. For FADE_MS after a switch the clouds' is the live sky
+ * scaled down, so that clouds thin out (and come back) as they do when the weather changes, their shadows, fog and light
+ * with them; the rain and snow are drawn as they are and faded as a whole (precipFaded, a uniform: their field is not
+ * made again for it). Nothing is cut and nothing is drawn by halves.
  *
  * The app steps the fades before the layers read their data (step), once a frame.
  */
@@ -31,13 +32,13 @@ class Fade {
   }
 }
 
-/** The client a layer sees: the live one's, with this switch's snapshot and sampler. */
-function switched(live: LiveClient, fade: Fade, sampler: LiveSampler): LiveClient {
+/** The client a layer sees: the live one's, with this switch's snapshot and, while it fades, this sampler. */
+function switched(live: LiveClient, fade: Fade, sampler?: LiveSampler): LiveClient {
   return {
     ...live,
     // on but not begun (a share of 0 in the switch's first frame): the snapshot already, so the layer loads what it needs
     snapshot: () => (fade.on || fade.at > 0 ? live.snapshot() : null),
-    sampler: () => (fade.share === 1 ? live.sampler() : sampler),
+    sampler: () => (fade.share === 1 || !sampler ? live.sampler() : sampler),
   };
 }
 
@@ -69,24 +70,18 @@ export class LayerFades {
 
   constructor(live: LiveClient, on: LayerSwitches) {
     const c = (this.cloudFade = new Fade(on.clouds));
-    const p = (this.precipFade = new Fade(on.precipitation));
+    this.precipFade = new Fade(on.precipitation);
     const sky = { layers: [] } as unknown as CloudsNow;
     this.clouds = switched(live, c, {
       precipAt: (s, x, z, t) => live.sampler().precipAt(s, x, z, t),
       precipFrame: (s, t, out) => live.sampler().precipFrame(s, t, out),
       cloudsAt: (s, t) => thinned(live.sampler().cloudsAt(s, t), Math.max(c.share, 1e-6), sky),
     });
-    this.precipitation = switched(live, p, {
-      precipAt: (s, x, z, t) => live.sampler().precipAt(s, x, z, t),
-      precipFrame: (s, t, out) => {
-        if (!live.sampler().precipFrame(s, t, out)) return false;
-        for (let k = 0; k < out.length; k++) out[k] *= p.share;
-        return true;
-      },
-      // the rain still falls from the clouds there are, and with their wind
-      cloudsAt: (s, t) => live.sampler().cloudsAt(s, t),
-    });
+    this.precipitation = switched(live, this.precipFade);
   }
+
+  /** How far the rain and snow are faded away (0: drawn in full). */
+  readonly precipFaded = (): number => 1 - this.precipFade.share;
 
   /** Switches; the change shows from the next step on. */
   set(on: LayerSwitches): void {

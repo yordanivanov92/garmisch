@@ -24,7 +24,7 @@ function drawn(f: LayerFades): { cover: number | null; rate: number | null } {
   const out = new Float32Array(2);
   const c = f.clouds.snapshot(), p = f.precipitation.snapshot();
   if (p) f.precipitation.sampler().precipFrame(p, 0, out);
-  return { cover: c ? f.clouds.sampler().cloudsAt(c, 0).layers[0].cover : null, rate: p ? out[0] : null };
+  return { cover: c ? f.clouds.sampler().cloudsAt(c, 0).layers[0].cover : null, rate: p ? out[0] * (1 - f.precipFaded()) : null };
 }
 
 describe('the clouds\' and the rain\'s switches', () => {
@@ -78,6 +78,19 @@ describe('the clouds\' and the rain\'s switches', () => {
     expect(drawn(f)).toEqual(half);
     expect(f.step(1.1 * FADE_MS, false)).toBe(false);
     expect(drawn(f)).toEqual({ cover: 0.8, rate: 2 });
+  });
+
+  test('the rain is faded as a whole: the rates the layer reads do not change (its field is not made again)', () => {
+    const { client: c } = client();
+    const f = new LayerFades(c, { clouds: true, precipitation: true });
+    expect(f.precipFaded()).toBe(0);
+    f.set({ clouds: true, precipitation: false });
+    f.step(0, false);
+    f.step(FADE_MS / 2, false);
+    expect(f.precipFaded()).toBeCloseTo(0.5, 6);
+    expect(f.precipitation.sampler()).toBe(c.sampler());
+    expect(f.step(FADE_MS, false)).toBe(false);
+    expect([f.precipFaded(), f.precipitation.snapshot()]).toEqual([1, null]);
   });
 
   test('at once where frames do not run (still mode)', () => {

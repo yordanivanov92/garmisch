@@ -424,7 +424,7 @@ export class App {
     this.layerFades = new LayerFades(this.live, opts.layers ?? { clouds: true, precipitation: true });
     this.skyLayer = new SkyLayer(this, this.layerFades.clouds, () => QUALITY[this.level]);
     this.scene.add(this.skyLayer.object);
-    this.precipLayer = new PrecipLayer(this, this.layerFades.precipitation, () => QUALITY[this.level]);
+    this.precipLayer = new PrecipLayer(this, this.layerFades.precipitation, () => QUALITY[this.level], this.layerFades.precipFaded);
     this.scene.add(this.precipLayer.object);
     this.skySwitch = new SkySwitch({ renderer: this.renderer, scene: this.scene, camera: this.view,
       sceneTarget: () => this.post?.sceneDrawTarget ?? null, requestFrame: () => this.invalidate() });

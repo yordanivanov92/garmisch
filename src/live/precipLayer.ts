@@ -359,7 +359,9 @@ export class PrecipLayer {
   /** What the last frame drew, for tests. */
   private last = { on: false, topM: 0, boxM: 0, wet: false, particles: 0, snowAtTarget: NaN, groundM: [NaN, NaN] };
 
-  constructor(private readonly app: PrecipHost, private readonly client: LiveClient, private readonly quality: () => QualityPreset) {
+  constructor(private readonly app: PrecipHost, private readonly client: LiveClient, private readonly quality: () => QualityPreset,
+    /** How far all of it is faded away (its switch: layerFade.ts), 0 to 1. */
+    private readonly faded: () => number = () => 0) {
     const g = new InstancedBufferGeometry();
     // two quads: the streak's slot (z 0) and the flake's (z 1)
     g.setAttribute('position', new BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0,
@@ -553,7 +555,7 @@ export class PrecipLayer {
       }
     }
     const u = this.uniforms;
-    u.uPrecipOn.value.set(1, topM, this.debug, 0);
+    u.uPrecipOn.value.set(1, topM, this.debug, this.faded());
     u.uPrecipWind.value.set(0.5 * (windV.x + windS.x), 0.5 * (windV.z + windS.z), 0);
     this.colours(frame.lighting);
     this.last = { on: true, topM, boxM: 0, wet: false, particles: 0, snowAtTarget: NaN, groundM: [NaN, NaN] };
@@ -602,7 +604,7 @@ export class PrecipLayer {
     const fovK = 2 * Math.tan((frame.fovDeg * Math.PI) / 360);
     const W = Math.min(Math.max(BOX_PER_DISTANCE * distance, BOX_RANGE[0]), BOX_RANGE[1]);
     const H = Math.min(Math.max(BOX_HEIGHT_SHARE * W, BOX_HEIGHT[0]), BOX_HEIGHT[1]);
-    const fade = kindKnown ? 1 - smoothstep(FADE_FROM, FADE_TO, distance) : 0;
+    const fade = (kindKnown ? 1 - smoothstep(FADE_FROM, FADE_TO, distance) : 0) * (1 - this.faded());
     const wet = this.fieldMax(target.x, target.z, 0.5 * W) >= encodeRate(PRECIP_DRAW.noneMmH);
     const count = Math.min(this.quality().precipParticles, MAX_PARTICLES);
     const snowAtTarget = kindKnown ? shareFromTable(this.uniforms.uPrecipShare.value, target.y) : NaN;
