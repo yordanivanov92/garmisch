@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { Matrix4, OrthographicCamera, PerspectiveCamera, type BufferAttribute, type DataTexture, type WebGLRenderer } from 'three';
+import { Matrix4, OrthographicCamera, PerspectiveCamera, Raycaster, Vector2, type BufferAttribute, type DataTexture, type WebGLRenderer } from 'three';
 import { expect, test } from 'vitest';
 import { placeCamera } from '../../src/app';
 import { BuildingView, MAX_LEVEL_BYTES } from '../../src/buildings/buildingView';
@@ -107,76 +107,104 @@ function drawn(mesh: MergedBatchedMesh, exact: boolean): { draws: number; triang
   return { draws: b._multiDrawCount, triangles: exact ? sized : triangles, sum };
 }
 
-/** Bytes the mesh's buffers send at the next draw; cleared, as three does. */
-function sent(mesh: MergedBatchedMesh): number {
+/** The buffers on the graphics chip, each at the version it was last sent at. */
+type Chip = WeakMap<BufferAttribute, number>;
+
+/** Bytes the mesh's buffers send at the next draw, as three sends them: a new one whole, one changed by its ranges, or whole without any. */
+function sent(mesh: MergedBatchedMesh, chip: Chip): number {
   const g = mesh.geometry;
   let bytes = 0;
   for (const a of [...Object.values(g.attributes), ...(g.index ? [g.index] : [])] as BufferAttribute[]) {
-    for (const r of a.updateRanges) bytes += r.count * a.array.BYTES_PER_ELEMENT;
-    a.clearUpdateRanges();
+    const had = chip.get(a);
+    if (had === a.version) continue;
+    chip.set(a, a.version);
+    if (had === undefined || a.updateRanges.length === 0) bytes += a.array.byteLength;
+    else for (const r of a.updateRanges) bytes += r.count * a.array.BYTES_PER_ELEMENT;
+    if (had !== undefined) a.clearUpdateRanges();
   }
   return bytes;
 }
 
+/** The same buildings and lifts, with multi-draw and without. */
+async function twins(q: Quality) {
+  const views = [true, false].map((multiDraw) => ({
+    buildings: new BuildingView(meta, q, false, { loadIndex: async () => index, loadChunk, liftEnds: cableEnds(features), multiDraw }),
+    lifts: new LiftView(features, q, { groundAt: (x, z) => hf.heightAt(x, z), meta, loadIndex: async () => index, loadChunk: async (k) => chunk(k), multiDraw }),
+    chip: new WeakMap() as Chip,
+  }));
+  for (let k = 0; k < 6000 && !views.every((v) => v.lifts.liftsKnown); k++) await new Promise((r) => setTimeout(r, 10));
+  expect(views.every((v) => v.lifts.liftsKnown)).toBe(true);
+  return views;
+}
+type Twin = Awaited<ReturnType<typeof twins>>[number];
+
+/** What one frame draws and sends. The buildings' meshes, made with their index, are sent empty before that (App's warm-up). */
+function frame({ buildings, lifts, chip }: Twin, state: CameraState, k: number, exact: boolean) {
+  const cam = cameras(state);
+  for (const m of buildings.meshesMade as unknown as MergedBatchedMesh[]) if (!chip.has(m.geometry.getAttribute('position') as BufferAttribute)) sent(m, chip);
+  const asked = buildings.update(cam.view, cam.shadow, 0, 1 / 30).triangles;
+  lifts.update(cam.view, cam.shadow, { timeMs: Date.parse('2026-12-21T11:15:00Z') + 33 * k, clockRuns: true,
+    pxPerRad: 2402 / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), width: 1081, height: 2402, windows: 0, heightAt: () => NaN,
+    dt: 1 / 30, jumped: buildings.jumped });
+  const meshes = [...buildings.meshesMade, ...['lift-models', 'lift-carriers'].map((n) => lifts.object.getObjectByName(n)!)] as unknown as MergedBatchedMesh[];
+  let bytes = 0;
+  let counted = 0;
+  const passes = meshes.map((m, which) => {
+    if (!m.visible) return [];
+    const out = [];
+    if (m.castShadow) {
+      m.onBeforeShadow(renderer, m as never, cam.view, cam.shadow, m.geometry, m.customDepthMaterial!, null as never);
+      if (which < 2) counted += drawn(m, false).triangles;
+      out.push(drawn(m, exact));
+    }
+    bytes += sent(m, chip);
+    (m.onAfterShadow as () => void)();
+    m.onBeforeRender(renderer, null as never, cam.view, m.geometry, m.material, null as never);
+    if (which < 2) counted += drawn(m, false).triangles;
+    out.push(drawn(m, exact));
+    bytes += sent(m, chip);
+    return out;
+  });
+  return { passes, bytes, asked, counted };
+}
+type Frame = ReturnType<typeof frame>;
+
+/** What each mesh draws in each pass, whatever its order. */
+const what = (f: Frame) => f.passes.map((m) => m.map(({ triangles, sum }) => ({ triangles, sum })));
+
 for (const q of ['low', 'medium', 'high'] as Quality[]) {
   test(`${q}: without multi-draw every mesh takes one draw a pass, of the same triangles, on every flight`, async () => {
-    const views = [true, false].map((multiDraw) => ({
-      buildings: new BuildingView(meta, q, false, { loadIndex: async () => index, loadChunk, liftEnds: cableEnds(features), multiDraw }),
-      lifts: new LiftView(features, q, { groundAt: (x, z) => hf.heightAt(x, z), meta, loadIndex: async () => index, loadChunk: async (k) => chunk(k), multiDraw }),
-    }));
-    for (let k = 0; k < 6000 && !views.every((v) => v.lifts.liftsKnown); k++) await new Promise((r) => setTimeout(r, 10));
-    expect(views.every((v) => v.lifts.liftsKnown)).toBe(true);
+    const views = await twins(q);
     let most = { bytes: 0, where: '' };
     let mostDraws = 0;
     let mostFilled = 0;
     let mostWith = 0;
+    let first = '';
     for (const [name, states] of Object.entries(FLIGHTS)) {
       for (let k = 0; k < states.length + 20; k++) {
-        const cam = cameras(states[Math.min(k, states.length - 1)]);
         const exact = k % 15 === 0;
-        const seen = views.map(({ buildings, lifts }) => {
-          const frame = buildings.update(cam.view, cam.shadow, 0, 1 / 30);
-          lifts.update(cam.view, cam.shadow, { timeMs: Date.parse('2026-12-21T11:15:00Z') + 33 * k, clockRuns: true,
-            pxPerRad: 2402 / (2 * Math.tan((FOV_DEG * Math.PI) / 360)), width: 1081, height: 2402, windows: 0, heightAt: () => NaN,
-            dt: 1 / 30, jumped: buildings.jumped });
-          const meshes = [...buildings.meshesMade, ...['lift-models', 'lift-carriers'].map((n) => lifts.object.getObjectByName(n)!)] as unknown as MergedBatchedMesh[];
-          let bytes = 0;
-          let counted = 0;
-          const passes = meshes.map((m, which) => {
-            if (!m.visible) return [];
-            const out = [];
-            if (m.castShadow) {
-              m.onBeforeShadow(renderer, m as never, cam.view, cam.shadow, m.geometry, m.customDepthMaterial!, null as never);
-              if (which < 2) counted += drawn(m, false).triangles;
-              out.push(drawn(m, exact));
-            }
-            bytes += sent(m);
-            (m.onAfterShadow as () => void)();
-            m.onBeforeRender(renderer, null as never, cam.view, m.geometry, m.material, null as never);
-            if (which < 2) counted += drawn(m, false).triangles;
-            out.push(drawn(m, exact));
-            bytes += sent(m);
-            return out;
-          });
-          return { passes, bytes, asked: frame.triangles, counted };
-        });
+        const seen = views.map((v) => frame(v, states[Math.min(k, states.length - 1)], k, exact));
         const [many, one] = seen;
         const draws = one.passes.flat().map((p) => p.draws);
         expect(Math.max(0, ...draws), `${name}, frame ${k}: draws of a mesh in a pass`).toBeLessThanOrEqual(1);
         mostDraws = Math.max(mostDraws, many.passes.flat().reduce((n, p) => n + p.draws, 0));
         if (exact) {
-          const what = (s: typeof one) => s.passes.map((m) => m.map(({ triangles, sum }) => ({ triangles, sum })));
           mostFilled = Math.max(mostFilled, one.counted - one.passes.slice(0, 2).flat().reduce((n, p) => n + p.triangles, 0));
           expect(what(one), `${name}, frame ${k}: what each mesh draws`).toEqual(what(many));
         }
         // The trees' room is reckoned from what the view says it draws: no less than the renderer counts.
         expect(one.asked, `${name}, frame ${k}: triangles said, against those drawn`).toBeGreaterThanOrEqual(one.counted);
+        // The lifts' buffers go up whole when first drawn, with multi-draw as without.
+        if (!first) {
+          first = `first ${(one.bytes / 1e6).toFixed(2)} MB, with ${(many.bytes / 1e6).toFixed(2)}`;
+          continue;
+        }
         mostWith = Math.max(mostWith, many.bytes);
         if (one.bytes > most.bytes) most = { bytes: one.bytes, where: `${name}, frame ${k}` };
         await tick();
       }
     }
-    if (process.env.STEP_REPORT) console.log(`${q}: at most ${mostDraws} sub-draws a frame with multi-draw; most sent without ${(most.bytes / 1e6).toFixed(2)} MB (${most.where}; with ${(mostWith / 1e6).toFixed(2)} MB), at most ${mostFilled} triangles of no size`);
+    if (process.env.STEP_REPORT) console.log(`${q}: at most ${mostDraws} sub-draws a frame with multi-draw; most sent without ${(most.bytes / 1e6).toFixed(2)} MB (${most.where}; with ${(mostWith / 1e6).toFixed(2)} MB; ${first}), at most ${mostFilled} triangles of no size`);
     // The pages' filling up takes little of the budget.
     expect(mostFilled).toBeLessThanOrEqual(0.02 * QUALITY[q].budget.triangles);
     // The flights do draw many cells (else one draw a pass would say nothing).
@@ -186,3 +214,45 @@ for (const q of ['low', 'medium', 'high'] as Quality[]) {
     for (const v of views) v.buildings.dispose();
   }, 900_000);
 }
+
+test('low: the same triangles through a compaction of a mesh, and after a change of quality; a ray hits the same buildings', async () => {
+  const views = await twins('low');
+  const compactions = () => views.map((v) => v.buildings.stats().compactions);
+  const fly = async (name: string, states: CameraState[]) => {
+    let before = compactions()[1];
+    for (let k = 0; k < states.length + 20; k++) {
+      const n = compactions()[1];
+      // Every tenth frame, and every one for a while after a compaction starts.
+      const exact = k % 10 === 0 || n > before;
+      if (k % 10 === 0) before = n;
+      const [many, one] = views.map((v) => frame(v, states[Math.min(k, states.length - 1)], k, exact));
+      expect(Math.max(0, ...one.passes.flat().map((p) => p.draws)), `${name}, frame ${k}: draws of a mesh in a pass`).toBeLessThanOrEqual(1);
+      if (exact) expect(what(one), `${name}, frame ${k}: what each mesh draws`).toEqual(what(many));
+      await tick();
+    }
+  };
+  await fly('Garmisch', FLIGHTS.Garmisch);
+  await fly('Farchant', FLIGHTS.Farchant);
+  await fly('Garmisch again', FLIGHTS.Garmisch);
+  if (process.env.STEP_REPORT) console.log(`low, Garmisch, Farchant, Garmisch: compactions with and without multi-draw ${compactions()}`);
+  expect(compactions()[1], 'compactions without multi-draw').toBeGreaterThan(0);
+
+  for (const v of views) {
+    v.buildings.setQuality('medium');
+    v.lifts.setQuality('medium');
+  }
+  await fly('Garmisch at medium', FLIGHTS.Garmisch.slice(-40));
+  const { view } = cameras(FLIGHTS.Garmisch[FLIGHTS.Garmisch.length - 1]);
+  const hits = views.map(({ buildings }) => {
+    const out: string[] = [];
+    const ray = new Raycaster();
+    for (let x = -0.8; x <= 0.8; x += 0.1) for (let y = -0.8; y <= 0.8; y += 0.1) {
+      ray.setFromCamera(new Vector2(x, y), view);
+      for (const m of buildings.meshesMade) for (const h of ray.intersectObject(m)) out.push(`${m.name} ${h.distance.toFixed(2)} ${h.point.toArray().map((c) => c.toFixed(2)).join(',')}`);
+    }
+    return out;
+  });
+  expect(hits[1]).toEqual(hits[0]);
+  expect(hits[0].length, 'rays that hit a building').toBeGreaterThan(20);
+  for (const v of views) v.buildings.dispose();
+}, 600_000);

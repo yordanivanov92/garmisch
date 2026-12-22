@@ -73,7 +73,7 @@ const SLOPES = (() => {
 /** The Hausberg's valley station close up (budgets.spec's). */
 const STATION = clampState({ tx: 1568.7, tz: -1032, distance: 450, azimuth: 3.4, tilt: 0.55 }, hf);
 
-test('without multi-draw: the town looks as with it, within the draw calls, and the trees are drawn; so on the slopes', async ({ page }, info) => {
+test('without multi-draw: the town looks as with it; there and on the wooded slopes the calls are within the budget and the forest has its trees', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'the phone held upright');
   await hideMultiDraw(page);
   // As visual.spec's "look town", whose baseline (drawn with multi-draw) it is held to.
@@ -89,6 +89,7 @@ test('without multi-draw: the town looks as with it, within the draw calls, and 
   const town = await stats(page);
   await look(page, SLOPES);
   const slopes = await stats(page);
+  // (The town's picture shows hardly a tree: its trees, as the slopes', are those the forest hands the graphics chip.)
   for (const [name, s] of Object.entries({ town, slopes })) {
     console.log(`no multi-draw, medium ${name}: ${s.triangles} triangles, ${s.calls} calls (trees ${s.treeCalls}), ${s.trees} trees`);
     expect(s.calls, `${name}: draw calls`).toBeLessThanOrEqual(BUDGET.medium.calls);
