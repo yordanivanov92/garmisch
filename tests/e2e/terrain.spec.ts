@@ -25,6 +25,46 @@ function detailPoints(meta: MapMeta, index: TerrainIndex): { corner: { x: number
   return { corner, inside };
 }
 
+/**
+ * The most buffer data (bufferData, bufferSubData) a frame may send across a quality change, bytes: the buildings' cells
+ * (4.4 + 0.75 MB, buildingView.ts UPLOAD_VERTICES_PER_FRAME and MAX_LEVEL_BYTES) and some for the rest. Sent whole, the
+ * new quality's meshes are 8 to 28 MB each.
+ */
+const SWITCH_BUFFER_BYTES = 6_000_000;
+
+/** Records the bytes of buffer data each animation frame callback sends from now on: the most in one (mostBufferBytes). */
+async function watchBufferBytes(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const u = { most: 0 };
+    (window as unknown as { __bufferBytes: typeof u }).__bufferBytes = u;
+    let inFrame = false;
+    let sent = 0;
+    const P = WebGL2RenderingContext.prototype as unknown as Record<string, (...a: unknown[]) => unknown>;
+    for (const name of ['bufferData', 'bufferSubData']) {
+      const f = P[name];
+      P[name] = function (this: unknown, ...a: unknown[]) {
+        // (A number: storage without data.)
+        const d = (name === 'bufferData' ? a[1] : a[2]) as number | (ArrayBufferView & { BYTES_PER_ELEMENT: number });
+        if (inFrame && typeof d !== 'number') sent += a[4] ? (a[4] as number) * d.BYTES_PER_ELEMENT : d.byteLength;
+        return f.apply(this, a);
+      };
+    }
+    const raf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (cb) => raf((t) => {
+      inFrame = true;
+      sent = 0;
+      try {
+        cb(t);
+      } finally {
+        inFrame = false;
+        u.most = Math.max(u.most, sent);
+      }
+    });
+  });
+}
+
+const mostBufferBytes = (page: Page) => page.evaluate(() => (window as unknown as { __bufferBytes: { most: number } }).__bufferBytes.most);
+
 async function shot(page: Page): Promise<PNG> {
   return PNG.sync.read(await page.locator('canvas').screenshot());
 }
@@ -235,6 +275,7 @@ test.describe(() => {
     await cheapRaster(page);
     // The live loop (no still mode): every frame drawn in between counts.
     await open(page, { still: 'open', view: 'classic', time: '2026-12-21T12:00:00Z' });
+    await watchBufferBytes(page);
     const pinned = realIndex.tiles.filter((t) => t[0] === 0).length;
     for (const q of ['low', 'high', 'medium'] as const) {
       // Every frame after the switch until the new quality's tiles have loaded (at least 5, at most 60 s): what the
@@ -267,6 +308,12 @@ test.describe(() => {
       // hand), there are nodes, and the level-0 tiles that cover the whole map never leave.
       const bad = frames.filter((f) => f.nodes === 0 || f.instances !== f.nodes || f.level0 !== pinned);
       expect(bad.slice(0, 3), `${q}: ${bad.length} of ${frames.length} frames`).toEqual([]);
+      // The new quality's building meshes, made at their full size, go up between the frames, not in the one that first
+      // draws a cell of them (at high the buildings at the foot of the mountain are drawn here).
+      if (q === 'high') await page.waitForFunction(() => window.__garmisch.buildingStats().farDrawn > 0);
+      const most = await mostBufferBytes(page);
+      console.log(`${q}: ${frames.length} frames, at most ${(most / 1e6).toFixed(2)} MB of buffer data in one`);
+      expect(most, `${q}: bytes of buffer data sent in one frame`).toBeLessThanOrEqual(SWITCH_BUFFER_BYTES);
     }
     expect(consoleErrors(page)).toEqual([]);
   });

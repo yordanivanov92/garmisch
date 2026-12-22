@@ -598,6 +598,7 @@ export class App {
     this.terrain.setQuality(q);
     this.forest.setQuality(q);
     this.buildings.setQuality(q);
+    this.primeBuildings();
     this.lifts.setQuality(q);
     this.figures.setQuality(q);
     this.sky.setShadowMapSize(QUALITY[q].shadowMap);
@@ -963,6 +964,24 @@ export class App {
       }, 0);
     };
     run(0);
+  }
+
+  /**
+   * Sends the buffers of the buildings' meshes, just made anew for a quality, to the graphics chip off the frame loop, a
+   * mesh a task: before their first cells are in (fetched again, from the next frame on). The warm-up would only come
+   * after the first complete frame, which over a town has drawn them: three would send them whole (20 to 52 MB) in it.
+   */
+  private primeBuildings(): void {
+    if (this.still) return;
+    const r = this.renderer;
+    for (const m of this.buildings.meshesMade) {
+      setTimeout(() => {
+        if (this.contextLost || !this.buildings.meshesMade.includes(m)) return;
+        const target = new WebGLRenderTarget(1, 1);
+        compileOffFrame(r, () => primeBuffers(r, m.geometry, this.view, target, m.instanceTextures()), () => target.dispose(),
+          (e) => compileFailed(r, 'the buildings', e));
+      }, 0);
+    }
   }
 
   /** The warm-up is due again (and one running stops): a quality change, a restored context. */
