@@ -474,6 +474,28 @@ test('tile loads and level fades keep the loop drawing until they are done; the 
  */
 const FLY_IN_UPLOAD_BYTES = 8_000_000;
 
+/**
+ * The most texels one texSubImage2D call may send while the camera turns over a town at rest. What changes then goes up by
+ * the row (rowUpdates.ts: the buildings' state and the batched meshes' matrices, colours and draw lists, rows of 23 to
+ * 256 texels), but for the forest's arrival texture, 16 x 20. Whole, those textures are at least 23 x 23.
+ */
+const TURN_UPLOAD_TEXELS = 512;
+
+/** Counts the page's texSubImage2D calls of raw data from now on, by size (width x height). */
+async function texSubUploads(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const w = window as unknown as { __texSub: Record<string, number> };
+    w.__texSub = {};
+    const P = WebGL2RenderingContext.prototype as unknown as Record<string, (...a: unknown[]) => unknown>;
+    const f = P.texSubImage2D;
+    P.texSubImage2D = function (this: unknown, ...a: unknown[]) {
+      const k = `${String(a[4])}x${String(a[5])}`;
+      if (a.length > 7) w.__texSub[k] = (w.__texSub[k] ?? 0) + 1;
+      return f.apply(this, a);
+    };
+  });
+}
+
 test('building loads, uploads and fades keep the loop drawing until they are done; the last frame is the settled picture', async ({ page }) => {
   // Over Garmisch, settled facing one way, then the other, then back: the terrain and the trees hold both views. Then
   // turned round again: what the buildings do (cells arriving, fading in; the ranges growing back towards their fit
@@ -504,6 +526,7 @@ test('building loads, uploads and fades keep the loop drawing until they are don
     await settle(page);
   }
   await rasterOn(page);
+  await texSubUploads(page);
   type Sample = { renders: number; busy: boolean };
   const samples: Sample[] = await page.evaluate(async () => {
     const g = window.__garmisch;
@@ -519,6 +542,11 @@ test('building loads, uploads and fades keep the loop drawing until they are don
     }
     return out;
   });
+  const sent = await page.evaluate(() => (window as unknown as { __texSub: Record<string, number> }).__texSub);
+  console.log(`the turn over Garmisch: texSubImage2D calls by size ${JSON.stringify(sent)}, ${samples.length} frames`);
+  const large = Object.keys(sent).filter((k) => { const [w, h] = k.split('x').map(Number); return w * h > TURN_UPLOAD_TEXELS; });
+  expect(Object.keys(sent).some((k) => k.endsWith('x1')), 'textures sent by the row').toBe(true);
+  expect(large, 'textures sent whole, not by the rows that changed').toEqual([]);
   expect(samples.filter((s) => s.busy).length, 'frames with buildings on their way or fading').toBeGreaterThan(0);
   const gaps: number[] = [];
   for (let k = 1; k + 2 < samples.length; k++) {
