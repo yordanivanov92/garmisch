@@ -66,9 +66,10 @@ const RAIN_CLOUD_COVER = 0.25;
 /** Particles: the box is this many times the camera's distance wide (so at a low tilt it reaches from the bottom of the
  *  picture well beyond the target), within BOX_RANGE m; its height this share of its width, within BOX_HEIGHT m, and
  *  BOX_FAR_HEIGHT where the box is widest. The flakes fade out with the camera's distance between FADE_FROM and FADE_TO
- *  (m), and there the streaks grow smaller and thinner on screen, to FAR_STREAK of their size. */
+ *  (m), and there the streaks grow on screen, to FAR_STREAK of their size: each is all there is to see of the rain of a
+ *  few hundred metres round it, and a shower only a few cells wide must still read as rain falling. */
 const BOX_PER_DISTANCE = 1.2, BOX_RANGE = [300, 26_000], BOX_HEIGHT_SHARE = 0.5, BOX_HEIGHT = [150, 1500], BOX_FAR = [8000, 26_000], BOX_FAR_HEIGHT = 2000;
-const FADE_FROM = 9000, FADE_TO = 14_000, FAR_STREAK = 0.75;
+const FADE_FROM = 9000, FADE_TO = 14_000, FAR_STREAK = 1.35;
 /** The particles' ground grid: nodes per side, its spacing at least the box's width over GROUND_PER_BOX (a power of two
  *  metres, on world-anchored nodes, so it does not move under them as the box does), each node the lowest of the
  *  terrain round it (as drawn, and the map's own heights), lowered by GROUND_BELOW_M: the particles reach into the
@@ -97,9 +98,13 @@ const SKYLINE_BINS = 48, SKYLINE_WIDER = 1.4, SKYLINE_SOFT = 0.004;
 const SHARE_EVERY_MS = 1000;
 /** The box is wet where the field somewhere reaches this strength (a third of that at 0.1 mm/h). */
 const WET_STRENGTH = PRECIP_DRAW.visibleStrength / 3;
-/** How far the snow's colour, in the veil and on the flakes, is moved from the light's towards grey: the light on snow is
- *  bluish by day (the sky's share), and a blue flake reads as ice or glass. */
-const SNOW_NEUTRAL = 0.9;
+/** How far the colours of snow (the veil's and the flakes') and of rain (the veil's and the streaks') are moved from the
+ *  light's towards grey, by day and by night. By day the light on snow is bluish (the sky's share), and a blue flake reads
+ *  as ice or glass; at night the whole map is blue, and grey rain and snow would read as brown dust before it. */
+const DAY_GREY = { snowVeil: 0.9, flakes: 0.9, rainVeil: 0.7, streaks: 0.6 }, NIGHT_GREY = { snowVeil: 0.5, flakes: 0.3, rainVeil: 0.35, streaks: 0.3 };
+/** The horizon's brightness (luminance) when the night's shares hold, and from which the day's do: from the night's look to
+ *  a little below the dusk's (sun.ts, the sun 6° and 2° down). The dusk's flakes stay grey: pink ones read as embers. */
+const NIGHT_HORIZON = 0.06, DUSK_HORIZON = 0.28;
 
 // ---------------------------------------------------------------------------------------------------- particles
 
@@ -266,6 +271,7 @@ function neutral(c: Color, share: number): void {
 }
 
 const fract = (v: number): number => v - Math.floor(v);
+const mix = (a: number, b: number, t: number): number => a + (b - a) * t;
 
 /** A uniform of n floats, written in place every frame (set): typed, so writing leaves nothing behind. */
 const numbers = (n: number): { value: Float32Array } => ({ value: new Float32Array(n) });
@@ -737,15 +743,16 @@ export class PrecipLayer {
     const lit = this.lit.set(l.sunColor).multiplyScalar(l.sunIntensity * sunScale * (0.35 + 0.65 * Math.max(l.lightDir.y, 0)))
       .add(this.scratch.set(l.hemiSky).multiplyScalar(l.hemiIntensity)).multiplyScalar(1 / Math.PI);
     const u = this.uniforms;
+    const day = smoothstep(NIGHT_HORIZON, DUSK_HORIZON, luminance(this.scratch.setHex(l.skyHorizon)));
     u.uPrecipSnow.value.copy(lit).multiplyScalar(0.85);
-    neutral(u.uPrecipSnow.value, SNOW_NEUTRAL);
+    neutral(u.uPrecipSnow.value, mix(NIGHT_GREY.snowVeil, DAY_GREY.snowVeil, day));
     // darker than the snow and the cloud it falls from, as rain seen from afar is
     u.uPrecipRain.value.copy(lit).multiplyScalar(0.33);
-    neutral(u.uPrecipRain.value, 0.7);
+    neutral(u.uPrecipRain.value, mix(NIGHT_GREY.rainVeil, DAY_GREY.rainVeil, day));
     this.rainColour.copy(lit).multiplyScalar(0.5);
-    neutral(this.rainColour, 0.6);
+    neutral(this.rainColour, mix(NIGHT_GREY.streaks, DAY_GREY.streaks, day));
     this.snowColour.copy(lit);
-    neutral(this.snowColour, SNOW_NEUTRAL);
+    neutral(this.snowColour, mix(NIGHT_GREY.flakes, DAY_GREY.flakes, day));
     // a flake is never darker than the sky it hangs against (at dusk the sky outshines the light on a flake, and a
     // darker flake reads as a speck of dirt): as bright as the sky a little lightened, but in the snow's own colour (the
     // light on it, as on the snowfields it falls on), not the sky's: a pink flake over the snow would read as an ember

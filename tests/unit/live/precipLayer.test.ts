@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from 'vitest';
 import type { LiveClient } from '../../../src/live/client';
 import type { LiveSnapshot } from '../../../src/live/engine';
 import { airAt, kindOf, snowShareAt, snowShareRaw, testRain, type PrecipAir } from '../../../src/live/precipCore';
-import { FIELD_MARGIN, FIELD_SCALE, TEXELS_PER_POINT, fieldTexels, shaftPattern, upsampleStrength } from '../../../src/live/precipField';
+import { FIELD_MARGIN, FIELD_SCALE, TEXELS_PER_POINT, fieldTables, fieldTexels, inIdleSlices, shaftPattern, upsampleStrength } from '../../../src/live/precipField';
 import { NO_RADAR_TEXT, PrecipLayer, type PrecipHost } from '../../../src/live/precipLayer';
 import { MM_PER_H, RADAR_BOX, worldToCell, type RadarSeries } from '../../../src/live/radar';
 import { createSampler } from '../../../src/live/sampler';
@@ -92,6 +92,11 @@ describe('the veil and particles by rate', () => {
     expect(op(1.5, 4000)).toBeLessThan(0.3);
     // even where the shafts are densest
     expect(veilSeen(10, PRECIP_DRAW.shaftPeak)).toBeLessThanOrEqual(PRECIP_DRAW.veilCap);
+    // and there it reaches its most softly: more rain is always seen as more, not cut off at one grey
+    for (const st of [1, 1.2, PRECIP_DRAW.shaftMost]) {
+      expect(veilSeen(1.4, st) - veilSeen(0.9, st)).toBeGreaterThan(0.01);
+      expect(veilSeen(2.2, st) - veilSeen(1.4, st)).toBeGreaterThan(0.004);
+    }
     const glsl = glslFunctions(skyGlsl, ['precipDensity', 'precipSeen']);
     for (const st of [0, 0.02, 0.06, 0.3, 0.71, 1, 2.5]) {
       if (st <= 1) expect(glsl.precipDensity(st)).toBeCloseTo(particleDensity(st), 6);
@@ -272,6 +277,30 @@ describe('the radar field drawn', () => {
   });
 });
 
+describe('the tables made ahead of the first rain', () => {
+  test('come in small steps, the same as made at once', () => {
+    // (a box of another size: the radar's own tables are made and kept by now)
+    const steps = fieldTables(ROWS + 1, COLS);
+    const times: number[] = [];
+    let last = performance.now(), r = steps.next();
+    for (; !r.done; r = steps.next()) { const now = performance.now(); times.push(now - last); last = now; }
+    console.log(`the field's tables: ${times.length} steps, ${times.reduce((a, b) => a + b, 0).toFixed(0)} ms in all, the longest ${Math.max(...times).toFixed(1)} ms`);
+    expect(times.length).toBeGreaterThan(50);
+    expect(r.value).toEqual(shaftPattern());
+  });
+
+  test('in idle slices: other work gets its turn between them', async () => {
+    let turns = 0, made = 0;
+    const timer = setInterval(() => { turns++; }, 1);
+    const out = await inIdleSlices((function* () { for (let k = 0; k < 12; k++) { const t = performance.now(); while (performance.now() - t < 4) made++; yield; } return 'done'; })(), 5);
+    clearInterval(timer);
+    expect(out).toBe('done');
+    expect(made).toBeGreaterThan(0);
+    expect(turns).toBeGreaterThan(3);
+    await expect(inIdleSlices((function* () { yield; throw new Error('broken'); })())).rejects.toThrow('broken');
+  });
+});
+
 describe('test rains', () => {
   test('rain in the east, snow everywhere, and mixed by height', () => {
     const sampler = createSampler();
@@ -387,6 +416,29 @@ describe('the layer', () => {
     off.layer.update();
     expect(off.layer.note()).toBe('');
     expect(SKY_UNIFORMS.uPrecipOn.value.x).toBe(0);
+  });
+
+  test('rain and snow are neutral by day and at dusk, and take the night\'s blue as the last light goes, without a jump', async () => {
+    const { layer, host } = setup(null, T0);
+    layer.setTestRain('mixed-by-height');
+    await layer.loaded();
+    // how much bluer than red each colour is, of its brightness, with the sun at `deg`
+    const blue = (deg: number) => {
+      host.skyFrame.lighting = lightingFor(Math.PI, (deg * Math.PI) / 180);
+      layer.update();
+      const m = layer.object.material.uniforms;
+      return [m.uPrecipSnow, m.uSnowColour, m.uPrecipRain, m.uRainColour].map(({ value: c }) => (c.b - c.r) / (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b));
+    };
+    for (const deg of [40, 10, 3, 0, -2]) for (const v of blue(deg).slice(0, 2)) expect(Math.abs(v)).toBeLessThan(0.12);
+    const night = blue(-8);
+    console.log(`blue over red at night: snow veil, flakes, rain veil, streaks ${night.map((v) => v.toFixed(2)).join(', ')}`);
+    for (const v of night) expect(v).toBeGreaterThan(0.6);
+    let last = blue(1);
+    for (let deg = 1; deg >= -8; deg -= 0.05) {
+      const now = blue(deg);
+      now.forEach((v, i) => expect(Math.abs(v - last[i])).toBeLessThan(0.06));
+      last = now;
+    }
   });
 
   test('a test rain draws without live data; its card says the rate and kind at a place', async () => {
