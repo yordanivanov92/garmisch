@@ -40,9 +40,9 @@ test('attribution lists every source used', () => {
     + 'liability for any use of the Copernicus WorldDEM-30.');
   expect(text.dwd).toMatch(/Deutscher Wetterdienst \(DWD\), CC BY 4\.0, via Bright Sky/);
   expect(a.lines.map((l) => new URL(l.url).protocol)).toEqual(a.lines.map(() => 'https:'));
-  // Copernicus is a source: the terrain bake reports samples not wholly from Bavarian data; the snow start is DWD's.
-  const terrain = JSON.parse(readFileSync(join(TERRAIN_REPORTS_DIR, 'terrain.json'), 'utf8')) as { mapEdges: { south: { samples: number; bavaria: number } } };
-  expect(terrain.mapEdges.south.bavaria).toBeLessThan(terrain.mapEdges.south.samples);
+  // Copernicus is a source: the terrain bake reports how many level-2 samples are its alone; the snow start is DWD's.
+  const terrain = JSON.parse(readFileSync(join(TERRAIN_REPORTS_DIR, 'terrain.json'), 'utf8')) as { blend: { level2: { copernicus: number } } };
+  expect(terrain.blend.level2.copernicus).toBeGreaterThan(0);
   expect(existsSync(join(DATA_DIR, 'snow/start.json'))).toBe(true);
   // The app shows them (and the weather credit once), and needs no built-in line.
   const shown = creditLines(a);
