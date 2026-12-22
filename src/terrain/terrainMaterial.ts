@@ -305,6 +305,7 @@ vec3 terrainColour(vec3 n, vec3 litN, float terrainWooded) {
   float banding = smoothstep(0.3, 0.8, terrainFbm(xz / 700.0 + 41.0));
   float shade = mix(terrainRockDetail(litN, 160.0), beds, 0.2 + 0.6 * banding);
   vec3 rockColour = mix(uRockA, uRockB, smoothstep(0.15, 0.85, shade));
+  if (terrainModelled > 0.0) rockColour = mix(rockColour, terrainBareRock(shade, banding * smoothstep(0.32, 0.16, thin), litN.y), terrainModelled);
 
   return mix(snow, rockColour, rock);
 }
@@ -791,6 +792,8 @@ export function createTerrainMaterial(hf: Heightfield, cdlod: CdlodUniforms, map
     uBareScreeB: { value: new Color(BARE_COLOURS.screeB) },
     uBareForest: { value: new Color(BARE_COLOURS.forest) },
     uBareCanopy: { value: new Color(BARE_COLOURS.canopy) },
+    uBareRock: { value: new Color(BARE_COLOURS.rock) },
+    uBareRockDark: { value: new Color(BARE_COLOURS.rockDark) },
     uRockA: { value: new Color('#767074') },
     uRockB: { value: new Color('#968a80') },
     uForestArrival: forest?.arrival ?? { value: noTrees! },

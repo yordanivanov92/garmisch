@@ -75,6 +75,8 @@ export function buildingSkirt(distance: number): number {
 }
 /** The skirt under a building, where the drawn terrain lies below it: the terrain's rock (terrainMaterial.ts uRockA/B). */
 export const ROCK_COLOUR = '#857c7a';
+/** The same with the snow model: between BARE_COLOURS.rock and rockDark (terrain/groundSnow.ts). */
+const BARE_ROCK_COLOUR = '#a3a29c';
 /** Window glow, as emitted light. */
 const WINDOW_INTENSITY = 1.6;
 /** Windows: width and height, spacing along a wall, storey height, sill height above the storey's floor; share lit at night. */
@@ -229,6 +231,8 @@ uniform vec3 uWoodColour;
 uniform vec3 uBridgeColour;
 uniform vec3 uWindowColour;
 uniform vec3 uRockColour;
+uniform vec3 uBareRockColour;
+uniform float uSnowModel;
 ${BAYER}
 float buildingHash(uint a, uint b, uint c) {
   uint h = (a * 73856093u) ^ (b * 19349663u) ^ (c * 83492791u);
@@ -286,7 +290,7 @@ vec3 bSurface = vBuilding.y > 0.5 && bKind < ${f(KIND_BRIDGE - 0.5)} ? mix(uTile
 diffuseColor.rgb = buildingRoofLook(bSurface, vBuilding.w, bWallPart, vWall.w);
 // Under the building's lowest vertex: its skirt, rock (BUILDING_SKIRT).
 float bRock = 1.0 - step(0.0, vWall.z);
-diffuseColor.rgb = mix(diffuseColor.rgb, uRockColour, bRock);
+diffuseColor.rgb = mix(diffuseColor.rgb, mix(uRockColour, uBareRockColour, uSnowModel), bRock);
 // Windows on walls only: not on roofs, snow, bridges or the skirt.
 float bGlow = bWallPart > 0.5 && bRock < 0.5 ? buildingWindows(vWall.x, vWall.y, vWall.z, vBuilding.x) : 0.0;
 `;
@@ -302,7 +306,7 @@ export function createBuildingMaterial(level: 'near' | 'far', u: BuildingUniform
     uRoofSnowColour: { value: linear(ROOF_SNOW_COLOUR) }, uTileColour: { value: linear(TILE_COLOUR) }, uMetalColour: { value: linear(METAL_COLOUR) },
     uWallColours: { value: WALL_COLOURS.map(linear) }, uWoodColour: { value: linear(WOOD_COLOUR) },
     uBridgeColour: { value: linear(BRIDGE_COLOUR) }, uWindowColour: { value: linear(WINDOW_COLOUR) },
-    uRockColour: { value: linear(ROCK_COLOUR) },
+    uRockColour: { value: linear(ROCK_COLOUR) }, uBareRockColour: { value: linear(BARE_ROCK_COLOUR) },
   };
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, u, colours, SNOW_UNIFORMS);

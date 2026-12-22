@@ -46,14 +46,16 @@ export const GROUND_SNOW = Object.freeze({
 } as const);
 
 /**
- * The bare ground's colours. Meadow in the valley: dull winter green and ochre; higher up paler ochre grass; from the
- * tree line up scree of the limestone, greyer than the rock it lies under; and the forest's floor, needles and moss.
- * The crowns without new snow (canopy, the drawn trees' needles too: treeMaterials.ts) are a greyer green than the one
- * that carries snow, which alone reads as emerald.
+ * The ground's colours with the snow model. Meadow in the valley: dull winter green and ochre; higher up paler ochre
+ * grass; from the tree line up scree of the limestone, as pale as the rock it lies under; and the forest's floor, needles
+ * and moss. The crowns without new snow (canopy, the drawn trees' needles too: treeMaterials.ts) are a greyer green than
+ * the one that carries snow, which alone reads as emerald.
+ * Rock: the Wetterstein's limestone, a pale, slightly warm grey (rock), darker and cooler in its joints and on its steepest
+ * faces (rockDark). Without the model the rock keeps the browner grey it always had (terrainMaterial.ts uRockA, uRockB).
  */
 export const BARE_COLOURS = {
-  meadowGreen: '#6e7159', meadowOchre: '#857f6d', highOchre: '#948b7a', highBrown: '#807768', screeA: '#928b82', screeB: '#a9a298',
-  forest: '#757059', canopy: '#5b6753',
+  meadowGreen: '#6e7159', meadowOchre: '#857f6d', highOchre: '#948b7a', highBrown: '#807768', screeA: '#9f9c95', screeB: '#b6b2ab',
+  forest: '#757059', canopy: '#5b6753', rock: '#bbb9b4', rockDark: '#7b7f85',
 } as const;
 
 const f = (v: number): string => (Number.isInteger(v) ? v.toFixed(1) : String(+v.toFixed(5)));
@@ -78,6 +80,8 @@ uniform vec3 uBareScreeA;
 uniform vec3 uBareScreeB;
 uniform vec3 uBareForest;
 uniform vec3 uBareCanopy;
+uniform vec3 uBareRock;
+uniform vec3 uBareRockDark;
 
 vec4 terrainSnowNow = vec4(${f(FRAME_MAX.sweMm)}, ${f(FRAME_MAX.sweMm)}, ${f(FRAME_MAX.freshMm)}, ${f(FRAME_MAX.depthMm)});
 float terrainModelled = 0.0;
@@ -136,6 +140,12 @@ vec3 terrainSnowTone(vec3 tone, float sweMm) {
   float old = 1.0 - smoothstep(${f(G.newMm[0])}, ${f(G.newMm[1])}, terrainSnowNow.z);
   if (old <= 0.0) return tone;
   return tone * mix(vec3(1.0), mix(${vec(G.thinTone)}, ${vec(G.oldTone)}, smoothstep(${f(G.thinMm[0])}, ${f(G.thinMm[1])}, sweMm)), old);
+}
+
+// The rock with the snow model: shade, its dapple and beds (terrainColour), joint: how far a bed here is a joint.
+vec3 terrainBareRock(float shade, float joint, float up) {
+  float dark = 1.0 - (1.0 - 0.65 * smoothstep(0.55, 0.2, shade)) * (1.0 - 0.6 * joint) * (1.0 - 0.5 * smoothstep(0.65, 0.3, up));
+  return mix(uBareRock, uBareRockDark, dark);
 }
 
 // The ground without snow, off the rock: meadow, higher up pale grass, scree from the tree line up and on steep ground.
