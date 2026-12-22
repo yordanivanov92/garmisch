@@ -3,18 +3,23 @@
 // no baked tree may stand in them. Recomputed from features.json and the index, so it holds after any change to the
 // matches; none of it reuses the bake's code.
 //
-// With GARMISCH_TREES_BASE=<dir> (a copy of public/data/trees from the bake before the clearing), the second test also
-// checks that the trees now baked are exactly that bake's trees minus the cleared ones: same chunks, same order,
-// byte-identical 8-byte records (position, trunk base, height, yaw) and chunk origins. Without it, that test is skipped.
+// And the ledger of the tree chunks that changed since the previous release (fixtures/trees-previous.json).
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { tileKey, type BuildingIndex, type MapFeatures, type TreeIndex } from '../../src/data/formats';
+import { tileKey, type BuildingIndex, type LiftType, type MapFeatures, type Poi, type TreeIndex } from '../../src/data/formats';
+import { chaletModel, stationModel, type ModelData } from '../../src/lifts/models';
 import { DATA_DIR, TERRAIN_REPORTS_DIR } from '../../tools/bake/lib/dataDir';
 
-/** Clearing radii (m) round the app's models: chalet at a POI, station building at a station. */
-const POI_RADIUS_M = 9;
-const STATION_RADIUS_M = 11;
+/** A crown in closed forest reaches at least this far from its trunk as the app draws it, m. */
+const CROWN_M = 5;
+/** How far a model reaches from its point in plan, m. */
+const reachOf = ({ position: p }: ModelData): number => {
+  let r = 0;
+  for (let i = 0; i < p.length; i += 3) r = Math.max(r, Math.hypot(p[i], p[i + 2]));
+  return r;
+};
 
 const TREES = join(DATA_DIR, 'trees');
 const need = (path: string, bake = 'bake:trees'): string => {
@@ -24,13 +29,21 @@ const need = (path: string, bake = 'bake:trees'): string => {
 const readJson = <T>(path: string, bake?: string): T => JSON.parse(readFileSync(need(path, bake), 'utf8')) as T;
 
 interface Site { id: string; name: string; x: number; z: number; r: number }
-/** The POIs and stations that have no building match: the app adds a model there. */
+/** The POIs and stations that have no building match: the app adds a model there. r: that model's reach and a crown. */
 function unmatchedSites(): Site[] {
   const features = readJson<MapFeatures>(join(DATA_DIR, 'features.json'), 'bake:features');
   const { matches } = readJson<BuildingIndex>(join(DATA_DIR, 'buildings/index.json'), 'bake:buildings');
+  const lift = new Map(features.lifts.map((l) => [l.id, l]));
+  /** A station's model at the height its lift's end support has. */
+  const stationReach = (id: string, liftId: string): number => {
+    const l = lift.get(liftId)!;
+    const s = l.supports[l.stationIds[0] === id ? 0 : l.supports.length - 1];
+    return reachOf(stationModel(l.type, s.topY - s.groundY));
+  };
   return [
-    ...features.pois.filter((p) => !(p.id in matches)).map((p) => ({ id: p.id, name: p.name, x: p.x, z: p.z, r: POI_RADIUS_M })),
-    ...features.stations.filter((s) => !(s.id in matches)).map((s) => ({ id: s.id, name: s.name, x: s.x, z: s.z, r: STATION_RADIUS_M })),
+    ...features.pois.filter((p) => !(p.id in matches)).map((p) => ({ id: p.id, name: p.name, x: p.x, z: p.z, r: reachOf(chaletModel(p.kind)) + CROWN_M })),
+    ...features.stations.filter((s) => !(s.id in matches)).map((s) => ({ id: s.id, name: s.name, x: s.x, z: s.z,
+      r: Math.max(...s.liftIds.map((l) => stationReach(s.id, l))) + CROWN_M })),
   ];
 }
 
@@ -69,40 +82,36 @@ test('no tree in the clearing of a hut, restaurant or station the app adds a mod
     }
   }
   expect(bad).toEqual([]);
-  // The bake states the radii it cleared with.
-  const report = readJson<{ parameters: { modelClearingM?: { poi: number; station: number } } }>(join(TERRAIN_REPORTS_DIR, 'trees.json'));
-  expect(report.parameters.modelClearingM).toEqual({ poi: POI_RADIUS_M, station: STATION_RADIUS_M });
 });
 
-const BASE = process.env.GARMISCH_TREES_BASE;
-test.runIf(BASE)('the trees are the previous bake\'s minus the cleared ones, byte for byte', () => {
-  const sites = unmatchedSites();
-  const base = readChunks(BASE!);
-  const now = readChunks(TREES);
-  const report = readJson<{ clearedAtModels?: Record<string, number> }>(join(TERRAIN_REPORTS_DIR, 'trees.json'));
-  const cleared: Record<string, number> = {};
-  const diffs: string[] = [];
-  for (const b of base.values()) {
-    const kept = b.records.filter((rec) => {
-      const s = clearedBy(sites, b, rec);
-      if (s) cleared[s.id] = (cleared[s.id] ?? 0) + 1;
-      return !s;
-    });
-    const c = now.get(b.key);
-    if (kept.length === 0) {
-      if (c) diffs.push(`${b.key}: should be gone`);
-      continue;
-    }
-    if (!c) { diffs.push(`${b.key}: missing`); continue; }
-    // Header: magic, version, reserved; count; x0, z0, y0.
-    if (!c.header.subarray(0, 8).equals(b.header.subarray(0, 8)) || !c.header.subarray(12).equals(b.header.subarray(12))) {
-      diffs.push(`${b.key}: header differs`);
-    }
-    if (c.records.length !== kept.length) diffs.push(`${b.key}: ${c.records.length} trees, expected ${kept.length}`);
-    else if (!Buffer.concat(c.records).equals(Buffer.concat(kept))) diffs.push(`${b.key}: records differ`);
+test('every kind of model has its own clearing: its farthest corner and a crown', () => {
+  const report = readJson<{ parameters: { modelClearingM: { poi: Record<Poi['kind'], number>; station: Record<LiftType, number> } } }>(
+    join(TERRAIN_REPORTS_DIR, 'trees.json')).parameters.modelClearingM;
+  const poi = Object.entries(report.poi).map(([k, r]) => [k, r, reachOf(chaletModel(k as Poi['kind']))] as const);
+  const station = Object.entries(report.station).map(([k, r]) => [k, r, reachOf(stationModel(k as LiftType, 6))] as const);
+  expect(poi).toHaveLength(7);
+  expect(station).toHaveLength(11);
+  for (const [kind, r, reach] of [...poi, ...station]) {
+    expect(r, kind).toBeGreaterThanOrEqual(reach + CROWN_M);
+    expect(r, kind).toBeLessThanOrEqual(reach + CROWN_M + 1);
   }
-  for (const k of now.keys()) if (!base.has(k)) diffs.push(`${k}: new chunk`);
-  expect(diffs).toEqual([]);
-  expect(Object.values(cleared).reduce((a, n) => a + n, 0)).toBeGreaterThan(0);
-  expect(report.clearedAtModels).toEqual(Object.fromEntries(Object.entries(cleared).sort(([a], [b]) => (a < b ? -1 : 1))));
+});
+
+/**
+ * fixtures/trees-previous.json: the sha-256 of every tree chunk of the previous release (`sha256`, from its trees.json),
+ * and the chunks a later bake changed on purpose, each with its reason (`changed`). Every other chunk must still be that
+ * release's to the byte, so a change to the placement, the masks or the features cannot move trees unnoticed.
+ * For the next release: copy its trees.json's sha256 entries of trees/*.bin here and empty `changed`.
+ */
+test('only the tree chunks listed as changed differ from the previous release', () => {
+  const previous = readJson<{ sha256: Record<string, string>; changed: Record<string, string> }>(
+    join(import.meta.dirname, 'fixtures/trees-previous.json'));
+  const index = readJson<TreeIndex>(join(TREES, 'index.json'));
+  const now = Object.fromEntries(index.chunks.map(([tx, tz]) => {
+    const key = tileKey(tx, tz);
+    return [`trees/${key}.bin`, createHash('sha256').update(readFileSync(need(join(TREES, `${key}.bin`)))).digest('hex')];
+  }));
+  expect(Object.keys(previous.sha256).length).toBeGreaterThan(280);
+  const differ = [...new Set([...Object.keys(previous.sha256), ...Object.keys(now)])].filter((k) => previous.sha256[k] !== now[k]).sort();
+  expect(differ).toEqual(Object.keys(previous.changed).sort());
 });

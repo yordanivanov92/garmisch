@@ -25,8 +25,8 @@
  * neighbours' ranked points fixed and the later neighbours' candidates taking part, so no prefix shows a row or a
  * density step along a border. Then each candidate (at its stored, quantised position) is kept with probability =
  * suitability (a hash of its position), and dropped where the land cover cell's forest value is 0 or in the clearing
- * of a model the app adds (MODEL_CLEARING_M: within poi m of a hut or restaurant POI, within station m of a lift
- * station, where buildings/index.json `matches` has no building for it; trees only, the land cover keeps its forest,
+ * of a model the app adds (MODEL_CLEARING_M: within the radius of its kind of a hut or restaurant POI, or of its lifts'
+ * type of a lift station, where buildings/index.json `matches` has no building for it; trees only, the land cover keeps its forest,
  * and every other tree is the same as without the clearing). The trees are
  * written in their candidates' rank, so any prefix keeps the same share of every part of the chunk (closed forest,
  * thin forest) and is evenly spread within each. Height
@@ -43,8 +43,8 @@ import { fileURLToPath } from 'node:url';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { PNG } from 'pngjs';
 import {
-  CHUNK_SIZE, MASK_SAMPLES, SDF_UNIT, SDF_ZERO, levelSpacing, maskInfraKind, maskSnowId, tileKey, type BuildingIndex, type MapFeatures,
-  type TreeIndex,
+  CHUNK_SIZE, MASK_SAMPLES, SDF_UNIT, SDF_ZERO, levelSpacing, maskInfraKind, maskSnowId, tileKey, type BuildingIndex, type LiftType, type MapFeatures,
+  type Poi, type TreeIndex,
 } from '../../src/data/formats';
 import { DATA_DIR, TERRAIN_REPORTS_DIR } from './lib/dataDir';
 import { extractChoice, readExtract, ringsOf, type ExtractChoice, type OsmQueryName } from './lib/osm';
@@ -78,11 +78,25 @@ export const FOOTPRINT_MARGIN_M = 3;
 export const LIFT_MARGIN_M = 12;
 export const STATION_MARGIN_M = 6;
 /**
- * Trees are cleared this far round the models the app adds where buildings/index.json has no matched building: a chalet
- * at a hut or restaurant POI (every Poi kind), a station building at a lift station. Read from the matches at every
- * bake, so a later match (a real building) gives its clearing back to the footprint margin.
+ * How far the models the app adds (src/lifts/models.ts: chaletModel by a POI's kind, stationModel by a lift's type) reach
+ * from their point: to the farthest corner, eaves included, m, rounded up. tests/data/treeModels.test.ts holds them
+ * against the models.
  */
-export const MODEL_CLEARING_M = { poi: 9, station: 11 } as const;
+const CHALET_REACH_M: Record<Poi['kind'], number> = { alpine_hut: 10.2, wilderness_hut: 5.6, restaurant: 11.6, cafe: 7.5, bar: 7.5,
+  biergarten: 7.5, fast_food: 7.5 };
+const STATION_REACH_M: Record<LiftType, number> = { cable_car: 9.2, gondola: 9.5, mixed_lift: 9.5, chair_lift: 8.5, drag_lift: 5.3,
+  't-bar': 5.3, 'j-bar': 5.3, platter: 5.3, rope_tow: 4.5, magic_carpet: 1.7, funicular: 7.2 };
+/** The crown the app draws in closed forest, m: 0.62 of the trees' mean spacing of 7.8 m, and 12 % (src/forest/chunkPrep.ts). */
+const DRAWN_CROWN_M = 5.4;
+const withCrown = <K extends string>(reach: Record<K, number>): Record<K, number> =>
+  Object.fromEntries(Object.entries<number>(reach).map(([k, m]) => [k, Math.round((m + DRAWN_CROWN_M) * 10) / 10])) as Record<K, number>;
+/**
+ * Trees are cleared this far round the models the app adds where buildings/index.json has no matched building, so that
+ * no crown hangs into one: a chalet at a hut or restaurant POI, by its kind; a station building at a lift station, by
+ * the type of its lift (of several, the widest). Read from the matches at every bake, so a later match (a real building)
+ * gives its clearing back to the footprint margin.
+ */
+export const MODEL_CLEARING_M = { poi: withCrown(CHALET_REACH_M), station: withCrown(STATION_REACH_M) } as const;
 /** The forest cover of a chunk is computed this far beyond it (edge fade plus its noise, and more). */
 const WINDOW_MARGIN_M = 16;
 /** Base trunk height (m) and its random spread; the share of it left at the treeline; the format's floor. */
@@ -177,9 +191,11 @@ export function loadInputs(dataDir = DATA_DIR): TreeInputs {
     return { line, ...boxOf(line) };
   });
   const { matches } = JSON.parse(readFileSync(join(dataDir, 'buildings/index.json'), 'utf8')) as BuildingIndex;
+  const typeOf = new Map(features.lifts.map((l) => [l.id, l.type]));
   const models: ModelSite[] = [
-    ...features.pois.filter((p) => !(p.id in matches)).map((p) => ({ id: p.id, x: p.x, z: p.z, r: MODEL_CLEARING_M.poi })),
-    ...features.stations.filter((s) => !(s.id in matches)).map((s) => ({ id: s.id, x: s.x, z: s.z, r: MODEL_CLEARING_M.station })),
+    ...features.pois.filter((p) => !(p.id in matches)).map((p) => ({ id: p.id, x: p.x, z: p.z, r: MODEL_CLEARING_M.poi[p.kind] })),
+    ...features.stations.filter((s) => !(s.id in matches)).map((s) => ({ id: s.id, x: s.x, z: s.z,
+      r: Math.max(...s.liftIds.map((id) => MODEL_CLEARING_M.station[typeOf.get(id)!])) })),
   ];
   return { choice, forestTimestamp: timestamp, forest, terrain: FinestTerrain.load(dataDir), footprints: readFootprints(dataDir), lifts,
     stations: features.stations.map((s) => ({ x: s.x, z: s.z })), models };
