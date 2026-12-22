@@ -345,6 +345,24 @@ test('the last frame drawn after a flick and its glide is the settled picture', 
 // there is nothing to release at rest. Checked here: the layers are the preset's, the pan fills
 // them (so eviction runs), the graphics chip holds no more textures after the pan nor after a
 // quality round trip (no arrays left behind), and nothing is drawn at rest.
+/**
+ * The textures on the graphics chip once all that draws from time to time has drawn: a batch of buildings or of the lifts'
+ * carriers sends its textures only with its first draw, wherever on the map that is, so a count without these looks depends
+ * on what the frames before happened to pass; and the warm-up (App.warmUp) holds a small target of its own while it runs.
+ */
+async function texturesHeld(page: Page): Promise<number> {
+  await page.evaluate(() => window.__garmisch.setCamera({ tx: 1636, tz: -2225, distance: 1500, azimuth: 3.4, tilt: 0.45 })); // the town
+  await settle(page);
+  await page.evaluate(() => window.__garmisch.setCamera({ tx: 246, tz: 1455, distance: 400, azimuth: 1.27, tilt: 0.35 })); // a chairlift
+  await settle(page);
+  expect((await page.evaluate(() => window.__garmisch.liftStats())).carriersInView).toBeGreaterThan(0);
+  await page.evaluate(() => window.__garmisch.flyTo('classic', false));
+  await settle(page);
+  await page.evaluate(() => window.__garmisch.warmed());
+  await settle(page);
+  return page.evaluate(() => window.__garmisch.stats().textures);
+}
+
 /** The most the whole-map pan waits at a point for the terrain's tiles. */
 const POINT_WAIT_MS = 6_000;
 
@@ -355,13 +373,7 @@ test('after a pan over the whole map, the terrain holds the preset\'s layers and
   test.setTimeout(1_800_000);
   await cheapRaster(page);
   await open(page, { still: 'open', quality: 'medium', view: 'classic', time: TIME });
-  // The lifts' carriers hold their few textures on the graphics chip once they draw one (the pan below passes some):
-  // a look at a chairlift first, so that they are counted from the start.
-  await page.evaluate(() => window.__garmisch.setCamera({ tx: 246, tz: 1455, distance: 400, azimuth: 1.27, tilt: 0.35 }));
-  await settle(page);
-  expect((await page.evaluate(() => window.__garmisch.liftStats())).carriersInView).toBeGreaterThan(0);
-  await page.evaluate(() => window.__garmisch.flyTo('classic', false));
-  await settle(page);
+  const held = await texturesHeld(page);
   const start = await page.evaluate(() => ({ s: window.__garmisch.stats(), t: window.__garmisch.terrainStats() }));
   expect(start.t.layersCap).toBe(QUALITY.medium.terrainLayers);
   // The map's half extent: setCamera clamps the target into it.
@@ -398,7 +410,7 @@ test('after a pan over the whole map, the terrain holds the preset\'s layers and
   expect(rest.s.renders, 'drawn while at rest').toBe(before);
   expect(rest.t.layersUsed).toBeLessThanOrEqual(rest.t.layersCap);
   expect(rest.t.pending).toBe(0);
-  expect(rest.s.textures, 'textures after the pan').toBe(start.s.textures);
+  expect(rest.s.textures, 'textures after the pan').toBe(held);
   // A quality round trip replaces the layer arrays: the old ones must be gone from the graphics chip. (Back at the view
   // it started from, with its forest: over the last point's forest, of 90,000 trees, each quality writes its cards
   // afresh at most CARDS_MOST a frame, and a frame there takes 7 to 20 s in software at high, minutes in all.)
@@ -408,12 +420,8 @@ test('after a pan over the whole map, the terrain holds the preset\'s layers and
     await page.evaluate((quality) => window.__garmisch.setQuality(quality), q);
     await settle(page);
   }
-  // Back where it started: the building meshes, rebuilt with each quality, hold their textures on the graphics chip
-  // once they draw something (out here, by a corner of the map, they draw nothing).
-  await page.evaluate(() => window.__garmisch.flyTo('classic', false));
-  await settle(page);
-  expect((await page.evaluate(() => window.__garmisch.stats())).textures, 'textures after low, high and back to medium')
-    .toBe(start.s.textures);
+  // (The building meshes are rebuilt with each quality: texturesHeld has them draw first.)
+  expect(await texturesHeld(page), 'textures after low, high and back to medium').toBe(held);
   expect(consoleErrors(page)).toEqual([]);
 });
 
