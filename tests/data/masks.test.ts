@@ -925,6 +925,9 @@ describe('ground-paint masks', () => {
     // c70960c), and the Hausberg stop, where Am Petersbad overlaps the two tracks' corridor (12.5 m). They are held to
     // those widths: wider than c70960c by the kind boundary, not by a swell into a gap.
     const BESIDE_L2: Record<string, number> = { 'Farchant line': 7.75, 'Hausberg stop': 12.5 };
+    // At level 1 the railway at Eibsee has a car park on its other side too since thin car parks are held there (sdf.ts
+    // widenedPoly), so both its edges are kind boundaries on the 10 m grid.
+    const BESIDE_L1: Record<string, number> = { 'Zugspitzbahn at Eibsee': 25.25 };
     const lines = railLines().flatMap((r) => r.lines);
     const report: string[] = [];
     for (const [name, at, before] of PLACES) {
@@ -939,7 +942,7 @@ describe('ground-paint masks', () => {
       expect(best.d, name).toBeLessThan(10);
       const w = levels.map((lv) => railwayWidth(lv, best.p, best.n));
       report.push(`${name} ${w.join(' / ')} (c70960c ${before.join(' / ')})`);
-      for (let l = 0; l < 3; l++) expect(w[l], `${name}, level ${l}`).toBeLessThanOrEqual(l === 2 && name in BESIDE_L2 ? BESIDE_L2[name] : before[l]);
+      for (let l = 0; l < 3; l++) expect(w[l], `${name}, level ${l}`).toBeLessThanOrEqual((l === 2 ? BESIDE_L2 : l === 1 ? BESIDE_L1 : {})[name] ?? before[l]);
     }
     console.log(`railway widths, levels 0 / 1 / 2: ${report.join('; ')}`);
   });

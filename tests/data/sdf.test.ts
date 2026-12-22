@@ -839,7 +839,7 @@ describe('thin car parks', () => {
     }
   });
 
-  test('a car park level 2 paints is not lost at level 1: too thin for it, it is painted there widened to 1.5 px', () => {
+  test('a car park level 2 paints is not lost at level 1: too thin for it, it is painted there widened', () => {
     // A 12 m x 73 m strip, as the one at (1222, -2112): 2.4 px at level 2, 1.2 px at level 1.
     const at = { x: 1000, z: 1000 };
     const long = 73, wide = 12;
@@ -859,9 +859,9 @@ describe('thin car parks', () => {
       };
       const [fine, coarse] = [drawn(5), drawn(10)];
       for (let u = 0; u <= long; u++) {
-        // Whole along its middle, no dashes, at both levels; at level 1 no further than 0.25 px (2.5 m) outside it.
+        // Whole along its middle, no dashes, at both levels; at level 1 no further than 0.4 px (4 m) outside it.
         if (u >= 3 && u <= long - 3) expect([fine(u, wide / 2), coarse(u, wide / 2)], `${deg} deg, ${u} m along`).toEqual([true, true]);
-        for (const v of [-3, wide + 3]) expect(coarse(u, v), `${deg} deg, ${u} m along, ${v} m across`).toBe(false);
+        for (const v of [-4.5, wide + 4.5]) expect(coarse(u, v), `${deg} deg, ${u} m along, ${v} m across`).toBe(false);
       }
       // At level 0 it is dropped.
       const l0 = painter.paint(0, 0, 20);

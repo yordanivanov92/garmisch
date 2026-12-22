@@ -91,9 +91,9 @@ describe.skipIf(map === null)('every lift on the real map', () => {
   test('where the line turns in plan, the rope turns on a support\'s top', () => {
     expect(fails['a corner not on a support']).toEqual([]);
   });
-  test('the lifts the map\'s edge cuts are found from the data: the Laber-Bergbahn\'s and the two by Ehrwald', () => {
+  test('the lifts the map\'s edge cuts are found from the data: the two by Ehrwald (the bake leaves out the Laber-Bergbahn\'s stub)', () => {
     const cut = [...new Set(rows.filter((r) => r.clipped).map((r) => r.lift))].sort();
-    expect(cut).toEqual(['Laber-Bergbahn', 'Sonnenhangbahn Sunracer', 'Wettersteinbahn']);
+    expect(cut).toEqual(['Sonnenhangbahn Sunracer', 'Wettersteinbahn']);
   });
   test('no end the map\'s edge cuts is drawn as a station: no model there, its ropes end at the edge', () => {
     expect(fails['an end at the map\'s edge drawn as a station']).toEqual([]);
@@ -106,9 +106,9 @@ describe.skipIf(map === null)('every lift on the real map', () => {
   test('no station model is drawn over its limits (1.75 times its default height; a bare terminal 8 m, or its default)', () => {
     expect(fails['a station model over its limits']).toEqual([]);
   });
-  test('a lift is left out only where a station model would be over its limits: the Laber-Bergbahn alone', () => {
+  test('a lift is left out only where a station model would be over its limits: none is', () => {
     expect(fails['a lift left out within the limits']).toEqual([]);
-    expect([...new Set(rows.filter((r) => !r.shown).map((r) => r.lift))]).toEqual(['Laber-Bergbahn']);
+    expect([...new Set(rows.filter((r) => !r.shown).map((r) => r.lift))]).toEqual([]);
   });
   test('a station model that does not fit the drawn terrain is its bare terminal: the Tiroler Zugspitzbahn\'s top as tall as its cabins need (16 m at most), the Längenfelderbahn\'s bottom, the Hexenkesselbahn\'s top, the drag lift\'s top', () => {
     const row = (id: string) => rows.find((r) => r.station === id)!;
