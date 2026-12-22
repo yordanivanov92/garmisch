@@ -217,7 +217,7 @@ function frame(over: Partial<SkyFrame> = {}): SkyFrame {
   camera.updateMatrixWorld();
   return { camera, target: { x: 0, y: 800, z: 0 }, distance: 3200, aspect: 412 / 915, fovDeg: 32, maxDistance: 32000,
     heightPx: 915, widthPx: 412, pixelRatio: 1, lighting: lightingFor(0, 0.3), wallMs: T0, motionMs: T0, moving: false,
-    fixedTime: true, ...over };
+    fixedTime: true, dt: 1 / 60, ...over };
 }
 
 function setup(snap: LiveSnapshot | null, timeMs: number) {

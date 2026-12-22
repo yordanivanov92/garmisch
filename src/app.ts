@@ -33,7 +33,7 @@ import { RingView } from './pick/ringView';
 import { PostPipeline, type PostPath } from './post/pipeline';
 import { compileInto, compileMesh, compileOffFrame, primeBuffers } from './programs';
 import { pixelRatioFor, QUALITY, type Quality } from './quality';
-import { CLEAR_WEATHER, SkyRig } from './sky/skyRig';
+import { SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
 import { createSnowClient, type SnowClient } from './snow/client';
 import { holdableSnow, type HeldSnow } from './snow/heldSnow';
@@ -971,11 +971,9 @@ export class App {
     return this.precipLayer.note();
   }
 
-  /** What the live data lacks for the time shown, for the time bar: no radar, no cloud forecast, or both; else ''. */
-  timeNote(): string {
-    const radar = this.precipNote();
-    if (!this.skyLayer.beyondForecast) return radar;
-    return radar === '' ? 'no clouds for this time' : 'no radar or clouds for this time';
+  /** Whether the live data knows no sky for the time shown (live/skyLayer.ts): the time chip and its bar say so. */
+  get skyUnknown(): boolean {
+    return this.skyLayer.skyUnknown;
   }
 
   /** A fixed test rain instead of the radar's (null: the radar's again). */
@@ -1177,7 +1175,8 @@ export class App {
     // The live sky for this frame: its clouds drift on the live motion's clock (held while the map is idle).
     this.skyFrame = { camera: this.view, target, distance: this.state.distance, aspect: this.view.aspect, fovDeg: FOV_DEG,
       maxDistance: LIMITS.maxDistance, heightPx: this.renderer.domElement.height, widthPx: this.renderer.domElement.width,
-      pixelRatio: this.renderer.getPixelRatio(), lighting, wallMs: date.getTime(), motionMs, moving, fixedTime: !clockRuns };
+      pixelRatio: this.renderer.getPixelRatio(), lighting, wallMs: date.getTime(), motionMs, moving, fixedTime: !clockRuns,
+      dt: this.still ? Infinity : dt };
     if (this.debug !== 'cracks') this.skyLayer.update();
     // Rain and snow after the sky (its light), before the terrain and the rest draw with the veil.
     if (this.debug !== 'cracks') this.precipLayer.update();
@@ -1195,7 +1194,7 @@ export class App {
     this.sky.update(lighting, direction(sun.azimuthRad, sun.elevationRad), {
       target, distance: this.state.distance, cameraPosition: this.view.position, domeRadius,
       minY: hf.meta.minElev, maxY: hf.meta.maxElev,
-    }, skyHeld ? CLEAR_WEATHER : this.skyLayer.light);
+    }, skyHeld ? this.skyLayer.heldLight : this.skyLayer.light);
     const ground = this.terrain.update(this.view, this.sky.shadowCamera, performance.now() / 1000, paintNightShare(sun.elevationRad));
     const houses = this.buildings.update(this.view, this.sky.shadowCamera, windowLight(sun.elevationRad), dt, this.state.distance);
     // The streets end before the buildings do, at the range the buildings are drawn to this frame.

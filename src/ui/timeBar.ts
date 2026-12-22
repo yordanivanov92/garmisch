@@ -11,6 +11,7 @@
  * the time it had reached.
  */
 import type { App } from '../app';
+import { CLOSE_ICON } from './icons';
 import { berlinMinutes, berlinTimeAt, formatMinutes } from './settings';
 
 /** How fast a play runs: map hours a second. */
@@ -88,13 +89,20 @@ export function snowOf(shownMs: number, nowMs: number, frames: FrameSpan | null)
   return (shownMs <= nowMs || frames.lastMs <= nowMs) && nowMs - present <= SNOW_NOW_MS ? 'now' : null;
 }
 
-/** The chip's words for the time shown (null: following the clock). */
-export function chipText(shownMs: number | null, nowMs: number, frames: FrameSpan | null): string {
+/** The chip's words for the time shown (null: following the clock), its parts apart by " · ". skyKnown: whether the live
+ *  data knows the sky of then; "forecast" is said of both, or of the snow alone. */
+export function chipText(shownMs: number | null, nowMs: number, frames: FrameSpan | null, skyKnown = true): string {
   if (shownMs === null) return 'Now';
   const date = dayOf(nowMs, shownMs) === 0 ? 'Today' : dateLabel(shownMs);
   const snow = snowOf(shownMs, nowMs, frames);
-  const what = snow === 'forecast' ? ' · forecast' : snow === 'now' ? ' · snow as of now' : '';
-  return `${date} ${formatMinutes(berlinMinutes(new Date(shownMs)))}${what}`;
+  const what = snow === 'forecast' ? (skyKnown ? ' · forecast' : ' · snow forecast') : snow === 'now' ? ' · snow as of now' : '';
+  return `${date} ${formatMinutes(berlinMinutes(new Date(shownMs)))}${what}${skyKnown ? '' : ' · sky not known'}`;
+}
+
+/** The bar's note of what the live data lacks for the time shown: radar, the radar's own note, and the sky. */
+export function noteText(radar: string, skyKnown: boolean): string {
+  if (skyKnown) return radar;
+  return radar === '' ? 'cloud cover not known for this time' : 'no radar, cloud cover not known for this time';
 }
 
 // ---------------------------------------------------------------------------------------------------- the bar
@@ -117,9 +125,6 @@ const CLOCK = `<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true
 </svg>`;
 const PLAY = `<svg class="play" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M8 5.2 V18.8 L19 12 Z" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
 const STOP = `<svg class="stop" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M8 5.5 V18.5 M16 5.5 V18.5" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round"/></svg>`;
-const CLOSE = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-  <path d="M6 6 L18 18 M18 6 L6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-</svg>`;
 
 /**
  * The slider's filled track, ending under the middle of its 28 px thumb, for each FILL_STEP minutes of the day: made
@@ -154,7 +159,7 @@ export function createTimeBar(app: App): TimeBar {
         <label class="time-pill"><input id="time-now" type="radio" aria-label="Now: follow the clock"><span>Now</span></label>
         <span id="time-day-list" role="group" aria-label="Day"></span>
       </div>
-      <button id="close-time" class="icon-button" type="button" aria-label="Close">${CLOSE}</button>
+      <button id="close-time" class="icon-button" type="button" aria-label="Close">${CLOSE_ICON}</button>
     </div>
     <div class="slider-row">
       <button id="time-play" type="button">${PLAY}${STOP}</button>
@@ -181,9 +186,10 @@ export function createTimeBar(app: App): TimeBar {
   let stopped = false;
   let tookTouch = false;
   let daysKey = '';
+  /** Whether the sky of the time shown was known when the words were last written. */
+  let skyKnown = true;
 
-  /** The present on the clock the frames are on: the device's, put right where it is far off (SnowView.clockOffsetMs). */
-  const present = () => Date.now() + (app.snow.view()?.clockOffsetMs ?? 0);
+  const present = () => app.presentMs();
   const span = (): FrameSpan | null => {
     const f = app.snow.frames();
     return f.length === 0 ? null : { firstMs: f[0].at, lastMs: f[f.length - 1].at };
@@ -194,9 +200,19 @@ export function createTimeBar(app: App): TimeBar {
 
   const text = (el: HTMLElement, s: string) => { if (el.textContent !== s) el.textContent = s; };
   const fill = (minutes: number) => slider.style.setProperty('--fill', FILLS[Math.round(minutes / FILL_STEP)]);
-  /** What the time shown lacks: "no radar for this time" (no rain or snow is drawn then), and no clouds days ahead. */
+  /** The chip's words: each part in one piece, so that a narrow row breaks between them (timeBar.css). */
+  const chipParts = (s: string) => {
+    if (chipWords.textContent === s) return;
+    const parts = s.split(' · ');
+    chip.classList.toggle('long', parts.length > 2);
+    chipWords.replaceChildren(...parts.flatMap((part, i) => {
+      const el = Object.assign(document.createElement('span'), { textContent: i < parts.length - 1 ? `${part} ·` : part });
+      return i > 0 ? [' ', el] : [el];
+    }));
+  };
+  /** What the time shown lacks: "no radar for this time" (no rain or snow is drawn then), and a sky days ahead. */
   const showNote = () => {
-    const s = app.timeNote();
+    const s = noteText(app.precipNote(), !app.skyUnknown);
     text(note, s);
     note.hidden = s === '';
   };
@@ -229,17 +245,19 @@ export function createTimeBar(app: App): TimeBar {
   const words = (t: number | null) => {
     const at = present();
     const frames = span();
-    const s = chipText(t, at, frames);
-    text(chipWords, s);
+    skyKnown = !app.skyUnknown;
+    const s = chipText(t, at, frames, skyKnown);
+    chipParts(s);
     chip.setAttribute('aria-label', t === null ? 'Time shown: now' : `Time shown: ${s}`);
     const snow = t === null ? null : snowOf(t, at, frames);
-    text(about, run.on ? 'Playing the forecast' : t === null ? 'Follows the clock'
+    // (with the sky not known the note takes the line, and the chip says what the snow is)
+    text(about, !skyKnown ? '' : run.on ? 'Playing the forecast' : t === null ? 'Follows the clock'
       : snow === 'forecast' ? 'Snow as forecast' : snow === 'now' ? 'Snow as of now' : '');
   };
   /** Everything as the time shown has it (not while playing: see step). */
   const show = () => {
     const t = shownMs();
-    const m = berlinMinutes(shown ?? new Date());
+    const m = berlinMinutes(shown ?? new Date(present()));
     now.checked = t === null;
     slider.valueAsNumber = m;
     fill(m);
@@ -259,8 +277,12 @@ export function createTimeBar(app: App): TimeBar {
   // ---- "Now" follows the clock.
 
   let clock = 0;
+  /** The minute of the present the map was last told of. */
+  let minute = berlinMinutes(new Date(present()));
   const followClock = () => {
-    if (slider.valueAsNumber === berlinMinutes(new Date())) return;
+    const m = berlinMinutes(new Date(present()));
+    if (m === minute) return;
+    minute = m;
     show();
     app.setTime(null, false); // a new minute: the sun moves on (no jump: the live motion stays where it stands)
   };
@@ -288,7 +310,7 @@ export function createTimeBar(app: App): TimeBar {
   const step = (dt: number) => {
     run.atMs += run.first ? 0 : dt * PLAY_HOURS_PER_S * HOUR;
     run.first = false;
-    // The frames may be replaced meanwhile (a new round), or go.
+    // (a round that comes in meanwhile waits: App.playTo)
     const frames = app.snow.frames();
     run.endMs = frames.length === 0 ? run.atMs : frames[frames.length - 1].at;
     if (run.atMs >= run.endMs) {
@@ -382,8 +404,17 @@ export function createTimeBar(app: App): TimeBar {
     play.disabled = true;
   });
   // The radar arrives, ages and moves on with the live data's ticks; the days with the snow's frames.
-  app.live.onTick(showNote);
-  app.snow.onChange(() => { if (!run.on) show(); });
+  // (a play writes note and words together, by the hour)
+  app.live.onTick(() => {
+    if (run.on) return;
+    showNote();
+    if (skyKnown === app.skyUnknown) words(shownMs());
+  });
+  app.snow.onChange(() => {
+    if (run.on) return;
+    show();
+    if (clock !== 0) followClock(); // (the present may have been put right)
+  });
 
   // ---- Opening and closing.
 
@@ -414,7 +445,7 @@ export function createTimeBar(app: App): TimeBar {
     state: () => {
       const t = shownMs();
       return { mode: run.on ? 'playing' : t === null ? 'now' : 'fixed', day: t === null ? 0 : dayOf(present(), t),
-        minutes: berlinMinutes(shown ?? new Date()) };
+        minutes: berlinMinutes(shown ?? new Date(present())) };
     },
     tookTouch: () => tookTouch,
   };

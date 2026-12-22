@@ -7,6 +7,7 @@ import type { App } from '../app';
 import { loadAttribution } from '../data/load';
 import type { Quality } from '../quality';
 import { creditLines } from './attribution';
+import { CLOSE_ICON } from './icons';
 
 const ZONE = 'Europe/Berlin';
 const MINUTES_PER_DAY = 1440;
@@ -77,10 +78,6 @@ const CREDITS = `
     Licence texts: LICENSES.txt in the app.</p>
   <div id="attribution"></div>`;
 
-const CLOSE = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-  <path d="M6 6 L18 18 M18 6 L6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-</svg>`;
-
 const toggle = (id: string, label: string) => `
   <label class="row" for="${id}">
     <span>${label}</span>
@@ -105,7 +102,7 @@ export function createSettings(app: App, opts: { diag: boolean; onDiag: (on: boo
   sheet.innerHTML = `
     <header class="sheet-head">
       <h2 id="settings-title">Settings</h2>
-      <button id="close-settings" class="icon-button" type="button" aria-label="Close">${CLOSE}</button>
+      <button id="close-settings" class="icon-button" type="button" aria-label="Close">${CLOSE_ICON}</button>
     </header>
     <div class="group">
       <h3 class="group-title" id="quality-title">Quality</h3>

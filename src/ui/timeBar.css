@@ -142,8 +142,18 @@
 .time-line span { overflow: hidden; text-overflow: ellipsis; }
 #time-note { flex: none; }
 
+/* The chip in two lines where its longest words ("Mon 7 Dec 12:00 · snow forecast · sky not known") take more than one: the
+   time, then what is known of it. */
+#time-chip { height: auto; min-height: 44px; padding: 4px 0; text-align: left; }
+#time-chip > span { height: auto; min-height: 36px; padding: 8px 14px 8px 10px; line-height: 20px; }
+#time-chip.long.playing #time-chip-text > :first-child { display: block; }
+@media (orientation: portrait) {
+  #time-chip.long #time-chip-text > :first-child { display: block; }
+  /* the diagnostics below it (styles.css), a line lower */
+  body:has(#time-chip.long) #diag { top: calc(18px + 64px + 4px + var(--inset-top)); }
+}
 /* While it plays, the chip keeps one width whatever the date: the name labels keep clear of it and would move with it. */
-#time-chip.playing > span { width: 252px; max-width: 100%; }
+#time-chip.playing > span { width: 268px; max-width: 100%; }
 
 @media (orientation: portrait) {
   body.time-open #card { bottom: calc(16px + 48px + 12px + var(--time-bar-height) + 12px + var(--inset-bottom)); }

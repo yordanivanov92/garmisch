@@ -12,7 +12,7 @@
  */
 import { SUMMIT, VALLEY } from '../snow/params';
 import { lapse } from '../snow/weather';
-import { LIVE, type LiveSnapshot, type XZ } from './engine';
+import { LIVE, NOTICES, type LiveSnapshot, type XZ } from './engine';
 import { RADAR_BOX, cellCol, cellRow, frameAt, inBox, inSpan, isForecast, rateInto, type RadarSeries, type RateQuery } from './radar';
 import { SKY, betweenStations, driftAt, matchLayers, skyAt, type CloudLayer, type SkyInputs, type SkyState } from './sky';
 
@@ -97,19 +97,26 @@ function grid(inp: SkyInputs): { t0: number; n: number } {
   return g;
 }
 
-/** How long after the stations' last hour the sky drawn takes to fade out (ms). */
+/** How long outside the stations' hours the sky drawn takes to fade out (ms). */
 const HELD_MS = 3 * HOUR;
 
 /**
  * How much of the sky at tMs (engine's clock) the stations' rows know, 0..1: whole over the hours they cover, and none
- * HELD_MS after them, falling evenly between. cloudsAt holds the last hour's sky beyond them for ever, which is no
- * forecast: what draws the clouds of a day the rows do not reach fades them by this. Without rows 1 (cloudsAt says so).
+ * HELD_MS before and after them, falling evenly between; without rows none. cloudsAt holds the sky of the first and the
+ * last hour outside them for ever, which is no forecast: what draws the clouds of a day the rows do not reach fades them
+ * by this.
  */
 export function skyKnown(snap: Pick<LiveSnapshot, 'skyInputs'>, tMs: number): number {
   const g = snap.skyInputs ? grid(snap.skyInputs) : null;
-  if (!g || g.n === 0) return 1;
-  const past = tMs - (g.t0 + g.n * HOUR);
-  return past <= 0 ? 1 : Math.max(0, 1 - past / HELD_MS);
+  if (!g || g.n === 0) return 0;
+  const outside = Math.max(tMs - (g.t0 + g.n * HOUR), g.t0 - tMs);
+  return outside <= 0 ? 1 : Math.max(0, 1 - outside / HELD_MS);
+}
+
+/** Whether there are no rows yet because a station's first report is still on its way (none has failed to come). */
+export function skyAwaited(snap: Pick<LiveSnapshot, 'skyInputs' | 'ages' | 'notices'>): boolean {
+  return snap.skyInputs === null && !snap.notices.includes(NOTICES.weatherUnavailable)
+    && (snap.ages['weather-valley'].state === 'never' || snap.ages['weather-summit'].state === 'never');
 }
 
 /** The layers of two whole hours matched as skyAt does it (matchLayers), kept as numbers per slot. */

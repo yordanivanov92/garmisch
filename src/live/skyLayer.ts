@@ -11,6 +11,8 @@
  *   - From above: capped and opened round the target (skyGlsl.ts skySeen), so the map stays readable.
  *   - Shadows and fog: the shared include (skyGlsl.ts) on every opaque material, fed by the uniforms written here.
  *   - Light: the sun weakens and the sky greys by the cover over the target; low visibility raises the haze (SkyRig).
+ *   - Where no sky is known for the time shown (no rows of the stations, or none for then): no clouds, and a light
+ *     neither sunny nor gloomy (UNKNOWN_LIGHT); the time bar says so (skyUnknown).
  * Everything follows the sampler's blended numbers, and the rank of a layer (which layers get shells or a row of the
  * table) fades instead of switching, so nothing steps.
  *
@@ -54,6 +56,9 @@ const GROUND_EDGE_M = 600;
 const GRAZING_PATTERN = [0.03, 0.15], GRAZING_FADE = [0.015, 0.08];
 /** A visibility without haze (m), from which the haze fades out beyond the forecast. */
 const CLEAR_M = SKY_DRAW.hazeFromM;
+/** The light where the sky is not known: the sun's scale and the sky's grey; it comes and goes over UNKNOWN_FADE_S at least
+ *  (a play passes the end of the forecast, where the clouds thin out, in as long). */
+const UNKNOWN_LIGHT = { sunScale: 0.6, grey: 0.5 }, UNKNOWN_FADE_S = 0.5;
 /** The clouds want every frame while they move at least this many pixels a frame; slower, a frame each SKY_STEP_PX. */
 const SKY_FRAME_PX = 0.3, SKY_STEP_PX = 0.5;
 /** The clouds' colours move this far towards a neutral grey of the same brightness. */
@@ -413,6 +418,8 @@ export interface SkyFrame {
   /** The live motion: wall time, motion time (ms), whether the clock runs and the motion moves; whether the time is fixed
    *  (picked, or still mode). */
   wallMs: number; motionMs: number; moving: boolean; fixedTime: boolean;
+  /** Seconds since the frame before (Infinity: whatever fades is at its end, still mode). */
+  dt: number;
 }
 
 /** The app as the sky layer sees it. */
@@ -432,6 +439,10 @@ export class SkyLayer {
   readonly uniforms: SkyUniforms = SKY_UNIFORMS;
   /** The light under the sky this frame, for the sky rig. */
   readonly light = { sunScale: 1, grey: 0, haze: 1 };
+  /** The same while the clouds and the rain wait for their programs (App: skyHeld): the unknown sky's part alone. */
+  readonly heldLight = { sunScale: 1, grey: 0, haze: 1 };
+  /** How far the light is the unknown sky's, 0..1. */
+  private unknown = 0;
   /** Whether the clouds move this frame (they want the next frame). */
   animating = false;
   private readonly shellData = new Float32Array(MAX_SHELLS * 4);
@@ -516,7 +527,6 @@ export class SkyLayer {
     return this.loading;
   }
 
-  /** The clouds to draw now, or null. */
   /**
    * The clouds to draw now, or null: their covers, layers, fog and light at the client's time (clientTime); their drift
    * (this.driftSrc) at the motion clock's time (driftTime), which holds still while the map is idle. A test sky is all
@@ -549,7 +559,7 @@ export class SkyLayer {
 
   /**
    * The sampler's sky at t, thinned out past the last hour the stations' rows cover (sampler.ts skyKnown) and null beyond
-   * that: a day no forecast reaches shows a clear sky, not the last known hour's clouds; the time bar says so (beyondForecast).
+   * that: a day no forecast reaches does not show the last known hour's clouds, but the light of an unknown sky.
    */
   private read(sampler: LiveSampler, snap: LiveSnapshot, t: number): SkyClouds | null {
     const c = sampler.cloudsAt(snap, t);
@@ -566,10 +576,35 @@ export class SkyLayer {
     return c;
   }
 
-  /** Whether the time shown lies beyond the stations' rows: there are clouds now, and none are known for then. */
-  get beyondForecast(): boolean {
+  /** Whether no sky is known for the time shown: no rows of the stations, or none for then. False without live data. */
+  get skyUnknown(): boolean {
     const snap = this.client.snapshot();
     return !this.testSky && this.core !== null && snap !== null && this.core.skyKnown(snap, this.client.time()) < 1;
+  }
+
+  /** The share of the unknown sky's light the time t wants; as it is while the first report is still on its way. */
+  private unknownAt(t: number): number {
+    const snap = this.client.snapshot();
+    if (this.testSky || !snap) return 0;
+    return !this.core || this.core.skyAwaited(snap) ? this.unknown : 1 - this.core.skyKnown(snap, t);
+  }
+
+  /** Moves the light on towards the unknown sky's, or back; true while it is on its way. */
+  private easeUnknown(frame: SkyFrame): boolean {
+    const to = this.unknownAt(this.drawnT ?? this.client.time());
+    const by = frame.dt / UNKNOWN_FADE_S;
+    this.unknown = Math.min(Math.max(to, this.unknown - by), this.unknown + by);
+    this.heldLight.sunScale = 1 - (1 - UNKNOWN_LIGHT.sunScale) * this.unknown;
+    this.heldLight.grey = UNKNOWN_LIGHT.grey * this.unknown;
+    return this.unknown !== to;
+  }
+
+  /** The light of this frame: the clouds' (known) and the unknown sky's together. */
+  private setLight(sunScale: number, grey: number, haze: number): void {
+    const l = this.light, u = this.heldLight;
+    l.sunScale = sunScale * u.sunScale;
+    l.grey = 1 - (1 - grey) * (1 - u.grey);
+    l.haze = haze;
   }
 
   /**
@@ -592,7 +627,7 @@ export class SkyLayer {
     const snap = this.client.snapshot();
     if (!snap) return;
     const c = this.read(this.client.sampler(), snap, this.clientTime(snap, frame, false));
-    if (signature(c) !== this.drawnSig) this.app.requestFrame();
+    if (signature(c) !== this.drawnSig || Math.abs(this.unknownAt(this.drawnT) - this.unknown) > 0.02) this.app.requestFrame();
   }
 
   /** Reads the sky for this frame and writes the uniforms, the shells and the light. */
@@ -600,12 +635,13 @@ export class SkyLayer {
     const frame = this.app.skyFrame;
     const c = frame ? this.clouds(frame) : null;
     this.drawnSig = signature(c);
+    const easing = frame !== null && this.easeUnknown(frame);
     const u = this.uniforms;
     if (!frame || !c || c.count === 0) {
       u.uSkyCount.value = 0;
       this.object.visible = false;
-      this.light.sunScale = 1; this.light.grey = 0; this.light.haze = 1;
-      this.animating = false;
+      this.setLight(1, 0, 1);
+      this.animating = easing;
       u.uSkyView.value.w = this.debug;
       return;
     }
@@ -648,8 +684,8 @@ export class SkyLayer {
 
     // (the test mode that reads the clouds' opacity leaves the light as it is)
     const light = this.debug === 1 ? { sunScale: 1, grey: 0, haze: 1 } : skyLight(c, target.y, eye.y);
-    Object.assign(this.light, { sunScale: light.sunScale, grey: light.grey, haze: light.haze });
-    this.colours(lighting, light.sunScale, light.grey);
+    this.setLight(light.sunScale, light.grey, light.haze);
+    this.colours(lighting, this.light.sunScale, this.light.grey);
     this.noiseTexture();
 
     // the shells, back to front: farthest from the eye's height first (along any line of sight, the order it meets them)
@@ -671,6 +707,7 @@ export class SkyLayer {
     if (this.object.visible) this.groundTexture();
     if (t !== this.lastDriftT) this.lastDriftT = t;
     this.pace(frame, speed);
+    this.animating ||= easing;
   }
 
   /**

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { chipText, clampPick, dayOf, daysOffered, instantOf, playEnd, playStart, PLAY_HOURS_PER_S } from '../../src/ui/timeBar';
+import { chipText, clampPick, dayOf, daysOffered, instantOf, noteText, playEnd, playStart, PLAY_HOURS_PER_S } from '../../src/ui/timeBar';
 
 const at = (iso: string) => Date.parse(iso);
 const HOUR = 3_600_000;
@@ -65,6 +65,19 @@ test('the chip says what is shown', () => {
   expect(chipText(at('2026-12-05T06:30:00Z'), now, { firstMs: now - 48 * HOUR, lastMs: now - 48 * HOUR })).toBe('Today 07:30');
   // Beyond the last frame (a time given in the address): no forecast is claimed.
   expect(chipText(at('2026-12-21T12:30:00Z'), now, frames)).toBe('Mon 21 Dec 13:30');
+});
+
+test('where the sky is not known, chip and note say so and the chip calls only the snow a forecast', () => {
+  const now = at('2026-12-05T10:00:00Z');
+  const frames = { firstMs: now - 600_000, lastMs: at('2026-12-12T06:00:00Z') };
+  expect(chipText(at('2026-12-07T11:00:00Z'), now, frames, false)).toBe('Mon 7 Dec 12:00 · snow forecast · sky not known');
+  expect(chipText(at('2026-12-05T06:30:00Z'), now, frames, false)).toBe('Today 07:30 · snow as of now · sky not known');
+  expect(chipText(at('2026-12-21T12:30:00Z'), now, frames, false)).toBe('Mon 21 Dec 13:30 · sky not known');
+  expect(chipText(null, now, frames, false)).toBe('Now');
+  expect(noteText('', true)).toBe('');
+  expect(noteText('no radar for this time', true)).toBe('no radar for this time');
+  expect(noteText('', false)).toBe('cloud cover not known for this time');
+  expect(noteText('no radar for this time', false)).toBe('no radar, cloud cover not known for this time');
 });
 
 test('play runs from now, or on from a forecast time shown, to the last frame', () => {

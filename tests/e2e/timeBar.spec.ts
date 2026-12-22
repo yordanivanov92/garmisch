@@ -4,7 +4,9 @@ import { advanceClock, ASPECT_FREE, centre, cheapRaster, consoleErrors, expect, 
 
 // The time bar (src/ui/timeBar.ts) over the fixture map, with the live data's fixture. The page's clock starts at
 // NOW, and its snow worker is a stand-in that answers at once with a frame at NOW and one every six hours to LAST, each
-// deeper than the one before: what is tested is the bar, not the engine. Pages of their own: they run in parallel.
+// deeper than the one before (window.nextRound() sends another set, deeper still): what is tested is the bar, not the
+// engine. The live fixture's stations report until Monday 7 December, 02:00 in Germany. Pages of their own: they run in
+// parallel.
 test.describe.configure({ mode: 'parallel' });
 
 /** Saturday 5 December 2026, 11:00 in Germany (the live fixture's own clock). */
@@ -13,6 +15,8 @@ const NOW = Date.UTC(2026, 11, 5, 10, 0);
 const LAST = Date.UTC(2026, 11, 7, 12, 0);
 const HOUR = 3_600_000;
 const FRAME_AT = [NOW, ...Array.from({ length: 9 }, (_, k) => Date.UTC(2026, 11, 5, 12 + 6 * k))];
+
+declare global { interface Window { nextRound: () => void } }
 
 /** Before the page loads: the clock from NOW on, and the snow worker's stand-in. */
 async function forecast(page: Page, now = NOW, at = FRAME_AT): Promise<void> {
@@ -35,11 +39,15 @@ async function forecast(page: Page, now = NOW, at = FRAME_AT): Promise<void> {
         }
         const { w, h } = m.meta;
         const send = (data: unknown) => this.dispatchEvent(new MessageEvent('message', { data }));
-        setTimeout(() => {
-          at.forEach((t, k) => send({ type: 'frame', set: 1, frame: { at: t, w, h, rgba: new Uint8Array(w * h * 4).fill(20 + 10 * k) } }));
-          send({ type: 'frames', set: 1, view: { phase: 'current', computedUntil: now, observedUntil: now, lastSuccessMs: now, clockDiffers: false,
+        let set = 0;
+        const round = () => {
+          set++;
+          at.forEach((t, k) => send({ type: 'frame', set, frame: { at: t, w, h, rgba: new Uint8Array(w * h * 4).fill(100 * (set - 1) + 20 + 10 * k) } }));
+          send({ type: 'frames', set, view: { phase: 'current', computedUntil: now, observedUntil: now, lastSuccessMs: now, clockDiffers: false,
             clockOffsetMs: 0, provisional: [], stations: [], lastReadingAt: now, frames: at.map((t) => ({ at: t })) } });
-        }, 0);
+        };
+        window.nextRound = round;
+        setTimeout(round, 0);
       }
     } as typeof Worker;
   }, { now, at });
@@ -69,8 +77,10 @@ test('days and times are picked; play runs to the last frame by the clock, a tap
     const now = await depth(page);
     await page.locator('#time-day-list button', { hasText: 'Mon 7 Dec' }).click();
     await page.locator('#time-slider').fill(String(12 * 60));
-    await expect(chip(page)).toHaveText('Mon 7 Dec 12:00 · forecast');
-    await expect(page.locator('#time-about')).toHaveText('Snow as forecast');
+    // past the stations' last hour the snow alone is a forecast
+    await expect(chip(page)).toHaveText('Mon 7 Dec 12:00 · snow forecast · sky not known');
+    await expect(page.locator('#time-note')).toHaveText('no radar, cloud cover not known for this time');
+    await expect(page.locator('#time-about')).toHaveText('');
     expect(await shown(page)).toBe('2026-12-07T11:00:00.000Z');
     await page.evaluate(() => window.__garmisch.frame());
     expect(await depth(page)).toBeGreaterThan(5 * now);
@@ -78,6 +88,11 @@ test('days and times are picked; play runs to the last frame by the clock, a tap
     await page.locator('#time-slider').fill(String(20 * 60));
     await expect(page.locator('#time-slider')).toHaveValue(String(13 * 60));
     expect(await shown(page)).toBe(new Date(LAST).toISOString());
+    // where the sky is known too, it is all the forecast's
+    await page.locator('#time-day-list button', { hasText: 'Sun 6 Dec' }).click();
+    await expect(chip(page)).toHaveText('Sun 6 Dec 13:00 · forecast');
+    await expect(page.locator('#time-note')).toHaveText('no radar for this time');
+    await expect(page.locator('#time-about')).toHaveText('Snow as forecast');
     // earlier today: that time's sun over the snow as it is now
     await page.locator('#time-day-list button', { hasText: 'Today' }).click();
     await page.locator('#time-slider').fill(String(7 * 60));
@@ -128,7 +143,7 @@ test('days and times are picked; play runs to the last frame by the clock, a tap
     expect(lifts.at(-1)! - lifts[0]).toBeCloseTo(1, 1);
     for (let k = 0; k < 20 && await page.evaluate(() => window.__garmisch.shownTime()) !== new Date(LAST).toISOString(); k++) await advanceClock(page, 500);
     expect(await shown(page)).toBe(new Date(LAST).toISOString());
-    expect(await chip(page).textContent()).toBe('Mon 7 Dec 13:00 · forecast');
+    expect(await chip(page).textContent()).toBe('Mon 7 Dec 13:00 · snow forecast · sky not known');
     await expect(page.locator('#time-play')).toHaveAttribute('aria-label', 'Play the forecast');
     expect(await page.evaluate(() => document.querySelector<HTMLInputElement>('#time-slider')!.value)).toBe(String(13 * 60));
   });
@@ -140,8 +155,30 @@ test('days and times are picked; play runs to the last frame by the clock, a tap
     expect(await renders(page)).toBe(before);
   });
 
+  await test.step('a round of new snow that comes in during a play waits for its end', async () => {
+    const code = () => page.evaluate(() => window.__garmisch.snow().frames()[0].rgba[0]);
+    await press(page, '#time-play');
+    for (const ms of [16, 500, 500]) await advanceClock(page, ms);
+    let last = await depth(page);
+    await page.evaluate(() => window.nextRound());
+    for (let k = 0; k < 6; k++) {
+      await advanceClock(page, 50);
+      const d = await depth(page);
+      // a twentieth of the way to the next frame; the new set is 100 codes deeper (over a metre)
+      expect(d - last).toBeGreaterThan(0);
+      expect(d - last).toBeLessThan(60);
+      last = d;
+    }
+    expect(await code()).toBe(20);
+    await press(page, '#time-play');
+    expect(await code()).toBe(120);
+    await rest();
+    expect(await depth(page)).toBeGreaterThan(last + 1000);
+  });
+
   await test.step('a tap on the map stops it where it is, and opens nothing', async () => {
-    await press(page, '#time-play'); // from the end: from now again
+    await press(page, '#time-now');
+    await press(page, '#time-play');
     for (const ms of [16, 500, 500, 500]) await advanceClock(page, ms);
     const at = await shown(page);
     expect(Date.parse(at!) - NOW).toBeGreaterThan(8 * HOUR);
@@ -179,10 +216,13 @@ test('days and times are picked; play runs to the last frame by the clock, a tap
 test('the time bar, the chip, the views, the round buttons, the diagnostics and a card lie apart, upright and on its side', { tag: ASPECT_FREE }, async ({ page }) => {
   await cheapRaster(page);
   await forecast(page);
-  await open(page, { still: '1', quality: 'low', diag: '1' }, { fixture: true });
+  await open(page, { still: '1', quality: 'low', diag: '1', live: 'fixture' }, { fixture: true });
   await page.waitForFunction((n) => window.__garmisch.snow().frames().length === n, FRAME_AT.length);
   await page.locator('#time-chip').click();
   await page.locator('#time-day-list button', { hasText: 'Mon 7 Dec' }).click();
+  // the longest words of all
+  await expect(chip(page)).toHaveText(/^Mon 7 Dec \d\d:\d\d · snow forecast · sky not known$/);
+  await expect(page.locator('#time-note')).toHaveText('no radar, cloud cover not known for this time');
   // a card: the fixture's piste, picked where its label point shows
   const features = await page.evaluate(async () => (await fetch('data/features.json')).json()) as MapFeatures;
   const [px, , pz] = features.pistes[0].label;
@@ -217,11 +257,18 @@ test('the time bar, the chip, the views, the round buttons, the diagnostics and 
       expect(box.height, id).toBeGreaterThanOrEqual(44);
     }
     // nothing in it is cut off: the words fit their boxes
-    const cut = await page.evaluate(() => ['#time-label', '#time-about', '#time-chip-text'].filter((s) => {
+    const cut = () => page.evaluate(() => ['#time-label', '#time-about', '#time-note', '#time-chip-text'].filter((s) => {
       const el = document.querySelector<HTMLElement>(s)!;
       return el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline';
     }));
-    expect(cut, `${size.width} × ${size.height}`).toEqual([]);
+    expect(await cut(), `${size.width} × ${size.height}`).toEqual([]);
+    // the chip in two lines at most, at the width it keeps while playing too
+    for (const playing of [false, true]) {
+      await page.evaluate((on) => document.querySelector('#time-chip')!.classList.toggle('playing', on), playing);
+      expect((await page.locator('#time-chip').boundingBox())!.height, `${size.width} × ${size.height}`).toBeLessThanOrEqual(64);
+      expect(await cut(), `${size.width} × ${size.height}, playing: ${playing}`).toEqual([]);
+    }
+    await page.evaluate(() => document.querySelector('#time-chip')!.classList.remove('playing'));
     await page.locator('#card-close').click();
   }
   // the settings take over: chip and bar make way, and come back

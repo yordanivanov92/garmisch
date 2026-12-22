@@ -57,8 +57,8 @@ const WARP_CELLS = 0.3;
 const TICK_STEP = 3;
 /** Smaller changes are taken at most this often (ms): making the field takes a few milliseconds. */
 const FIELD_EVERY_MS = 1000;
-/** In a play of the time (App.playTo) the rain fades out over this long before the radar's last frame (ms). */
-const PLAY_FADE_MS = 3_600_000;
+/** At a time picked, playing or not, the rain fades out over this long before the radar's last frame (ms). */
+const END_FADE_MS = 3_600_000;
 /** Without a cloud layer to fall from, the veil reaches this high (m); a cloud base sets it within VEIL_TOP_RANGE. */
 const VEIL_TOP_M = 3000, VEIL_TOP_RANGE = [1500, 4500];
 /** A layer the rain falls from: at least this cover, and mostly low or mid cloud. */
@@ -323,6 +323,16 @@ function radarEnd(v: RadarView): number {
   return end;
 }
 
+/**
+ * Fades the rates of a picked time t in the nowcast's last hour: a play (App.playTo) passes its two hours in a blink, and
+ * its rain is not to vanish in one frame; the same with the play stopped, so that it starts and stops with the rain there.
+ */
+function fadeEnd(rates: Float32Array, v: RadarView, t: number): void {
+  const share = Math.min(1, Math.max(0, (radarEnd(v) - t) / END_FADE_MS));
+  // (squared: what is drawn goes by the rate's logarithm, near enough)
+  if (share < 1) for (let k = 0; k < rates.length; k++) rates[k] *= share * share;
+}
+
 export class PrecipLayer {
   /** The near particles: one instanced draw call (hidden when none shows). */
   readonly object: Mesh<InstancedBufferGeometry, ShaderMaterial>;
@@ -508,6 +518,7 @@ export class PrecipLayer {
     this.tickRates ??= new Float32Array(rows * cols);
     this.tickEnc ??= new Uint8Array(rows * cols);
     const available = this.client.sampler().precipFrame(snap, t, this.tickRates);
+    if (available && frame.fixedTime) fadeEnd(this.tickRates, snap, t);
     if (available !== this.shown || (available && this.encode(this.tickRates, this.tickEnc, TICK_STEP))) this.app.requestFrame();
   }
 
@@ -530,12 +541,7 @@ export class PrecipLayer {
     const { rows, cols } = core.RADAR_BOX;
     this.coarse ??= new Float32Array(rows * cols);
     if (!src.sampler.precipFrame(src.view as LiveSnapshot, src.t, this.coarse)) { this.off(); return; }
-    // A play passes the nowcast's two hours in a blink: its last hour's rain fades out rather than vanish in one frame.
-    if (frame.moving && frame.fixedTime) {
-      const share = Math.min(1, Math.max(0, (radarEnd(src.view) - src.t) / PLAY_FADE_MS));
-      // (squared: what is drawn goes by the rate's logarithm, near enough)
-      if (share < 1) for (let k = 0; k < this.coarse.length; k++) this.coarse[k] *= share * share;
-    }
+    if (frame.fixedTime && !this.test) fadeEnd(this.coarse, src.view, src.t);
     const wasShown = this.shown;
     this.shown = true;
     this.fieldTexture(core);
