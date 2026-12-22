@@ -29,6 +29,8 @@ export interface SnowUniforms {
 
 /** How long new frames take to fade in, s. */
 export const FADE_S = 1.5;
+/** Rows of a fade's two pictures made in one frame: a grid of 640 takes ten frames, a few milliseconds each on a phone. */
+const FADE_ROWS = 64;
 /** A time further than this from the one shown is a jump: it ends a fade (what comes is shown for the new time), ms. */
 const JUMP_MS = 30 * 60_000;
 /** The clock moves the mix on in steps of this, ms (a frame's part of six hours is far below a colour step). */
@@ -68,8 +70,13 @@ const CHANNEL_MAX = [FRAME_MAX.sweMm, FRAME_MAX.sweMm, FRAME_MAX.freshMm, FRAME_
 /** From these on, a quantity draws the same however much more it is (a fade starts from there). */
 const CHANNEL_FULL = [COVER.deepMm, COVER.deepMm, COVER.freshOnTreesFullMm, FRAME_MAX.depthMm] as const;
 
-/** What is shown: two frames' codes and their mix; 'deep' without frames. */
+/** What is shown: two frames' codes and their mix ('deep' in its place: no frames). */
 interface Shown { a: Uint8Array; b: Uint8Array; mix: number }
+/** A fade: from and to, its two pictures as far as they are made (rows), then its seconds; the time it was made for. */
+interface Fade {
+  from: Shown | 'deep'; to: Shown | 'deep'; w: number; h: number;
+  A: Uint8Array; B: Uint8Array; rows: number; differ: boolean; s: number; tMs: number;
+}
 
 export class SnowLayer {
   readonly uniforms: SnowUniforms;
@@ -82,8 +89,8 @@ export class SnowLayer {
   /** The pair of the time shown, in frames(). */
   private pair = { a: 0, b: 0, mix: 0 };
   private slots: { tex: DataTexture; data: Uint8Array }[] = [];
-  /** A fade running: its seconds so far, and the time it was made for. */
-  private fade: { s: number; tMs: number } | null = null;
+  /** The fade running, if any. */
+  private fade: Fade | null = null;
   /** A frame of the map has been stepped: what comes from now on fades in. */
   private seen = false;
 
@@ -111,11 +118,25 @@ export class SnowLayer {
     this.seen = true;
     // (Within a second of the time shown, the mix would move by less than anything drawn.)
     if (Math.abs(tMs - this.tMs) >= CLOCK_STEP_MS) this.moveTo(tMs);
-    if (!this.fade) return false;
-    this.fade.s += dt;
-    if (this.fade.s < FADE_S) {
-      this.uniforms.uSnowMix.value = this.fade.s / FADE_S;
-      return true;
+    const fade = this.fade;
+    if (!fade) return false;
+    if (dt !== Infinity) {
+      if (fade.rows < fade.h) {
+        // Its pictures first, some rows a frame; the map stays as it was meanwhile.
+        fadeRows(fade, Math.min(fade.h, fade.rows + FADE_ROWS));
+        if (fade.rows < fade.h) return true;
+        if (fade.differ) {
+          this.put(fade.A, fade.B, fade.w, fade.h);
+          this.uniforms.uSnowMix.value = 0;
+          return true;
+        }
+      } else {
+        fade.s += dt;
+        if (fade.s < FADE_S) {
+          this.uniforms.uSnowMix.value = fade.s / FADE_S;
+          return true;
+        }
+      }
     }
     this.fade = null;
     this.show();
@@ -189,10 +210,8 @@ export class SnowLayer {
     const from = this.seen ? this.current() : null;
     this.clientFrames = next;
     this.pick();
-    if (!from || !this.startFade(from)) {
-      this.fade = null;
-      this.show();
-    }
+    this.fade = from ? this.fadeFrom(from) : null;
+    if (!this.fade) this.show();
     this.requestRender();
   }
 
@@ -279,49 +298,48 @@ export class SnowLayer {
     return { a: data(this.uniforms.uSnowA.value), b: data(this.uniforms.uSnowB.value), mix: this.uniforms.uSnowMix.value };
   }
 
-  /** Starts the fade from what was shown to the pair picked; false (none) if the two draw the same. */
-  private startFade(from: Shown | 'deep'): boolean {
+  /** The fade from what was shown to the pair picked; null where there is none to make. */
+  private fadeFrom(from: Shown | 'deep'): Fade | null {
     const frames = this.frames();
     const to: Shown | 'deep' = frames ? { a: frames[this.pair.a].rgba, b: frames[this.pair.b].rgba, mix: this.pair.mix } : 'deep';
-    if (from === 'deep' && to === 'deep') return false;
-    const n = (to === 'deep' ? (from as Shown).a : to.a).length;
-    const { width, height } = frames ? { width: frames[0].w, height: frames[0].h } : this.slots[0].tex.image;
-    if (from !== 'deep' && from.a.length !== n) return false;
+    const some = to === 'deep' ? from : to;
+    if (some === 'deep') return null;
+    const n = some.a.length;
+    if (from !== 'deep' && from.a.length !== n) return null;
+    const { w, h } = frames ? frames[0] : { w: this.slots[0].tex.image.width, h: this.slots[0].tex.image.height };
     // Buffers of its own for each fade: those the textures hold are not written over.
-    const A = new Uint8Array(n);
-    const B = new Uint8Array(n);
-    if (!fadePair(from, to, A, B)) return false;
-    this.fade = { s: 0, tMs: this.tMs };
-    this.put(A, B, width, height);
-    this.uniforms.uSnowMix.value = 0;
-    return true;
+    return { from, to, w, h, A: new Uint8Array(n), B: new Uint8Array(n), rows: 0, differ: false, s: 0, tMs: this.tMs };
   }
 }
 
 /** (v / 255)², by code. */
 const SQUARED = Float64Array.from({ length: 256 }, (_, v) => decodeValue(v, 1));
 
-/** Writes the two pictures of a fade; false if they are the same. */
-function fadePair(from: Shown | 'deep', to: Shown | 'deep', A: Uint8Array, B: Uint8Array): boolean {
-  let differ = false;
-  const full = CHANNEL_FULL.map((q, k) => q / CHANNEL_MAX[k]);
-  const code = (s: Shown | 'deep', i: number) => {
-    if (s === 'deep') return 1;
-    const qa = SQUARED[s.a[i]];
-    return s.mix === 0 || s.a[i] === s.b[i] ? qa : qa + (SQUARED[s.b[i]] - qa) * s.mix;
-  };
-  for (let i = 0; i < A.length; i++) {
-    let p = code(from, i);
-    let q = code(to, i);
-    const f = full[i & 3];
-    // More than draws: as much as draws, unless both are.
-    if (p > f && q < f) p = f;
-    else if (q > f && p < f) q = f;
-    A[i] = Math.round(Math.sqrt(p) * 255);
-    B[i] = Math.round(Math.sqrt(q) * 255);
-    if (A[i] !== B[i]) differ = true;
+const codeOf = (share: number): number => Math.round(Math.sqrt(share) * 255);
+/** The codes of CHANNEL_FULL. */
+const FULL_CODE = CHANNEL_FULL.map((q, k) => codeOf(q / CHANNEL_MAX[k]));
+
+/** What a mix of two codes reads as, as a code. */
+function shownCode(s: Shown | 'deep', i: number): number {
+  if (s === 'deep') return 255;
+  const a = s.a[i], b = s.b[i];
+  return s.mix === 0 || a === b ? a : codeOf(SQUARED[a] + (SQUARED[b] - SQUARED[a]) * s.mix);
+}
+
+/** Makes a fade's pictures up to row `end`. */
+function fadeRows(f: Fade, end: number): void {
+  for (let i = f.rows * f.w * 4, n = end * f.w * 4; i < n; i++) {
+    let p = shownCode(f.from, i);
+    let q = shownCode(f.to, i);
+    const full = FULL_CODE[i & 3];
+    // More than draws, on one side: as much as draws.
+    if (p > full && q < full) p = full;
+    else if (q > full && p < full) q = full;
+    f.A[i] = p;
+    f.B[i] = q;
+    if (p !== q) f.differ = true;
   }
-  return differ;
+  f.rows = end;
 }
 
 /** One channel of a frame at (u, v) in 0..1 across the grid, as the texture's linear filter reads it, decoded. */

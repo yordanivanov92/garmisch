@@ -36,6 +36,7 @@ import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { CLEAR_WEATHER, SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
 import { createSnowClient, type SnowClient } from './snow/client';
+import { SNOW_UNIFORMS } from './snow/snowGlsl';
 import { SnowLayer } from './snow/snowLayer';
 import { paintInfo, paintNightShare } from './terrain/paint';
 import { decodeMapTextures } from './terrain/mapTextures';
@@ -121,11 +122,10 @@ export const IDLE_MS = 120_000;
 const PICK_RING = { px: 20, minM: 12, marginM: 6 } as const;
 
 /**
- * Whether the terrain is drawn from the snow layer's frames. Off in this build (the terrain shows its baked look, the
- * snow layer's drawing comes later): the busyness figures keep off bare pistes by the frames only when it is on, so that
- * none vanishes on a piste drawn white.
+ * Whether the terrain is drawn from the snow layer's frames (terrain/groundSnow.ts): the busyness figures keep off bare
+ * pistes by the same frames, so that none stands on a piste drawn bare. (Without frames both have snow everywhere.)
  */
-export const TERRAIN_DRAWS_SNOW_FRAMES = false;
+export const TERRAIN_DRAWS_SNOW_FRAMES = true;
 
 /** Near plane as a share of the camera distance, and of the camera's height above the ground. */
 const NEAR_PER_DISTANCE = 0.04;
@@ -371,7 +371,8 @@ export class App {
     this.debug = opts.debug ?? null;
     this.snow = opts.snow ?? createSnowClient('off', null);
     const { sizeX, sizeZ } = hf.proj;
-    this.snowLayer = new SnowLayer(this.snow, { x0: -sizeX / 2, z0: -sizeZ / 2, width: sizeX, depth: sizeZ }, () => this.invalidate());
+    this.snowLayer = new SnowLayer(this.snow, { x0: -sizeX / 2, z0: -sizeZ / 2, width: sizeX, depth: sizeZ },
+      () => this.invalidate(), SNOW_UNIFORMS);
     this.level = opts.quality;
     this.stillMode = opts.still;
     this.time = opts.time;

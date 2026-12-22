@@ -100,7 +100,7 @@ import { FADE_SECONDS } from './cdlod';
 import { FADE_FROM } from '../buildings/lod';
 
 export const PAINT_COLOURS = {
-  groomed: '#f9fcff', nordic: '#c8dcef', road: '#8d949c', railway: '#5b5552', ice: '#d4e8f3', river: '#2f4b5c', parking: '#a7adb4',
+  groomed: '#f9fcff', nordic: '#c8dcef', road: '#8d949c', railway: '#5b5552', ice: '#d4e8f3', water: '#33566a', river: '#2f4b5c', parking: '#a7adb4',
   // Town streets: packed snow over tarmac, a light grey of little colour, lighter and quieter than a road, a shade
   // warmer than a car park, cooler than the houses' plaster (the tan before it read as gravel by the walls at noon).
   street: '#bab9b4',
@@ -1017,6 +1017,10 @@ const RAIL_INK_FLOOR = 1.0;
 export const RAIL_YARD_FROM_M = 8;
 export const RAIL_YARD_TO_M = 12;
 export const RAIL_YARD_BED = '#c4c9d0';
+/** The same bed without snow: gravel. */
+export const RAIL_YARD_GRAVEL = '#8f8a82';
+/** How strongly a piste's edge lines and a track's line show on bare ground (1: on snow). */
+export const BARE_MARK = 0.6;
 /**
  * Where a railway lies among a cell's four pixels this deep inside the union of infrastructure (m), its kinds' shares
  * are taken over the 5 x 5 nearest pixels even where the four are all the railway's (paintKindShare): a single line
@@ -1233,6 +1237,13 @@ flat varying vec3 vMaskP;
 
 // Coverage of the snow paint and of the infrastructure paint under it, as drawn here.
 float paintSnowCover = 0.0;
+// The snow here, set by the terrain material before terrainPaint (groundSnow.ts): how white the ground round the paint is,
+// evenly (1: as without the snow model); how white the piste is, in patches; the snow's colour, and how much of it the
+// piste has that the ground beside it has not.
+float paintGroundSnow = 1.0;
+float paintPisteSnow = 1.0;
+vec3 paintWhite = vec3(1.0);
+float paintWhiteAdds = 0.0;
 float paintInfraCover = 0.0;
 // A picked piste's or track's share here (paintPickOverlay): its snow, its difficulty band, and its track line.
 float paintPickFill = 0.0;
@@ -1295,6 +1306,9 @@ const vec3 PAINT_TRACK = ${linear(TRACK_COLOUR)};
 const vec3 PAINT_PICK = ${srgb(PICK_COLOURS.fill)};
 const float PAINT_TRACK_LINE_HALF = ${glslFloat(TRACK_LINE_HALF)};
 const float PAINT_TRACK_FIT_SLACK = ${glslFloat(TRACK_FIT_SLACK)};
+const float PAINT_BARE_MARK = ${glslFloat(BARE_MARK)};
+const vec3 PAINT_YARD_GRAVEL = ${linear(RAIL_YARD_GRAVEL)};
+const vec3 PAINT_WATER = ${linear(PAINT_COLOURS.water)};
 const vec3 PAINT_SNOW_BANK = ${linear('#dfe6ee')};
 const vec3 PAINT_RAIL = ${linear('#2a2a2c')};
 const vec3 PAINT_FROST = ${linear('#b8cad6')};
@@ -2565,7 +2579,8 @@ float paintFreerideDash(float pxm) {
 // (paintPisteAmount), cordEnd: where the corduroy runs, area: the share of area pistes.
 vec3 paintSnowLook(vec3 albedo, float d, float thr, float fw, float pxm, vec4 edge, float amount, float cordEnd, float area,
     vec4 base, vec4 style, vec2 grad, float track) {
-  vec3 c = mix(albedo, base.rgb, base.a);
+  // By the piste's own snow: a snowed piste over bare ground is a white ribbon, a bare one shows the ground.
+  vec3 c = mix(mix(albedo, paintWhite, paintWhiteAdds), base.rgb, base.a * paintPisteSnow);
   if (uPaintDetail > 0.5 && fw < 0.2) {
     // Corduroy: the groomer's ridges run with the piste (lines of equal d), 0.45 m apart across it, gone once a pixel
     // spans 0.15 m. They end before the ribbon's middle, by each piste's own width (on an area: before the distances'
@@ -2573,17 +2588,19 @@ vec3 paintSnowLook(vec3 albedo, float d, float thr, float fw, float pxm, vec4 ed
     // pixel grid; and they fade in beside the band, where the 0.25 m steps of the distances would bend them most.
     float d0 = thr * (1.0 - smoothstep(0.5, 1.0, 1.25 * pxm / PAINT_EDGE_BAND));
     float cord = style.x * (1.0 - smoothstep(0.075, 0.15, fw)) * smoothstep(PAINT_EDGE_BAND + 0.4, PAINT_EDGE_BAND + 2.4, d - d0)
-      * cordEnd * mix(1.0, paintTrust(grad), area);
+      * cordEnd * mix(1.0, paintTrust(grad), area) * smoothstep(0.5, 0.6, paintPisteSnow);
     if (cord > 0.0) c *= 1.0 - 0.05 * cord * (0.5 + 0.5 * cos(6.2831853 * d / 0.45));
     // Track-set snow: a faint, even grain. A 4 m track is narrower than a mask pixel at every level, so nothing inside
     // it (grooves, the skating lane) can be placed by d: lines laid along its contours wander with the pixel grid.
-    float grain = (style.z + style.w > 0.0 ? 1.0 : 0.0) * (1.0 - smoothstep(0.05, 0.12, fw));
+    float grain = (style.z + style.w > 0.0 ? paintPisteSnow : 0.0) * (1.0 - smoothstep(0.05, 0.12, fw));
     if (grain > 0.0) c *= 1.0 - 0.035 * grain * terrainNoise(vTerrainPos.xz / 0.35);
   }
   // A cross-country track's colour (paintTrackAmount): its line far away, its quiet edge close up.
-  c = mix(c, PAINT_TRACK, track);
+  // Both marks stay on bare ground, fainter: where a piste or track runs can still be found in autumn.
+  float marked = mix(PAINT_BARE_MARK, 1.0, paintPisteSnow);
+  c = mix(c, PAINT_TRACK, track * marked);
   if (style.y > 0.0) amount *= mix(1.0, paintFreerideDash(pxm), style.y);
-  return mix(c, edge.rgb, edge.a * amount);
+  return mix(c, edge.rgb, edge.a * amount * marked);
 }
 
 // How surely a band of the given width along the edges of a ribbon of a kind fits inside it, at mask pixel size s:
@@ -2613,7 +2630,7 @@ vec3 paintInfraLook(int kind, vec3 base, float d, float fw, float s, vec2 grad, 
       // blotches.
       vec2 pq = mat2(0.8, -0.6, 0.6, 0.8) * xz / 12.0;
       float patches = fine ? mix(0.6 * terrainNoise(pq) + 0.4 * terrainNoise(pq * 2.3 + 11.3), 0.5, smoothstep(0.5, 2.0, spread)) : 0.5;
-      vec3 bed = mix(PAINT_YARD_BED, base, 0.14 + 0.12 * smoothstep(0.2, 0.8, patches));
+      vec3 bed = mix(mix(PAINT_YARD_GRAVEL, PAINT_YARD_BED, paintGroundSnow), base, 0.14 + 0.12 * smoothstep(0.2, 0.8, patches));
       c = mix(c, bed, yard);
     }
   } else if (kind == PAINT_KIND_ROAD_STREET) {
@@ -2644,6 +2661,8 @@ vec3 paintInfraLook(int kind, vec3 base, float d, float fw, float s, vec2 grad, 
     // direction they broke and doubled where the direction stepped).
     c *= 1.0 - ${glslFloat(PARKING_RIM_DARKEN)} * paintBand(d, ${glslFloat(PARKING_RIM_M)}, fw, 0.0);
   }
+  // What lies on them (ploughed banks, packed snow, frost, drifts) goes with the snow round them.
+  if (kind != PAINT_KIND_RAILWAY && kind != PAINT_KIND_PARKING) c = mix(base, c, paintGroundSnow);
   return c;
 }
 
@@ -2769,6 +2788,8 @@ vec3 terrainPaint(vec3 albedo, vec3 slopeN, float snowSlopeDeg) {
   if (max(strength, strengthSnow) <= 0.0 || (d.x <= reachS && dI <= reachI)) return albedo;
   // The kinds' colours now (uniform over the frame; only where paint can be drawn).
   for (int i = 0; i < PAINT_INFRA_KINDS; i++) PAINT_INFRA[i] = mix(PAINT_INFRA_DAY[i], PAINT_INFRA_NIGHT[i], uPaintNight);
+  // A lake is ice under snow, and open water in a valley without any.
+  PAINT_INFRA[PAINT_KIND_LAKE] = mix(PAINT_WATER, PAINT_INFRA[PAINT_KIND_LAKE], paintGroundSnow);
 
   float pxm = 0.5 * (length(dpx) + length(dpy));
   PaintLevel F = paintLevel(useF ? vMaskF : vec4(-1.0), d.x, w.x, pxm, dpx, dpy);

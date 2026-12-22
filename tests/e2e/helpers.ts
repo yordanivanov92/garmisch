@@ -24,8 +24,8 @@ export function testConsoleErrors(): string[] {
 /**
  * Opens the app with these URL parameters, waits until it is ready and settled, and fails on console errors.
  * With fixture: true the app's data requests are answered from the fixture map (tests/fixtures/makeFixtures.ts).
- * The snow shows only its baked state (snow=baked) unless params names another snow mode; the live data is off
- * (live=off) unless params names another live mode; the name labels are off (labels=off: the map's pixels are tested
+ * The snow model is off (snow=off: deep snow everywhere, whatever the baked state holds) unless params names another
+ * snow mode; the live data is off (live=off) unless params names another live mode; the name labels are off (labels=off: the map's pixels are tested
  * unhidden) unless params says labels=on, or labels='' for the saved setting.
  * On the shared map page (the map fixture: see "The shared map page" below) a map already open with the same parameters
  * but for the view and the time of day is reset to them instead of loaded again, when the reset can restore it.
@@ -46,7 +46,7 @@ export async function open(page: Page, params: Record<string, string> = {}, opts
     page.on('console', (m) => { if (m.type() === 'error') errorsByPage.get(page)?.push(m.text()); });
     page.on('pageerror', (e) => errorsByPage.get(page)?.push(e.message));
   }
-  const all = { snow: 'baked', live: 'off', labels: 'off', ...params };
+  const all = { snow: 'off', live: 'off', labels: 'off', ...params };
   const shared = sharedPages.get(page);
   // The view and the time can be set on a map already open; whether a time is given cannot ("Now" on or off).
   const keyed = { ...all, view: undefined, time: 'time' in all, fixture: !!opts.fixture, viewport: page.viewportSize() };
@@ -178,9 +178,9 @@ function mapState() {
  */
 function watchTestHandle(): void {
   const READ = new Set(['ready', 'getCamera', 'moving', 'aspect', 'stats', 'frame', 'settle', 'terrainStats',
-    'forestStats', 'liftStats', 'heightAt', 'project', 'overlays', 'labels', 'labelStats', 'pick', 'card']);
+    'forestStats', 'liftStats', 'heightAt', 'project', 'overlays', 'labels', 'labelStats', 'pick', 'card', 'snowSample']);
   const RESTORED = new Set(['setCamera', 'flyTo', 'setQuality', 'setTime', 'forestReach', 'forestProbe', 'setLabels',
-    'showBuildings', 'showLifts', 'setTerrainLodScale', 'setStreetReachScale']);
+    'showBuildings', 'showLifts', 'setTerrainLodScale', 'setStreetReachScale', 'snowField']);
   // The live layers' members (stage 4B): the reset restores none of them. Their switches (the test skies and rains and
   // their test modes, the figures' snow and busyness, the idle hold) leave state in the layers that the reset cannot
   // check; their reads are not needed by any shared test. Touching any of them loads the map afresh, as any member
@@ -287,6 +287,7 @@ async function resetMap(page: Page, shared: SharedPage, params: Record<string, s
         g.forestProbe(false);
         g.setTime(time ?? null);
         await g.flyTo(view as Parameters<typeof g.flyTo>[0], false);
+        if (rec.touched.has('snowField')) await g.snowField(null);
         if (rec.touched.has('showBuildings')) await g.showBuildings(true);
         if (rec.touched.has('showLifts')) await g.showLifts(true);
         if (rec.touched.has('setTerrainLodScale')) await g.setTerrainLodScale(1);

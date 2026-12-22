@@ -15,6 +15,7 @@
 import { Color, DataTexture, MeshDepthMaterial, MeshStandardMaterial, NearestFilter, RGBAFormat, UnsignedByteType, Vector3 } from 'three';
 import { KIND_BRIDGE, KIND_WOOD } from './chunkGeometry';
 import { addSky, skyMaterial } from '../live/skyGlsl';
+import { snowGlsl, SNOW_UNIFORMS } from '../snow/snowGlsl';
 
 /** Roof faces whose normal points up more steeply than this (ny) carry snow; steeper ones show their tiles. */
 export const ROOF_SNOW_MIN_NY = 0.42;
@@ -30,6 +31,14 @@ export const EAVE_M = 0.6;
 /** How much darker the wall is right under the roof line. */
 export const EAVE_DARK = 0.45;
 export const TILE_COLOUR = '#6e4b3c';
+/** Bare roofs from METAL_FROM_M up (the huts, the lift stations): grey sheet metal. Only with the snow model. */
+export const METAL_COLOUR = '#787d82';
+export const METAL_FROM_M = 1200;
+/**
+ * Roofs do not all lose their snow at once (their pitch, what lies under them): each building reads the water content on
+ * its roof as this much more or less than the ground's, by its seed.
+ */
+export const ROOF_SNOW_SPREAD = 0.35;
 export const WALL_COLOURS = ['#f2ede4', '#ebe1cf', '#dccbb0', '#cdb796'] as const;
 /**
  * Huts (chunkGeometry.ts buildingKind): weathered timber, a muted grey-brown. Chosen by how it renders, tone mapping
@@ -179,7 +188,9 @@ uniform float uRoofSnowMinNy;
 varying vec2 vDraw;
 varying vec4 vBuilding;
 varying vec4 vWall;
+varying float vMetal;
 ${FADE_PARS}
+${snowGlsl}
 // The roof snow, decided here only: which faces carry it. Roof faces facing up more than uRoofSnowMinNy (raised faces,
 // a tower's or a spire's, more than RAISED_SNOW_MIN_NY: their steep crowns all show tiles), and the top of a bridge deck.
 // Its colour and the eave line under it: buildingRoofLook.
@@ -204,7 +215,9 @@ const FRAGMENT_PARS = /* glsl */ `
 varying vec2 vDraw;
 varying vec4 vBuilding;
 varying vec4 vWall;
+varying float vMetal;
 uniform float uWindows;
+uniform vec3 uMetalColour;
 uniform vec3 uRoofSnowColour;
 uniform vec3 uTileColour;
 uniform vec3 uWallColours[4];
@@ -265,7 +278,7 @@ const COLOUR = /* glsl */ `
 float bKind = vBuilding.z;
 float bWallPart = vBuilding.y < 0.5 && bKind < ${f(KIND_BRIDGE - 0.5)} ? 1.0 : 0.0;
 vec3 bWall = bKind < 3.5 ? uWallColours[int(bKind + 0.5)] : (bKind < ${f(KIND_WOOD + 0.5)} ? uWoodColour : uBridgeColour);
-vec3 bSurface = vBuilding.y > 0.5 && bKind < ${f(KIND_BRIDGE - 0.5)} ? uTileColour : bWall;
+vec3 bSurface = vBuilding.y > 0.5 && bKind < ${f(KIND_BRIDGE - 0.5)} ? mix(uTileColour, uMetalColour, vMetal) : bWall;
 diffuseColor.rgb = buildingRoofLook(bSurface, vBuilding.w, bWallPart, vWall.w);
 // Under the building's lowest vertex: its skirt, rock (BUILDING_SKIRT).
 float bRock = 1.0 - step(0.0, vWall.z);
@@ -282,13 +295,13 @@ export function createBuildingMaterial(level: 'near' | 'far', u: BuildingUniform
   const material = new MeshStandardMaterial({ roughness: 0.92, metalness: 0 });
   const colours = {
     uBuildingFar: { value: level === 'far' ? 1 : 0 },
-    uRoofSnowColour: { value: linear(ROOF_SNOW_COLOUR) }, uTileColour: { value: linear(TILE_COLOUR) },
+    uRoofSnowColour: { value: linear(ROOF_SNOW_COLOUR) }, uTileColour: { value: linear(TILE_COLOUR) }, uMetalColour: { value: linear(METAL_COLOUR) },
     uWallColours: { value: WALL_COLOURS.map(linear) }, uWoodColour: { value: linear(WOOD_COLOUR) },
     uBridgeColour: { value: linear(BRIDGE_COLOUR) }, uWindowColour: { value: linear(WINDOW_COLOUR) },
     uRockColour: { value: linear(ROCK_COLOUR) },
   };
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, u, colours);
+    Object.assign(shader.uniforms, u, colours, SNOW_UNIFORMS);
     shader.vertexShader = shader.vertexShader
       // After the batching functions, which the fade reads.
       .replace('#include <batching_pars_vertex>', `#include <batching_pars_vertex>\n${VERTEX_PARS}`)
@@ -297,6 +310,10 @@ export function createBuildingMaterial(level: 'near' | 'far', u: BuildingUniform
       .replace('#include <begin_vertex>', `#include <begin_vertex>
 ${SKIRT_WORLD}
 float bSkirt = buildingSkirtAt(bWorld);
+// The roof's snow by the snow frames where the building stands; bare roofs high up are of metal, by its lowest vertex.
+vec4 bSnow = snowAt(bWorld.xz);
+vBuilding.w *= roofSnow(bSnow.x * (1.0 + ${f(ROOF_SNOW_SPREAD)} * (vBuilding.x / 2047.5 - 1.0)));
+vMetal = snowModelled(bSnow) * step(${f(METAL_FROM_M)}, bWorld.y - vWall.z);
 transformed.y -= bSkirt;
 vWall.z -= bSkirt;`);
     shader.fragmentShader = shader.fragmentShader

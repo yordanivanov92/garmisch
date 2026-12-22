@@ -145,7 +145,7 @@ export interface FigureViewOptions {
   snowAt?: (x: number, z: number, tMs: number) => number;
   /**
    * Whether the figures keep off bare pistes by snowAt: only where the terrain itself is drawn from the snow frames
-   * (the snow layer's drawing; off until it does), so that no figure vanishes on a piste drawn white. Default false.
+   * (the app says so), so that no figure vanishes on a piste drawn white. Default false.
    */
   snowGate?: boolean;
   /** The forest's share of the ground at (x, z), 0..1 (the land cover): no queue stands in the forest. Default none. */

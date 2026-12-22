@@ -113,7 +113,7 @@ test('baked mode shows frames without any request leaving the page', { tag: ASPE
   page.context().on('request', (r) => { if (new URL(r.url()).origin !== new URL(baseURL!).origin) outside.push(r.url()); });
   await serveSnowStart(page);
   const seen = await serveWeather(page);
-  await open(page, { still: '1' });
+  await open(page, { still: '1', snow: 'baked' });
   await page.waitForFunction(() => window.__garmisch.snow().view()?.phase === 'baked');
   const m = meta();
   const view = (await snowView(page))!;
@@ -269,12 +269,17 @@ test('the map does not wait for the snow: its first frame is drawn while the bak
   const held = new Promise<void>((resolve) => { release = resolve; });
   await serveSnowStart(page);
   await page.route('**/data/snow/start.json', async (route) => { await held; await route.fallback(); });
-  await open(page, { still: '1', snow: 'baked' });
+  // (Not through open(): its settle() waits for the snow, as pictures do.)
+  const errors: string[] = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto('/?still=1&snow=baked&live=off&labels=off');
+  await page.waitForFunction(() => window.__garmisch !== undefined);
+  await page.evaluate(() => window.__garmisch.ready);
   expect(await page.evaluate(() => [window.__garmisch.snow().view(), window.__garmisch.snow().frames().length])).toEqual([null, 0]);
   release();
   await page.waitForFunction(() => window.__garmisch.snow().view()?.phase === 'baked');
   expect((await frameInfo(page)).length).toBeGreaterThan(0);
-  expect(consoleErrors(page)).toEqual([]);
+  expect(errors).toEqual([]);
 });
 
 test('a snow worker that cannot be made leaves the map without snow, with one console.warn', { tag: ASPECT_FREE }, async ({ page }) => {

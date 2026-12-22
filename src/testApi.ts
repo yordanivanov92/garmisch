@@ -8,6 +8,7 @@ import type { Quality } from './quality';
 import type { TestSky } from './live/skyLayer';
 import type { TestRain } from './live/precipCore';
 import type { PrecipAt, PrecipLayer } from './live/precipLayer';
+import type { SnowTestField } from './snow/snowLayer';
 import { setForestProbe } from './terrain/terrainMaterial';
 import { shownCard } from './ui/card';
 
@@ -77,6 +78,13 @@ export interface TestApi {
   readonly overlays: Overlays;
   /** The snow layer's client. */
   snow(): App['snow'];
+  /**
+   * A fixed test field instead of the snow frames (snow/snowLayer.ts setTestField; a function made in the page gives the
+   * quantities at each 40 m cell), or the frames again (null); resolves once a frame is drawn so.
+   */
+  snowField(field: SnowTestField | null): Promise<void>;
+  /** The snow at world (x, z) and the time shown, as drawn (mm); null without frames or outside the grid. */
+  snowSample(x: number, z: number): ReturnType<App['snowLayer']['sampleAt']>;
   /** The live client. */
   live(): App['live'];
   /** The name labels shown, as placed in the last frame (CSS px boxes). */
@@ -169,6 +177,8 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     frame: () => need().frame(),
     settle: async () => {
       const a = need();
+      // The snow comes in after the map's first frame: a picture waits for its frames.
+      await a.snow.loaded;
       // A frame resolves once the scene is complete (still mode draws only then); one more draws what settled.
       await a.frame();
       await a.terrainView.whenSettled();
@@ -210,6 +220,12 @@ export function createTestApi(appReady: Promise<App>): TestApi {
     project: (x, y, z) => need().project(x, y, z),
     get overlays() { return need().overlays; },
     snow: () => need().snow,
+    snowField: async (field) => {
+      const a = need();
+      a.snowLayer.setTestField(field);
+      await a.frame();
+    },
+    snowSample: (x, z) => need().snowLayer.sampleAt(x, z),
     live: () => need().live,
     labels: () => need().labels(),
     setLabels: (on) => need().setLabels(on),
