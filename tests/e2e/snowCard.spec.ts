@@ -5,7 +5,7 @@ import { liftMidpoint } from '../../src/labels/labelModel';
 import { WEATHER_CREDIT } from '../../src/ui/attribution';
 import { ABOUT_SNOW, MODELLED } from '../../src/ui/snowText';
 import { FIXTURE_DIR } from '../fixtures/serve';
-import { expect, open, test, testConsoleErrors, touchscreen } from './helpers';
+import { expect, open, test, testConsoleErrors, touchscreen, type Point } from './helpers';
 
 // The snow card, the snow line on the other cards, the status chip and "About the snow", on the fixture map with its baked
 // snow (no request leaves the page). With SNOWCARD_SHOTS=<dir>, pictures of the longest texts on the real map as well.
@@ -22,19 +22,28 @@ async function snowIn(page: Page): Promise<void> {
   await page.waitForFunction(() => window.__garmisch.snow().view() !== null && window.__garmisch.snow().frames().length > 0);
 }
 
+/**
+ * One finger down and up at p, 50 ms apart by the events' own times: straight after a frame the browser may deliver the
+ * two further apart than a tap lasts (gestures.ts TAP), however quickly they are sent.
+ */
+async function tapPoint(page: Page, p: Point): Promise<void> {
+  const touch = await touchscreen(page);
+  const t0 = Date.now() / 1000;
+  await touch.send({ 0: { x: p.x, y: p.y } }, t0);
+  await touch.send({}, t0 + 0.05);
+  await touch.detach();
+}
+
 /** A tap of one finger at the ground (or `rise` m over it) at world (x, z), the camera pointed at it. */
-async function tapAt(page: Page, x: number, z: number, rise = 0, tiltDeg = 70, distance = 600): Promise<void> {
-  const p = await page.evaluate(async ([x, z, rise, tilt, distance]) => {
+async function tapAt(page: Page, x: number, z: number, rise = 0, tiltDeg = 70, distance = 600, azimuthDeg = 0): Promise<void> {
+  const p = await page.evaluate(async ([x, z, rise, tilt, distance, azimuth]) => {
     const g = window.__garmisch;
-    g.setCamera({ tx: x, tz: z, distance, azimuth: 0, tilt });
+    g.setCamera({ tx: x, tz: z, distance, azimuth, tilt });
     await g.settle();
     return g.project(x, g.heightAt(x, z) + rise, z);
-  }, [x, z, rise, tiltDeg * DEG, distance]);
+  }, [x, z, rise, tiltDeg * DEG, distance, azimuthDeg * DEG]);
   expect(p.visible).toBe(true);
-  const touch = await touchscreen(page);
-  await touch.send({ 0: { x: p.x, y: p.y } });
-  await touch.send({});
-  await touch.detach();
+  await tapPoint(page, p);
   await page.evaluate(() => window.__garmisch.frame());
 }
 
@@ -132,7 +141,12 @@ test('the cards of a piste, a lift and a hut gain a snow line; a track\'s does n
   await tapAt(page, hut.x, hut.z, 3, 45);
   await expect(page.locator('#card-title')).toHaveText('Fixture Hut');
   await expect(page.locator('#card-snow')).toHaveText(new RegExp(`^Snow here: ${DEPTH}$`));
-  await tapAt(page, -1200, -2000);
+  // deeper snow, and the time moved on: the open card says so
+  await fillFrames(page, [150, 170, 200, 120]);
+  await page.evaluate(() => window.__garmisch.setTime('2026-12-21T13:30:00Z'));
+  await expect(page.locator('#card-snow')).toHaveText('Snow here: about 175 cm');
+  // seen from the other side: the fixture's cliff stands in front of the track
+  await tapAt(page, -1200, -2000, 0, 70, 600, 200);
   await expect(page.locator('#card-title')).toHaveText('Fixture Loipe');
   await expect(page.locator('#card-snow')).toBeHidden();
   await expect(page.locator('#card-note')).toBeHidden();
@@ -149,10 +163,7 @@ test('opening and closing the snow card draw one frame each, and the map rests',
   });
   const before = await settled();
   const v = page.viewportSize()!;
-  const touch = await touchscreen(page);
-  await touch.send({ 0: { x: v.width / 2, y: v.height / 2 } });
-  await touch.send({});
-  await touch.detach();
+  await tapPoint(page, { x: v.width / 2, y: v.height / 2 });
   await expect(page.locator('#card-title')).toHaveText(/^Snow here: /);
   expect(await settled()).toBe(before + 1);
   await page.locator('#card-close').click();
@@ -183,6 +194,7 @@ test('the chip says how old the baked snow is and opens "About the snow": the fo
   await page.evaluate(() => { document.querySelector<HTMLDetailsElement>('#about-snow')!.open = false; });
 });
 
+// The last test on the shared page: it writes over the app's texts.
 test('the longest texts fit: no control, chip or card lies over another, nothing is cut, with a cut-out and system bars too', async ({ map: page }) => {
   await openFixture(page);
   await snowIn(page);
@@ -218,8 +230,6 @@ test('the longest texts fit: no control, chip or card lies over another, nothing
     document.getElementById('card-facts')!.innerHTML = '<li>12.3 km</li><li>↑ 1,234 m</li><li>2,000 people/h</li><li>8.3 min</li><li>~45 min queue</li>';
   });
   await problems('a lift\'s card');
-  // the texts written over are the app's again with the next page
-  await page.evaluate(() => { (window.__garmisch as unknown as { spoilt: boolean }).spoilt = true; });
 });
 
 test.describe('pictures', () => {
