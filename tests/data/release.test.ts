@@ -2,8 +2,8 @@
 // caps and tools/bake/reports/release.json. What belongs to the set is worked out here from the indexes, not by the
 // release tool's own list.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import {
   tileKey, type Attribution, type BuildingIndex, type MapFeatures, type MapMeta, type TerrainIndex, type TreeIndex,
@@ -22,9 +22,14 @@ const release = (): Release => {
   if (!existsSync(path)) throw new Error(`${path} is missing: run npm run bake:release first`);
   return JSON.parse(readFileSync(path, 'utf8')) as Release;
 };
-/** Every file of the set, NOTICE.md (tracked in git) aside, with '/' between folders. */
-const files = (): string[] => readdirSync(DATA_DIR, { recursive: true, withFileTypes: true }).filter((e) => !e.isDirectory())
-  .map((e) => relative(DATA_DIR, join(e.parentPath, e.name)).split(sep).join('/')).filter((f) => f !== 'NOTICE.md').sort();
+/** Every file of the set in dir, NOTICE.md (tracked in git) aside, with '/' between folders; a link is what it leads to. */
+const files = (dir = DATA_DIR): string[] => {
+  const under = (at: string): string[] => readdirSync(join(dir, at)).flatMap((name) => {
+    const rel = at + name;
+    return statSync(join(dir, rel)).isDirectory() ? under(`${rel}/`) : [rel];
+  });
+  return under('').filter((f) => f !== 'NOTICE.md').sort();
+};
 
 test('attribution lists every source used', () => {
   const a = read<Attribution>('attribution.json');
@@ -128,4 +133,17 @@ test('the set is the released one: every file has the sha-256 release.json gives
 
 test('release.json names no place of the machine that baked it', () => {
   expect(readFileSync(join(TERRAIN_REPORTS_DIR, 'release.json'), 'utf8')).not.toMatch(/\/(home|Users|tmp|root)\//);
+});
+
+// public/data may hold links into a set shared by several worktrees (tools/data-links.sh): folders among them.
+test('a linked folder is a folder: the files are those in it', () => {
+  const root = join(import.meta.dirname, '../../.cache');
+  mkdirSync(root, { recursive: true });
+  const dir = mkdtempSync(join(root, 'release-links-'));
+  try {
+    for (const f of readdirSync(DATA_DIR)) symlinkSync(realpathSync(join(DATA_DIR, f)), join(dir, f));
+    expect(files(dir)).toEqual(files());
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

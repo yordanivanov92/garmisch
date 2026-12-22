@@ -1,8 +1,11 @@
 /**
- * Finishes the baked data set (npm run bake:release, the last stage of npm run bake:all): writes attribution.json,
- * removes the files of the first map (height.bin, meta.json), then checks the whole of public/data and writes
+ * Finishes the baked data set (npm run bake:release, the last stage of npm run bake:all): checks the whole of
+ * public/data, then writes attribution.json, removes the files of the first map (height.bin, meta.json) and writes
  * tools/bake/reports/release.json: the size table and the sha-256 of every file (or, with GARMISCH_DATA_DIR=<dir>, on
- * <dir> and into <dir>/../reports).
+ * <dir> and into <dir>/../reports). Nothing is written or removed before everything has been checked.
+ *
+ * The folder may hold links into a set kept elsewhere (tools/data-links.sh). Such a set is read, never written: when
+ * attribution.json is a link out of the folder and not already these credits, it fails.
  *
  * It fails when a file the indexes name is missing, when one they do not name lies in the folder, when mapTextures.zl
  * was baked from another logic grid or land cover, or when a part is over its size cap. NOTICE.md, tracked in git, is
@@ -10,8 +13,8 @@
  * release.json, which is how two bakes, or two copies of the set, are compared.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tileKey, type Attribution, type BuildingIndex, type TerrainIndex, type TreeIndex } from '../../src/data/formats';
 import { checkSnowStartMeta } from '../../src/data/load';
@@ -48,6 +51,9 @@ export const ATTRIBUTION: Attribution = {
 /** Files of the first map (30 m heights), which nothing reads any more. */
 const LEGACY = ['height.bin', 'meta.json'];
 const NOTICE = 'NOTICE.md';
+const CREDITS = 'attribution.json';
+/** The files that name the others. */
+const INDEXES = ['terrain/index.json', 'buildings/index.json', 'trees/index.json', 'snow/start.json'];
 
 /** The parts of the set: which files, and the caps on their number and size (bytes; `exact` sizes follow from the format). */
 const PARTS: { what: string; is: RegExp; maxBytes: number; maxFiles?: number; exact?: boolean }[] = [
@@ -80,29 +86,55 @@ export function referencedFiles(dir: string): string[] {
   return files.sort();
 }
 
-/** The files in dir, sorted, with '/' between folders. */
+/** The files in dir, sorted, with '/' between folders. A link counts as what it leads to: a folder's files are in it. */
 function filesIn(dir: string): string[] {
-  return readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => !e.isDirectory())
-    .map((e) => relative(dir, join(e.parentPath, e.name)).split(sep).join('/')).sort();
+  const out: string[] = [];
+  const walk = (at: string): void => {
+    for (const name of readdirSync(join(dir, at))) {
+      const rel = at ? `${at}/${name}` : name;
+      if (statSync(join(dir, rel), { throwIfNoEntry: false })?.isDirectory()) walk(rel);
+      else out.push(rel);
+    }
+  };
+  walk('');
+  return out.sort();
+}
+
+/** Whether rel, in dir, is a link that leads out of dir (or to nothing). */
+function leadsOut(dir: string, rel: string): boolean {
+  const path = join(dir, rel);
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+  return !existsSync(path) || !realpathSync(path).startsWith(realpathSync(dir) + sep);
+}
+
+function refuse(problems: string[]): never {
+  throw new Error(`the data set is not releasable:\n  ${problems.slice(0, 30).join('\n  ')}${problems.length > 30 ? `\n  … ${problems.length} in all` : ''}`);
 }
 
 export function releaseData(): void {
-  writeFileSync(join(DATA_DIR, 'attribution.json'), `${JSON.stringify(ATTRIBUTION, null, 2)}\n`);
-  for (const f of LEGACY) rmSync(join(DATA_DIR, f), { force: true });
+  const noIndex = INDEXES.filter((f) => !existsSync(join(DATA_DIR, f)));
+  if (noIndex.length > 0) refuse(noIndex.map((f) => `${f} is missing`));
+
+  // The credits as they will be: checked and measured with the rest, written last.
+  const credits = Buffer.from(`${JSON.stringify(ATTRIBUTION, null, 2)}\n`);
+  const creditsPath = join(DATA_DIR, CREDITS);
+  const writeCredits = !existsSync(creditsPath) || !readFileSync(creditsPath).equals(credits);
 
   const problems: string[] = [];
   const referenced = referencedFiles(DATA_DIR);
   const known = new Set(referenced);
-  const files = filesIn(DATA_DIR).filter((f) => f !== NOTICE);
-  problems.push(...referenced.filter((f) => !existsSync(join(DATA_DIR, f))).map((f) => `${f} is missing`),
+  const files = [...new Set([...filesIn(DATA_DIR).filter((f) => f !== NOTICE && !LEGACY.includes(f)), CREDITS])].sort();
+  if (writeCredits && leadsOut(DATA_DIR, CREDITS)) problems.push(`${CREDITS} is a link out of the folder, to other credits or to nothing: release the set it leads to`);
+  problems.push(...referenced.filter((f) => f !== CREDITS && !existsSync(join(DATA_DIR, f))).map((f) => `${f} is missing`),
     ...files.filter((f) => !known.has(f)).map((f) => `${f} belongs to nothing`));
   const textures = mapTexturesProblem(DATA_DIR);
-  if (textures) problems.push(textures);
+  if (textures && !problems.includes(textures)) problems.push(textures);
 
   const sha256: Record<string, string> = {};
   const sizes = PARTS.map(({ what, maxBytes }) => ({ what, files: 0, bytes: 0, maxBytes }));
   for (const f of files) {
-    const bytes = readFileSync(join(DATA_DIR, f));
+    if (f !== CREDITS && !existsSync(join(DATA_DIR, f))) continue;      // a link to nothing: said above
+    const bytes = f === CREDITS ? credits : readFileSync(join(DATA_DIR, f));
     sha256[f] = createHash('sha256').update(bytes).digest('hex');
     const part = PARTS.findIndex((p) => p.is.test(f));
     if (part < 0) { problems.push(`${f} is in no part of the size table`); continue; }
@@ -116,7 +148,10 @@ export function releaseData(): void {
   });
   const totalBytes = sizes.reduce((s, r) => s + r.bytes, 0);
   if (totalBytes > MAX_TOTAL_BYTES) problems.push(`${totalBytes} bytes in all, at most ${MAX_TOTAL_BYTES}`);
-  if (problems.length > 0) throw new Error(`the data set is not releasable:\n  ${problems.slice(0, 30).join('\n  ')}${problems.length > 30 ? `\n  … ${problems.length} in all` : ''}`);
+  if (problems.length > 0) refuse(problems);
+
+  if (writeCredits) writeFileSync(creditsPath, credits);
+  for (const f of LEGACY) rmSync(join(DATA_DIR, f), { force: true });
 
   mkdirSync(TERRAIN_REPORTS_DIR, { recursive: true });
   const report = { format: 'garmisch-release-1', totalBytes, maxTotalBytes: MAX_TOTAL_BYTES, sizes, copernicusLicence: COPERNICUS_LICENCE, sha256 };
