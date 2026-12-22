@@ -11,9 +11,9 @@ const DEG = Math.PI / 180;
 const NOON = '2026-12-05T10:00:00Z';
 const LAYERS = ['clouds', 'precipitation', 'status', 'busyness', 'carParks', 'webcams'];
 /** Kreuzeck's camera from the north, near enough for its marker. */
-const KREUZECK = { tx: 126, tz: 2291, distance: 2600, azimuth: 200 * DEG, tilt: 38 * DEG };
+const KREUZECK = { tx: 126, tz: 2291, distance: 1500, azimuth: 180 * DEG, tilt: 38 * DEG };
 /** The Zugspitze's summit: five cameras, one marker. */
-const SUMMIT = { tx: -6520, tz: 5920, distance: 2600, azimuth: 200 * DEG, tilt: 38 * DEG };
+const SUMMIT = { tx: -6520, tz: 5920, distance: 2600, azimuth: 180 * DEG, tilt: 38 * DEG };
 
 /** A picture that is plainly no webcam's: bands of colour. */
 function picture(w = 640, h = 360): Buffer {
@@ -227,6 +227,13 @@ test('clouds switched off and on in the live loop: they thin out and come back o
   await snapshotIn(page);
   await page.evaluate(() => window.__garmisch.warmed());
   await page.evaluate(() => window.__garmisch.holdStill());
+  // the fixture's few clouds hardly dim the light: a deck in their place, well over the slopes
+  await page.evaluate(() => {
+    const live = window.__garmisch.live(), s = live.sampler();
+    const decked: typeof s = { precipAt: (a, x, z, t) => s.precipAt(a, x, z, t), precipFrame: (a, t, out) => s.precipFrame(a, t, out),
+      cloudsAt: (a, t) => { const c = s.cloudsAt(a, t); return { ...c, layers: c.layers.map((l) => ({ ...l, cover: 0.8, topM: l.topM + 2500 })) }; } };
+    live.sampler = () => decked;
+  });
   /** Taps the switch and follows the light under the clouds, frame by frame, until the map rests. */
   const flip = () => page.evaluate(async () => {
     const g = window.__garmisch;
