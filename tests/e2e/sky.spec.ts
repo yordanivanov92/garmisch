@@ -339,7 +339,8 @@ test('with live data on, the first sky and rain make no second set of programs: 
   // program in most runs, 24 at open; the live weather's too in about one run in three, at c331f33 as well: 25).
   let release = () => {};
   const held = new Promise<void>((r) => { release = r; });
-  await page.route(/\/assets\/fixture-[\w-]+\.js$/, async (route) => { await held; await route.fallback(); });
+  let routed = false;
+  await page.route(/\/assets\/fixture-[\w-]+\.js$/, async (route) => { routed = true; await held; await route.fallback(); });
   await open(page, { still: '1', quality: 'medium', live: 'fixture', time: NOON }, { fixture: true });
   await look(page, { tx: 300, tz: -200, distance: 4500, azimuth: 200 * DEG, tilt: 35 * DEG });
   const stats = () => page.evaluate(() => window.__garmisch.stats());
@@ -354,22 +355,26 @@ test('with live data on, the first sky and rain make no second set of programs: 
   // is held; three fewer since the batched meshes have their instance colours from the start (livecount.mjs, 24 -> 21
   // with the figures: the buildings' colour and caster programs were each made once without them, and the carriers'
   // colour program now shares the static models'); the sky and rain add only their own two, as there
+  // (The chunk was held: the route's pattern is the bundler's name for it, and matching nothing it would hold nothing.)
+  expect(routed, 'the recorded data\'s chunk was asked for, and held').toBe(true);
   expect(s0.programs).toBe(20);
   expect(s1.programs).toBe(s0.programs + 2);
   expect(consoleErrors(page)).toEqual([]);
 });
 
 // "Clear equals live=off" opens the same page as the compile test and comes first on it: the clear sky is no sky to
-// draw, so the include has not come yet when the compile test's first sky does (its first expect says so).
+// draw, so the include has not come yet when the compile test's first sky does (no program was made for the clear sky).
 test('clear equals live=off; a sky or rain that comes compiles no program in a frame, nor does one that goes and comes back', async ({ page }, info) => {
   test.skip(info.project.name !== 'portrait', 'one orientation is enough');
   // medium: the post chain draws the scene into a target of its own, which the programs are compiled for
   await open(page, { still: '1', quality: 'medium', time: NOON }, { fixture: true });
   await look(page, { tx: 300, tz: -200, distance: 4500, azimuth: 200 * DEG, tilt: 35 * DEG });
+  const stats = () => page.evaluate(() => window.__garmisch.stats());
+  const opened = await stats();
   await test.step('clear equals live=off', () => clearEqualsOff(page));
   await sky(page, null);
-  const stats = () => page.evaluate(() => window.__garmisch.stats());
   const s0 = await stats();
+  expect(s0.programs, 'programs made for the clear sky').toBe(opened.programs);
   await sky(page, 'overcast-mid');
   const s1 = await stats();
   await page.evaluate(() => window.__garmisch.setTestRain('rain-east'));
