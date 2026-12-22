@@ -256,7 +256,8 @@ body.settings-open #hud > *, body.settings-open #hud-chips > * { pointer-events:
 #card .icon-button { flex: none; margin: 0; }
 body.settings-open #card { opacity: 0; pointer-events: none; }
 @media (orientation: landscape) {
-  #card { left: auto; width: 340px; max-width: calc(50% - 24px - var(--inset-right)); margin: 0; }
+  /* Beside the settings button and the compass: the tallest card reaches up past them. */
+  #card { left: auto; right: calc(16px + 48px + 8px + var(--inset-right)); width: 340px; max-width: calc(50% - 24px - var(--inset-right)); margin: 0; }
 }
 
 /* ---- Settings sheet ---- */
