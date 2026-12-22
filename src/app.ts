@@ -36,6 +36,7 @@ import { pixelRatioFor, QUALITY, type Quality } from './quality';
 import { CLEAR_WEATHER, SkyRig } from './sky/skyRig';
 import { direction, GARMISCH, lightingFor, sunPosition } from './sky/sun';
 import { createSnowClient, type SnowClient } from './snow/client';
+import { holdableSnow, type HeldSnow } from './snow/heldSnow';
 import { SnowLayer } from './snow/snowLayer';
 import { paintInfo, paintNightShare } from './terrain/paint';
 import { decodeMapTextures } from './terrain/mapTextures';
@@ -196,8 +197,8 @@ export class App {
   readonly features: MapFeatures | null;
   /** The live-data hooks (weather, busyness, car parks); stored only, nothing is drawn from them yet. */
   readonly overlays: Overlays;
-  /** The snow worker's frames and status (src/snow/client.ts). */
-  readonly snow: SnowClient;
+  /** The snow worker's frames and status (src/snow/client.ts); its set of frames stays the same during a play of the time. */
+  readonly snow: HeldSnow;
   /** The snow at the time shown, as the map draws it (src/snow/snowLayer.ts); sampleAt for the card. */
   readonly snowLayer: SnowLayer;
   /** The live data (src/live/late.ts): fills the overlay hooks once started (main.ts starts it after the first frame). */
@@ -378,7 +379,7 @@ export class App {
     this.keepAnimating = opts.keepAnimating ?? (() => false);
     this.liveData = opts.liveData ?? false;
     this.debug = opts.debug ?? null;
-    this.snow = opts.snow ?? createSnowClient('off', null);
+    this.snow = holdableSnow(opts.snow ?? createSnowClient('off', null));
     const { sizeX, sizeZ } = hf.proj;
     this.snowLayer = new SnowLayer(this.snow, { x0: -sizeX / 2, z0: -sizeZ / 2, width: sizeX, depth: sizeZ }, () => this.invalidate());
     this.level = opts.quality;
@@ -649,14 +650,18 @@ export class App {
     // the motion follows the clock again from the time set (a jump the user asked for)
     if (jump) this.motion.reset();
     this.live.setTime(d === null ? null : d.getTime());
-    this.snowLayer.setTime(d === null ? this.snowNow(Date.now()) : d.getTime());
+    this.snowLayer.setTime(d === null ? this.presentMs() : d.getTime());
+    this.snow.hold(false);
     if (played) this.hooksChanged();
     this.invalidate();
   }
 
-  /** The present on the snow frames' clock: the device's, put right where it is far off (SnowView.clockOffsetMs). */
-  private snowNow(deviceMs: number): number {
-    return deviceMs + (this.snow.view()?.clockOffsetMs ?? 0);
+  /**
+   * The present, ms: the device's clock, put right where it is far off (SnowView.clockOffsetMs). The one present of the
+   * page: the sun, the snow, the motion and the time bar go by it. (SnowView's own times are on this clock.)
+   */
+  presentMs(): number {
+    return Date.now() + (this.snow.view()?.clockOffsetMs ?? 0);
   }
 
   /**
@@ -667,14 +672,15 @@ export class App {
   }
 
   /**
-   * Shows a play's time tMs in the next frame (ui/timeBar.ts calls it every frame); `last`: the play ends there, and the
-   * time stays fixed. The live motion runs on by the clock through the play and holds after it. Sky and snow follow every
-   * frame; the busyness is an estimate for a time picked, so during the play its figures (faded out in a second) and
+   * Shows a play's time tMs in the next frame (ui/timeBar.ts calls it every frame); `last`: the play ends there, and
+   * the time stays fixed. The live motion runs on by the clock through the play and holds after it. Sky and snow follow
+   * every frame (the snow over the set of frames there was at its start: a round that comes in meanwhile fades in at
+   * its end); the busyness is an estimate for a time picked, so during the play its figures (faded out in a second) and
    * its words on the labels are off, and come back for the last time.
    */
   playTo(tMs: number, last: boolean): void {
     const starts = !this.play?.running;
-    this.play ??= { motionMs: this.skyFrame?.motionMs ?? Date.now(), running: true };
+    this.play ??= { motionMs: this.skyFrame?.motionMs ?? this.presentMs(), running: true };
     this.play.running = !last;
     if (last) this.time = new Date(tMs);
     else {
@@ -682,6 +688,9 @@ export class App {
       this.time = this.playDate;
     }
     this.live.setTime(tMs, last);
+    // (the last time first: the frames let go fade in for it)
+    if (last) this.snowLayer.setTime(tMs);
+    this.snow.hold(!last);
     if (starts || last) {
       this.touch();
       this.hooksChanged();
@@ -1113,6 +1122,7 @@ export class App {
       this.failure = { error: e };
       const waiters = this.waiters.splice(0);
       for (const cb of this.failureCallbacks) cb(e);
+      this.snow.hold(false);
       for (const w of waiters) w.reject(e);
       if (waiters.length === 0) throw e;
       return;
@@ -1148,7 +1158,7 @@ export class App {
     }
     const hf = this.hf;
     const { target, domeRadius } = placeCamera(this.view, this.state, hf);
-    const date = this.time ?? (this.still ? (this.stillAt ??= new Date()) : new Date());
+    const date = this.time ?? (this.still ? (this.stillAt ??= new Date(this.presentMs())) : new Date(this.presentMs()));
     // The live motion (carriers, figures) runs while the clock does and the map is in use (IDLE_MS, keep-animating);
     // paused, it holds where it stands and goes on from there: no jump, and no frame drawn for it meanwhile.
     const clockRuns = this.time === null && !this.still;
@@ -1161,7 +1171,7 @@ export class App {
     }
     const moving = (clockRuns && !this.idle()) || playing;
     const motionMs = clockRuns ? this.motion.at(date.getTime(), moving) : play ? play.motionMs : date.getTime();
-    const snowFading = this.snowLayer.update(this.still ? Infinity : dt, this.time === null ? this.snowNow(date.getTime()) : date.getTime());
+    const snowFading = this.snowLayer.update(this.still ? Infinity : dt, date.getTime());
     const sun = sunPosition(date, GARMISCH.lat, GARMISCH.lon);
     const lighting = lightingFor(sun.azimuthRad, sun.elevationRad);
     // The live sky for this frame: its clouds drift on the live motion's clock (held while the map is idle).
